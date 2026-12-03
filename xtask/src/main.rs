@@ -24,7 +24,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::process::{Command, ExitCode, ExitStatus};
+use std::process::{self, ExitCode, ExitStatus};
 
 /// The repository root: the parent of `xtask/`, fixed at compile time so that `xtask` runs from
 /// any working directory.
@@ -86,23 +86,32 @@ enum Failure {
     Exit(ExitStatus),
 }
 
-fn main() -> ExitCode {
-    dispatch(std::env::args_os().nth(1).as_deref())
+/// A command `xtask` recognises.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// Run every per-PR check.
+    Ci,
 }
 
 /// Runs the command named by the first argument. Anything else is a usage error, exit code 2.
-fn dispatch(command: Option<&OsStr>) -> ExitCode {
-    if command == Some(OsStr::new("ci")) {
-        ci()
-    } else {
-        eprintln!("usage: cargo xtask ci");
-        ExitCode::from(2)
+fn main() -> ExitCode {
+    match parse(std::env::args_os().nth(1).as_deref()) {
+        Some(Command::Ci) => ci(CI_STEPS, Path::new(ROOT)),
+        None => {
+            eprintln!("usage: cargo xtask ci");
+            ExitCode::from(2)
+        }
     }
 }
 
-/// Runs [`CI_STEPS`] and reports the result: exit code 0 if every step passes, 1 otherwise.
-fn ci() -> ExitCode {
-    match run(CI_STEPS, Path::new(ROOT)) {
+/// Maps the first argument to a command, or `None` if it names none.
+fn parse(arg: Option<&OsStr>) -> Option<Command> {
+    (arg == Some(OsStr::new("ci"))).then_some(Command::Ci)
+}
+
+/// Runs `steps` from `root` and reports the result: exit code 0 if every step passes, 1 otherwise.
+fn ci(steps: &[Step], root: &Path) -> ExitCode {
+    match run(steps, root) {
         Ok(()) => {
             println!("xtask: ci passed");
             ExitCode::SUCCESS
@@ -122,7 +131,7 @@ fn ci() -> ExitCode {
 fn run<'s>(steps: &'s [Step], root: &Path) -> Result<(), (&'s Step, Failure)> {
     for step in steps {
         println!("xtask: running {}", step.name);
-        let result = Command::new(step.program)
+        let result = process::Command::new(step.program)
             .args(step.args)
             .envs(step.env.iter().copied())
             .current_dir(root)
@@ -151,17 +160,31 @@ mod tests {
         let names: Vec<_> = CI_STEPS.iter().map(|step| step.name).collect();
         let commands: Vec<_> = CI_STEPS
             .iter()
-            .map(|step| format!("{} {}", step.program, step.args.join(" ")))
+            .map(|step| (step.program, step.args))
             .collect();
 
         assert_eq!(names, ["fmt", "clippy", "nextest", "doc"]);
         assert_eq!(
             commands,
             [
-                "cargo fmt --all --check",
-                "cargo clippy --workspace --all-targets --locked -- -D warnings",
-                "cargo nextest run --workspace --locked",
-                "cargo doc --workspace --no-deps --locked",
+                ("cargo", &["fmt", "--all", "--check"][..]),
+                (
+                    "cargo",
+                    &[
+                        "clippy",
+                        "--workspace",
+                        "--all-targets",
+                        "--locked",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ][..],
+                ),
+                ("cargo", &["nextest", "run", "--workspace", "--locked"][..]),
+                (
+                    "cargo",
+                    &["doc", "--workspace", "--no-deps", "--locked"][..]
+                ),
             ]
         );
     }
@@ -177,8 +200,10 @@ mod tests {
 
     #[test]
     fn run_stops_at_first_failing_step() {
-        let root = std::env::temp_dir().join(format!("xtask-run-stops-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = std::env::temp_dir().join(format!("xtask-run-stops-{}", process::id()));
+        // A killed earlier run with the same PID may have left the directory behind.
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
         let steps = [
             Step {
                 name: "first",
@@ -229,8 +254,37 @@ mod tests {
     }
 
     #[test]
-    fn unknown_command_is_a_usage_error() {
-        assert_eq!(dispatch(Some(OsStr::new("bogus"))), ExitCode::from(2));
-        assert_eq!(dispatch(None), ExitCode::from(2));
+    fn ci_exits_success_when_every_step_passes() {
+        let steps = [Step {
+            name: "passing",
+            program: "true",
+            args: &[],
+            env: &[],
+        }];
+
+        assert_eq!(ci(&steps, Path::new(ROOT)), ExitCode::from(0));
+    }
+
+    #[test]
+    fn ci_exits_failure_when_a_step_fails() {
+        let steps = [Step {
+            name: "failing",
+            program: "false",
+            args: &[],
+            env: &[],
+        }];
+
+        assert_eq!(ci(&steps, Path::new(ROOT)), ExitCode::from(1));
+    }
+
+    #[test]
+    fn parse_recognises_ci() {
+        assert_eq!(parse(Some(OsStr::new("ci"))), Some(Command::Ci));
+    }
+
+    #[test]
+    fn parse_rejects_unknown_and_missing_commands() {
+        assert_eq!(parse(Some(OsStr::new("bogus"))), None);
+        assert_eq!(parse(None), None);
     }
 }
