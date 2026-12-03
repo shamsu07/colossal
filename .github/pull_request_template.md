@@ -16,7 +16,7 @@
 
 ## Benchmarks
 
-<!-- Hot-path changes only: the covering benchmark, with before and after instruction counts. -->
+<!-- Hot-path changes only: the covering benchmark, with before and after numbers (standards §8.2). -->
 
 ## Verification
 
