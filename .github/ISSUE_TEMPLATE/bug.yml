@@ -1,0 +1,38 @@
+name: Bug
+description: Colossal behaves differently from its design, its standards or its docs.
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Include the exact output, error or outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was expected
+      description: Cite the design ID, ADR or document that says so, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest steps, commands or guest module (as WAT) that trigger the bug.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: A release version, or the commit SHA from `git rev-parse HEAD`.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and version, CPU architecture, and on Linux the output of `uname -r`.
+    validations:
+      required: true
