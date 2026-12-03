@@ -55,7 +55,7 @@ Code that fails the line test is deleted, not commented out. This covers:
 | Language | Rust, stable channel, with no `#![feature]` anywhere. |
 | Edition | 2024. |
 | Version pin | `rust-toolchain.toml` pins an exact stable release, plus the components and targets the repo needs. Bumping it is its own PR. `[workspace.package] rust-version` matches the pin. |
-| Nightly | Nightly never builds shipped code. A dated nightly, pinned in `fuzz/rust-toolchain.toml`, runs only `cargo fuzz` and `cargo miri`. `xtask` invokes it with an explicit `+nightly-YYYY-MM-DD`. Bumping it is its own PR. |
+| Nightly | Nightly never builds shipped code. A dated nightly, pinned in `fuzz/rust-toolchain.toml`, runs only `cargo fuzz`, `cargo miri`, and the rustdoc JSON generation behind `cargo public-api`. `xtask` invokes it with an explicit `+nightly-YYYY-MM-DD`. Bumping it is its own PR. |
 | Workspace | `[workspace] resolver = "3"`. Every crate sets `publish = false` until a release ADR says otherwise. |
 | Lockfile | `Cargo.lock` is committed. Every cargo command in CI passes `--locked`. |
 | Build tooling | `cargo xtask`, written in Rust. No Makefiles, and no shell scripts outside `.github/`. |
@@ -541,6 +541,7 @@ exactly (`=x.y.z`).
 | L1 runtime | `wasmtime`, `wasmparser`, `wasm-encoder`, `thiserror` (not in `colossal-abi`) |
 | Dev only | `proptest`, `criterion`, `gungraun`, `wat` |
 | `fuzz/` only | `libfuzzer-sys`, `arbitrary`, `wasm-smith` |
+| `xtask` only | `toml` |
 
 Procedural-macro-heavy crates (serde and the like) are not allowed in L1 runtime crates.
 
