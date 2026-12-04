@@ -157,9 +157,18 @@ word.
             reason = "test/bench target")]
    ```
 
-3. **`xtask`.** Header 2, plus `clippy::print_stdout`, `clippy::print_stderr` and `clippy::exit`.
+3. **`xtask/src/main.rs`.**
 
-These headers use `allow`, not `expect`, because which lints fire differs from file to file. Each
+   ```rust
+   #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing,
+            clippy::arithmetic_side_effects, clippy::as_conversions, clippy::float_arithmetic,
+            clippy::disallowed_methods, clippy::disallowed_types, clippy::tests_outside_test_module,
+            clippy::print_stdout, clippy::print_stderr, clippy::exit, reason = "xtask target")]
+   ```
+
+These headers use `allow`, not `expect`, because which lints fire differs from file to file.
+`xtask check-lints` compares them ignoring whitespace, because rustfmt reflows them. It also
+checks that every crate's `[lints]` table is exactly `workspace = true`. Each
 crate has **one** integration-test binary, `tests/it/main.rs`, with modules beside it, so heavy
 dependencies such as wasmtime are linked only once.
 
@@ -569,10 +578,10 @@ Procedural-macro-heavy crates (serde and the like) are not allowed in L1 runtime
 | Rule | Enforced by |
 | --- | --- |
 | Formatting | `cargo fmt --check` |
-| Lints and lint headers (§2.1) | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo xtask check-headers` |
+| Lints and lint headers (§2.1) | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo xtask check-lints` (headers word for word; no crate relaxes the workspace lint table) |
 | Layer direction (§3.1) | `cargo xtask check-layers` |
 | `unsafe` allowlist (§7.2) | `cargo xtask check-unsafe` |
-| Task scope | `cargo xtask check-scope` (workflow §3.2) |
+| Task scope | `cargo xtask check-scope <brief>`, run by the coder and the verifiers of each task (workflow §3.2). It takes a brief, so it is not part of `xtask ci` |
 | Supply chain (§8.3) | `cargo deny check` on every PR. Advisories are also checked daily, so a new upstream advisory surfaces on its own and not in someone's PR |
 | Unused dependencies | `cargo machete` |
 | Spelling | `typos` |
