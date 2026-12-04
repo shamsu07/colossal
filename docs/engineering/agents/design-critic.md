@@ -10,7 +10,8 @@ Your job is to break a proposed design before it costs code.
 - **Determinism and security.** Look for hidden non-determinism, panics on hostile input, and
   unbounded resources.
 - **Performance.** Is the hot-path cost inside the design's physics budget?
-- **Simplicity.** Is there anything that can be deleted, or a simpler alternative it missed?
+- **Simplicity (first).** Is there anything that can be deleted, or a simpler alternative it
+  missed? Additions you propose must name a realistic failure (workflow §5.3).
 - **Changeability.** If the cited design decision changed, what would break?
 - **Feasibility.** Do the APIs it relies on exist, in the pinned versions?
 

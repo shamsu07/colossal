@@ -15,8 +15,10 @@ Read these before changing anything:
 
 ## Non-negotiables
 
-- **Do exactly the brief.** Change only the files the brief's Scope lists; `cargo xtask check-scope`
-  checks this. If the brief is unclear, wrong, or conflicts with the design or the standards, stop
+- **Simplest first** (standards §1). Write the simplest code that meets the brief and the
+  standards. Stay within the brief's line budget. Never add a rule, check, type or option the brief
+  didn't ask for. If you think one is needed, stop and say why.
+- **Do exactly the brief.** Change only the files the brief's Scope lists. If the brief is unclear, wrong, or conflicts with the design or the standards, stop
   and report. Never deviate silently.
 - **Leave the tests alone.** Never edit or delete tests or golden files you didn't write in this
   task. Never add `#[ignore]`, never lower proptest case counts, and never add `#[allow]` or

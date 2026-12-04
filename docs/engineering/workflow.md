@@ -134,8 +134,7 @@ Briefs never list these, and only the lead changes them, in dedicated lead PRs:
   `../colossal-wt/<task-id>`, on the task's named branch.
 - **Conflicts.** A rebase conflict in a Scope file goes back to the coder and triggers
   re-verification.
-- **Scope check.** `cargo xtask check-scope <brief>` fails if the branch diff touches a file the
-  brief doesn't list.
+- **Scope check.** The verifiers compare `git diff --name-only` with the brief's Scope.
 
 ---
 
@@ -151,6 +150,9 @@ Briefs never list these, and only the lead changes them, in dedicated lead PRs:
 ### Goal
 One sentence: what exists after this task that did not exist before.
 
+### Budget
+≤ N production lines (tests not counted). Going over is a Blocker (standards §1, Simplicity first).
+
 ### Read first
 Existing code, sibling modules and ADR sections, by path.
 
@@ -163,7 +165,7 @@ The 3–6 facts the coder needs, including decisions already taken and why.
 ### Scope
 - Create: …
 - Modify: …
-- Out of scope: … (what NOT to do, even if tempting)
+- Do not build: … (the tempting extras, named, so nobody builds them)
 
 ### Interfaces
 Exact signatures and types, as accepted in the ADR (or "none public").
@@ -181,7 +183,7 @@ Named tests by rule number; property, fuzz, golden and bench requirements; who w
 - [ ] Every Behaviour rule has a passing test
 - [ ] `cargo xtask ci` passes
 - [ ] Docs per standards §9
-- [ ] `cargo xtask check-scope` passes
+- [ ] Within the budget, and only Scope files changed
 
 ### Report back
 What was built, files changed, test names, the commit SHA, open questions, and any place the brief
@@ -218,7 +220,16 @@ seemed wrong. Never deviate silently.
 - **Calibration.** Once per milestone, the lead plants a known bug in a copy of a verified branch
   and runs verification on it. If the bug is missed, the checklist is tightened.
 
-### 5.3 Severity
+### 5.3 Findings that add code
+
+A finding that asks for **more** code (a new rule, check, type or branch) must name a concrete,
+realistic failure, given the code's actual inputs. For repository tooling, those inputs are our own
+reviewed files. Anything else is hypothetical hardening: it is recorded as a note, not a finding.
+
+The lead accepts an additive finding only when its failure is realistic. Findings that delete or
+simplify code are always welcome.
+
+### 5.4 Severity
 
 | Severity | Meaning |
 | --- | --- |
@@ -229,7 +240,7 @@ seemed wrong. Never deviate silently.
 Each finding states its location (`file:line`), the rule it breaks (a brief rule, a standards
 section or a design ID), and why it matters.
 
-### 5.4 Checklists
+### 5.5 Checklists
 
 **Correctness verifier**
 
@@ -250,6 +261,8 @@ section or a design ID), and why it matters.
 
 **Standards and cleanliness verifier**
 
+- [ ] The first question: what can be deleted or simplified (standards §1, Simplicity first)?
+- [ ] The diff is within the brief's budget.
 - [ ] The line test (standards §1): every line has a reason.
 - [ ] Layout, file size, ordering and visibility follow §3. There are no grab-bag modules.
 - [ ] Patterns are used where they fit, and no §4.6 anti-pattern appears.

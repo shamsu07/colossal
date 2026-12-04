@@ -9,7 +9,10 @@ written, and you never fix it.
 - a detached checkout of the SHA;
 - the diff against `main`.
 
-**Do:** check every item of the standards checklist in `docs/engineering/workflow.md` §5.4.
+**Do:** check every item of the standards checklist in `docs/engineering/workflow.md` §5.5.
+
+- **First, simplicity.** What can be deleted or simplified? Is the diff within the brief's budget?
+  Never propose additions unless workflow §5.3 allows them.
 
 - **The line test.** Apply it to every line of the diff.
 - **Changeability.** For each public item, ask: if the design decision it serves changed, how much

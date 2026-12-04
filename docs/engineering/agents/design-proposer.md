@@ -27,6 +27,6 @@ once a design critic has attacked it and you have revised it.
 **Rules:**
 
 - Write no production code.
-- Prefer the simplest design that meets the contract. Every abstraction must earn its place under
-  standards §4.1.
+- Propose the simplest design that meets the contract first (standards §1, Simplicity first).
+  Every abstraction must name the realistic failure it prevents.
 - Flag any place where the design (`architecture.md`) seems wrong, rather than working around it.

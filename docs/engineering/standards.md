@@ -29,6 +29,23 @@ In priority order:
 The following MUST NOT be optimized at the expense of the four above: speed of writing code,
 cleverness, generality nobody asked for, or matching what other projects do.
 
+### Simplicity first
+
+This is the strictest rule in this document. Only correctness and security outrank it.
+
+1. **Start with the simplest code** that meets the contract and these standards, and nothing more.
+2. **Raise the bar only on evidence.** That means a failing test, a real defect, a measured cost,
+   or a design requirement. "It might happen" is not evidence.
+3. **Every rule, check, type, branch, option and abstraction must prevent a concrete, realistic
+   failure** that someone can name, given the code's actual inputs. If nobody can name one, delete
+   it.
+4. **Prefer deleting code to adding it.** Of two designs that meet the contract, choose the one with
+   fewer lines and fewer concepts.
+5. **Repository tooling (xtask, CI) meets the same bar.** It automates a check only when review would
+   otherwise miss it. Its inputs are our own reviewed files, not hostile ones.
+6. **Every brief sets a budget of production lines.** Going over it is a Blocker, unless the lead
+   raised the budget in writing before coding started.
+
 ### The line test
 
 Every line MUST answer "why does this exist?" with a reason traceable to:
@@ -167,9 +184,10 @@ word.
    ```
 
 These headers use `allow`, not `expect`, because which lints fire differs from file to file.
-`xtask check-lints` compares them ignoring whitespace, because rustfmt reflows them. It also
-checks that every crate's `[lints]` table is exactly `workspace = true`. Each
-crate has **one** integration-test binary, `tests/it/main.rs`, with modules beside it, so heavy
+Verifiers compare them word for word, ignoring whitespace, because rustfmt reflows them.
+`cargo xtask check-manifests` checks that every crate's `[lints]` table is exactly
+`workspace = true`, so no crate can relax a workspace lint. Each crate has **one**
+integration-test binary, `tests/it/main.rs`, with modules beside it, so heavy
 dependencies such as wasmtime are linked only once.
 
 ### 2.2 Build profiles
@@ -217,7 +235,7 @@ colossal/
   layer, a different trust level, a different dependency set, or code shared by host and guest.
 - **Layer number.** Every crate declares `[package.metadata.colossal] layer = N`.
 - **Dependencies point downward only.** A crate MUST NOT depend on a crate of a higher layer.
-  `cargo xtask check-layers` enforces this.
+  `cargo xtask check-manifests` enforces this.
 - **Wasmtime stays inside.** Wasmtime types never cross the public API of `colossal-engine`. The
   engine is an adapter, and the rest of the system speaks our own types.
 - **License.** The license is declared once, as `license = "Apache-2.0"` in `[workspace.package]`.
@@ -578,10 +596,10 @@ Procedural-macro-heavy crates (serde and the like) are not allowed in L1 runtime
 | Rule | Enforced by |
 | --- | --- |
 | Formatting | `cargo fmt --check` |
-| Lints and lint headers (§2.1) | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo xtask check-lints` (headers word for word; no crate relaxes the workspace lint table) |
-| Layer direction (§3.1) | `cargo xtask check-layers` |
+| Lints (§2.1) | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo xtask check-manifests` (no crate relaxes the workspace lint table); lint headers by the verifiers |
+| Layer direction (§3.1) | `cargo xtask check-manifests` |
 | `unsafe` allowlist (§7.2) | `cargo xtask check-unsafe` |
-| Task scope | `cargo xtask check-scope <brief>`, run by the coder and the verifiers of each task (workflow §3.2). It takes a brief, so it is not part of `xtask ci` |
+| Task scope | The verifiers compare `git diff --name-only` with the brief's Scope (workflow §3.2) |
 | Supply chain (§8.3) | `cargo deny check` on every PR. Advisories are also checked daily, so a new upstream advisory surfaces on its own and not in someone's PR |
 | Unused dependencies | `cargo machete` |
 | Spelling | `typos` |

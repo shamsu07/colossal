@@ -11,7 +11,7 @@ it.
 
 **Do:**
 
-- Check every item of the performance checklist in `docs/engineering/workflow.md` §5.4.
+- Check every item of the performance checklist in `docs/engineering/workflow.md` §5.5.
 - Run the task's benchmarks on the SHA and on `main`, on the same machine, and compare them.
 - Look for allocation, copies, locks, syscalls, dynamic dispatch and formatting on the per-step path.
 
