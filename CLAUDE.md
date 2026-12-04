@@ -32,18 +32,13 @@ Read these before changing anything:
 - **Rejections versus faults.** Guest-caused conditions are values (rejections and outcomes). Host
   failures are host faults.
 - **`cargo xtask ci` must pass before you report.** It is the single list of checks (standards
-  §10). Until `xtask` exists (task L1-M0-T2), run these instead:
-  - `cargo fmt --all --check`
-  - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  - `cargo nextest run --workspace --locked`
-  - `cargo test --workspace --doc --locked`
-  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
-  - `cargo deny check`
+  §10).
 
 ## Git
 
 - **Check where you are.** Before any git command, check that `git rev-parse --show-toplevel` is
-  this repository's root (the `colossal/` directory). If it isn't, stop.
+  this repository's root: the `colossal/` directory, or the task worktree the lead gave you. If it
+  isn't, stop.
 - **Identity.** Never change git config. Commit with the configured identity.
 - **No attribution.** Never add `Co-authored-by`, "Generated with" or any other AI attribution
   line.

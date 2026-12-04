@@ -283,8 +283,9 @@ section or a design ID), and why it matters.
   itself as the committer of squash merges, which is normal.
 - **No AI attribution.** Commits and PRs carry no `Co-authored-by`, "Generated with" or other AI
   attribution lines. Agents MUST NOT change git config.
-- **Checked in CI.** CI fails on a PR whose title, body or branch commits carry such lines, or
-  whose commits have a non-maintainer author.
+- **Checked in CI.** CI fails on a PR whose title, body or branch commits carry such lines. On a PR
+  the lead opens, it also fails on a commit with a non-maintainer author. Outside contributors keep
+  their own authorship.
 
 ### 6.2 Repository and branches
 
