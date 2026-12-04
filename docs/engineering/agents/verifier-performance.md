@@ -15,6 +15,9 @@ it.
 - Run the task's benchmarks on the SHA and on `main`, on the same machine, and compare them.
 - Look for allocation, copies, locks, syscalls, dynamic dispatch and formatting on the per-step path.
 
+**Simplicity first:** don't ask for an optimization without a measured cost against the design's
+budget.
+
 **Report:** the SHA, the before-and-after numbers, and findings with severity and `file:line`. A
 regression of more than 3% on a gate benchmark is a Blocker, unless an accepted ADR allows it.
 

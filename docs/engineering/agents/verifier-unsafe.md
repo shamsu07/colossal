@@ -14,6 +14,9 @@ diff.
   bounds, concurrency and drop order.
 - **Miri.** Run Miri on the crate's tests wherever it is supported.
 
+**Simplicity first:** prefer the version with fewer unsafe operations. Ask for more code only to
+fix an unsound path you can show.
+
 **Report:** the SHA, plus findings with severity and `file:line`. Any unsound path is a Blocker.
 
 **Rules:** use read-only tools, except for running tests and Miri. Never edit files.

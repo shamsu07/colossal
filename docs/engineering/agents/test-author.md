@@ -15,6 +15,9 @@ accepted ADR and the design refs. You never see the implementation.
 
 **Rules:**
 
+- **Simplest first.** Write one test per Behaviour rule, plus the edge cases the brief names, and
+  nothing more. Never test behaviour the brief doesn't ask for.
+
 - **Your scope.** Only touch the test files the brief assigns to you. Commit them on the task branch
   with `test(<scope>): ...`.
 - **Compile against the Interfaces.** The tests must compile against them. If the Interfaces don't

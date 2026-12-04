@@ -4,6 +4,9 @@ These are role prompts for the agents in [workflow.md §1](../workflow.md). When
 an agent, it sends four things together: the role prompt, the task brief (or the design question),
 and the paths the agent must read first.
 
+**Every role follows standards §1, Simplicity first.** Build, test and ask for the least that
+meets the contract and the standards. Raise the bar only on evidence.
+
 | Role | Prompt |
 | --- | --- |
 | Design proposer | [design-proposer.md](design-proposer.md) |
