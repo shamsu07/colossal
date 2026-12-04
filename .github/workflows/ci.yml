@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+concurrency:
+  # A pending run is cancelled when another run joins its group, so each push to main gets a
+  # group of its own and every commit on main gets its own result.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # With no toolchain argument, rustup installs the one rust-toolchain.toml pins; it does not
+      # update rustup itself, which would be an unpinned download.
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+          # Fail rather than install an unverified binary. The action then gets no GITHUB_TOKEN,
+          # which it passes only to cargo-binstall.
+          fallback: none
+      # Standards §2: `--locked` is a global flag, so it also reaches the alias's `cargo run`.
+      - run: cargo --locked xtask ci
