@@ -278,6 +278,24 @@ mod tests {
     }
 
     #[test]
+    fn a_step_journals_its_event_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = open(&path, &[COUNTER]);
+        let event = vec![b'x'; 10_000];
+        runtime.send(1, &event);
+        amount_call(&mut runtime, 1);
+
+        // The design's budget (G2.1): a step's journal bytes are at most its input and outputs,
+        // plus 256 bytes.
+        let bytes = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(
+            bytes <= event.len() + b"amount".len() + 256,
+            "{bytes} bytes"
+        );
+    }
+
+    #[test]
     fn trap_fails_the_invocation_and_the_next_one_runs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");

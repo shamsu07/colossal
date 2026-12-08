@@ -124,7 +124,13 @@ fn checksum(len: &[u8; 8], body: &[u8]) -> u32 {
 }
 
 fn encode_step(out: &mut Vec<u8>, step: &Step) {
-    put_bytes(out, &step.input);
+    match &step.result {
+        None => out.push(0),
+        Some(result) => {
+            out.push(1);
+            put_bytes(out, result);
+        }
+    }
     out.extend(step.time.to_le_bytes());
     out.extend(step.seed);
     out.push(match step.status {
@@ -163,7 +169,11 @@ fn decode(mut body: &[u8]) -> Result<(u64, Record)> {
 }
 
 fn decode_step(mut body: &[u8]) -> Result<Step> {
-    let input = take_bytes(&mut body)?.to_vec();
+    let result = match take(&mut body, 1)? {
+        [0] => None,
+        [1] => Some(take_bytes(&mut body)?.to_vec()),
+        _ => bail!("corrupt journal: unknown step input"),
+    };
     let time = i64::from_le_bytes(take(&mut body, 8)?.try_into()?);
     let seed = take(&mut body, 32)?.try_into()?;
     let status = match take(&mut body, 1)? {
@@ -188,7 +198,7 @@ fn decode_step(mut body: &[u8]) -> Result<Step> {
         });
     }
     Ok(Step {
-        input,
+        result,
         time,
         seed,
         status,
@@ -221,14 +231,14 @@ mod tests {
 
     fn sample() -> Vec<(u64, Record)> {
         let waiting = Step {
-            input: b"\0increment".to_vec(),
+            result: None,
             time: 1_700_000_000_000_000_000,
             seed: [7; 32],
             status: Status::Waiting,
             outputs: vec![Output::Call(b"amount".to_vec())],
         };
         let done = Step {
-            input: b"\x011".to_vec(),
+            result: Some(b"1".to_vec()),
             time: 1_700_000_000_500_000_000,
             seed: [9; 32],
             status: Status::Done,

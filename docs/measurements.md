@@ -54,7 +54,7 @@ Two more numbers don't depend on the language:
 
 - **An idle agent**, one with nothing to run and no instance, takes 452–454 bytes. Measured over
   100,000 agents.
-- **The journal** takes 240 bytes for one invocation: 137 for the event and the first step, 103
+- **The journal** takes 223 bytes for one invocation: 120 for the event and the first step, 103
   for the second step.
 
 ## Against the design's estimates
@@ -63,7 +63,7 @@ Two more numbers don't depend on the language:
 |---|---|---|---|
 | G1.1 fresh instance p99 | ≤ 10 µs | 7–12 µs, at the line | 113–120 µs, about 11× over |
 | G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 1.5 MiB, about 10× over |
-| G2.1 journal bytes per step | ≤ input + outputs + KV deltas + 256 B | 137 B against 272 B, and 103 B against 264 B | the same format |
+| G2.1 journal bytes per step | ≤ input + outputs + KV deltas + 256 B | 120 B against 272 B, and 103 B against 264 B | the same format |
 | G2.2 invocation start p99 | ≤ 1 ms with 64 KiB of state, decode included | 12–13 µs | 112–130 µs |
 
 The counter's state is a few bytes, so G2.2 is only half tested: the 64 KiB case is still open.
@@ -82,6 +82,7 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    instance plus the steps it replays.
 4. **Idle agents are nearly free.** At about 450 bytes each, a million idle agents fit in under
    half a GiB.
-5. **The journal stores each event twice**: once when it is queued, and again as the input of the
-   step that handles it. Small events stay within G2.1, but an event over about 145 bytes breaks
-   it. A step could point to its queued event instead of copying it.
+5. **The journal stored each event twice** at first: once when it was queued, and again as the
+   input of the step that handled it, so an event over about 145 bytes broke G2.1. Now the step
+   that opens an invocation doesn't copy its event. The event stays in the agent's queue until the
+   invocation ends, and replay reads it from there. A test holds a 10 KB event to G2.1.

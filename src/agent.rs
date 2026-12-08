@@ -74,10 +74,12 @@ pub enum Status {
     Failed,
 }
 
-/// A step: the input it consumed, where it left the invocation, and its outputs.
+/// A step: the input it took, where it left the invocation, and its outputs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Step {
-    pub input: Vec<u8>,
+    /// The call result the step took, or `None` for the step that opened the invocation, which
+    /// took its event. The event is journaled once, when it is queued.
+    pub result: Option<Vec<u8>>,
     /// When the step took its input, in nanoseconds since the Unix epoch. `rt.now` returns it.
     pub time: i64,
     /// The seed of the step's `rt.random` stream.
@@ -90,7 +92,8 @@ pub struct Agent {
     id: u64,
     template: Template,
     state: State,
-    /// Events that wait for their turn: one invocation is open at a time.
+    /// Queued events, oldest first. One invocation is open at a time, and while it is open, the
+    /// first event is the one it handles.
     inbox: VecDeque<Vec<u8>>,
     /// The steps of the open invocation, empty when none is open.
     in_flight: Vec<Step>,
@@ -168,16 +171,12 @@ impl Agent {
     ) -> Result<Option<Call>> {
         let mut stepped = false;
         loop {
-            let input = if let Some(result) = self.result.take() {
-                tagged(RESULT, &result)
-            } else if self.in_flight.is_empty()
-                && let Some(event) = self.inbox.front()
-            {
-                tagged(EVENT, event)
-            } else {
-                return Ok(self.pending_call().filter(|_| stepped));
+            let result = match self.result.take() {
+                Some(result) => Some(result),
+                None if self.in_flight.is_empty() && !self.inbox.is_empty() => None,
+                None => return Ok(self.pending_call().filter(|_| stepped)),
             };
-            let step = self.step(input)?;
+            let step = self.step(result)?;
             journal.append_step(self.id, &step);
             for output in &step.outputs {
                 if let Output::Send { to, message } = output {
@@ -213,9 +212,10 @@ impl Agent {
         })
     }
 
-    /// Runs one step on the live instance, rebuilding it first if it was evicted. A trap makes a
-    /// `Failed` step.
-    fn step(&mut self, input: Vec<u8>) -> Result<Step> {
+    /// Runs one step, which takes `result` or opens an invocation, on the live instance. It
+    /// rebuilds the instance first if it was evicted. A trap makes a `Failed` step.
+    fn step(&mut self, result: Option<Vec<u8>>) -> Result<Step> {
+        let input = self.input(result.as_deref());
         let mut live = match self.live.take() {
             Some(live) => live,
             None => self.rebuild()?,
@@ -230,7 +230,7 @@ impl Agent {
             self.live = Some(live);
         }
         Ok(Step {
-            input,
+            result,
             time,
             seed,
             status,
@@ -242,7 +242,8 @@ impl Agent {
     fn rebuild(&self) -> Result<Live> {
         let mut live = Live::new(&self.template, &self.state)?;
         for step in &self.in_flight {
-            let (status, outputs) = live.run(&step.input, step.time, step.seed)?;
+            let input = self.input(step.result.as_deref());
+            let (status, outputs) = live.run(&input, step.time, step.seed)?;
             if status != step.status || outputs != step.outputs {
                 bail!("agent {}: replay diverged from the journal", self.id);
             }
@@ -250,14 +251,26 @@ impl Agent {
         Ok(live)
     }
 
-    /// Applies a journaled step. The step that opens an invocation takes the oldest queued event;
-    /// `Done` commits the invocation's writes, and `Failed` discards them.
-    fn settle(&mut self, step: Step) {
-        if self.in_flight.is_empty() {
-            self.inbox.pop_front();
+    /// What a step that takes `result` sees, or one that opens an invocation: the result or the
+    /// event, behind its tag.
+    fn input(&self, result: Option<&[u8]>) -> Vec<u8> {
+        match result {
+            Some(result) => tagged(RESULT, result),
+            None => tagged(
+                EVENT,
+                self.inbox.front().expect("an invocation has its event"),
+            ),
         }
+    }
+
+    /// Applies a journaled step. When the invocation ends, its event leaves the inbox: `Done`
+    /// commits the invocation's writes, and `Failed` discards them.
+    fn settle(&mut self, step: Step) {
         match step.status {
-            Status::Waiting => self.in_flight.push(step),
+            Status::Waiting => {
+                self.in_flight.push(step);
+                return;
+            }
             Status::Done => {
                 self.in_flight.push(step);
                 for output in self.in_flight.drain(..).flat_map(|step| step.outputs) {
@@ -268,6 +281,7 @@ impl Agent {
             }
             Status::Failed => self.in_flight.clear(),
         }
+        self.inbox.pop_front();
     }
 }
 
