@@ -14,7 +14,7 @@ at any time and rebuilt by replaying its journaled steps.
 ## Try it
 
 ```sh
-cargo run -p colossal
+cargo run
 ```
 
 This runs the `greeter` agent through one invocation:
