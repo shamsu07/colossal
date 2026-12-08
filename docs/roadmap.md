@@ -28,7 +28,7 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 4 | **Deterministic limits, time and randomness.** Steps run on a fuel budget; running out fails the invocation. `now` and `random` come from values recorded in the journal. | Done. |
 | 5 | **Messages between agents.** An agent can send to another agent; delivery is exactly once through the journal. | Done. |
 | 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | Done. |
-| 7 | **Measure the cost** with a Python agent: startup, replay and memory per agent. | Numbers on a named machine, written down next to the design's estimates. |
+| 7 | **Measure the cost** of agents written in Rust and in Go: startup, replay and memory per agent. | Done. The numbers are in [measurements.md](measurements.md). |
 | 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Killing the leader mid-invocation loses nothing and repeats no released call. |
 | 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | An agent that breaks out of Wasm still can't write the journal or reach the network, and no agent can message one it holds no capability for. |
 | 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
@@ -38,3 +38,9 @@ retention, key scoping, signed results) are picked up in stages 8 and 9 when the
 exists. Channel retirement waits for stage 8: inside one journal, a message and its delivery are one
 write, so there are no channels to retire. Signed results wait for stage 9, when the gateway runs
 apart from the runtime that trusts its answers.
+
+Python agents come later, together with snapshots. Stage 7 showed that a language runtime's
+start-up, not its steps, is what costs: Go's is about 85 µs and 1.4 MiB per fresh instance, and
+CPython's is expected to be larger. Starting instances from a snapshot taken after start-up is the
+design's answer, and a Python agent on snapshots is where its biggest open question, G1.4, gets
+settled.

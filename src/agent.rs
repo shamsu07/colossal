@@ -20,6 +20,10 @@ use wasmtime::{
 use crate::journal::{Journal, Record};
 use crate::{Call, State};
 
+#[cfg(test)]
+mod cost;
+mod wasi;
+
 /// Input tags: the first byte of every input handed to the agent.
 const EVENT: u8 = 0;
 const RESULT: u8 = 1;
@@ -43,6 +47,7 @@ impl Template {
         linker.func_wrap("rt", "send", send)?;
         linker.func_wrap("rt", "now", now)?;
         linker.func_wrap("rt", "random", random)?;
+        wasi::add_to_linker(&mut linker)?;
         Ok(Self(linker.instantiate_pre(&module)?))
     }
 }
@@ -109,6 +114,8 @@ struct Context {
     /// The current step's time and random stream.
     time: i64,
     random: ChaCha20Rng,
+    /// How often the agent has read a WASI clock during the current step.
+    clock_reads: i64,
 }
 
 impl Agent {
@@ -271,12 +278,17 @@ impl Live {
             outputs: Vec::new(),
             time: 0,
             random: ChaCha20Rng::from_seed([0; 32]),
+            clock_reads: 0,
         };
         let mut store = Store::new(template.0.module().engine(), context);
-        // Instantiating runs the module's start function, on the same budget as a step. It sees
+        // Instantiating runs the module's start function and, in WASI reactors such as Go's,
+        // `_initialize`, which sets up the language runtime. Both share one step's budget, and see
         // time 0 and a zero seed.
         store.set_fuel(STEP_FUEL)?;
         let instance = template.0.instantiate(&mut store)?;
+        if let Some(initialize) = instance.get_func(&mut store, "_initialize") {
+            initialize.typed::<(), ()>(&store)?.call(&mut store, ())?;
+        }
         Ok(Self { store, instance })
     }
 
@@ -288,6 +300,7 @@ impl Live {
         let context = store.data_mut();
         context.time = time;
         context.random = ChaCha20Rng::from_seed(seed);
+        context.clock_reads = 0;
         let buffer = self
             .instance
             .get_typed_func::<u32, u32>(&mut *store, "agent_buffer")?;
