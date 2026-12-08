@@ -1,14 +1,15 @@
-//! The journal: a node's Raft log, and the term and vote that go with it.
+//! The journal: a node's Raft log and hard state, on disk.
 //!
-//! The log is one append-only file of entries. An entry is a batch of records, each an event queued
-//! for an agent or a step an agent ran, tagged with the agent's id. An entry is written as one
-//! frame: a CRC-32 checksum, a length, and the entry's term and records; the checksum covers the
-//! length and the body. [`Journal::append`] returns once its entries are durable. So a crash can
-//! only damage the last frame, which was never acknowledged. A process crash leaves part of it; a
-//! machine crash can leave garbage. Opening the journal drops everything from the first frame that
-//! is incomplete or fails its checksum, which makes every entry all or nothing.
+//! The log is one append-only file of Raft entries. An entry's data is a batch of records, each an
+//! event queued for an agent or a step an agent ran, tagged with the agent's id. An entry is
+//! written as one frame: a CRC-32 checksum, a length, and the entry in protobuf; the checksum covers
+//! the length and the entry. [`Journal::append`] returns once its entries are durable. So a crash
+//! can only damage the last frame, which was never acknowledged. A process crash leaves part of it;
+//! a machine crash can leave garbage. Opening the journal drops everything from the first frame
+//! that is incomplete or fails its checksum, which makes every entry all or nothing.
 //!
-//! The term and vote live in a small file next to the log, replaced whole on every change.
+//! The hard state (term, vote and commit index) lives in a small file next to the log, replaced
+//! whole when the term or vote changes.
 //!
 //! After a write fails, the files may not match memory: the journal must not be used again until
 //! it is reopened.
@@ -17,26 +18,20 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use wasmtime::{Result, bail, format_err};
+use prost::Message as _;
+use raft::eraftpb::{Entry, HardState};
+use wasmtime::{Result, bail};
 
 use crate::agent::{Output, Status, Step};
 
-/// A node's log, term and vote, on disk and in memory.
+/// A node's Raft log and hard state.
 pub struct Journal {
     file: File,
-    vote_path: PathBuf,
-    /// Every entry in the log, oldest first. Entry `i` has index `i + 1`.
-    entries: Vec<Entry>,
-    /// The latest term the node has seen, and whom it voted for in that term.
-    term: u64,
-    vote: Option<u64>,
-}
-
-/// An entry of the log: a batch of records, and the term of the leader that made it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub term: u64,
-    pub records: Vec<u8>,
+    state_path: PathBuf,
+    /// Where each entry's frame ends in the file: the entry at index `i` ends at `ends[i - 1]`.
+    ends: Vec<u64>,
+    /// The term and vote last written to disk.
+    saved: (u64, u64),
 }
 
 /// A journaled record of one agent.
@@ -53,8 +48,9 @@ pub enum Record {
 pub struct Batch(Vec<u8>);
 
 impl Journal {
-    /// Opens the log at `path`, creating it if needed, with its term and vote next to it.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens the journal at `path`, creating it if needed, and returns it with the entries and the
+    /// hard state it holds.
+    pub fn open(path: &Path) -> Result<(Self, Vec<Entry>, HardState)> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -66,83 +62,74 @@ impl Journal {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let mut entries = Vec::new();
+        let mut ends = Vec::new();
         let mut rest = bytes.as_slice();
-        while let Some(body) = next_frame(&mut rest) {
-            let (term, records) = body
-                .split_first_chunk::<8>()
-                .ok_or_else(|| format_err!("corrupt journal: entry without a term"))?;
-            entries.push(Entry {
-                term: u64::from_le_bytes(*term),
-                records: records.to_vec(),
-            });
+        while let Some(frame) = next_frame(&mut rest) {
+            let entry = Entry::decode(frame)?;
+            if entry.index != entries.len() as u64 + 1 {
+                bail!("corrupt journal: entry {} out of place", entry.index);
+            }
+            entries.push(entry);
+            ends.push(u64::try_from(bytes.len() - rest.len())?);
         }
-        file.set_len(u64::try_from(bytes.len() - rest.len())?)?;
+        file.set_len(ends.last().copied().unwrap_or(0))?;
 
-        let vote_path = path.with_extension("vote");
-        let (term, vote) = match fs::read(&vote_path) {
-            Ok(bytes) => decode_vote(&bytes)?,
-            Err(err) if err.kind() == ErrorKind::NotFound => (0, None),
+        let state_path = path.with_extension("state");
+        let state = match fs::read(&state_path) {
+            Ok(bytes) => HardState::decode(bytes.as_slice())?,
+            Err(err) if err.kind() == ErrorKind::NotFound => HardState::default(),
             Err(err) => return Err(err.into()),
         };
-        Ok(Self {
+        let journal = Self {
             file,
-            vote_path,
-            entries,
-            term,
-            vote,
-        })
+            state_path,
+            ends,
+            saved: (state.term, state.vote),
+        };
+        Ok((journal, entries, state))
     }
 
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
+    /// Appends `entries` and returns once they are on disk. They replace any entries already at
+    /// their indexes and after: a new leader overwrites entries that were never committed.
+    pub fn append(&mut self, entries: &[Entry]) -> Result<()> {
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        let kept = usize::try_from(first.index - 1)?;
+        if kept > self.ends.len() {
+            bail!("journal: entry {} would leave a gap", first.index);
+        }
+        self.ends.truncate(kept);
+        let start = self.ends.last().copied().unwrap_or(0);
+        self.file.set_len(start)?;
 
-    pub fn term(&self) -> u64 {
-        self.term
-    }
-
-    pub fn vote(&self) -> Option<u64> {
-        self.vote
-    }
-
-    /// Appends `entries` to the log and returns once they are on disk.
-    pub fn append(&mut self, entries: Vec<Entry>) -> Result<()> {
         let mut frames = Vec::new();
-        for entry in &entries {
-            push_frame(&mut frames, &[&entry.term.to_le_bytes(), &entry.records]);
+        let mut ends = Vec::new();
+        for entry in entries {
+            push_frame(&mut frames, &entry.encode_to_vec());
+            ends.push(start + frames.len() as u64);
         }
         self.file.write_all(&frames)?;
         self.file.sync_data()?;
-        self.entries.extend(entries);
+        self.ends.extend(ends);
         Ok(())
     }
 
-    /// Drops every entry after the first `len`. It reaches the disk with the next append.
-    pub fn truncate(&mut self, len: usize) -> Result<()> {
-        let kept: usize = self.entries[..len]
-            .iter()
-            .map(|entry| FRAME_HEADER + 8 + entry.records.len())
-            .sum();
-        self.file.set_len(u64::try_from(kept)?)?;
-        self.entries.truncate(len);
-        Ok(())
-    }
-
-    /// Records, durably, that the node has seen `term` and voted for `vote` in it.
-    pub fn set_term(&mut self, term: u64, vote: Option<u64>) -> Result<()> {
-        let mut bytes = term.to_le_bytes().to_vec();
-        if let Some(vote) = vote {
-            bytes.extend(vote.to_le_bytes());
+    /// Saves `state` if its term or vote changed. The commit index alone need not be durable: a
+    /// restarted node learns it again from the leader. Skipping it keeps a disk sync off every
+    /// commit.
+    pub fn save_state(&mut self, state: &HardState) -> Result<()> {
+        if (state.term, state.vote) == self.saved {
+            return Ok(());
         }
-        // The file is replaced whole, so a crash leaves either the old vote or the new one.
-        let new = self.vote_path.with_extension("vote-new");
+        // The file is replaced whole, so a crash leaves either the old state or the new one.
+        let new = self.state_path.with_extension("state-new");
         let mut file = File::create(&new)?;
-        file.write_all(&bytes)?;
+        file.write_all(&state.encode_to_vec())?;
         file.sync_all()?;
-        fs::rename(&new, &self.vote_path)?;
-        sync_dir(&self.vote_path)?;
-        self.term = term;
-        self.vote = vote;
+        fs::rename(&new, &self.state_path)?;
+        sync_dir(&self.state_path)?;
+        self.saved = (state.term, state.vote);
         Ok(())
     }
 }
@@ -189,29 +176,11 @@ fn sync_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A vote file holds the term, then the node voted for, if any.
-fn decode_vote(bytes: &[u8]) -> Result<(u64, Option<u64>)> {
-    let (term, vote) = bytes
-        .split_first_chunk::<8>()
-        .ok_or_else(|| format_err!("corrupt vote file"))?;
-    let vote = match vote {
-        [] => None,
-        vote => Some(u64::from_le_bytes(vote.try_into()?)),
-    };
-    Ok((u64::from_le_bytes(*term), vote))
-}
-
-/// The checksum and the length in front of every frame.
-const FRAME_HEADER: usize = 4 + 8;
-
-fn push_frame(out: &mut Vec<u8>, body: &[&[u8]]) {
-    let len = (body.iter().map(|part| part.len()).sum::<usize>() as u64).to_le_bytes();
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&len);
-    body.iter().for_each(|part| hasher.update(part));
-    out.extend(hasher.finalize().to_le_bytes());
+fn push_frame(out: &mut Vec<u8>, body: &[u8]) {
+    let len = (body.len() as u64).to_le_bytes();
+    out.extend(checksum(&len, body).to_le_bytes());
     out.extend(len);
-    body.iter().for_each(|part| out.extend(*part));
+    out.extend(body);
 }
 
 /// Splits the next intact frame off `rest` and returns its body, or returns `None` at the end of
@@ -220,14 +189,18 @@ fn next_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (crc, after_crc) = rest.split_first_chunk::<4>()?;
     let (len, after_len) = after_crc.split_first_chunk::<8>()?;
     let body = after_len.get(..usize::try_from(u64::from_le_bytes(*len)).ok()?)?;
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(len);
-    hasher.update(body);
-    if hasher.finalize() != u32::from_le_bytes(*crc) {
+    if checksum(len, body) != u32::from_le_bytes(*crc) {
         return None;
     }
     *rest = &after_len[body.len()..];
     Some(body)
+}
+
+fn checksum(len: &[u8; 8], body: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(len);
+    hasher.update(body);
+    hasher.finalize()
 }
 
 fn encode_step(out: &mut Vec<u8>, step: &Step) {
@@ -367,8 +340,8 @@ mod tests {
         ]
     }
 
-    /// The sample records as one entry of `term`.
-    fn entry(term: u64) -> Entry {
+    /// The sample records as the entry at `index`, of `term`.
+    fn entry(index: u64, term: u64) -> Entry {
         let mut batch = Batch::default();
         for (agent, record) in sample() {
             match record {
@@ -377,44 +350,54 @@ mod tests {
             }
         }
         Entry {
+            index,
             term,
-            records: batch.into_bytes(),
+            data: batch.into_bytes(),
+            ..Entry::default()
         }
     }
 
+    fn entries(path: &Path) -> Vec<Entry> {
+        Journal::open(path).unwrap().1
+    }
+
     #[test]
-    fn entries_and_votes_survive_reopening() {
+    fn entries_and_state_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let mut journal = Journal::open(&path).unwrap();
-        assert_eq!((journal.term(), journal.vote()), (0, None));
-        journal.append(vec![entry(1), entry(2)]).unwrap();
-        journal.set_term(3, Some(2)).unwrap();
+        let (mut journal, _, state) = Journal::open(&path).unwrap();
+        assert_eq!(state, HardState::default());
+        journal.append(&[entry(1, 1), entry(2, 2)]).unwrap();
+        let state = HardState {
+            term: 3,
+            vote: 2,
+            commit: 1,
+        };
+        journal.save_state(&state).unwrap();
 
-        let journal = Journal::open(&path).unwrap();
-        assert_eq!(journal.entries(), [entry(1), entry(2)]);
-        assert_eq!(records(&journal.entries()[0].records).unwrap(), sample());
-        assert_eq!((journal.term(), journal.vote()), (3, Some(2)));
+        let (_, entries, saved) = Journal::open(&path).unwrap();
+        assert_eq!(entries, [entry(1, 1), entry(2, 2)]);
+        assert_eq!(records(&entries[0].data).unwrap(), sample());
+        assert_eq!(saved, state);
     }
 
     #[test]
     fn damaged_tail_is_dropped() {
         // A process crash leaves part of a frame; a machine crash can leave zeros.
         let mut frame = Vec::new();
-        push_frame(&mut frame, &[b"an entry that was never acknowledged"]);
+        push_frame(&mut frame, &entry(2, 1).encode_to_vec());
         for tail in [&frame[..10], &[0; 16]] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("journal");
-            let mut journal = Journal::open(&path).unwrap();
-            journal.append(vec![entry(1)]).unwrap();
+            let (mut journal, _, _) = Journal::open(&path).unwrap();
+            journal.append(&[entry(1, 1)]).unwrap();
             journal.file.write_all(tail).unwrap();
 
-            let mut journal = Journal::open(&path).unwrap();
-            assert_eq!(journal.entries(), [entry(1)]);
+            let (mut journal, entries, _) = Journal::open(&path).unwrap();
+            assert_eq!(entries, [entry(1, 1)]);
 
-            journal.append(vec![entry(2)]).unwrap();
-            let journal = Journal::open(&path).unwrap();
-            assert_eq!(journal.entries(), [entry(1), entry(2)]);
+            journal.append(&[entry(2, 1)]).unwrap();
+            assert_eq!(super::tests::entries(&path), [entry(1, 1), entry(2, 1)]);
         }
     }
 
@@ -423,26 +406,24 @@ mod tests {
         // A crash while an entry is written must not keep its first records.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let mut journal = Journal::open(&path).unwrap();
-        journal.append(vec![entry(1)]).unwrap();
+        let (mut journal, _, _) = Journal::open(&path).unwrap();
+        journal.append(&[entry(1, 1)]).unwrap();
         let len = journal.file.metadata().unwrap().len();
         journal.file.set_len(len - 1).unwrap();
 
-        assert!(Journal::open(&path).unwrap().entries().is_empty());
+        assert!(entries(&path).is_empty());
     }
 
     #[test]
-    fn truncated_entries_stay_gone() {
+    fn overwritten_entries_stay_gone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let mut journal = Journal::open(&path).unwrap();
-        journal.append(vec![entry(1), entry(1), entry(1)]).unwrap();
-        journal.truncate(1).unwrap();
-        journal.append(vec![entry(2)]).unwrap();
+        let (mut journal, _, _) = Journal::open(&path).unwrap();
+        journal
+            .append(&[entry(1, 1), entry(2, 1), entry(3, 1)])
+            .unwrap();
+        journal.append(&[entry(2, 2)]).unwrap();
 
-        assert_eq!(
-            Journal::open(&path).unwrap().entries(),
-            [entry(1), entry(2)]
-        );
+        assert_eq!(entries(&path), [entry(1, 1), entry(2, 2)]);
     }
 }

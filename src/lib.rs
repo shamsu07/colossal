@@ -18,13 +18,13 @@
 //! under the same ids. An agent's live instance is only a cache: it is evicted while the agent
 //! waits, and rebuilt by replay when the result arrives.
 //!
-//! Nodes have no timers. The caller is the controller: it tells a node when to campaign, and it
-//! carries the messages nodes send each other.
+//! The caller is the controller: it tells a node when to campaign, ticks the leader's clock, and
+//! carries the messages nodes send each other. Raft itself is TiKV's raft-rs.
 
 mod agent;
 mod gateway;
 mod journal;
-mod raft;
+mod replica;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
@@ -33,12 +33,12 @@ use std::path::Path;
 use wasmtime::{Result, bail, format_err};
 
 use agent::Agent;
-use journal::{Batch, Journal, Record};
-use raft::Raft;
+use journal::{Batch, Record};
+use replica::Replica;
 
 pub use agent::Template;
 pub use gateway::Gateway;
-pub use raft::Message;
+pub use raft::eraftpb::Message;
 
 /// An agent's durable key-value state.
 pub type State = BTreeMap<String, String>;
@@ -57,13 +57,13 @@ pub struct Call {
 
 /// One node: its copy of the journal, and the agents applied from it.
 pub struct Runtime {
-    raft: Raft,
+    replica: Replica,
     agents: HashMap<u64, Agent>,
     /// Records of agents not added yet.
     parked: HashMap<u64, Vec<Record>>,
     /// How many log entries the agents reflect. On the serving leader, these include entries it
     /// proposed that are not committed yet.
-    applied: usize,
+    applied: u64,
     /// Whether this node serves as the leader: it takes input, runs agents and releases calls.
     serving: bool,
     /// Records for the leader's next entry.
@@ -71,7 +71,7 @@ pub struct Runtime {
     /// Agents that may have input to run.
     ready: BTreeSet<u64>,
     /// Calls made in entries not committed yet, each with the index of its entry.
-    waiting: Vec<(usize, Call)>,
+    waiting: Vec<(u64, Call)>,
     /// Committed calls, to release at the next run.
     released: Vec<Call>,
     /// Set while a change may write the journal, and left set if it fails.
@@ -84,7 +84,7 @@ impl Runtime {
     /// is committed.
     pub fn open(path: &Path, node: u64, members: &[u64]) -> Result<Self> {
         Ok(Self {
-            raft: Raft::new(node, members, Journal::open(path)?)?,
+            replica: Replica::open(node, members, path)?,
             agents: HashMap::new(),
             parked: HashMap::new(),
             applied: 0,
@@ -121,22 +121,31 @@ impl Runtime {
     /// own term.
     pub fn campaign(&mut self) -> Result<()> {
         self.change(|node| {
-            node.raft.campaign()?;
+            node.replica.campaign()?;
             node.catch_up()
         })
     }
 
-    /// Handles a message from node `from`.
-    pub fn receive(&mut self, from: u64, message: Message) -> Result<()> {
+    /// Advances the clock of this node, if it leads, by one tick: it sends a heartbeat, which also
+    /// brings back followers that missed messages. Call it regularly.
+    pub fn tick(&mut self) -> Result<()> {
         self.change(|node| {
-            node.raft.receive(from, message)?;
+            node.replica.tick();
             node.catch_up()
         })
     }
 
-    /// Takes the messages this node sends, each with its receiver, for the caller to deliver.
-    pub fn outbox(&mut self) -> Vec<(u64, Message)> {
-        self.raft.outbox()
+    /// Handles a message from another node.
+    pub fn receive(&mut self, message: Message) -> Result<()> {
+        self.change(|node| {
+            node.replica.receive(message)?;
+            node.catch_up()
+        })
+    }
+
+    /// Takes the messages this node sends, for the caller to deliver. Each names its receiver.
+    pub fn outbox(&mut self) -> Vec<Message> {
+        self.replica.outbox()
     }
 
     /// Whether this node serves as the leader. Only the serving leader takes input and runs agents.
@@ -231,7 +240,9 @@ impl Runtime {
         }
         self.ready = later;
         if !self.batch.is_empty() {
-            let index = self.raft.propose(mem::take(&mut self.batch).into_bytes())?;
+            let index = self
+                .replica
+                .propose(mem::take(&mut self.batch).into_bytes())?;
             self.applied = index;
             self.waiting
                 .extend(calls.into_iter().map(|call| (index, call)));
@@ -246,23 +257,28 @@ impl Runtime {
     /// starts serving releases every call its agents wait on, since the old leader may have
     /// released them or not.
     fn catch_up(&mut self) -> Result<()> {
-        if self.serving && !self.raft.serving() {
+        let mut committed = self.replica.advance()?;
+        if self.serving && !self.replica.serving() {
             self.reset();
+            committed = self.replica.committed()?;
         }
-        while self.applied < self.raft.commit() {
-            let records = journal::records(&self.raft.entries()[self.applied].records)?;
-            for (id, record) in records {
+        for entry in committed {
+            // The serving leader applied its own entries when it ran them.
+            if entry.index <= self.applied {
+                continue;
+            }
+            for (id, record) in journal::records(&entry.data)? {
                 self.apply(id, record);
             }
-            self.applied += 1;
+            self.applied = entry.index;
         }
-        if !self.serving && self.raft.serving() {
+        if !self.serving && self.replica.serving() {
             self.serving = true;
             self.released
                 .extend(self.agents.values().filter_map(Agent::pending_call));
             self.ready.extend(self.agents.keys());
         }
-        let commit = self.raft.commit();
+        let commit = self.replica.commit();
         let committed = self.waiting.extract_if(.., |(index, _)| *index <= commit);
         self.released.extend(committed.map(|(_, call)| call));
         Ok(())
@@ -369,16 +385,13 @@ mod tests {
         /// Sends the messages in every node's outbox, delivering those `link` lets through and
         /// losing the rest. Returns whether there were any.
         fn round(&mut self, link: impl Fn(u64, u64) -> bool) -> bool {
-            let mut sent = Vec::new();
-            for (&from, node) in &mut self.nodes {
-                sent.extend(node.outbox().into_iter().map(|(to, m)| (from, to, m)));
-            }
+            let sent: Vec<Message> = self.nodes.values_mut().flat_map(Runtime::outbox).collect();
             let any = !sent.is_empty();
-            for (from, to, message) in sent {
-                if link(from, to)
-                    && let Some(node) = self.nodes.get_mut(&to)
+            for message in sent {
+                if link(message.from, message.to)
+                    && let Some(node) = self.nodes.get_mut(&message.to)
                 {
-                    node.receive(from, message).unwrap();
+                    node.receive(message).unwrap();
                 }
             }
             any
@@ -608,8 +621,10 @@ mod tests {
         cluster.settle(all);
         assert_eq!(cluster.node(2).run().unwrap(), calls);
 
-        // Node 1 comes back while the invocation finishes, and every node agrees on the count.
+        // Node 1 comes back while the invocation finishes, and node 2's heartbeat finds it. Every
+        // node agrees on the count.
         cluster.start(1);
+        cluster.node(2).tick().unwrap();
         cluster.node(2).resume(&calls[0], b"1").unwrap();
         cluster.node(2).run().unwrap();
         cluster.settle(all);
@@ -638,8 +653,9 @@ mod tests {
         cluster.node(2).resume(&calls[0], b"1").unwrap();
         cluster.node(2).run().unwrap();
 
-        // Node 1 hears from the new leader and drops its own increment. When it leads again, it
-        // has nothing left to run.
+        // Node 1 hears the new leader's heartbeat and drops its own increment. When it leads again,
+        // it has nothing left to run.
+        cluster.node(2).tick().unwrap();
         cluster.settle(all);
         cluster.node(1).campaign().unwrap();
         cluster.settle(all);

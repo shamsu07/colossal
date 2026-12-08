@@ -13,6 +13,9 @@ at any time and rebuilt by replaying its journaled steps.
 
 ## Try it
 
+Building needs `protoc`, the Protocol Buffers compiler, for the Raft library's messages:
+`brew install protobuf` on macOS, or `apt install protobuf-compiler` on Debian and Ubuntu.
+
 ```sh
 cargo run
 ```
