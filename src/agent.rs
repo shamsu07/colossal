@@ -17,8 +17,8 @@ use wasmtime::{
     bail, format_err,
 };
 
-use crate::State;
 use crate::journal::{Journal, Record};
+use crate::{Call, State};
 
 /// Input tags: the first byte of every input handed to the agent.
 const EVENT: u8 = 0;
@@ -137,11 +137,11 @@ impl Agent {
         self.inbox.push_back(event);
     }
 
-    /// Hands over the result of the call the agent waits on. It runs at the next
+    /// Hands over the result of call `id`, which the agent waits on. It runs at the next
     /// [`Agent::advance`].
-    pub fn deliver(&mut self, result: &[u8]) -> Result<()> {
-        if self.pending_call().is_none() || self.result.is_some() {
-            bail!("agent {} is not waiting for a result", self.id);
+    pub fn deliver(&mut self, id: u128, result: &[u8]) -> Result<()> {
+        if self.result.is_some() || self.pending_call().is_none_or(|call| call.id != id) {
+            bail!("agent {} is not waiting on call {id:032x}", self.id);
         }
         self.result = Some(result.to_vec());
         Ok(())
@@ -158,7 +158,7 @@ impl Agent {
         &mut self,
         journal: &mut Journal,
         messages: &mut Vec<(u64, Vec<u8>)>,
-    ) -> Result<Option<&[u8]>> {
+    ) -> Result<Option<Call>> {
         let mut stepped = false;
         loop {
             let input = if let Some(result) = self.result.take() {
@@ -193,15 +193,17 @@ impl Agent {
     }
 
     /// The call the open invocation waits on, if any.
-    pub fn pending_call(&self) -> Option<&[u8]> {
-        self.in_flight
-            .last()?
-            .outputs
-            .iter()
-            .find_map(|output| match output {
-                Output::Call(request) => Some(request.as_slice()),
-                Output::Put { .. } | Output::Send { .. } => None,
-            })
+    pub fn pending_call(&self) -> Option<Call> {
+        let step = self.in_flight.last()?;
+        let request = step.outputs.iter().find_map(|output| match output {
+            Output::Call(request) => Some(request),
+            Output::Put { .. } | Output::Send { .. } => None,
+        })?;
+        Some(Call {
+            agent: self.id,
+            id: call_id(step.seed),
+            request: request.clone(),
+        })
     }
 
     /// Runs one step on the live instance, rebuilding it first if it was evicted. A trap makes a
@@ -315,6 +317,17 @@ impl Live {
     }
 }
 
+/// The id of the call made by the step with `seed`. It comes from a ChaCha20 stream of the seed
+/// that `rt.random` never reads. So it is random, the same after a restart, and not predictable
+/// from the agent's own random bytes.
+fn call_id(seed: [u8; 32]) -> u128 {
+    let mut stream = ChaCha20Rng::from_seed(seed);
+    stream.set_stream(1);
+    let mut id = [0; 16];
+    stream.fill_bytes(&mut id);
+    u128::from_le_bytes(id)
+}
+
 fn tagged(tag: u8, payload: &[u8]) -> Vec<u8> {
     [&[tag], payload].concat()
 }
@@ -424,7 +437,8 @@ mod tests {
 
         agent.evict();
         agent.in_flight[0].outputs = vec![Output::Call(b"something else".to_vec())];
-        agent.deliver(b"1").unwrap();
+        let call = agent.pending_call().unwrap();
+        agent.deliver(call.id, b"1").unwrap();
 
         assert!(agent.advance(&mut journal, &mut Vec::new()).is_err());
     }

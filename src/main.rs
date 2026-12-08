@@ -49,8 +49,8 @@ fn main() -> Result<()> {
 
     while !calls.is_empty() {
         let answered = calls.len();
-        for (id, request) in calls {
-            runtime.resume(id, &external_call(&request))?;
+        for call in calls {
+            runtime.resume(&call, &external_call(&call.request))?;
         }
         calls = runtime.run()?;
         println!(

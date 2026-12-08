@@ -27,13 +27,14 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 3 | **Many agents.** One runtime hosts many agents, by id, with one open invocation each and a queue for the rest. Waiting agents are evicted. | Done. |
 | 4 | **Deterministic limits, time and randomness.** Steps run on a fuel budget; running out fails the invocation. `now` and `random` come from values recorded in the journal. | Done. |
 | 5 | **Messages between agents.** An agent can send to another agent; delivery is exactly once through the journal. | Done. |
-| 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | A test crashes after the call is sent and before the result is recorded, then shows one call on the server. |
+| 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | Done. |
 | 7 | **Measure the cost** with a Python agent: startup, replay and memory per agent. | Numbers on a named machine, written down next to the design's estimates. |
 | 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Killing the leader mid-invocation loses nothing and repeats no released call. |
 | 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | An agent that breaks out of Wasm still can't write the journal or reach the network, and no agent can message one it holds no capability for. |
 | 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
 
 Later review items (Raft barrier after election, channel retirement, attestation base, archive
-retention, key scoping, signed results) are picked up in stages 6, 8 and 9 when the code they apply
-to exists. Channel retirement waits for stage 8: inside one journal, a message and its delivery are
-one write, so there are no channels to retire.
+retention, key scoping, signed results) are picked up in stages 8 and 9 when the code they apply to
+exists. Channel retirement waits for stage 8: inside one journal, a message and its delivery are one
+write, so there are no channels to retire. Signed results wait for stage 9, when the gateway runs
+apart from the runtime that trusts its answers.

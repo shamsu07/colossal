@@ -3,8 +3,8 @@
 //! A [`Runtime`] hosts many agents. Each agent runs a Wasm module that handles one event at a
 //! time: the steps from an event to its end are an invocation, and events that arrive meanwhile
 //! wait in a queue. During an invocation the agent may wait on an external call. The runtime hands
-//! the call to its caller and feeds the result back in. An agent can also send messages to other
-//! agents, which arrive as events.
+//! the call to its caller, for example to a [`Gateway`], and feeds the result back in. An agent can
+//! also send messages to other agents, which arrive as events.
 //!
 //! Every queued event and every step goes into one journal file, the only source of truth. The
 //! runtime works in batches: [`Runtime::run`] steps every agent that has new input, writes the
@@ -15,6 +15,7 @@
 //! the agent waits, and rebuilt by replay when the result arrives.
 
 mod agent;
+mod gateway;
 mod journal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,9 +28,22 @@ use agent::Agent;
 use journal::{Journal, Record};
 
 pub use agent::Template;
+pub use gateway::Gateway;
 
 /// An agent's durable key-value state.
 pub type State = BTreeMap<String, String>;
+
+/// An external call an agent waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// The agent that made the call.
+    pub agent: u64,
+    /// Unique to this call, and the same whenever it is released again, such as after a restart.
+    /// A server can use it to run a repeated call only once.
+    pub id: u128,
+    /// What the agent asked for.
+    pub request: Vec<u8>,
+}
 
 /// Many agents and their shared journal.
 pub struct Runtime {
@@ -39,8 +53,8 @@ pub struct Runtime {
     parked: HashMap<u64, Vec<Record>>,
     /// Agents that may have input to run.
     ready: BTreeSet<u64>,
-    /// Calls to release at the end of the next run, each with the agent that waits on it.
-    calls: Vec<(u64, Vec<u8>)>,
+    /// Calls to release at the end of the next run.
+    calls: Vec<Call>,
     /// Set while a run is in progress, and left set if it fails.
     running: bool,
 }
@@ -76,7 +90,7 @@ impl Runtime {
         let records = self.parked.remove(&id).unwrap_or_default();
         let agent = Agent::new(id, template.clone(), records);
         if let Some(call) = agent.pending_call() {
-            self.calls.push((id, call.to_vec()));
+            self.calls.push(call);
         }
         self.agents.insert(id, agent);
         // Events sent before the agent was added start at the next run.
@@ -91,25 +105,26 @@ impl Runtime {
         self.queue(id, event.to_vec());
     }
 
-    /// Delivers `result`, the answer to the call agent `id` waits on.
-    pub fn resume(&mut self, id: u64, result: &[u8]) -> Result<()> {
+    /// Delivers `result`, the answer to `call`. An answer to a call the agent no longer waits on,
+    /// such as a late duplicate, is refused.
+    pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         let agent = self
             .agents
-            .get_mut(&id)
-            .ok_or_else(|| format_err!("no agent {id}"))?;
-        agent.deliver(result)?;
-        self.ready.insert(id);
+            .get_mut(&call.agent)
+            .ok_or_else(|| format_err!("no agent {}", call.agent))?;
+        agent.deliver(call.id, result)?;
+        self.ready.insert(call.agent);
         Ok(())
     }
 
     /// Runs the agents that have input, writes the batch to the journal, and only then returns
-    /// the calls the agents made, each with the agent that waits on it.
+    /// the calls the agents made.
     ///
     /// A run takes each agent once. Input an agent gets after its turn, such as a message it
     /// sends itself, waits for the next run: see [`Runtime::is_idle`]. Agents are evicted while
     /// they wait, since for now we assume a call outlasts a replay. An error stops the runtime,
     /// because memory may be ahead of the journal; reopen it to go on.
-    pub fn run(&mut self) -> Result<Vec<(u64, Vec<u8>)>> {
+    pub fn run(&mut self) -> Result<Vec<Call>> {
         if self.running {
             bail!("the runtime stopped after an error; reopen it");
         }
@@ -127,7 +142,7 @@ impl Runtime {
                 .get_mut(&id)
                 .expect("only added agents get input");
             if let Some(call) = agent.advance(&mut self.journal, &mut messages)? {
-                self.calls.push((id, call.to_vec()));
+                self.calls.push(call);
                 agent.evict();
             }
             for (to, message) in messages.drain(..) {
@@ -188,8 +203,14 @@ mod tests {
         runtime.state(id)?.get("count").map(String::as_str)
     }
 
-    fn asks_for_amount(id: u64) -> Vec<(u64, Vec<u8>)> {
-        vec![(id, b"amount".to_vec())]
+    /// Runs `runtime` and returns the one call it releases, which must be agent `id` asking for an
+    /// amount.
+    fn amount_call(runtime: &mut Runtime, id: u64) -> Call {
+        let mut calls = runtime.run().unwrap();
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
+        assert_eq!((call.agent, call.request.as_slice()), (id, &b"amount"[..]));
+        call
     }
 
     /// An agent that forwards every event to agent `to`.
@@ -219,15 +240,20 @@ mod tests {
         runtime.send(1, b"increment");
 
         // The first increment waits on its call, and the second waits for the first.
-        assert_eq!(runtime.run().unwrap(), asks_for_amount(1));
-        runtime.resume(1, b"1").unwrap();
-        assert_eq!(runtime.run().unwrap(), asks_for_amount(1));
-        runtime.resume(1, b"1").unwrap();
+        let first = amount_call(&mut runtime, 1);
+        runtime.resume(&first, b"1").unwrap();
+        let second = amount_call(&mut runtime, 1);
+        assert_ne!(first.id, second.id);
+        assert!(
+            runtime.resume(&first, b"1").is_err(),
+            "a late duplicate answer is refused"
+        );
+        runtime.resume(&second, b"1").unwrap();
         assert!(runtime.run().unwrap().is_empty());
 
         assert_eq!(count(&runtime, 1), Some("2"));
         assert!(
-            runtime.resume(1, b"1").is_err(),
+            runtime.resume(&second, b"1").is_err(),
             "nothing waits for a result"
         );
     }
@@ -245,7 +271,7 @@ mod tests {
             // The process dies before the call is answered. The restart releases it again.
             runtime = open(&path, &[COUNTER]);
             assert_eq!(runtime.run().unwrap(), calls);
-            runtime.resume(1, b"1").unwrap();
+            runtime.resume(&calls[0], b"1").unwrap();
             calls = runtime.run().unwrap();
         }
         assert_eq!(count(&open(&path, &[COUNTER]), 1), Some("2"));
@@ -258,12 +284,12 @@ mod tests {
         let mut runtime = open(&path, &[COUNTER]);
         runtime.send(1, b"increment");
         runtime.send(1, b"increment");
-        runtime.run().unwrap();
+        let call = amount_call(&mut runtime, 1);
 
-        // The amount is not a number, so the agent traps.
-        runtime.resume(1, b"many").unwrap();
-        assert_eq!(runtime.run().unwrap(), asks_for_amount(1));
-        runtime.resume(1, b"1").unwrap();
+        // The amount is not a number, so the agent traps, and the next increment starts.
+        runtime.resume(&call, b"many").unwrap();
+        let call = amount_call(&mut runtime, 1);
+        runtime.resume(&call, b"1").unwrap();
         runtime.run().unwrap();
 
         assert_eq!(count(&runtime, 1), Some("1"));
@@ -298,7 +324,7 @@ mod tests {
         runtime.send(1, b"go");
         let calls = runtime.run().unwrap();
 
-        let (random, time) = calls[0].1.split_at(8);
+        let (random, time) = calls[0].request.split_at(8);
         let time = i64::from_le_bytes(time.try_into().unwrap());
         let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         assert_ne!(random, [0; 8]);
@@ -307,7 +333,7 @@ mod tests {
         // After a restart, the result arrives and replay must make the same call again.
         let mut runtime = open(&path, &[&wasm]);
         assert_eq!(runtime.run().unwrap(), calls);
-        runtime.resume(1, b"").unwrap();
+        runtime.resume(&calls[0], b"").unwrap();
         assert!(runtime.run().unwrap().is_empty());
     }
 
@@ -343,13 +369,12 @@ mod tests {
         runtime.send(1, b"increment");
 
         // The relay forwards both increments. The counter starts the first and queues the second.
-        let mut calls = runtime.run().unwrap();
-        assert_eq!(calls, asks_for_amount(2));
+        let mut calls = vec![amount_call(&mut runtime, 2)];
         while !calls.is_empty() {
             // The process dies while the counter waits, with a message still queued.
             runtime = open(&path, agents);
             assert_eq!(runtime.run().unwrap(), calls);
-            runtime.resume(2, b"1").unwrap();
+            runtime.resume(&calls[0], b"1").unwrap();
             calls = runtime.run().unwrap();
         }
         assert_eq!(count(&open(&path, agents), 2), Some("2"));
