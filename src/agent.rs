@@ -3,14 +3,18 @@
 //! An invocation is the steps that handle one event, from the event to `Done` or `Failed`. The
 //! agent's live Wasm instance is only a cache. It is dropped when an invocation ends and may be
 //! evicted while the agent waits on a call; the next step then rebuilds it by replaying the open
-//! invocation's steps on a fresh instance. Replay must reproduce every step exactly.
+//! invocation's steps on a fresh instance. Replay must reproduce every step exactly, so each step
+//! records the time and the random seed it was given, and runs on a fixed fuel budget.
 
 use std::collections::VecDeque;
 use std::mem;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
 use wasmtime::{
-    Caller, Engine, Extern, Instance, InstancePre, Linker, Memory, Module, Result, Store, bail,
-    format_err,
+    Caller, Config, Engine, Extern, Instance, InstancePre, Linker, Memory, Module, Result, Store,
+    bail, format_err,
 };
 
 use crate::State;
@@ -20,17 +24,24 @@ use crate::journal::{Journal, Record};
 const EVENT: u8 = 0;
 const RESULT: u8 = 1;
 
+/// The fuel each step may burn, about a tenth of a second of work. A step that runs out traps.
+/// Fuel is counted the same way on every run, so replay runs out at the same point.
+const STEP_FUEL: u64 = 100_000_000;
+
 /// An agent's code, compiled and linked once and shared by every agent that runs it.
 #[derive(Clone)]
 pub struct Template(InstancePre<Context>);
 
 impl Template {
-    pub fn new(engine: &Engine, wasm: &[u8]) -> Result<Self> {
-        let module = Module::new(engine, wasm)?;
-        let mut linker = Linker::new(engine);
+    pub fn new(wasm: &[u8]) -> Result<Self> {
+        let engine = Engine::new(Config::new().consume_fuel(true))?;
+        let module = Module::new(&engine, wasm)?;
+        let mut linker = Linker::new(&engine);
         linker.func_wrap("rt", "kv_get", kv_get)?;
         linker.func_wrap("rt", "kv_put", kv_put)?;
         linker.func_wrap("rt", "call", call)?;
+        linker.func_wrap("rt", "now", now)?;
+        linker.func_wrap("rt", "random", random)?;
         Ok(Self(linker.instantiate_pre(&module)?))
     }
 }
@@ -59,6 +70,10 @@ pub enum Status {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Step {
     pub input: Vec<u8>,
+    /// When the step took its input, in nanoseconds since the Unix epoch. `rt.now` returns it.
+    pub time: i64,
+    /// The seed of the step's `rt.random` stream.
+    pub seed: [u8; 32],
     pub status: Status,
     pub outputs: Vec<Output>,
 }
@@ -88,6 +103,9 @@ struct Context {
     state: State,
     /// The outputs of the current step, in order.
     outputs: Vec<Output>,
+    /// The current step's time and random stream.
+    time: i64,
+    random: ChaCha20Rng,
 }
 
 impl Agent {
@@ -180,12 +198,19 @@ impl Agent {
             Some(live) => live,
             None => self.rebuild()?,
         };
-        let (status, outputs) = live.run(&input).unwrap_or((Status::Failed, Vec::new()));
+        let time = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())?;
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed)?;
+        let (status, outputs) = live
+            .run(&input, time, seed)
+            .unwrap_or((Status::Failed, Vec::new()));
         if status == Status::Waiting {
             self.live = Some(live);
         }
         Ok(Step {
             input,
+            time,
+            seed,
             status,
             outputs,
         })
@@ -195,7 +220,7 @@ impl Agent {
     fn rebuild(&self) -> Result<Live> {
         let mut live = Live::new(&self.template, &self.state)?;
         for step in &self.in_flight {
-            let (status, outputs) = live.run(&step.input)?;
+            let (status, outputs) = live.run(&step.input, step.time, step.seed)?;
             if status != step.status || outputs != step.outputs {
                 bail!("agent {}: replay diverged from the journal", self.id);
             }
@@ -229,15 +254,25 @@ impl Live {
         let context = Context {
             state: state.clone(),
             outputs: Vec::new(),
+            time: 0,
+            random: ChaCha20Rng::from_seed([0; 32]),
         };
         let mut store = Store::new(template.0.module().engine(), context);
+        // Instantiating runs the module's start function, on the same budget as a step. It sees
+        // time 0 and a zero seed.
+        store.set_fuel(STEP_FUEL)?;
         let instance = template.0.instantiate(&mut store)?;
         Ok(Self { store, instance })
     }
 
-    /// Writes `input` into the agent's buffer, runs one step, and collects its outputs.
-    fn run(&mut self, input: &[u8]) -> Result<(Status, Vec<Output>)> {
+    /// Writes `input` into the agent's buffer, runs one step at `time` with the random stream from
+    /// `seed`, and collects its outputs.
+    fn run(&mut self, input: &[u8], time: i64, seed: [u8; 32]) -> Result<(Status, Vec<Output>)> {
         let store = &mut self.store;
+        store.set_fuel(STEP_FUEL)?;
+        let context = store.data_mut();
+        context.time = time;
+        context.random = ChaCha20Rng::from_seed(seed);
         let buffer = self
             .instance
             .get_typed_func::<u32, u32>(&mut *store, "agent_buffer")?;
@@ -312,6 +347,23 @@ fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
     Ok(())
 }
 
+/// `rt.now`: the step's time, in nanoseconds since the Unix epoch.
+fn now(caller: Caller<'_, Context>) -> i64 {
+    caller.data().time
+}
+
+/// `rt.random`: fills `len` bytes at `ptr` from the step's random stream.
+fn random(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
+    let start = usize::try_from(ptr)?;
+    let end = start + usize::try_from(len)?;
+    let (data, context) = memory(&mut caller)?.data_and_store_mut(&mut caller);
+    let out = data
+        .get_mut(start..end)
+        .ok_or_else(|| format_err!("the agent passed an out-of-bounds range"))?;
+    context.random.fill_bytes(out);
+    Ok(())
+}
+
 fn memory(caller: &mut Caller<'_, Context>) -> Result<Memory> {
     caller
         .get_export("memory")
@@ -345,7 +397,7 @@ mod tests {
     fn replay_that_diverges_from_the_journal_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let (mut journal, _) = Journal::open(&dir.path().join("journal")).unwrap();
-        let template = Template::new(&Engine::default(), COUNTER).unwrap();
+        let template = Template::new(COUNTER).unwrap();
         let mut agent = Agent::new(1, template, Vec::new());
         agent.send(b"increment", &mut journal);
         agent.advance(&mut journal).unwrap();

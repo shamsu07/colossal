@@ -25,7 +25,7 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 1 | **Replay after eviction.** One agent reads state, makes a fake external call, is evicted and rebuilt by replay, then finishes. | Done. |
 | 2 | **Survive restarts.** The journal is a file and the only source of truth; state is rebuilt from it. A crash at any point resumes correctly, and the pending call can be re-issued. Traps end the invocation cleanly. | Done. |
 | 3 | **Many agents.** One runtime hosts many agents, by id, with one open invocation each and a queue for the rest. Waiting agents are evicted. | Done. |
-| 4 | **Deterministic limits, time and randomness.** Steps run on a fuel budget; running out fails the invocation. `now` and `random` come from values recorded in the journal. | Replay after eviction gives the same random bytes and timestamps; an endless loop is stopped and fails cleanly. |
+| 4 | **Deterministic limits, time and randomness.** Steps run on a fuel budget; running out fails the invocation. `now` and `random` come from values recorded in the journal. | Done. |
 | 5 | **Messages between agents.** An agent can send to another agent; delivery is exactly once through the journal. | A test crashes between send and delivery, and the message still arrives once. |
 | 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | A test crashes after the call is sent and before the result is recorded, then shows one call on the server. |
 | 7 | **Measure the cost** with a Python agent: startup, replay and memory per agent. | Numbers on a named machine, written down next to the design's estimates. |

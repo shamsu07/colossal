@@ -5,7 +5,7 @@ use std::time::Instant;
 use std::{env, fs, io};
 
 use colossal::{Runtime, Template};
-use wasmtime::{Engine, Result};
+use wasmtime::Result;
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
@@ -17,7 +17,7 @@ fn main() -> Result<()> {
     {
         return Err(err.into());
     }
-    let template = Template::new(&Engine::default(), COUNTER)?;
+    let template = Template::new(COUNTER)?;
     let open = || -> Result<Runtime> {
         let mut runtime = Runtime::open(&path)?;
         for id in 0..AGENTS {

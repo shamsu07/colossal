@@ -134,17 +134,16 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use wasmtime::Engine;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
     const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 
-    /// Opens the runtime at `path` with one counter, agent 1.
-    fn open(path: &Path) -> Runtime {
-        let template = Template::new(&Engine::default(), COUNTER).unwrap();
+    /// Opens the runtime at `path` with one agent, agent 1, running `wasm`.
+    fn open(path: &Path, wasm: &[u8]) -> Runtime {
         let mut runtime = Runtime::open(path).unwrap();
-        runtime.add(1, &template).unwrap();
+        runtime.add(1, &Template::new(wasm).unwrap()).unwrap();
         runtime
     }
 
@@ -159,7 +158,7 @@ mod tests {
     #[test]
     fn increments_queue_behind_the_open_invocation() {
         let dir = tempfile::tempdir().unwrap();
-        let mut runtime = open(&dir.path().join("journal"));
+        let mut runtime = open(&dir.path().join("journal"), COUNTER);
         runtime.send(1, b"increment").unwrap();
         runtime.send(1, b"increment").unwrap();
 
@@ -181,26 +180,26 @@ mod tests {
     fn restart_while_waiting_loses_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let mut runtime = open(&path);
+        let mut runtime = open(&path, COUNTER);
         runtime.send(1, b"increment").unwrap();
         runtime.send(1, b"increment").unwrap();
 
         let mut calls = runtime.run().unwrap();
         while !calls.is_empty() {
             // The process dies before the call is answered. The restart releases it again.
-            runtime = open(&path);
+            runtime = open(&path, COUNTER);
             assert_eq!(runtime.run().unwrap(), calls);
             runtime.resume(1, b"1").unwrap();
             calls = runtime.run().unwrap();
         }
-        assert_eq!(count(&open(&path)), Some("2"));
+        assert_eq!(count(&open(&path, COUNTER)), Some("2"));
     }
 
     #[test]
     fn trap_fails_the_invocation_and_the_next_one_runs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let mut runtime = open(&path);
+        let mut runtime = open(&path, COUNTER);
         runtime.send(1, b"increment").unwrap();
         runtime.send(1, b"increment").unwrap();
         runtime.run().unwrap();
@@ -212,6 +211,68 @@ mod tests {
         runtime.run().unwrap();
 
         assert_eq!(count(&runtime), Some("1"));
-        assert_eq!(count(&open(&path)), Some("1"), "the journal agrees");
+        assert_eq!(
+            count(&open(&path, COUNTER)),
+            Some("1"),
+            "the journal agrees"
+        );
+    }
+
+    #[test]
+    fn replay_gets_the_same_time_and_random_bytes() {
+        // On an event, the agent calls out with 8 random bytes and the time, then waits.
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "rt" "random" (func $random (param i32 i32)))
+                (import "rt" "now" (func $now (result i64)))
+                (import "rt" "call" (func $call (param i32 i32)))
+                (memory (export "memory") 1)
+                (func (export "agent_buffer") (param i32) (result i32) (i32.const 64))
+                (func (export "agent_step") (result i32)
+                    (if (i32.load8_u (i32.const 64)) (then (return (i32.const 1))))
+                    (call $random (i32.const 0) (i32.const 8))
+                    (i64.store (i32.const 8) (call $now))
+                    (call $call (i32.const 0) (i32.const 16))
+                    (i32.const 0)))"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = open(&path, &wasm);
+        runtime.send(1, b"go").unwrap();
+        let calls = runtime.run().unwrap();
+
+        let (random, time) = calls[0].1.split_at(8);
+        let time = i64::from_le_bytes(time.try_into().unwrap());
+        let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        assert_ne!(random, [0; 8]);
+        assert!((0..1_000_000_000).contains(&(elapsed.as_nanos() as i64 - time)));
+
+        // After a restart, the result arrives and replay must make the same call again.
+        let mut runtime = open(&path, &wasm);
+        assert_eq!(runtime.run().unwrap(), calls);
+        runtime.resume(1, b"").unwrap();
+        assert!(runtime.run().unwrap().is_empty());
+    }
+
+    #[test]
+    fn endless_loop_runs_out_of_fuel_and_fails() {
+        let wasm = wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "agent_buffer") (param i32) (result i32) (i32.const 0))
+                (func (export "agent_step") (result i32)
+                    (loop $forever (br $forever))
+                    (i32.const 1)))"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime = open(&dir.path().join("journal"), &wasm);
+        runtime.send(1, b"go").unwrap();
+        runtime.send(1, b"go").unwrap();
+
+        // Both invocations fail, and the runtime carries on.
+        assert!(runtime.run().unwrap().is_empty());
+        assert!(runtime.state(1).unwrap().is_empty());
     }
 }

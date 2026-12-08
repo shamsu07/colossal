@@ -9,7 +9,10 @@ publish = false
 
 [dependencies]
 crc32fast = "1.5.6"
+getrandom = "0.4.4"
+rand_chacha = "0.10.0"
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+wat = "1.264.0"
