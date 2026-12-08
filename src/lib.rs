@@ -1,385 +1,217 @@
-//! A prototype of the Colossal runtime for a single agent.
+//! A prototype of the Colossal runtime.
 //!
-//! An invocation runs as a sequence of steps. Every step's input and outputs are appended to the
-//! agent's journal file, and synced, before its outputs are released. The journal is the only
-//! source of truth: the agent's state is its starting state plus the writes of every finished
-//! invocation, and the live Wasm instance is only a cache. [`Agent::evict`] drops the instance,
-//! and the next step rebuilds it by replaying the open invocation's steps on a fresh instance.
-//! Replay must reproduce each step exactly. A restart works the same way: [`Agent::open`] reads
-//! the journal back.
+//! A [`Runtime`] hosts many agents. Each agent runs a Wasm module that handles one event at a
+//! time: the steps from an event to its end are an invocation, and events that arrive meanwhile
+//! wait in a queue. During an invocation the agent may wait on an external call. The runtime hands
+//! the call to its caller and feeds the result back in.
+//!
+//! Every queued event and every step goes into one journal file, the only source of truth. The
+//! runtime works in batches: [`Runtime::run`] steps every agent that has new input, syncs the
+//! journal once, and only then releases the calls those steps made. A restart reads the journal
+//! back. An agent's state is the writes of its finished invocations, and its live instance is only
+//! a cache: it is evicted while the agent waits, and rebuilt by replay when the result arrives.
 
+mod agent;
 mod journal;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::mem;
 use std::path::Path;
 
-use wasmtime::{
-    Caller, Engine, Extern, Instance, Linker, Memory, Module, Result, Store, bail, format_err,
-};
+use wasmtime::{Result, bail, format_err};
 
-use journal::Journal;
+use agent::Agent;
+use journal::{Journal, Record};
+
+pub use agent::Template;
 
 /// An agent's durable key-value state.
 pub type State = BTreeMap<String, String>;
 
-/// Input tags: the first byte of every input handed to the agent.
-const EVENT: u8 = 0;
-const RESULT: u8 = 1;
-
-/// Something a step asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Output {
-    /// Write `value` to `key` when the invocation finishes.
-    Put { key: String, value: String },
-    /// Make an external call; its result is delivered with [`Agent::resume`].
-    Call(Vec<u8>),
-}
-
-/// Where an invocation stands after a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    /// The agent waits for the result of an external call.
-    Waiting,
-    /// The invocation finished, and its writes are committed.
-    Done,
-    /// The agent trapped. The invocation is over, and its writes are discarded.
-    Failed,
-}
-
-/// One agent: its code, its journal, the state and open invocation read from the journal, and
-/// (unless evicted) a live instance.
-pub struct Agent {
-    module: Module,
-    linker: Linker<Context>,
+/// Many agents and their shared journal.
+pub struct Runtime {
     journal: Journal,
-    state: State,
-    /// The steps of the open invocation, empty when none is open.
-    in_flight: Vec<Step>,
-    live: Option<Live>,
+    /// Journaled records of agents not added since the journal was opened.
+    recovered: HashMap<u64, Vec<Record>>,
+    agents: HashMap<u64, Agent>,
+    /// Agents given input since the last run.
+    ready: Vec<u64>,
+    /// Calls to release at the end of the next run, each with the agent that waits on it.
+    calls: Vec<(u64, Vec<u8>)>,
+    /// Set while a run is in progress, and left set if it fails.
+    running: bool,
 }
 
-/// A journaled step: the input it consumed, where it left the invocation, and its outputs.
-#[derive(Debug, PartialEq, Eq)]
-struct Step {
-    input: Vec<u8>,
-    status: Status,
-    outputs: Vec<Output>,
-}
-
-/// A running instance of the agent's module.
-struct Live {
-    store: Store<Context>,
-    instance: Instance,
-}
-
-/// What the host functions see while a step runs.
-struct Context {
-    /// The state as of the start of the invocation; its writes are only staged.
-    state: State,
-    /// The outputs of the current step, in order.
-    outputs: Vec<Output>,
-}
-
-impl Agent {
-    /// Opens an agent from its Wasm module and its journal file, which is created if missing.
-    /// `genesis` is the agent's state before its first invocation.
-    pub fn open(engine: &Engine, wasm: &[u8], journal: &Path, genesis: State) -> Result<Self> {
-        let module = Module::new(engine, wasm)?;
-        let mut linker = Linker::new(engine);
-        linker.func_wrap("rt", "kv_get", kv_get)?;
-        linker.func_wrap("rt", "kv_put", kv_put)?;
-        linker.func_wrap("rt", "call", call)?;
-        let (journal, steps) = Journal::open(journal)?;
-        let mut agent = Self {
-            module,
-            linker,
+impl Runtime {
+    /// Opens the runtime's journal at `path`, creating it if missing. The agents it records come
+    /// back as they are added again.
+    pub fn open(path: &Path) -> Result<Self> {
+        let (journal, records) = Journal::open(path)?;
+        let mut recovered: HashMap<u64, Vec<Record>> = HashMap::new();
+        for (id, record) in records {
+            recovered.entry(id).or_default().push(record);
+        }
+        Ok(Self {
             journal,
-            state: genesis,
-            in_flight: Vec::new(),
-            live: None,
-        };
-        for step in steps {
-            agent.settle(step);
-        }
-        Ok(agent)
+            recovered,
+            agents: HashMap::new(),
+            ready: Vec::new(),
+            calls: Vec::new(),
+            running: false,
+        })
     }
 
-    /// Starts an invocation by handing the agent `event`.
-    pub fn start(&mut self, event: &[u8]) -> Result<(Status, Vec<Output>)> {
-        if !self.in_flight.is_empty() {
-            bail!("an invocation is already open");
-        }
-        self.step(tagged(EVENT, event))
-    }
-
-    /// Delivers the result of the external call the agent is waiting for.
-    pub fn resume(&mut self, result: &[u8]) -> Result<(Status, Vec<Output>)> {
-        if self.in_flight.is_empty() {
-            bail!("no invocation is waiting for a result");
-        }
-        self.step(tagged(RESULT, result))
-    }
-
-    /// Drops the live instance. The journal holds everything needed to rebuild it.
-    pub fn evict(&mut self) {
-        self.live = None;
-    }
-
-    /// The agent's committed state.
-    pub fn state(&self) -> &State {
-        &self.state
-    }
-
-    /// The external call the open invocation is waiting for, if any.
+    /// Adds agent `id`, which runs `template` and starts with empty state.
     ///
-    /// After a restart the caller cannot know whether the call was made before the crash, so it
-    /// makes it again. Until calls carry stable ids, they must be safe to repeat.
-    pub fn pending_call(&self) -> Option<&[u8]> {
-        self.in_flight
-            .last()?
-            .outputs
-            .iter()
-            .find_map(|output| match output {
-                Output::Call(request) => Some(request.as_slice()),
-                Output::Put { .. } => None,
-            })
-    }
-
-    /// Runs one step on the live instance, rebuilding it first if it was evicted, and journals the
-    /// step before returning its outputs.
-    ///
-    /// If the agent traps, the step is journaled as [`Status::Failed`]. Any other error is the
-    /// host's: nothing is journaled, and the invocation stays where it was.
-    fn step(&mut self, input: Vec<u8>) -> Result<(Status, Vec<Output>)> {
-        let mut live = match self.live.take() {
-            Some(live) => live,
-            None => self.rebuild()?,
-        };
-        let (status, outputs) = live.run(&input).unwrap_or((Status::Failed, Vec::new()));
-        let step = Step {
-            input,
-            status,
-            outputs: outputs.clone(),
-        };
-        self.journal.append(&step)?;
-        self.settle(step);
-        if status == Status::Waiting {
-            self.live = Some(live);
+    /// An agent the journal knows is restored, and must be added with the same template. If it
+    /// was waiting on a call, the next run releases the call again: the caller cannot know
+    /// whether it was made before the restart.
+    pub fn add(&mut self, id: u64, template: &Template) -> Result<()> {
+        if self.agents.contains_key(&id) {
+            bail!("agent {id} already exists");
         }
-        Ok((status, outputs))
+        let records = self.recovered.remove(&id).unwrap_or_default();
+        let agent = Agent::new(id, template.clone(), records);
+        if let Some(call) = agent.pending_call() {
+            self.calls.push((id, call.to_vec()));
+        }
+        self.agents.insert(id, agent);
+        Ok(())
     }
 
-    /// Creates a fresh instance and replays the open invocation on it.
-    fn rebuild(&self) -> Result<Live> {
-        let mut live = Live::new(&self.module, &self.linker, &self.state)?;
-        for step in &self.in_flight {
-            let (status, outputs) = live.run(&step.input)?;
-            if status != step.status || outputs != step.outputs {
-                bail!("replay diverged from the journal");
+    /// Queues `event` for agent `id`. It is on disk once the next run returns.
+    pub fn send(&mut self, id: u64, event: &[u8]) -> Result<()> {
+        let agent = self
+            .agents
+            .get_mut(&id)
+            .ok_or_else(|| format_err!("no agent {id}"))?;
+        agent.send(event, &mut self.journal);
+        self.ready.push(id);
+        Ok(())
+    }
+
+    /// Delivers `result`, the answer to the call agent `id` waits on.
+    pub fn resume(&mut self, id: u64, result: &[u8]) -> Result<()> {
+        let agent = self
+            .agents
+            .get_mut(&id)
+            .ok_or_else(|| format_err!("no agent {id}"))?;
+        agent.deliver(result)?;
+        self.ready.push(id);
+        Ok(())
+    }
+
+    /// Runs every agent given input since the last run, syncs the journal once, and only then
+    /// returns the calls the agents made, each with the agent that waits on it.
+    ///
+    /// Agents are evicted while they wait: for now we assume a call outlasts a replay. An error
+    /// stops the runtime, since memory may be ahead of the journal; reopen it to go on.
+    pub fn run(&mut self) -> Result<Vec<(u64, Vec<u8>)>> {
+        if self.running {
+            bail!("the runtime stopped after an error; reopen it");
+        }
+        self.running = true;
+        for id in mem::take(&mut self.ready) {
+            let agent = self
+                .agents
+                .get_mut(&id)
+                .expect("only added agents get input");
+            if let Some(call) = agent.advance(&mut self.journal)? {
+                self.calls.push((id, call.to_vec()));
+                agent.evict();
             }
         }
-        Ok(live)
+        self.journal.sync()?;
+        self.running = false;
+        Ok(mem::take(&mut self.calls))
     }
 
-    /// Applies a journaled step: it extends the open invocation, `Done` commits the invocation's
-    /// writes, and `Failed` discards them.
-    fn settle(&mut self, step: Step) {
-        match step.status {
-            Status::Waiting => self.in_flight.push(step),
-            Status::Done => {
-                self.in_flight.push(step);
-                for output in self.in_flight.drain(..).flat_map(|step| step.outputs) {
-                    if let Output::Put { key, value } = output {
-                        self.state.insert(key, value);
-                    }
-                }
-            }
-            Status::Failed => self.in_flight.clear(),
-        }
+    /// The committed state of agent `id`.
+    pub fn state(&self, id: u64) -> Option<&State> {
+        self.agents.get(&id).map(Agent::state)
     }
-}
-
-impl Live {
-    fn new(module: &Module, linker: &Linker<Context>, state: &State) -> Result<Self> {
-        let context = Context {
-            state: state.clone(),
-            outputs: Vec::new(),
-        };
-        let mut store = Store::new(module.engine(), context);
-        let instance = linker.instantiate(&mut store, module)?;
-        Ok(Self { store, instance })
-    }
-
-    /// Writes `input` into the agent's buffer, runs one step, and collects its outputs.
-    fn run(&mut self, input: &[u8]) -> Result<(Status, Vec<Output>)> {
-        let store = &mut self.store;
-        let buffer = self
-            .instance
-            .get_typed_func::<u32, u32>(&mut *store, "agent_buffer")?;
-        let step = self
-            .instance
-            .get_typed_func::<(), i32>(&mut *store, "agent_step")?;
-        let memory = self
-            .instance
-            .get_memory(&mut *store, "memory")
-            .ok_or_else(|| format_err!("the agent exports no memory"))?;
-
-        let ptr = buffer.call(&mut *store, u32::try_from(input.len())?)?;
-        memory.write(&mut *store, usize::try_from(ptr)?, input)?;
-        let status = match step.call(&mut *store, ())? {
-            0 => Status::Waiting,
-            1 => Status::Done,
-            code => bail!("the agent returned unknown status {code}"),
-        };
-        Ok((status, mem::take(&mut store.data_mut().outputs)))
-    }
-}
-
-fn tagged(tag: u8, payload: &[u8]) -> Vec<u8> {
-    [&[tag], payload].concat()
-}
-
-/// `rt.kv_get`: copies the value of a key into the agent's buffer and returns its length, or -1
-/// if the key is unset.
-fn kv_get(
-    mut caller: Caller<'_, Context>,
-    key_ptr: u32,
-    key_len: u32,
-    out_ptr: u32,
-    out_cap: u32,
-) -> Result<i32> {
-    let key = read_string(&mut caller, key_ptr, key_len)?;
-    let Some(value) = caller.data().state.get(&key).cloned() else {
-        return Ok(-1);
-    };
-    if value.len() > usize::try_from(out_cap)? {
-        bail!("the value of `{key}` does not fit the agent's buffer");
-    }
-    memory(&mut caller)?.write(&mut caller, usize::try_from(out_ptr)?, value.as_bytes())?;
-    Ok(i32::try_from(value.len())?)
-}
-
-/// `rt.kv_put`: stages a write.
-fn kv_put(
-    mut caller: Caller<'_, Context>,
-    key_ptr: u32,
-    key_len: u32,
-    value_ptr: u32,
-    value_len: u32,
-) -> Result<()> {
-    let key = read_string(&mut caller, key_ptr, key_len)?;
-    let value = read_string(&mut caller, value_ptr, value_len)?;
-    caller.data_mut().outputs.push(Output::Put { key, value });
-    Ok(())
-}
-
-/// `rt.call`: requests an external call.
-fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
-    let request = read(&mut caller, ptr, len)?;
-    caller.data_mut().outputs.push(Output::Call(request));
-    Ok(())
-}
-
-fn memory(caller: &mut Caller<'_, Context>) -> Result<Memory> {
-    caller
-        .get_export("memory")
-        .and_then(Extern::into_memory)
-        .ok_or_else(|| format_err!("the agent exports no memory"))
-}
-
-/// Copies `len` bytes at `ptr` out of the agent's memory.
-fn read(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<Vec<u8>> {
-    let start = usize::try_from(ptr)?;
-    let end = start + usize::try_from(len)?;
-    let memory = memory(caller)?;
-    let bytes = memory
-        .data(&*caller)
-        .get(start..end)
-        .ok_or_else(|| format_err!("the agent passed an out-of-bounds range"))?;
-    Ok(bytes.to_vec())
-}
-
-fn read_string(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<String> {
-    Ok(String::from_utf8(read(caller, ptr, len)?)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use wasmtime::Engine;
+
     use super::*;
 
-    const GREETER: &[u8] = include_bytes!(env!("GREETER_WASM"));
+    const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 
-    fn greeter(journal: &Path) -> Agent {
-        let genesis = State::from([("greeting".into(), "Hello".into())]);
-        Agent::open(&Engine::default(), GREETER, journal, genesis).unwrap()
+    /// Opens the runtime at `path` with one counter, agent 1.
+    fn open(path: &Path) -> Runtime {
+        let template = Template::new(&Engine::default(), COUNTER).unwrap();
+        let mut runtime = Runtime::open(path).unwrap();
+        runtime.add(1, &template).unwrap();
+        runtime
+    }
+
+    fn count(runtime: &Runtime) -> Option<&str> {
+        runtime.state(1)?.get("count").map(String::as_str)
+    }
+
+    fn asks_for_amount() -> Vec<(u64, Vec<u8>)> {
+        vec![(1, b"amount".to_vec())]
     }
 
     #[test]
-    fn evicted_agent_is_rebuilt_by_replay_and_finishes() {
+    fn increments_queue_behind_the_open_invocation() {
         let dir = tempfile::tempdir().unwrap();
-        let mut agent = greeter(&dir.path().join("journal"));
+        let mut runtime = open(&dir.path().join("journal"));
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
 
-        let (status, outputs) = agent.start(b"greet").unwrap();
-        assert_eq!(status, Status::Waiting);
-        assert_eq!(outputs, [Output::Call(b"name".to_vec())]);
+        // The first increment waits on its call, and the second waits for the first.
+        assert_eq!(runtime.run().unwrap(), asks_for_amount());
+        runtime.resume(1, b"1").unwrap();
+        assert_eq!(runtime.run().unwrap(), asks_for_amount());
+        runtime.resume(1, b"1").unwrap();
+        assert!(runtime.run().unwrap().is_empty());
+
+        assert_eq!(count(&runtime), Some("2"));
         assert!(
-            !agent.state().contains_key("message"),
-            "writes wait for the end"
-        );
-
-        agent.evict();
-        let (status, _) = agent.resume(b"world").unwrap();
-
-        assert_eq!(status, Status::Done);
-        assert_eq!(agent.state()["message"], "Hello, world");
-    }
-
-    #[test]
-    fn restart_after_any_step_recovers() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal");
-
-        greeter(&path).start(b"greet").unwrap();
-        // The process died; only the journal is left.
-        let mut agent = greeter(&path);
-        assert_eq!(agent.pending_call(), Some(&b"name"[..]));
-        let (status, _) = agent.resume(b"world").unwrap();
-        assert_eq!(status, Status::Done);
-
-        let agent = greeter(&path);
-        assert_eq!(agent.state()["message"], "Hello, world");
-        assert_eq!(agent.pending_call(), None);
-    }
-
-    #[test]
-    fn trap_fails_the_invocation_and_keeps_the_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal");
-        // Without a greeting in its state, the agent panics.
-        let open = || Agent::open(&Engine::default(), GREETER, &path, State::new()).unwrap();
-
-        let (status, outputs) = open().start(b"greet").unwrap();
-        assert_eq!(status, Status::Failed);
-        assert!(outputs.is_empty());
-
-        let mut agent = open();
-        assert!(agent.state().is_empty());
-        assert_eq!(agent.pending_call(), None);
-        assert!(
-            agent.start(b"greet").is_ok(),
-            "the failed invocation is closed"
+            runtime.resume(1, b"1").is_err(),
+            "nothing waits for a result"
         );
     }
 
     #[test]
-    fn replay_that_diverges_from_the_journal_is_an_error() {
+    fn restart_while_waiting_loses_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut agent = greeter(&dir.path().join("journal"));
-        agent.start(b"greet").unwrap();
-        agent.evict();
-        agent.in_flight[0].outputs.clear();
+        let path = dir.path().join("journal");
+        let mut runtime = open(&path);
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
 
-        assert!(agent.resume(b"world").is_err());
+        let mut calls = runtime.run().unwrap();
+        while !calls.is_empty() {
+            // The process dies before the call is answered. The restart releases it again.
+            runtime = open(&path);
+            assert_eq!(runtime.run().unwrap(), calls);
+            runtime.resume(1, b"1").unwrap();
+            calls = runtime.run().unwrap();
+        }
+        assert_eq!(count(&open(&path)), Some("2"));
+    }
+
+    #[test]
+    fn trap_fails_the_invocation_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = open(&path);
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
+        runtime.run().unwrap();
+
+        // The amount is not a number, so the agent traps.
+        runtime.resume(1, b"many").unwrap();
+        assert_eq!(runtime.run().unwrap(), asks_for_amount());
+        runtime.resume(1, b"1").unwrap();
+        runtime.run().unwrap();
+
+        assert_eq!(count(&runtime), Some("1"));
+        assert_eq!(count(&open(&path)), Some("1"), "the journal agrees");
     }
 }

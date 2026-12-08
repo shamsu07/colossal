@@ -1,12 +1,14 @@
-//! A minimal agent that greets someone whose name it has to look up.
+//! A counter that asks the outside world how much to add.
 //!
-//! When an event arrives, the agent reads `greeting` from its state and asks the outside world for
-//! a name. When the result comes back, it writes `message = "<greeting>, <name>"` and finishes.
+//! When an event arrives, the agent reads `count` from its state (0 if unset) and asks for an
+//! amount. When the result comes back, it writes `count + amount` and finishes.
 //!
-//! Between those two steps the greeting lives only in this instance's memory. If the runtime evicts
-//! the instance while the agent waits, it must replay the first step to get the greeting back.
+//! Between those two steps the count lives only in this instance's memory. If the runtime evicts
+//! the instance while the agent waits, it must replay the first step to get the count back. And
+//! if a second increment ran in between, both would read the same count and one would be lost,
+//! which is why the runtime runs one invocation per agent at a time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[link(wasm_import_module = "rt")]
 unsafe extern "C" {
@@ -28,7 +30,7 @@ const DONE: i32 = 1;
 
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static GREETING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static COUNT: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Returns a buffer of `len` bytes for the runtime to write the next input into.
@@ -46,30 +48,38 @@ pub extern "C" fn agent_step() -> i32 {
     let input = INPUT.take();
     match input.split_first() {
         Some((&EVENT, _)) => {
-            GREETING.set(Some(get("greeting")));
-            let request = b"name";
+            let count = get("count").map_or(0, |count| number(count.as_bytes()));
+            COUNT.set(Some(count));
+            let request = b"amount";
             // SAFETY: the pointer and length describe `request`, which outlives the call.
             unsafe { call(request.as_ptr(), request.len()) };
             WAITING
         }
-        Some((&RESULT, name)) => {
-            let greeting = GREETING
+        Some((&RESULT, amount)) => {
+            let count = COUNT
                 .take()
-                .expect("the greeting is in memory or was replayed");
-            let name = String::from_utf8_lossy(name);
-            put("message", &format!("{greeting}, {name}"));
+                .expect("the count is in memory or was replayed");
+            let count = count.checked_add(number(amount)).expect("the count fits");
+            put("count", &count.to_string());
             DONE
         }
         _ => panic!("unknown input"),
     }
 }
 
-fn get(key: &str) -> String {
+fn number(text: &[u8]) -> u64 {
+    str::from_utf8(text)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .expect("a decimal number")
+}
+
+fn get(key: &str) -> Option<String> {
     let mut out = [0u8; 256];
     // SAFETY: both pointer and length pairs describe live buffers owned by this function.
     let len = unsafe { kv_get(key.as_ptr(), key.len(), out.as_mut_ptr(), out.len()) };
-    let len = usize::try_from(len).unwrap_or_else(|_| panic!("state has no `{key}`"));
-    String::from_utf8_lossy(&out[..len]).into_owned()
+    let len = usize::try_from(len).ok()?;
+    Some(String::from_utf8_lossy(&out[..len]).into_owned())
 }
 
 fn put(key: &str, value: &str) {

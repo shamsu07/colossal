@@ -17,14 +17,16 @@ at any time and rebuilt by replaying its journaled steps.
 cargo run
 ```
 
-This runs the `greeter` agent through one invocation:
+This runs ten thousand `counter` agents. For each increment, a counter reads its count, asks a
+simulated external service how much to add, and writes the sum. Each agent gets two increments:
 
-1. The agent reads its state.
-2. It requests a simulated external call.
-3. The process crashes while it waits. Only the agent's journal file is left.
-4. A restart reads the journal and re-issues the pending call.
-5. The agent is rebuilt by replay when the result arrives.
-6. It finishes and commits its new state.
+1. Every agent starts its first increment and waits on its call. The second increment queues
+   behind it, because an agent runs one invocation at a time.
+2. The process crashes while they all wait. Only the journal file is left.
+3. A restart reads the journal and releases the pending calls again.
+4. Each answer reaches an agent whose instance was evicted, so it is rebuilt by replay. That
+   finishes the first increment and starts the second.
+5. Every agent ends with a count of 2.
 
 ## License
 

@@ -1,10 +1,13 @@
-//! The journal: an append-only file of steps, and the only source of truth for an agent.
+//! The journal: one append-only file of records for all of a runtime's agents, and the only source
+//! of truth.
 //!
-//! Each record is a frame: a CRC-32 checksum, a length, and the encoded step. The checksum covers
-//! the length and the step. An append is synced to disk before its step's outputs are released,
-//! so a crash can only damage the unacknowledged tail: a process crash leaves part of a frame, a
-//! machine crash can leave garbage. Opening the journal drops everything from the first frame that
-//! is incomplete or fails its checksum.
+//! A record is an event queued for an agent or a step an agent ran. Each is framed with a CRC-32
+//! checksum and a length; the checksum covers both the length and the record. Records collect in
+//! memory and reach the disk in batches: [`Journal::sync`] writes them and returns once they are
+//! durable, and nothing a record caused is released before that. So a crash can only damage the
+//! unacknowledged tail. A process crash leaves part of a frame; a machine crash can leave garbage.
+//! Opening the journal drops everything from the first frame that is incomplete or fails its
+//! checksum.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -12,19 +15,28 @@ use std::path::Path;
 
 use wasmtime::{Result, bail};
 
-use crate::{Output, Status, Step};
+use crate::agent::{Output, Status, Step};
 
 /// An open journal file, positioned for appending.
 pub struct Journal {
     file: File,
-    /// Set when an append failed. The file may then end in a partial frame, so appending after it
-    /// would hide later steps from the next open.
-    broken: bool,
+    /// Frames appended since the last sync.
+    unsynced: Vec<u8>,
+}
+
+/// A journaled record of one agent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Record {
+    /// An event queued for the agent.
+    Event(Vec<u8>),
+    /// A step the agent ran.
+    Step(Step),
 }
 
 impl Journal {
-    /// Opens the journal at `path`, creating it if needed, and returns every complete step in it.
-    pub fn open(path: &Path) -> Result<(Self, Vec<Step>)> {
+    /// Opens the journal at `path`, creating it if needed, and returns every intact record in it
+    /// with the id of its agent.
+    pub fn open(path: &Path) -> Result<(Self, Vec<(u64, Record)>)> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -36,80 +48,110 @@ impl Journal {
 
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        let mut steps = Vec::new();
+        let mut records = Vec::new();
         let mut rest = bytes.as_slice();
         while let Some(body) = next_frame(&mut rest) {
-            steps.push(decode(body)?);
+            records.push(decode(body)?);
         }
         file.set_len(u64::try_from(bytes.len() - rest.len())?)?;
         let journal = Self {
             file,
-            broken: false,
+            unsynced: Vec::new(),
         };
-        Ok((journal, steps))
+        Ok((journal, records))
     }
 
-    /// Appends `step` and returns once it is on disk.
-    pub fn append(&mut self, step: &Step) -> Result<()> {
-        if self.broken {
-            bail!("an earlier append failed; reopen the journal");
+    /// Appends an event queued for `agent`.
+    pub fn append_event(&mut self, agent: u64, event: &[u8]) {
+        let mut body = agent.to_le_bytes().to_vec();
+        body.push(0);
+        put_bytes(&mut body, event);
+        push_frame(&mut self.unsynced, &body);
+    }
+
+    /// Appends a step `agent` ran.
+    pub fn append_step(&mut self, agent: u64, step: &Step) {
+        let mut body = agent.to_le_bytes().to_vec();
+        body.push(1);
+        encode_step(&mut body, step);
+        push_frame(&mut self.unsynced, &body);
+    }
+
+    /// Writes the appended records and returns once they are on disk.
+    ///
+    /// After an error the file may end in a partial frame, and records appended after it would be
+    /// lost on the next open. The journal must not be used again until it is reopened.
+    pub fn sync(&mut self) -> Result<()> {
+        if self.unsynced.is_empty() {
+            return Ok(());
         }
-        let frame = frame(step)?;
-        let written = self
-            .file
-            .write_all(&frame)
-            .and_then(|()| self.file.sync_data());
-        self.broken = written.is_err();
-        Ok(written?)
+        self.file.write_all(&self.unsynced)?;
+        self.file.sync_data()?;
+        self.unsynced.clear();
+        Ok(())
     }
 }
 
-fn frame(step: &Step) -> Result<Vec<u8>> {
-    let body = encode(step);
-    let mut checked = u32::try_from(body.len())?.to_le_bytes().to_vec();
-    checked.extend(body);
-    let mut frame = crc32fast::hash(&checked).to_le_bytes().to_vec();
-    frame.extend(checked);
-    Ok(frame)
+fn push_frame(out: &mut Vec<u8>, body: &[u8]) {
+    let len = (body.len() as u64).to_le_bytes();
+    out.extend(checksum(&len, body).to_le_bytes());
+    out.extend(len);
+    out.extend(body);
 }
 
 /// Splits the next intact frame off `rest` and returns its body, or returns `None` at the end of
 /// the journal or at a damaged frame.
 fn next_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (crc, after_crc) = rest.split_first_chunk::<4>()?;
-    let (len, _) = after_crc.split_first_chunk::<4>()?;
-    let checked = after_crc.get(..4 + usize::try_from(u32::from_le_bytes(*len)).ok()?)?;
-    if crc32fast::hash(checked) != u32::from_le_bytes(*crc) {
+    let (len, after_len) = after_crc.split_first_chunk::<8>()?;
+    let body = after_len.get(..usize::try_from(u64::from_le_bytes(*len)).ok()?)?;
+    if checksum(len, body) != u32::from_le_bytes(*crc) {
         return None;
     }
-    *rest = &after_crc[checked.len()..];
-    Some(&checked[4..])
+    *rest = &after_len[body.len()..];
+    Some(body)
 }
 
-fn encode(step: &Step) -> Vec<u8> {
-    let mut out = vec![match step.status {
+fn checksum(len: &[u8; 8], body: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(len);
+    hasher.update(body);
+    hasher.finalize()
+}
+
+fn encode_step(out: &mut Vec<u8>, step: &Step) {
+    out.push(match step.status {
         Status::Waiting => 0,
         Status::Done => 1,
         Status::Failed => 2,
-    }];
-    put_bytes(&mut out, &step.input);
+    });
+    put_bytes(out, &step.input);
     for output in &step.outputs {
         match output {
             Output::Put { key, value } => {
                 out.push(0);
-                put_bytes(&mut out, key.as_bytes());
-                put_bytes(&mut out, value.as_bytes());
+                put_bytes(out, key.as_bytes());
+                put_bytes(out, value.as_bytes());
             }
             Output::Call(request) => {
                 out.push(1);
-                put_bytes(&mut out, request);
+                put_bytes(out, request);
             }
         }
     }
-    out
 }
 
-fn decode(mut body: &[u8]) -> Result<Step> {
+fn decode(mut body: &[u8]) -> Result<(u64, Record)> {
+    let agent = u64::from_le_bytes(take(&mut body, 8)?.try_into()?);
+    let record = match take(&mut body, 1)? {
+        [0] => Record::Event(take_bytes(&mut body)?.to_vec()),
+        [1] => Record::Step(decode_step(body)?),
+        _ => bail!("corrupt journal: unknown record kind"),
+    };
+    Ok((agent, record))
+}
+
+fn decode_step(mut body: &[u8]) -> Result<Step> {
     let status = match take(&mut body, 1)? {
         [0] => Status::Waiting,
         [1] => Status::Done,
@@ -136,8 +178,7 @@ fn decode(mut body: &[u8]) -> Result<Step> {
 }
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u32::try_from(bytes.len()).expect("journal fields come from 32-bit Wasm memory");
-    out.extend(len.to_le_bytes());
+    out.extend((bytes.len() as u64).to_le_bytes());
     out.extend(bytes);
 }
 
@@ -151,8 +192,7 @@ fn take<'a>(body: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
 }
 
 fn take_bytes<'a>(body: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let len = take(body, 4)?;
-    let len = u32::from_le_bytes(len.try_into()?);
+    let len = u64::from_le_bytes(take(body, 8)?.try_into()?);
     take(body, usize::try_from(len)?)
 }
 
@@ -160,55 +200,67 @@ fn take_bytes<'a>(body: &mut &'a [u8]) -> Result<&'a [u8]> {
 mod tests {
     use super::*;
 
-    fn sample() -> Vec<Step> {
+    fn sample() -> Vec<(u64, Record)> {
+        let waiting = Step {
+            input: b"\0increment".to_vec(),
+            status: Status::Waiting,
+            outputs: vec![Output::Call(b"amount".to_vec())],
+        };
+        let done = Step {
+            input: b"\x011".to_vec(),
+            status: Status::Done,
+            outputs: vec![Output::Put {
+                key: "count".into(),
+                value: "1".into(),
+            }],
+        };
         vec![
-            Step {
-                input: b"\0greet".to_vec(),
-                status: Status::Waiting,
-                outputs: vec![Output::Call(b"name".to_vec())],
-            },
-            Step {
-                input: b"\x01world".to_vec(),
-                status: Status::Done,
-                outputs: vec![Output::Put {
-                    key: "message".into(),
-                    value: "Hello, world".into(),
-                }],
-            },
+            (1, Record::Event(b"increment".to_vec())),
+            (1, Record::Step(waiting)),
+            (2, Record::Step(done)),
         ]
     }
 
+    fn append(journal: &mut Journal, records: &[(u64, Record)]) {
+        for (agent, record) in records {
+            match record {
+                Record::Event(event) => journal.append_event(*agent, event),
+                Record::Step(step) => journal.append_step(*agent, step),
+            }
+        }
+        journal.sync().unwrap();
+    }
+
     #[test]
-    fn steps_survive_reopening() {
+    fn records_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let (mut journal, steps) = Journal::open(&path).unwrap();
-        assert!(steps.is_empty());
-        for step in sample() {
-            journal.append(&step).unwrap();
-        }
+        let (mut journal, records) = Journal::open(&path).unwrap();
+        assert!(records.is_empty());
+        append(&mut journal, &sample());
 
-        let (_, steps) = Journal::open(&path).unwrap();
-        assert_eq!(steps, sample());
+        let (_, records) = Journal::open(&path).unwrap();
+        assert_eq!(records, sample());
     }
 
     #[test]
     fn damaged_tail_is_dropped() {
         // A process crash leaves part of a frame; a machine crash can leave zeros.
-        let partial = frame(&sample()[1]).unwrap();
-        for tail in [&partial[..10], &[0; 16]] {
+        let mut frame = Vec::new();
+        push_frame(&mut frame, b"a record that was never acknowledged");
+        for tail in [&frame[..10], &[0; 16]] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("journal");
             let (mut journal, _) = Journal::open(&path).unwrap();
-            journal.append(&sample()[0]).unwrap();
+            append(&mut journal, &sample()[..1]);
             journal.file.write_all(tail).unwrap();
 
-            let (mut journal, steps) = Journal::open(&path).unwrap();
-            assert_eq!(steps, sample()[..1]);
+            let (mut journal, records) = Journal::open(&path).unwrap();
+            assert_eq!(records, sample()[..1]);
 
-            journal.append(&sample()[1]).unwrap();
-            let (_, steps) = Journal::open(&path).unwrap();
-            assert_eq!(steps, sample());
+            append(&mut journal, &sample()[1..]);
+            let (_, records) = Journal::open(&path).unwrap();
+            assert_eq!(records, sample());
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Compiles the example `greeter` agent to Wasm, so the demo and the tests can embed it.
+//! Compiles the example `counter` agent to Wasm, so the demo and the tests can embed it.
 
 use std::env;
 use std::path::PathBuf;
@@ -11,16 +11,16 @@ fn main() {
     let status = Command::new(env::var_os("CARGO").expect("cargo sets it"))
         .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
         .arg("--manifest-path")
-        .arg(root.join("agents/greeter/Cargo.toml"))
+        .arg(root.join("agents/counter/Cargo.toml"))
         .arg("--target-dir")
         .arg(&target_dir)
         // Flags meant for this crate's host build must not leak into the Wasm build.
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .status()
         .expect("cargo runs");
-    assert!(status.success(), "building the greeter agent failed");
+    assert!(status.success(), "building the counter agent failed");
 
-    let wasm = target_dir.join("wasm32-unknown-unknown/release/greeter.wasm");
-    println!("cargo::rustc-env=GREETER_WASM={}", wasm.display());
-    println!("cargo::rerun-if-changed=agents/greeter");
+    let wasm = target_dir.join("wasm32-unknown-unknown/release/counter.wasm");
+    println!("cargo::rustc-env=COUNTER_WASM={}", wasm.display());
+    println!("cargo::rerun-if-changed=agents/counter");
 }

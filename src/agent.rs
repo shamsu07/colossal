@@ -1,0 +1,359 @@
+//! One agent: its code, its state, its queue of events, and the invocation it has open.
+//!
+//! An invocation is the steps that handle one event, from the event to `Done` or `Failed`. The
+//! agent's live Wasm instance is only a cache. It is dropped when an invocation ends and may be
+//! evicted while the agent waits on a call; the next step then rebuilds it by replaying the open
+//! invocation's steps on a fresh instance. Replay must reproduce every step exactly.
+
+use std::collections::VecDeque;
+use std::mem;
+
+use wasmtime::{
+    Caller, Engine, Extern, Instance, InstancePre, Linker, Memory, Module, Result, Store, bail,
+    format_err,
+};
+
+use crate::State;
+use crate::journal::{Journal, Record};
+
+/// Input tags: the first byte of every input handed to the agent.
+const EVENT: u8 = 0;
+const RESULT: u8 = 1;
+
+/// An agent's code, compiled and linked once and shared by every agent that runs it.
+#[derive(Clone)]
+pub struct Template(InstancePre<Context>);
+
+impl Template {
+    pub fn new(engine: &Engine, wasm: &[u8]) -> Result<Self> {
+        let module = Module::new(engine, wasm)?;
+        let mut linker = Linker::new(engine);
+        linker.func_wrap("rt", "kv_get", kv_get)?;
+        linker.func_wrap("rt", "kv_put", kv_put)?;
+        linker.func_wrap("rt", "call", call)?;
+        Ok(Self(linker.instantiate_pre(&module)?))
+    }
+}
+
+/// Something a step asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Write `value` to `key` when the invocation finishes.
+    Put { key: String, value: String },
+    /// Make an external call; its result is the agent's next input.
+    Call(Vec<u8>),
+}
+
+/// Where an invocation stands after a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The agent waits on the call it just made.
+    Waiting,
+    /// The invocation finished, and its writes are committed.
+    Done,
+    /// The agent trapped. The invocation is over, and its writes are discarded.
+    Failed,
+}
+
+/// A step: the input it consumed, where it left the invocation, and its outputs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step {
+    pub input: Vec<u8>,
+    pub status: Status,
+    pub outputs: Vec<Output>,
+}
+
+pub struct Agent {
+    id: u64,
+    template: Template,
+    state: State,
+    /// Events that wait for their turn: one invocation is open at a time.
+    inbox: VecDeque<Vec<u8>>,
+    /// The steps of the open invocation, empty when none is open.
+    in_flight: Vec<Step>,
+    /// The result of the call the agent waits on, delivered but not yet run.
+    result: Option<Vec<u8>>,
+    live: Option<Live>,
+}
+
+/// A running instance of the agent's code.
+struct Live {
+    store: Store<Context>,
+    instance: Instance,
+}
+
+/// What the host functions see while a step runs.
+struct Context {
+    /// The state as of the start of the invocation; its writes are only staged.
+    state: State,
+    /// The outputs of the current step, in order.
+    outputs: Vec<Output>,
+}
+
+impl Agent {
+    /// Creates agent `id` with empty state, then applies its journaled `records`.
+    pub fn new(id: u64, template: Template, records: Vec<Record>) -> Self {
+        let mut agent = Self {
+            id,
+            template,
+            state: State::new(),
+            inbox: VecDeque::new(),
+            in_flight: Vec::new(),
+            result: None,
+            live: None,
+        };
+        for record in records {
+            match record {
+                Record::Event(event) => agent.inbox.push_back(event),
+                Record::Step(step) => agent.settle(step),
+            }
+        }
+        agent
+    }
+
+    /// Journals `event` and queues it.
+    pub fn send(&mut self, event: &[u8], journal: &mut Journal) {
+        journal.append_event(self.id, event);
+        self.inbox.push_back(event.to_vec());
+    }
+
+    /// Hands over the result of the call the agent waits on. It runs at the next
+    /// [`Agent::advance`].
+    pub fn deliver(&mut self, result: &[u8]) -> Result<()> {
+        if self.pending_call().is_none() || self.result.is_some() {
+            bail!("agent {} is not waiting for a result", self.id);
+        }
+        self.result = Some(result.to_vec());
+        Ok(())
+    }
+
+    /// Runs steps while the agent has input it can take: a delivered result or, between
+    /// invocations, the oldest queued event. Each step is journaled before it settles.
+    ///
+    /// Returns the call the agent made and now waits on, if any. If a step fails for a reason
+    /// other than a trap, it is the host's fault: the error is returned and nothing is journaled.
+    pub fn advance(&mut self, journal: &mut Journal) -> Result<Option<&[u8]>> {
+        let mut stepped = false;
+        loop {
+            let input = if let Some(result) = self.result.take() {
+                tagged(RESULT, &result)
+            } else if self.in_flight.is_empty()
+                && let Some(event) = self.inbox.front()
+            {
+                tagged(EVENT, event)
+            } else {
+                return Ok(self.pending_call().filter(|_| stepped));
+            };
+            let step = self.step(input)?;
+            journal.append_step(self.id, &step);
+            self.settle(step);
+            stepped = true;
+        }
+    }
+
+    /// Drops the live instance. The journal holds everything needed to rebuild it.
+    pub fn evict(&mut self) {
+        self.live = None;
+    }
+
+    /// The agent's committed state.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The call the open invocation waits on, if any.
+    pub fn pending_call(&self) -> Option<&[u8]> {
+        self.in_flight
+            .last()?
+            .outputs
+            .iter()
+            .find_map(|output| match output {
+                Output::Call(request) => Some(request.as_slice()),
+                Output::Put { .. } => None,
+            })
+    }
+
+    /// Runs one step on the live instance, rebuilding it first if it was evicted. A trap makes a
+    /// `Failed` step.
+    fn step(&mut self, input: Vec<u8>) -> Result<Step> {
+        let mut live = match self.live.take() {
+            Some(live) => live,
+            None => self.rebuild()?,
+        };
+        let (status, outputs) = live.run(&input).unwrap_or((Status::Failed, Vec::new()));
+        if status == Status::Waiting {
+            self.live = Some(live);
+        }
+        Ok(Step {
+            input,
+            status,
+            outputs,
+        })
+    }
+
+    /// Creates a fresh instance and replays the open invocation on it.
+    fn rebuild(&self) -> Result<Live> {
+        let mut live = Live::new(&self.template, &self.state)?;
+        for step in &self.in_flight {
+            let (status, outputs) = live.run(&step.input)?;
+            if status != step.status || outputs != step.outputs {
+                bail!("agent {}: replay diverged from the journal", self.id);
+            }
+        }
+        Ok(live)
+    }
+
+    /// Applies a journaled step. The step that opens an invocation takes the oldest queued event;
+    /// `Done` commits the invocation's writes, and `Failed` discards them.
+    fn settle(&mut self, step: Step) {
+        if self.in_flight.is_empty() {
+            self.inbox.pop_front();
+        }
+        match step.status {
+            Status::Waiting => self.in_flight.push(step),
+            Status::Done => {
+                self.in_flight.push(step);
+                for output in self.in_flight.drain(..).flat_map(|step| step.outputs) {
+                    if let Output::Put { key, value } = output {
+                        self.state.insert(key, value);
+                    }
+                }
+            }
+            Status::Failed => self.in_flight.clear(),
+        }
+    }
+}
+
+impl Live {
+    fn new(template: &Template, state: &State) -> Result<Self> {
+        let context = Context {
+            state: state.clone(),
+            outputs: Vec::new(),
+        };
+        let mut store = Store::new(template.0.module().engine(), context);
+        let instance = template.0.instantiate(&mut store)?;
+        Ok(Self { store, instance })
+    }
+
+    /// Writes `input` into the agent's buffer, runs one step, and collects its outputs.
+    fn run(&mut self, input: &[u8]) -> Result<(Status, Vec<Output>)> {
+        let store = &mut self.store;
+        let buffer = self
+            .instance
+            .get_typed_func::<u32, u32>(&mut *store, "agent_buffer")?;
+        let step = self
+            .instance
+            .get_typed_func::<(), i32>(&mut *store, "agent_step")?;
+        let memory = self
+            .instance
+            .get_memory(&mut *store, "memory")
+            .ok_or_else(|| format_err!("the agent exports no memory"))?;
+
+        let ptr = buffer.call(&mut *store, u32::try_from(input.len())?)?;
+        memory.write(&mut *store, usize::try_from(ptr)?, input)?;
+        let code = step.call(&mut *store, ())?;
+        let outputs = mem::take(&mut store.data_mut().outputs);
+        let calls = outputs
+            .iter()
+            .filter(|output| matches!(output, Output::Call(_)))
+            .count();
+        // A waiting agent waits on exactly one call, and a finished one leaves none unanswered.
+        let status = match (code, calls) {
+            (0, 1) => Status::Waiting,
+            (1, 0) => Status::Done,
+            _ => bail!("the agent returned status {code} after {calls} calls"),
+        };
+        Ok((status, outputs))
+    }
+}
+
+fn tagged(tag: u8, payload: &[u8]) -> Vec<u8> {
+    [&[tag], payload].concat()
+}
+
+/// `rt.kv_get`: copies the value of a key into the agent's buffer and returns its length, or -1
+/// if the key is unset.
+fn kv_get(
+    mut caller: Caller<'_, Context>,
+    key_ptr: u32,
+    key_len: u32,
+    out_ptr: u32,
+    out_cap: u32,
+) -> Result<i32> {
+    let key = read_string(&mut caller, key_ptr, key_len)?;
+    let Some(value) = caller.data().state.get(&key).cloned() else {
+        return Ok(-1);
+    };
+    if value.len() > usize::try_from(out_cap)? {
+        bail!("the value of `{key}` does not fit the agent's buffer");
+    }
+    memory(&mut caller)?.write(&mut caller, usize::try_from(out_ptr)?, value.as_bytes())?;
+    Ok(i32::try_from(value.len())?)
+}
+
+/// `rt.kv_put`: stages a write.
+fn kv_put(
+    mut caller: Caller<'_, Context>,
+    key_ptr: u32,
+    key_len: u32,
+    value_ptr: u32,
+    value_len: u32,
+) -> Result<()> {
+    let key = read_string(&mut caller, key_ptr, key_len)?;
+    let value = read_string(&mut caller, value_ptr, value_len)?;
+    caller.data_mut().outputs.push(Output::Put { key, value });
+    Ok(())
+}
+
+/// `rt.call`: requests an external call.
+fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
+    let request = read(&mut caller, ptr, len)?;
+    caller.data_mut().outputs.push(Output::Call(request));
+    Ok(())
+}
+
+fn memory(caller: &mut Caller<'_, Context>) -> Result<Memory> {
+    caller
+        .get_export("memory")
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| format_err!("the agent exports no memory"))
+}
+
+/// Copies `len` bytes at `ptr` out of the agent's memory.
+fn read(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<Vec<u8>> {
+    let start = usize::try_from(ptr)?;
+    let end = start + usize::try_from(len)?;
+    let memory = memory(caller)?;
+    let bytes = memory
+        .data(&*caller)
+        .get(start..end)
+        .ok_or_else(|| format_err!("the agent passed an out-of-bounds range"))?;
+    Ok(bytes.to_vec())
+}
+
+fn read_string(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<String> {
+    Ok(String::from_utf8(read(caller, ptr, len)?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
+
+    #[test]
+    fn replay_that_diverges_from_the_journal_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut journal, _) = Journal::open(&dir.path().join("journal")).unwrap();
+        let template = Template::new(&Engine::default(), COUNTER).unwrap();
+        let mut agent = Agent::new(1, template, Vec::new());
+        agent.send(b"increment", &mut journal);
+        agent.advance(&mut journal).unwrap();
+
+        agent.evict();
+        agent.in_flight[0].outputs = vec![Output::Call(b"something else".to_vec())];
+        agent.deliver(b"1").unwrap();
+
+        assert!(agent.advance(&mut journal).is_err());
+    }
+}

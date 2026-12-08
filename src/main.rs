@@ -1,53 +1,78 @@
-//! Runs the `greeter` agent through one invocation, with a crash while it waits for an external
-//! call.
+//! Runs ten thousand counter agents through two increments each, with a crash while they wait on
+//! their external calls.
 
+use std::time::Instant;
 use std::{env, fs, io};
 
-use colossal::{Agent, State};
+use colossal::{Runtime, Template};
 use wasmtime::{Engine, Result};
 
-const GREETER: &[u8] = include_bytes!(env!("GREETER_WASM"));
+const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
+const AGENTS: u64 = 10_000;
 
 fn main() -> Result<()> {
-    let engine = Engine::default();
     let path = env::temp_dir().join("colossal-demo.journal");
     if let Err(err) = fs::remove_file(&path)
         && err.kind() != io::ErrorKind::NotFound
     {
         return Err(err.into());
     }
-    let open = || {
-        let genesis = State::from([("greeting".into(), "Hello".into())]);
-        Agent::open(&engine, GREETER, &path, genesis)
+    let template = Template::new(&Engine::default(), COUNTER)?;
+    let open = || -> Result<Runtime> {
+        let mut runtime = Runtime::open(&path)?;
+        for id in 0..AGENTS {
+            runtime.add(id, &template)?;
+        }
+        Ok(runtime)
     };
+    let started = Instant::now();
 
-    let mut agent = open()?;
-    println!("state:    {:?}", agent.state());
-    let (status, _) = agent.start(b"greet")?;
-    println!("step 1:   read the greeting, asked for an external call -> {status:?}");
-
-    drop(agent);
-    println!("crash:    the process is gone; the journal file remains");
-
-    let mut agent = open()?;
-    let request = agent.pending_call().expect("the agent waits for a call");
-    let result = external_call(request);
+    let mut runtime = open()?;
+    for id in 0..AGENTS {
+        runtime.send(id, b"increment")?;
+        runtime.send(id, b"increment")?;
+    }
+    let calls = runtime.run()?;
+    println!("sent:     two increments to each of {AGENTS} agents");
     println!(
-        "restart:  read the journal, re-issued the pending call {:?}",
-        String::from_utf8_lossy(request)
+        "run:      {} agents read their count and wait on a call; the second increments queue",
+        calls.len()
     );
 
-    let (status, _) = agent.resume(&result)?;
-    let result_text = String::from_utf8_lossy(&result);
-    println!("step 2:   rebuilt by replay, got {result_text:?} -> {status:?}");
-    println!("state:    {:?}", agent.state());
+    drop(runtime);
+    let mut runtime = open()?;
+    let mut calls = runtime.run()?;
+    println!(
+        "crash:    restarted from the journal, which released {} calls again",
+        calls.len()
+    );
+
+    while !calls.is_empty() {
+        let answered = calls.len();
+        for (id, request) in calls {
+            runtime.resume(id, &external_call(&request))?;
+        }
+        calls = runtime.run()?;
+        println!(
+            "answer:   {answered} calls answered, {} new calls made",
+            calls.len()
+        );
+    }
+
+    let counted_two = (0..AGENTS)
+        .filter(|&id| runtime.state(id).and_then(|state| state.get("count")) == Some(&"2".into()))
+        .count();
+    println!(
+        "done:     {counted_two} of {AGENTS} agents counted to 2 in {:.2?}",
+        started.elapsed()
+    );
     Ok(())
 }
 
-/// Stands in for the outside world: answers the agent's request for a name.
+/// Stands in for the outside world: every counter is told to add 1.
 fn external_call(request: &[u8]) -> Vec<u8> {
     match request {
-        b"name" => b"world".to_vec(),
+        b"amount" => b"1".to_vec(),
         other => panic!("unexpected request: {:?}", String::from_utf8_lossy(other)),
     }
 }
