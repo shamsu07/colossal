@@ -11,15 +11,18 @@ const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 
 fn main() -> Result<()> {
-    let path = env::temp_dir().join("colossal-demo.journal");
-    if let Err(err) = fs::remove_file(&path)
+    let dir = env::temp_dir().join("colossal-demo");
+    if let Err(err) = fs::remove_dir_all(&dir)
         && err.kind() != io::ErrorKind::NotFound
     {
         return Err(err.into());
     }
+    fs::create_dir(&dir)?;
     let template = Template::new(COUNTER)?;
+    // One node, which leads alone.
     let open = || -> Result<Runtime> {
-        let mut runtime = Runtime::open(&path)?;
+        let mut runtime = Runtime::open(&dir.join("journal"), 1, &[1])?;
+        runtime.campaign()?;
         for id in 0..AGENTS {
             runtime.add(id, &template)?;
         }
@@ -29,8 +32,8 @@ fn main() -> Result<()> {
 
     let mut runtime = open()?;
     for id in 0..AGENTS {
-        runtime.send(id, b"increment");
-        runtime.send(id, b"increment");
+        runtime.send(id, b"increment")?;
+        runtime.send(id, b"increment")?;
     }
     let calls = runtime.run()?;
     println!("sent:     two increments to each of {AGENTS} agents");

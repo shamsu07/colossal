@@ -17,7 +17,7 @@ use wasmtime::{
     bail, format_err,
 };
 
-use crate::journal::{Journal, Record};
+use crate::journal::{Batch, Record};
 use crate::{Call, State};
 
 #[cfg(test)]
@@ -134,17 +134,22 @@ impl Agent {
             live: None,
         };
         for record in records {
-            match record {
-                Record::Event(event) => agent.inbox.push_back(event),
-                Record::Step(step) => agent.settle(step),
-            }
+            agent.apply(record);
         }
         agent
     }
 
-    /// Queues `event`, which the caller has journaled.
-    pub fn queue(&mut self, event: Vec<u8>) {
-        self.inbox.push_back(event);
+    /// Applies a record without running any code: queues an event, or settles a step.
+    pub fn apply(&mut self, record: Record) {
+        match record {
+            Record::Event(event) => self.inbox.push_back(event),
+            Record::Step(step) => self.settle(step),
+        }
+    }
+
+    /// Forgets everything the agent has applied, and starts again from empty state.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.id, self.template.clone(), Vec::new());
     }
 
     /// Hands over the result of call `id`, which the agent waits on. It runs at the next
@@ -158,15 +163,15 @@ impl Agent {
     }
 
     /// Runs steps while the agent has input it can take: a delivered result or, between
-    /// invocations, the oldest queued event. Each step is journaled before it settles.
+    /// invocations, the oldest queued event. Each step goes into `batch` before it settles.
     ///
     /// Returns the call the agent made and now waits on, if any, and adds the messages its steps
     /// sent to `messages`, each with its receiver. A sent message stays sent even if the
     /// invocation later fails. If a step fails for a reason other than a trap, it is the host's
-    /// fault: the error is returned and nothing is journaled.
+    /// fault: the error is returned and nothing goes into the batch.
     pub fn advance(
         &mut self,
-        journal: &mut Journal,
+        batch: &mut Batch,
         messages: &mut Vec<(u64, Vec<u8>)>,
     ) -> Result<Option<Call>> {
         let mut stepped = false;
@@ -177,7 +182,7 @@ impl Agent {
                 None => return Ok(self.pending_call().filter(|_| stepped)),
             };
             let step = self.step(result)?;
-            journal.append_step(self.id, &step);
+            batch.append_step(self.id, &step);
             for output in &step.outputs {
                 if let Output::Send { to, message } = output {
                     messages.push((*to, message.clone()));
@@ -455,18 +460,17 @@ mod tests {
 
     #[test]
     fn replay_that_diverges_from_the_journal_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut journal, _) = Journal::open(&dir.path().join("journal")).unwrap();
         let template = Template::new(COUNTER).unwrap();
         let mut agent = Agent::new(1, template, Vec::new());
-        agent.queue(b"increment".to_vec());
-        agent.advance(&mut journal, &mut Vec::new()).unwrap();
+        agent.apply(Record::Event(b"increment".to_vec()));
+        let mut batch = Batch::default();
+        agent.advance(&mut batch, &mut Vec::new()).unwrap();
 
         agent.evict();
         agent.in_flight[0].outputs = vec![Output::Call(b"something else".to_vec())];
         let call = agent.pending_call().unwrap();
         agent.deliver(call.id, b"1").unwrap();
 
-        assert!(agent.advance(&mut journal, &mut Vec::new()).is_err());
+        assert!(agent.advance(&mut batch, &mut Vec::new()).is_err());
     }
 }

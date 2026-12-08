@@ -6,6 +6,7 @@
 //! ```
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -81,14 +82,14 @@ fn measure(name: &str, wasm: &[u8]) {
     // One increment each for many agents, through the runtime: evicted while they wait, rebuilt
     // when the result arrives, with one journal sync per run.
     let dir = tempfile::tempdir().unwrap();
-    let mut runtime = Runtime::open(&dir.path().join("journal")).unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"));
     let agents = 0..RUNS as u64;
     for id in agents.clone() {
         runtime.add(id, &template).unwrap();
     }
     let started = Instant::now();
     for id in agents.clone() {
-        runtime.send(id, b"increment");
+        runtime.send(id, b"increment").unwrap();
     }
     for call in runtime.run().unwrap() {
         runtime.resume(&call, b"1").unwrap();
@@ -111,7 +112,7 @@ fn idle_agents() {
     const AGENTS: u64 = 100_000;
     let dir = tempfile::tempdir().unwrap();
     let template = Template::new(RUST_COUNTER).unwrap();
-    let mut runtime = Runtime::open(&dir.path().join("journal")).unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"));
     let before = rss_kib();
     for id in 0..AGENTS {
         runtime.add(id, &template).unwrap();
@@ -126,19 +127,27 @@ fn idle_agents() {
 fn journal_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
-    let mut runtime = Runtime::open(&path).unwrap();
+    let mut runtime = lone_node(&path);
     runtime
         .add(1, &Template::new(RUST_COUNTER).unwrap())
         .unwrap();
-    runtime.send(1, b"increment");
+    let before = fs::metadata(&path).unwrap().len();
+    runtime.send(1, b"increment").unwrap();
     for call in runtime.run().unwrap() {
         runtime.resume(&call, b"1").unwrap();
     }
     runtime.run().unwrap();
     println!(
-        "journal: {} bytes for one invocation, in two batches",
-        fs::metadata(&path).unwrap().len()
+        "journal: {} bytes for one invocation, in two entries",
+        fs::metadata(&path).unwrap().len() - before
     );
+}
+
+/// Opens a node that forms a group alone, and makes it lead.
+fn lone_node(path: &Path) -> Runtime {
+    let mut runtime = Runtime::open(path, 1, &[1]).unwrap();
+    runtime.campaign().unwrap();
+    runtime
 }
 
 /// Builds the Go counter, which needs Go 1.24 or later.

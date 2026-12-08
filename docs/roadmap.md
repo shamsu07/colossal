@@ -29,15 +29,23 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 5 | **Messages between agents.** An agent can send to another agent; delivery is exactly once through the journal. | Done. |
 | 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | Done. |
 | 7 | **Measure the cost** of agents written in Rust and in Go: startup, replay and memory per agent. | Done. The numbers are in [measurements.md](measurements.md). |
-| 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Killing the leader mid-invocation loses nothing and repeats no released call. |
+| 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Done. Killing the leader mid-invocation loses nothing, and the new leader releases the waiting call again under the same id rather than making a new one. |
 | 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | An agent that breaks out of Wasm still can't write the journal or reach the network, and no agent can message one it holds no capability for. |
 | 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
 
-Later review items (Raft barrier after election, channel retirement, attestation base, archive
-retention, key scoping, signed results) are picked up in stages 8 and 9 when the code they apply to
-exists. Channel retirement waits for stage 8: inside one journal, a message and its delivery are one
-write, so there are no channels to retire. Signed results wait for stage 9, when the gateway runs
-apart from the runtime that trusts its answers.
+Later review items (channel retirement, attestation base, archive retention, key scoping, signed
+results) are picked up when the code they apply to exists. Stage 8 settled the Raft barrier after
+election (review 2.2): a new leader serves only once it has committed an entry of its own term.
+Channel retirement waits for stage 10: all agents still share one Raft group, so a message and its
+delivery are one write, and there are no channels to retire. Signed results wait for stage 9, when
+the gateway runs apart from the runtime that trusts its answers.
+
+Stage 8 runs the nodes in one process. The caller carries their messages and decides when a node
+campaigns, as the design's controller would; a network between machines comes with stage 10. Until
+then, three simplifications stand. There are no heartbeats, so a follower that misses messages
+catches up at the next entry. The whole log stays in memory and is applied again after a restart,
+with no snapshots. And the sender of an event isn't told when it commits, so an event sent to a
+leader that dies first can be lost.
 
 Python agents come later, together with snapshots. Stage 7 showed that a language runtime's
 start-up, not its steps, is what costs: Go's is about 85 µs and 1.4 MiB per fresh instance, and

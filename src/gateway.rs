@@ -122,13 +122,14 @@ mod tests {
         let path = dir.path().join("journal");
         let template = Template::new(COUNTER).unwrap();
         let open = || {
-            let mut runtime = Runtime::open(&path).unwrap();
+            let mut runtime = Runtime::open(&path, 1, &[1]).unwrap();
+            runtime.campaign().unwrap();
             runtime.add(1, &template).unwrap();
             runtime
         };
 
         let mut runtime = open();
-        runtime.send(1, b"increment");
+        runtime.send(1, b"increment").unwrap();
         let calls = runtime.run().unwrap();
         gateway.call(&calls[0]).unwrap();
 

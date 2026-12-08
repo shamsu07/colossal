@@ -1,22 +1,30 @@
 //! A prototype of the Colossal runtime.
 //!
-//! A [`Runtime`] hosts many agents. Each agent runs a Wasm module that handles one event at a
-//! time: the steps from an event to its end are an invocation, and events that arrive meanwhile
-//! wait in a queue. During an invocation the agent may wait on an external call. The runtime hands
-//! the call to its caller, for example to a [`Gateway`], and feeds the result back in. An agent can
-//! also send messages to other agents, which arrive as events.
+//! A [`Runtime`] is one node of a group that hosts many agents. Each agent runs a Wasm module that
+//! handles one event at a time: the steps from an event to its end are an invocation, and events
+//! that arrive meanwhile wait in a queue. During an invocation the agent may wait on an external
+//! call. The runtime hands the call to its caller, for example to a [`Gateway`], and feeds the
+//! result back in. An agent can also send messages to other agents, which arrive as events.
 //!
-//! Every queued event and every step goes into one journal file, the only source of truth. The
-//! runtime works in batches: [`Runtime::run`] steps every agent that has new input, writes the
-//! batch to the journal, and only then releases the calls those steps made. A batch reaches the
-//! disk whole or not at all, and a message is journaled in the same batch as the step that sent
-//! it, so it is delivered exactly once. A restart reads the journal back. An agent's state is the
-//! writes of its finished invocations, and its live instance is only a cache: it is evicted while
-//! the agent waits, and rebuilt by replay when the result arrives.
+//! Every queued event and every step goes into one journal, the only source of truth, which Raft
+//! keeps the same on every node. One node leads. It works in batches: [`Runtime::run`] steps every
+//! agent that has new input and proposes the batch as one log entry. The calls those steps made are
+//! released only once the entry is committed, which means a majority of the nodes have it on disk.
+//! An entry commits whole or not at all, and a message is in the same entry as the step that sent
+//! it, so it is delivered exactly once.
+//!
+//! Every node applies committed entries to its own copy of the agents, without running them, so
+//! any up-to-date node can take over. A new leader releases again every call its agents wait on,
+//! under the same ids. An agent's live instance is only a cache: it is evicted while the agent
+//! waits, and rebuilt by replay when the result arrives.
+//!
+//! Nodes have no timers. The caller is the controller: it tells a node when to campaign, and it
+//! carries the messages nodes send each other.
 
 mod agent;
 mod gateway;
 mod journal;
+mod raft;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
@@ -25,10 +33,12 @@ use std::path::Path;
 use wasmtime::{Result, bail, format_err};
 
 use agent::Agent;
-use journal::{Journal, Record};
+use journal::{Batch, Journal, Record};
+use raft::Raft;
 
 pub use agent::Template;
 pub use gateway::Gateway;
+pub use raft::Message;
 
 /// An agent's durable key-value state.
 pub type State = BTreeMap<String, String>;
@@ -45,69 +55,107 @@ pub struct Call {
     pub request: Vec<u8>,
 }
 
-/// Many agents and their shared journal.
+/// One node: its copy of the journal, and the agents applied from it.
 pub struct Runtime {
-    journal: Journal,
+    raft: Raft,
     agents: HashMap<u64, Agent>,
-    /// Records of agents not added yet: read back from the journal, or events sent since.
+    /// Records of agents not added yet.
     parked: HashMap<u64, Vec<Record>>,
+    /// How many log entries the agents reflect. On the serving leader, these include entries it
+    /// proposed that are not committed yet.
+    applied: usize,
+    /// Whether this node serves as the leader: it takes input, runs agents and releases calls.
+    serving: bool,
+    /// Records for the leader's next entry.
+    batch: Batch,
     /// Agents that may have input to run.
     ready: BTreeSet<u64>,
-    /// Calls to release at the end of the next run.
-    calls: Vec<Call>,
-    /// Set while a run is in progress, and left set if it fails.
-    running: bool,
+    /// Calls made in entries not committed yet, each with the index of its entry.
+    waiting: Vec<(usize, Call)>,
+    /// Committed calls, to release at the next run.
+    released: Vec<Call>,
+    /// Set while a change may write the journal, and left set if it fails.
+    stopped: bool,
 }
 
 impl Runtime {
-    /// Opens the runtime's journal at `path`, creating it if missing. The agents it records come
-    /// back as they are added again.
-    pub fn open(path: &Path) -> Result<Self> {
-        let (journal, records) = Journal::open(path)?;
-        let mut parked: HashMap<u64, Vec<Record>> = HashMap::new();
-        for (id, record) in records {
-            parked.entry(id).or_default().push(record);
-        }
+    /// Opens node `node` of the group `members`, with its journal at `path`, creating it if
+    /// missing. The agents it records come back as they are added again and the node learns what
+    /// is committed.
+    pub fn open(path: &Path, node: u64, members: &[u64]) -> Result<Self> {
         Ok(Self {
-            journal,
+            raft: Raft::new(node, members, Journal::open(path)?)?,
             agents: HashMap::new(),
-            parked,
+            parked: HashMap::new(),
+            applied: 0,
+            serving: false,
+            batch: Batch::default(),
             ready: BTreeSet::new(),
-            calls: Vec::new(),
-            running: false,
+            waiting: Vec::new(),
+            released: Vec::new(),
+            stopped: false,
         })
     }
 
-    /// Adds agent `id`, which runs `template` and starts with empty state.
+    /// Adds agent `id`, which runs `template` and starts with empty state. Every node must add the
+    /// same agents with the same templates.
     ///
-    /// An agent the journal knows is restored, and must be added with the same template. If it
-    /// was waiting on a call, the next run releases the call again: the caller cannot know
-    /// whether it was made before the restart.
+    /// If the agent waits on a call and this node serves, the next run releases the call again:
+    /// the caller cannot know whether it was made.
     pub fn add(&mut self, id: u64, template: &Template) -> Result<()> {
         if self.agents.contains_key(&id) {
             bail!("agent {id} already exists");
         }
         let records = self.parked.remove(&id).unwrap_or_default();
         let agent = Agent::new(id, template.clone(), records);
-        if let Some(call) = agent.pending_call() {
-            self.calls.push(call);
+        if self.serving {
+            self.released.extend(agent.pending_call());
+            // Events sent before the agent was added start at the next run.
+            self.ready.insert(id);
         }
         self.agents.insert(id, agent);
-        // Events sent before the agent was added start at the next run.
-        self.ready.insert(id);
         Ok(())
     }
 
-    /// Queues `event` for agent `id`, which may be added later. It is on disk once the next run
-    /// returns.
-    pub fn send(&mut self, id: u64, event: &[u8]) {
-        self.journal.append_event(id, event);
+    /// Makes this node campaign to lead. It serves once it wins and has committed an entry of its
+    /// own term.
+    pub fn campaign(&mut self) -> Result<()> {
+        self.change(|node| {
+            node.raft.campaign()?;
+            node.catch_up()
+        })
+    }
+
+    /// Handles a message from node `from`.
+    pub fn receive(&mut self, from: u64, message: Message) -> Result<()> {
+        self.change(|node| {
+            node.raft.receive(from, message)?;
+            node.catch_up()
+        })
+    }
+
+    /// Takes the messages this node sends, each with its receiver, for the caller to deliver.
+    pub fn outbox(&mut self) -> Vec<(u64, Message)> {
+        self.raft.outbox()
+    }
+
+    /// Whether this node serves as the leader. Only the serving leader takes input and runs agents.
+    pub fn is_serving(&self) -> bool {
+        self.serving
+    }
+
+    /// Queues `event` for agent `id`, which may be added later. The event goes into the entry of
+    /// the next run.
+    pub fn send(&mut self, id: u64, event: &[u8]) -> Result<()> {
+        self.check_serving()?;
         self.queue(id, event.to_vec());
+        Ok(())
     }
 
     /// Delivers `result`, the answer to `call`. An answer to a call the agent no longer waits on,
     /// such as a late duplicate, is refused.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
+        self.check_serving()?;
         let agent = self
             .agents
             .get_mut(&call.agent)
@@ -117,21 +165,53 @@ impl Runtime {
         Ok(())
     }
 
-    /// Runs the agents that have input, writes the batch to the journal, and only then returns
-    /// the calls the agents made.
+    /// Runs the agents that have input and proposes what they did as one log entry. Returns the
+    /// calls that are committed and not released yet: on a lone node, those of this run.
     ///
     /// A run takes each agent once. Input an agent gets after its turn, such as a message it
     /// sends itself, waits for the next run: see [`Runtime::is_idle`]. Agents are evicted while
-    /// they wait, since for now we assume a call outlasts a replay. An error stops the runtime,
-    /// because memory may be ahead of the journal; reopen it to go on.
+    /// they wait, since for now we assume a call outlasts a replay.
     pub fn run(&mut self) -> Result<Vec<Call>> {
-        if self.running {
-            bail!("the runtime stopped after an error; reopen it");
+        self.change(Self::run_agents)
+    }
+
+    /// Whether the next run has nothing to do, unless new input arrives first.
+    pub fn is_idle(&self) -> bool {
+        self.ready.is_empty()
+    }
+
+    /// The state of agent `id`, as of the entries this node has applied. On the serving leader,
+    /// these include entries not committed yet.
+    pub fn state(&self, id: u64) -> Option<&State> {
+        self.agents.get(&id).map(Agent::state)
+    }
+
+    /// Makes a change that may write the journal. If it fails, the node stops for good, since
+    /// memory may be ahead of the journal or the journal may not match its files. Reopen it to go
+    /// on.
+    fn change<T>(&mut self, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.stopped {
+            bail!("the node stopped after an error; reopen it");
         }
-        self.running = true;
+        self.stopped = true;
+        let value = change(self)?;
+        self.stopped = false;
+        Ok(value)
+    }
+
+    fn check_serving(&self) -> Result<()> {
+        if !self.serving {
+            bail!("this node is not the serving leader");
+        }
+        Ok(())
+    }
+
+    fn run_agents(&mut self) -> Result<Vec<Call>> {
+        self.check_serving()?;
         let mut ran = BTreeSet::new();
         let mut later = BTreeSet::new();
         let mut messages = Vec::new();
+        let mut calls = Vec::new();
         while let Some(id) = self.ready.pop_first() {
             if !ran.insert(id) {
                 later.insert(id);
@@ -141,43 +221,81 @@ impl Runtime {
                 .agents
                 .get_mut(&id)
                 .expect("only added agents get input");
-            if let Some(call) = agent.advance(&mut self.journal, &mut messages)? {
-                self.calls.push(call);
+            if let Some(call) = agent.advance(&mut self.batch, &mut messages)? {
+                calls.push(call);
                 agent.evict();
             }
             for (to, message) in messages.drain(..) {
-                self.journal.append_event(to, &message);
                 self.queue(to, message);
             }
         }
         self.ready = later;
-        self.journal.sync()?;
-        self.running = false;
-        Ok(mem::take(&mut self.calls))
+        if !self.batch.is_empty() {
+            let index = self.raft.propose(mem::take(&mut self.batch).into_bytes())?;
+            self.applied = index;
+            self.waiting
+                .extend(calls.into_iter().map(|call| (index, call)));
+        }
+        self.catch_up()?;
+        Ok(mem::take(&mut self.released))
     }
 
-    /// Whether the next run has nothing to do, unless new input arrives first.
-    pub fn is_idle(&self) -> bool {
-        self.ready.is_empty()
-    }
-
-    /// The committed state of agent `id`.
-    pub fn state(&self, id: u64) -> Option<&State> {
-        self.agents.get(&id).map(Agent::state)
-    }
-
-    /// Queues `event` for agent `id`, or keeps it until the agent is added.
-    fn queue(&mut self, id: u64, event: Vec<u8>) {
-        match self.agents.get_mut(&id) {
-            Some(agent) => {
-                agent.queue(event);
-                self.ready.insert(id);
+    /// Brings the agents up to the commit index, and releases the calls that are now committed.
+    ///
+    /// A leader that lost the lead first forgets what it ran ahead of the log. A leader that
+    /// starts serving releases every call its agents wait on, since the old leader may have
+    /// released them or not.
+    fn catch_up(&mut self) -> Result<()> {
+        if self.serving && !self.raft.serving() {
+            self.reset();
+        }
+        while self.applied < self.raft.commit() {
+            let records = journal::records(&self.raft.entries()[self.applied].records)?;
+            for (id, record) in records {
+                self.apply(id, record);
             }
-            None => self
-                .parked
-                .entry(id)
-                .or_default()
-                .push(Record::Event(event)),
+            self.applied += 1;
+        }
+        if !self.serving && self.raft.serving() {
+            self.serving = true;
+            self.released
+                .extend(self.agents.values().filter_map(Agent::pending_call));
+            self.ready.extend(self.agents.keys());
+        }
+        let commit = self.raft.commit();
+        let committed = self.waiting.extract_if(.., |(index, _)| *index <= commit);
+        self.released.extend(committed.map(|(_, call)| call));
+        Ok(())
+    }
+
+    /// Forgets everything applied, to apply the committed log again.
+    fn reset(&mut self) {
+        for agent in self.agents.values_mut() {
+            agent.reset();
+        }
+        self.parked.clear();
+        self.applied = 0;
+        self.serving = false;
+        self.batch = Batch::default();
+        self.ready.clear();
+        self.waiting.clear();
+        self.released.clear();
+    }
+
+    /// Queues `event` for agent `id` in the leader's next entry.
+    fn queue(&mut self, id: u64, event: Vec<u8>) {
+        self.batch.append_event(id, &event);
+        if self.agents.contains_key(&id) {
+            self.ready.insert(id);
+        }
+        self.apply(id, Record::Event(event));
+    }
+
+    /// Applies a record to agent `id`, or keeps it until the agent is added.
+    fn apply(&mut self, id: u64, record: Record) {
+        match self.agents.get_mut(&id) {
+            Some(agent) => agent.apply(record),
+            None => self.parked.entry(id).or_default().push(record),
         }
     }
 }
@@ -190,9 +308,11 @@ mod tests {
 
     const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 
-    /// Opens the runtime at `path` with agents 1, 2 and so on, running `agents` in order.
+    /// Opens a lone node at `path`, makes it lead, and adds agents 1, 2 and so on, running
+    /// `agents` in order.
     fn open(path: &Path, agents: &[&[u8]]) -> Runtime {
-        let mut runtime = Runtime::open(path).unwrap();
+        let mut runtime = Runtime::open(path, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
         for (id, wasm) in (1..).zip(agents) {
             runtime.add(id, &Template::new(wasm).unwrap()).unwrap();
         }
@@ -211,6 +331,68 @@ mod tests {
         let call = calls.remove(0);
         assert_eq!((call.agent, call.request.as_slice()), (id, &b"amount"[..]));
         call
+    }
+
+    /// Nodes 1, 2 and 3, each with the counter as agent 1, and the network between them, which
+    /// carries messages only when the test says so.
+    struct Cluster {
+        dir: tempfile::TempDir,
+        template: Template,
+        nodes: BTreeMap<u64, Runtime>,
+    }
+
+    impl Cluster {
+        fn new() -> Self {
+            let mut cluster = Self {
+                dir: tempfile::tempdir().unwrap(),
+                template: Template::new(COUNTER).unwrap(),
+                nodes: BTreeMap::new(),
+            };
+            for id in 1..=3 {
+                cluster.start(id);
+            }
+            cluster
+        }
+
+        /// Starts node `id`, or restarts it from its journal.
+        fn start(&mut self, id: u64) {
+            let path = self.dir.path().join(format!("node{id}"));
+            let mut node = Runtime::open(&path, id, &[1, 2, 3]).unwrap();
+            node.add(1, &self.template).unwrap();
+            self.nodes.insert(id, node);
+        }
+
+        fn node(&mut self, id: u64) -> &mut Runtime {
+            self.nodes.get_mut(&id).unwrap()
+        }
+
+        /// Sends the messages in every node's outbox, delivering those `link` lets through and
+        /// losing the rest. Returns whether there were any.
+        fn round(&mut self, link: impl Fn(u64, u64) -> bool) -> bool {
+            let mut sent = Vec::new();
+            for (&from, node) in &mut self.nodes {
+                sent.extend(node.outbox().into_iter().map(|(to, m)| (from, to, m)));
+            }
+            let any = !sent.is_empty();
+            for (from, to, message) in sent {
+                if link(from, to)
+                    && let Some(node) = self.nodes.get_mut(&to)
+                {
+                    node.receive(from, message).unwrap();
+                }
+            }
+            any
+        }
+
+        /// Sends messages, and the answers to them, until no more come.
+        fn settle(&mut self, link: impl Fn(u64, u64) -> bool) {
+            while self.round(&link) {}
+        }
+    }
+
+    /// Every link works.
+    fn all(_: u64, _: u64) -> bool {
+        true
     }
 
     /// An agent that forwards every event to agent `to`.
@@ -236,8 +418,8 @@ mod tests {
     fn increments_queue_behind_the_open_invocation() {
         let dir = tempfile::tempdir().unwrap();
         let mut runtime = open(&dir.path().join("journal"), &[COUNTER]);
-        runtime.send(1, b"increment");
-        runtime.send(1, b"increment");
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
 
         // The first increment waits on its call, and the second waits for the first.
         let first = amount_call(&mut runtime, 1);
@@ -263,8 +445,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut runtime = open(&path, &[COUNTER]);
-        runtime.send(1, b"increment");
-        runtime.send(1, b"increment");
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
 
         let mut calls = runtime.run().unwrap();
         while !calls.is_empty() {
@@ -283,7 +465,7 @@ mod tests {
         let path = dir.path().join("journal");
         let mut runtime = open(&path, &[COUNTER]);
         let event = vec![b'x'; 10_000];
-        runtime.send(1, &event);
+        runtime.send(1, &event).unwrap();
         amount_call(&mut runtime, 1);
 
         // The design's budget (G2.1): a step's journal bytes are at most its input and outputs,
@@ -300,8 +482,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut runtime = open(&path, &[COUNTER]);
-        runtime.send(1, b"increment");
-        runtime.send(1, b"increment");
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
         let call = amount_call(&mut runtime, 1);
 
         // The amount is not a number, so the agent traps, and the next increment starts.
@@ -339,7 +521,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut runtime = open(&path, &[&wasm]);
-        runtime.send(1, b"go");
+        runtime.send(1, b"go").unwrap();
         let calls = runtime.run().unwrap();
 
         let (random, time) = calls[0].request.split_at(8);
@@ -368,8 +550,8 @@ mod tests {
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut runtime = open(&dir.path().join("journal"), &[&wasm]);
-        runtime.send(1, b"go");
-        runtime.send(1, b"go");
+        runtime.send(1, b"go").unwrap();
+        runtime.send(1, b"go").unwrap();
 
         // Both invocations fail, and the runtime carries on.
         assert!(runtime.run().unwrap().is_empty());
@@ -383,8 +565,8 @@ mod tests {
         let relay = relay(2);
         let agents: &[&[u8]] = &[&relay, COUNTER];
         let mut runtime = open(&path, agents);
-        runtime.send(1, b"increment");
-        runtime.send(1, b"increment");
+        runtime.send(1, b"increment").unwrap();
+        runtime.send(1, b"increment").unwrap();
 
         // The relay forwards both increments. The counter starts the first and queues the second.
         let mut calls = vec![amount_call(&mut runtime, 2)];
@@ -399,11 +581,82 @@ mod tests {
     }
 
     #[test]
+    fn killing_the_leader_mid_invocation_loses_nothing() {
+        let mut cluster = Cluster::new();
+        cluster.node(1).campaign().unwrap();
+        cluster.settle(all);
+        cluster.node(1).send(1, b"increment").unwrap();
+        assert!(
+            cluster.node(1).run().unwrap().is_empty(),
+            "the call waits until its step is committed"
+        );
+
+        // Node 2 stores the step and says so, which commits it, and node 1 releases the call. Node
+        // 1 dies before it tells anyone the step is committed, and node 3 never got the step.
+        cluster.round(|from, to| (from, to) == (1, 2));
+        cluster.round(|from, to| (from, to) == (2, 1));
+        let calls = cluster.node(1).run().unwrap();
+        assert_eq!(calls.len(), 1);
+        cluster.nodes.remove(&1);
+
+        // Node 3 lacks the step, so it can't win the lead. Node 2 can, and it releases the same
+        // call again rather than making a new one.
+        cluster.node(3).campaign().unwrap();
+        cluster.settle(all);
+        assert!(!cluster.node(3).is_serving());
+        cluster.node(2).campaign().unwrap();
+        cluster.settle(all);
+        assert_eq!(cluster.node(2).run().unwrap(), calls);
+
+        // Node 1 comes back while the invocation finishes, and every node agrees on the count.
+        cluster.start(1);
+        cluster.node(2).resume(&calls[0], b"1").unwrap();
+        cluster.node(2).run().unwrap();
+        cluster.settle(all);
+        for id in 1..=3 {
+            assert_eq!(count(cluster.node(id), 1), Some("1"), "node {id}");
+        }
+    }
+
+    #[test]
+    fn a_deposed_leader_forgets_what_it_ran_alone() {
+        let mut cluster = Cluster::new();
+        cluster.node(1).campaign().unwrap();
+        cluster.settle(all);
+
+        // Node 1 runs an increment, but the network has cut it off. Node 2 takes the lead and runs
+        // an increment of its own.
+        let apart = |from, to| from != 1 && to != 1;
+        cluster.node(1).send(1, b"increment").unwrap();
+        cluster.node(1).run().unwrap();
+        cluster.node(2).campaign().unwrap();
+        cluster.settle(apart);
+        cluster.node(2).send(1, b"increment").unwrap();
+        cluster.node(2).run().unwrap();
+        cluster.settle(apart);
+        let calls = cluster.node(2).run().unwrap();
+        cluster.node(2).resume(&calls[0], b"1").unwrap();
+        cluster.node(2).run().unwrap();
+
+        // Node 1 hears from the new leader and drops its own increment. When it leads again, it
+        // has nothing left to run.
+        cluster.settle(all);
+        cluster.node(1).campaign().unwrap();
+        cluster.settle(all);
+        assert!(cluster.node(1).run().unwrap().is_empty());
+        cluster.settle(all);
+        assert!(cluster.node(1).run().unwrap().is_empty());
+        for id in 1..=3 {
+            assert_eq!(count(cluster.node(id), 1), Some("1"), "node {id}");
+        }
+    }
+
+    #[test]
     fn a_run_takes_each_agent_once() {
         // An agent that messages itself would otherwise keep a run going forever.
         let dir = tempfile::tempdir().unwrap();
         let mut runtime = open(&dir.path().join("journal"), &[&relay(1)]);
-        runtime.send(1, b"ping");
+        runtime.send(1, b"ping").unwrap();
         for _ in 0..3 {
             assert!(runtime.run().unwrap().is_empty());
             assert!(!runtime.is_idle());

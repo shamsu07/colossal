@@ -54,8 +54,8 @@ Two more numbers don't depend on the language:
 
 - **An idle agent**, one with nothing to run and no instance, takes 452–454 bytes. Measured over
   100,000 agents.
-- **The journal** takes 223 bytes for one invocation: 120 for the event and the first step, 103
-  for the second step.
+- **The journal** takes 239 bytes for one invocation: 128 for the event and the first step, 111
+  for the second step. Each is one log entry, which carries its Raft term.
 
 ## Against the design's estimates
 
@@ -63,7 +63,7 @@ Two more numbers don't depend on the language:
 |---|---|---|---|
 | G1.1 fresh instance p99 | ≤ 10 µs | 7–12 µs, at the line | 113–120 µs, about 11× over |
 | G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 1.5 MiB, about 10× over |
-| G2.1 journal bytes per step | ≤ input + outputs + KV deltas + 256 B | 120 B against 272 B, and 103 B against 264 B | the same format |
+| G2.1 journal bytes per step | ≤ input + outputs + KV deltas + 256 B | 128 B against 272 B, and 111 B against 264 B | the same format |
 | G2.2 invocation start p99 | ≤ 1 ms with 64 KiB of state, decode included | 12–13 µs | 112–130 µs |
 
 The counter's state is a few bytes, so G2.2 is only half tested: the 64 KiB case is still open.
