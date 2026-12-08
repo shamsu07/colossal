@@ -40,6 +40,7 @@ impl Template {
         linker.func_wrap("rt", "kv_get", kv_get)?;
         linker.func_wrap("rt", "kv_put", kv_put)?;
         linker.func_wrap("rt", "call", call)?;
+        linker.func_wrap("rt", "send", send)?;
         linker.func_wrap("rt", "now", now)?;
         linker.func_wrap("rt", "random", random)?;
         Ok(Self(linker.instantiate_pre(&module)?))
@@ -53,6 +54,8 @@ pub enum Output {
     Put { key: String, value: String },
     /// Make an external call; its result is the agent's next input.
     Call(Vec<u8>),
+    /// Send `message` to agent `to`, where it arrives as an event.
+    Send { to: u64, message: Vec<u8> },
 }
 
 /// Where an invocation stands after a step.
@@ -129,10 +132,9 @@ impl Agent {
         agent
     }
 
-    /// Journals `event` and queues it.
-    pub fn send(&mut self, event: &[u8], journal: &mut Journal) {
-        journal.append_event(self.id, event);
-        self.inbox.push_back(event.to_vec());
+    /// Queues `event`, which the caller has journaled.
+    pub fn queue(&mut self, event: Vec<u8>) {
+        self.inbox.push_back(event);
     }
 
     /// Hands over the result of the call the agent waits on. It runs at the next
@@ -148,9 +150,15 @@ impl Agent {
     /// Runs steps while the agent has input it can take: a delivered result or, between
     /// invocations, the oldest queued event. Each step is journaled before it settles.
     ///
-    /// Returns the call the agent made and now waits on, if any. If a step fails for a reason
-    /// other than a trap, it is the host's fault: the error is returned and nothing is journaled.
-    pub fn advance(&mut self, journal: &mut Journal) -> Result<Option<&[u8]>> {
+    /// Returns the call the agent made and now waits on, if any, and adds the messages its steps
+    /// sent to `messages`, each with its receiver. A sent message stays sent even if the
+    /// invocation later fails. If a step fails for a reason other than a trap, it is the host's
+    /// fault: the error is returned and nothing is journaled.
+    pub fn advance(
+        &mut self,
+        journal: &mut Journal,
+        messages: &mut Vec<(u64, Vec<u8>)>,
+    ) -> Result<Option<&[u8]>> {
         let mut stepped = false;
         loop {
             let input = if let Some(result) = self.result.take() {
@@ -164,6 +172,11 @@ impl Agent {
             };
             let step = self.step(input)?;
             journal.append_step(self.id, &step);
+            for output in &step.outputs {
+                if let Output::Send { to, message } = output {
+                    messages.push((*to, message.clone()));
+                }
+            }
             self.settle(step);
             stepped = true;
         }
@@ -187,7 +200,7 @@ impl Agent {
             .iter()
             .find_map(|output| match output {
                 Output::Call(request) => Some(request.as_slice()),
-                Output::Put { .. } => None,
+                Output::Put { .. } | Output::Send { .. } => None,
             })
     }
 
@@ -347,6 +360,13 @@ fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
     Ok(())
 }
 
+/// `rt.send`: sends a message to agent `to`.
+fn send(mut caller: Caller<'_, Context>, to: u64, ptr: u32, len: u32) -> Result<()> {
+    let message = read(&mut caller, ptr, len)?;
+    caller.data_mut().outputs.push(Output::Send { to, message });
+    Ok(())
+}
+
 /// `rt.now`: the step's time, in nanoseconds since the Unix epoch.
 fn now(caller: Caller<'_, Context>) -> i64 {
     caller.data().time
@@ -399,13 +419,13 @@ mod tests {
         let (mut journal, _) = Journal::open(&dir.path().join("journal")).unwrap();
         let template = Template::new(COUNTER).unwrap();
         let mut agent = Agent::new(1, template, Vec::new());
-        agent.send(b"increment", &mut journal);
-        agent.advance(&mut journal).unwrap();
+        agent.queue(b"increment".to_vec());
+        agent.advance(&mut journal, &mut Vec::new()).unwrap();
 
         agent.evict();
         agent.in_flight[0].outputs = vec![Output::Call(b"something else".to_vec())];
         agent.deliver(b"1").unwrap();
 
-        assert!(agent.advance(&mut journal).is_err());
+        assert!(agent.advance(&mut journal, &mut Vec::new()).is_err());
     }
 }

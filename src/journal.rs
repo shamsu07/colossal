@@ -1,13 +1,13 @@
 //! The journal: one append-only file of records for all of a runtime's agents, and the only source
 //! of truth.
 //!
-//! A record is an event queued for an agent or a step an agent ran. Each is framed with a CRC-32
-//! checksum and a length; the checksum covers both the length and the record. Records collect in
-//! memory and reach the disk in batches: [`Journal::sync`] writes them and returns once they are
-//! durable, and nothing a record caused is released before that. So a crash can only damage the
-//! unacknowledged tail. A process crash leaves part of a frame; a machine crash can leave garbage.
-//! Opening the journal drops everything from the first frame that is incomplete or fails its
-//! checksum.
+//! A record is an event queued for an agent or a step an agent ran. Records collect in memory and
+//! reach the disk in batches: [`Journal::sync`] writes a batch as one frame and returns once it is
+//! durable, and nothing a record caused is released before that. A frame is a CRC-32 checksum, a
+//! length, and the batch; the checksum covers the length and the batch. So a crash can only damage
+//! the unacknowledged last frame. A process crash leaves part of it; a machine crash can leave
+//! garbage. Opening the journal drops everything from the first frame that is incomplete or fails
+//! its checksum, which makes every batch all or nothing.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -20,8 +20,8 @@ use crate::agent::{Output, Status, Step};
 /// An open journal file, positioned for appending.
 pub struct Journal {
     file: File,
-    /// Frames appended since the last sync.
-    unsynced: Vec<u8>,
+    /// The records appended since the last sync, each with its length in front.
+    batch: Vec<u8>,
 }
 
 /// A journaled record of one agent.
@@ -50,44 +50,48 @@ impl Journal {
         file.read_to_end(&mut bytes)?;
         let mut records = Vec::new();
         let mut rest = bytes.as_slice();
-        while let Some(body) = next_frame(&mut rest) {
-            records.push(decode(body)?);
+        while let Some(mut batch) = next_frame(&mut rest) {
+            while !batch.is_empty() {
+                records.push(decode(take_bytes(&mut batch)?)?);
+            }
         }
         file.set_len(u64::try_from(bytes.len() - rest.len())?)?;
         let journal = Self {
             file,
-            unsynced: Vec::new(),
+            batch: Vec::new(),
         };
         Ok((journal, records))
     }
 
-    /// Appends an event queued for `agent`.
+    /// Appends an event queued for `agent` to the batch.
     pub fn append_event(&mut self, agent: u64, event: &[u8]) {
-        let mut body = agent.to_le_bytes().to_vec();
-        body.push(0);
-        put_bytes(&mut body, event);
-        push_frame(&mut self.unsynced, &body);
+        let mut record = agent.to_le_bytes().to_vec();
+        record.push(0);
+        put_bytes(&mut record, event);
+        put_bytes(&mut self.batch, &record);
     }
 
-    /// Appends a step `agent` ran.
+    /// Appends a step `agent` ran to the batch.
     pub fn append_step(&mut self, agent: u64, step: &Step) {
-        let mut body = agent.to_le_bytes().to_vec();
-        body.push(1);
-        encode_step(&mut body, step);
-        push_frame(&mut self.unsynced, &body);
+        let mut record = agent.to_le_bytes().to_vec();
+        record.push(1);
+        encode_step(&mut record, step);
+        put_bytes(&mut self.batch, &record);
     }
 
-    /// Writes the appended records and returns once they are on disk.
+    /// Writes the batch as one frame and returns once it is on disk.
     ///
-    /// After an error the file may end in a partial frame, and records appended after it would be
+    /// After an error the file may end in a partial frame, and frames written after it would be
     /// lost on the next open. The journal must not be used again until it is reopened.
     pub fn sync(&mut self) -> Result<()> {
-        if self.unsynced.is_empty() {
+        if self.batch.is_empty() {
             return Ok(());
         }
-        self.file.write_all(&self.unsynced)?;
+        let mut frame = Vec::with_capacity(12 + self.batch.len());
+        push_frame(&mut frame, &self.batch);
+        self.file.write_all(&frame)?;
         self.file.sync_data()?;
-        self.unsynced.clear();
+        self.batch.clear();
         Ok(())
     }
 }
@@ -139,6 +143,11 @@ fn encode_step(out: &mut Vec<u8>, step: &Step) {
                 out.push(1);
                 put_bytes(out, request);
             }
+            Output::Send { to, message } => {
+                out.push(2);
+                out.extend(to.to_le_bytes());
+                put_bytes(out, message);
+            }
         }
     }
 }
@@ -171,6 +180,10 @@ fn decode_step(mut body: &[u8]) -> Result<Step> {
                 value: String::from_utf8(take_bytes(&mut body)?.to_vec())?,
             },
             [1] => Output::Call(take_bytes(&mut body)?.to_vec()),
+            [2] => Output::Send {
+                to: u64::from_le_bytes(take(&mut body, 8)?.try_into()?),
+                message: take_bytes(&mut body)?.to_vec(),
+            },
             _ => bail!("corrupt journal: unknown output kind"),
         });
     }
@@ -219,10 +232,16 @@ mod tests {
             time: 1_700_000_000_500_000_000,
             seed: [9; 32],
             status: Status::Done,
-            outputs: vec![Output::Put {
-                key: "count".into(),
-                value: "1".into(),
-            }],
+            outputs: vec![
+                Output::Put {
+                    key: "count".into(),
+                    value: "1".into(),
+                },
+                Output::Send {
+                    to: 1,
+                    message: b"counted".to_vec(),
+                },
+            ],
         };
         vec![
             (1, Record::Event(b"increment".to_vec())),
@@ -257,7 +276,7 @@ mod tests {
     fn damaged_tail_is_dropped() {
         // A process crash leaves part of a frame; a machine crash can leave zeros.
         let mut frame = Vec::new();
-        push_frame(&mut frame, b"a record that was never acknowledged");
+        push_frame(&mut frame, b"a batch that was never acknowledged");
         for tail in [&frame[..10], &[0; 16]] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("journal");
@@ -272,5 +291,19 @@ mod tests {
             let (_, records) = Journal::open(&path).unwrap();
             assert_eq!(records, sample());
         }
+    }
+
+    #[test]
+    fn a_batch_is_all_or_nothing() {
+        // A crash while a batch is written must not keep its first records.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let (mut journal, _) = Journal::open(&path).unwrap();
+        append(&mut journal, &sample());
+        let len = journal.file.metadata().unwrap().len();
+        journal.file.set_len(len - 1).unwrap();
+
+        let (_, records) = Journal::open(&path).unwrap();
+        assert!(records.is_empty());
     }
 }

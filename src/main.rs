@@ -29,8 +29,8 @@ fn main() -> Result<()> {
 
     let mut runtime = open()?;
     for id in 0..AGENTS {
-        runtime.send(id, b"increment")?;
-        runtime.send(id, b"increment")?;
+        runtime.send(id, b"increment");
+        runtime.send(id, b"increment");
     }
     let calls = runtime.run()?;
     println!("sent:     two increments to each of {AGENTS} agents");
