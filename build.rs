@@ -1,4 +1,4 @@
-//! Compiles the example `counter` agent to Wasm, so the demo and the tests can embed it.
+//! Builds the example `counter` agent to Wasm for the demo and tests to embed.
 
 use std::env;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ fn main() {
         .arg(root.join("agents/counter/Cargo.toml"))
         .arg("--target-dir")
         .arg(&target_dir)
-        // Flags meant for this crate's host build must not leak into the Wasm build.
+        // Host-only flags must not leak into the Wasm build.
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .status()
         .expect("cargo runs");

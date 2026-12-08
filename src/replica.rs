@@ -1,14 +1,10 @@
-//! One node's copy of the replicated journal, kept the same as the others' by raft-rs, the Raft
-//! library TiKV runs on.
+//! One node's replica of the journal, driven by raft-rs.
 //!
-//! raft-rs does no I/O of its own. After each change it hands back what is ready: entries and hard
-//! state to save, messages to send, and entries that are now committed. A replica saves them in its
-//! journal and puts the messages in its outbox for the caller to deliver. Any message may be lost,
-//! delayed, repeated or reordered.
+//! raft-rs does no I/O: the replica persists what it has ready to the journal and queues its
+//! messages for the caller to deliver, which may lose, repeat or reorder them.
 //!
-//! As the design asks (L3-D1), nodes never start an election on their own: the controller decides
-//! when a node campaigns. Only the leader's clock runs, and each tick sends a heartbeat, which also
-//! brings back followers that missed messages.
+//! Nodes never start elections on their own; the controller decides who campaigns (L3-D1). Only
+//! the leader's clock runs, and its heartbeats repair lost messages.
 
 use std::mem;
 use std::path::Path;
@@ -17,21 +13,20 @@ use raft::eraftpb::{Entry, Message};
 use raft::storage::MemStorage;
 use raft::{Config, GetEntriesContext, RawNode, StateRole, Storage};
 use slog::{Discard, Logger, o};
-use wasmtime::{Result, bail};
 
 use crate::journal::Journal;
+use crate::{Error, Result};
 
-pub struct Replica {
+pub(crate) struct Replica {
     node: RawNode<MemStorage>,
     journal: Journal,
     outbox: Vec<Message>,
 }
 
 impl Replica {
-    /// Opens node `id` of the group `members`, with its journal at `path`.
-    pub fn open(id: u64, members: &[u64], path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path, id: u64, members: &[u64]) -> Result<Self> {
         if !members.contains(&id) {
-            bail!("node {id} is not one of the members {members:?}");
+            return Err(Error::NotMember(id));
         }
         let (journal, entries, state) = Journal::open(path)?;
         let storage = MemStorage::new_with_conf_state((members.to_vec(), Vec::new()));
@@ -40,7 +35,6 @@ impl Replica {
         let config = Config {
             id,
             heartbeat_tick: 1,
-            // A follower that is behind catches up a megabyte of entries per message.
             max_size_per_msg: 1 << 20,
             ..Config::default()
         };
@@ -52,58 +46,53 @@ impl Replica {
         })
     }
 
-    pub fn is_leader(&self) -> bool {
+    pub(crate) fn is_leader(&self) -> bool {
         self.node.raft.state == StateRole::Leader
     }
 
-    /// Whether this node leads and has committed an entry of its own term. Then every entry before
-    /// it is committed too, so the log holds everything any earlier leader committed. A new
-    /// leader must not serve before that (review 2.2).
-    pub fn serving(&self) -> bool {
+    /// Leads, and has committed an entry of its own term, so its log holds everything earlier
+    /// leaders committed (review 2.2).
+    pub(crate) fn can_serve(&self) -> bool {
         self.is_leader() && self.node.raft.commit_to_current_term()
     }
 
-    /// The index of the last committed entry.
-    pub fn commit(&self) -> u64 {
+    pub(crate) fn commit_index(&self) -> u64 {
         self.node.raft.raft_log.committed
     }
 
-    pub fn campaign(&mut self) -> Result<()> {
+    pub(crate) fn campaign(&mut self) -> Result<()> {
         Ok(self.node.campaign()?)
     }
 
-    /// Advances the leader's clock by one tick, which sends a heartbeat. Other nodes' clocks stand
-    /// still, so they never start an election.
-    pub fn tick(&mut self) {
+    /// Followers' clocks stand still, so they never time out and campaign.
+    pub(crate) fn tick(&mut self) {
         if self.is_leader() {
             self.node.tick();
         }
     }
 
-    /// Proposes an entry of `records` and returns its index.
-    pub fn propose(&mut self, records: Vec<u8>) -> Result<u64> {
+    /// Returns the new entry's index.
+    pub(crate) fn propose(&mut self, records: Vec<u8>) -> Result<u64> {
         self.node.propose(Vec::new(), records)?;
         Ok(self.node.raft.raft_log.last_index())
     }
 
-    pub fn receive(&mut self, message: Message) -> Result<()> {
+    pub(crate) fn receive(&mut self, message: Message) -> Result<()> {
         Ok(self.node.step(message)?)
     }
 
-    /// Takes the messages to send. Each names its receiver.
-    pub fn outbox(&mut self) -> Vec<Message> {
+    pub(crate) fn take_messages(&mut self) -> Vec<Message> {
         mem::take(&mut self.outbox)
     }
 
-    /// Saves what raft-rs has ready and queues its messages, as the raft-rs documentation
-    /// prescribes. Returns the entries that are newly committed, oldest first.
-    pub fn advance(&mut self) -> Result<Vec<Entry>> {
+    /// Runs raft-rs's ready loop and returns the newly committed entries, oldest first.
+    pub(crate) fn advance(&mut self) -> Result<Vec<Entry>> {
         let mut committed = Vec::new();
         while self.node.has_ready() {
             let mut ready = self.node.ready();
-            // Nothing compacts the log yet, so no leader ever sends a snapshot.
+            // Nothing compacts the log yet, so no leader should send one.
             if !ready.snapshot().is_empty() {
-                bail!("snapshots are not supported yet");
+                return Err(Error::Unsupported("snapshots"));
             }
             self.outbox.extend(ready.take_messages());
             committed.extend(ready.take_committed_entries());
@@ -125,13 +114,12 @@ impl Replica {
         Ok(committed)
     }
 
-    /// Every committed entry, oldest first.
-    pub fn committed(&self) -> Result<Vec<Entry>> {
+    pub(crate) fn committed_entries(&self) -> Result<Vec<Entry>> {
         let context = GetEntriesContext::empty(false);
         Ok(self
             .node
             .store()
-            .entries(1, self.commit() + 1, None, context)?)
+            .entries(1, self.commit_index() + 1, None, context)?)
     }
 }
 
@@ -149,7 +137,7 @@ mod tests {
     #[test]
     fn random_faults_never_change_a_committed_entry() {
         let dir = tempfile::tempdir().unwrap();
-        let open = |id: u64| Replica::open(id, &MEMBERS, &dir.path().join(id.to_string())).unwrap();
+        let open = |id: u64| Replica::open(&dir.path().join(id.to_string()), id, &MEMBERS).unwrap();
         let mut nodes: BTreeMap<u64, Replica> = MEMBERS.map(|id| (id, open(id))).into();
         let mut network = Vec::new();
         let mut random = ChaCha20Rng::seed_from_u64(0);
@@ -210,11 +198,10 @@ mod tests {
         }
     }
 
-    /// Saves what every node has ready, and puts its messages on the network.
     fn advance(nodes: &mut BTreeMap<u64, Replica>, network: &mut Vec<Message>) {
         for node in nodes.values_mut() {
             node.advance().unwrap();
-            network.extend(node.outbox());
+            network.extend(node.take_messages());
         }
     }
 
@@ -230,8 +217,8 @@ mod tests {
         }
     }
 
-    /// Checks Raft's safety rules: one leader per term, every node agrees on what any node knows
-    /// to be committed, and a majority holds every committed entry.
+    /// Raft's safety rules: one leader per term, agreement on every committed entry, and a
+    /// majority holding each one.
     fn check(
         nodes: &BTreeMap<u64, Replica>,
         committed: &mut Vec<Entry>,
@@ -248,7 +235,7 @@ mod tests {
                 );
             }
             let log = raft.raft_log.all_entries();
-            let known = &log[..usize::try_from(node.commit()).unwrap()];
+            let known = &log[..usize::try_from(node.commit_index()).unwrap()];
             let shared = known.len().min(committed.len());
             assert_eq!(known[..shared], committed[..shared], "node {id} disagrees");
             if known.len() > committed.len() {

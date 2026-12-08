@@ -1,25 +1,22 @@
-//! Measures what agents cost, for `docs/measurements.md`. It is slow and builds the Go counter, so
-//! it runs only when asked:
+//! The numbers in `docs/measurements.md`. Slow, and needs Go, so it runs only when asked:
 //!
 //! ```text
 //! cargo test --release cost -- --ignored --nocapture
 //! ```
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::Runtime;
+use crate::testing::{COUNTER, lone_node};
 
-const RUST_COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const RUNS: usize = 1_000;
 
 #[test]
 #[ignore = "a measurement: run it with --release --ignored --nocapture"]
 fn cost() {
-    for (name, wasm) in [("Rust", RUST_COUNTER.to_vec()), ("Go", go_counter())] {
+    for (name, wasm) in [("Rust", COUNTER.to_vec()), ("Go", go_counter())] {
         measure(name, &wasm);
     }
     idle_agents();
@@ -36,8 +33,8 @@ fn measure(name: &str, wasm: &[u8]) {
     );
 
     let state = State::new();
-    let event = tagged(EVENT, b"increment");
-    let result = tagged(RESULT, b"1");
+    let event = Input::Event(b"increment");
+    let result = Input::Result(b"1");
     let committed = [Output::Put {
         key: "count".into(),
         value: "1".into(),
@@ -45,17 +42,16 @@ fn measure(name: &str, wasm: &[u8]) {
     let (mut instance, mut first, mut warm, mut rebuild) = (vec![], vec![], vec![], vec![]);
     for _ in 0..RUNS {
         let mut live = time(&mut instance, || Live::new(&template, &state).unwrap());
-        time(&mut first, || live.run(&event, 0, [0; 32]).unwrap());
-        let (_, outputs) = time(&mut warm, || live.run(&result, 0, [0; 32]).unwrap());
+        time(&mut first, || live.run(event, 0, [0; 32]).unwrap());
+        let (_, outputs) = time(&mut warm, || live.run(result, 0, [0; 32]).unwrap());
         assert_eq!(outputs, committed);
 
-        // After an eviction, a fresh instance replays the first step before the result arrives.
         let mut rebuilt = time(&mut rebuild, || {
             let mut live = Live::new(&template, &state).unwrap();
-            live.run(&event, 0, [0; 32]).unwrap();
+            live.run(event, 0, [0; 32]).unwrap();
             live
         });
-        let (_, outputs) = rebuilt.run(&result, 0, [0; 32]).unwrap();
+        let (_, outputs) = rebuilt.run(result, 0, [0; 32]).unwrap();
         assert_eq!(outputs, committed, "replay brought the count back");
     }
     println!("  fresh instance          {}", summary(instance));
@@ -67,7 +63,7 @@ fn measure(name: &str, wasm: &[u8]) {
     let mut waiting: Vec<Live> = (0..RUNS)
         .map(|_| {
             let mut live = Live::new(&template, &state).unwrap();
-            live.run(&event, 0, [0; 32]).unwrap();
+            live.run(event, 0, [0; 32]).unwrap();
             live
         })
         .collect();
@@ -79,11 +75,10 @@ fn measure(name: &str, wasm: &[u8]) {
         memory.data_size(&live.store) / 1024
     );
 
-    // One increment each for many agents, through the runtime: evicted while they wait, rebuilt
-    // when the result arrives, with one journal sync per run.
+    // Through the runtime: eviction, replay, and one journal sync per run.
     let dir = tempfile::tempdir().unwrap();
     let mut runtime = lone_node(&dir.path().join("journal"));
-    let agents = 0..RUNS as u64;
+    let agents = (0..RUNS as u64).map(AgentId);
     for id in agents.clone() {
         runtime.add(id, &template).unwrap();
     }
@@ -103,18 +98,17 @@ fn measure(name: &str, wasm: &[u8]) {
     );
     println!(
         "  invocation, end to end  {:.1?} each, with eviction and replay",
-        elapsed / RUNS as u32
+        elapsed / u32::try_from(RUNS).unwrap()
     );
 }
 
-/// The resident memory of an agent that exists but has nothing to run.
 fn idle_agents() {
     const AGENTS: u64 = 100_000;
     let dir = tempfile::tempdir().unwrap();
-    let template = Template::new(RUST_COUNTER).unwrap();
+    let template = Template::new(COUNTER).unwrap();
     let mut runtime = lone_node(&dir.path().join("journal"));
     let before = rss_kib();
-    for id in 0..AGENTS {
+    for id in (0..AGENTS).map(AgentId) {
         runtime.add(id, &template).unwrap();
     }
     println!(
@@ -123,16 +117,15 @@ fn idle_agents() {
     );
 }
 
-/// The journal bytes of one Rust counter invocation: its event and its two steps.
 fn journal_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut runtime = lone_node(&path);
     runtime
-        .add(1, &Template::new(RUST_COUNTER).unwrap())
+        .add(AgentId(1), &Template::new(COUNTER).unwrap())
         .unwrap();
     let before = fs::metadata(&path).unwrap().len();
-    runtime.send(1, b"increment").unwrap();
+    runtime.send(AgentId(1), b"increment").unwrap();
     for call in runtime.run().unwrap() {
         runtime.resume(&call, b"1").unwrap();
     }
@@ -143,14 +136,7 @@ fn journal_bytes() {
     );
 }
 
-/// Opens a node that forms a group alone, and makes it lead.
-fn lone_node(path: &Path) -> Runtime {
-    let mut runtime = Runtime::open(path, 1, &[1]).unwrap();
-    runtime.campaign().unwrap();
-    runtime
-}
-
-/// Builds the Go counter, which needs Go 1.24 or later.
+/// Needs Go 1.24 or later.
 fn go_counter() -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let wasm = dir.path().join("counter.wasm");
@@ -172,7 +158,6 @@ fn time<T>(samples: &mut Vec<Duration>, run: impl FnOnce() -> T) -> T {
     value
 }
 
-/// The median and the 99th percentile of `samples`.
 fn summary(mut samples: Vec<Duration>) -> String {
     samples.sort();
     let median = format!("{:.1?}", samples[samples.len() / 2]);
@@ -180,7 +165,6 @@ fn summary(mut samples: Vec<Duration>) -> String {
     format!("median {median:>9}   p99 {p99:>9}")
 }
 
-/// This process's resident memory, in KiB.
 fn rss_kib() -> u64 {
     let pid = std::process::id().to_string();
     let output = Command::new("ps")

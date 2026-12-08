@@ -1,11 +1,9 @@
-//! Runs ten thousand counter agents through two increments each, with a crash while they wait on
-//! their external calls.
+//! Demo: ten thousand counter agents, two increments each, with a crash while they wait on calls.
 
 use std::time::Instant;
 use std::{env, fs, io};
 
-use colossal::{Runtime, Template};
-use wasmtime::Result;
+use colossal::{AgentId, Result, Runtime, Template};
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
@@ -19,19 +17,18 @@ fn main() -> Result<()> {
     }
     fs::create_dir(&dir)?;
     let template = Template::new(COUNTER)?;
-    // One node, which leads alone.
     let open = || -> Result<Runtime> {
         let mut runtime = Runtime::open(&dir.join("journal"), 1, &[1])?;
         runtime.campaign()?;
         for id in 0..AGENTS {
-            runtime.add(id, &template)?;
+            runtime.add(AgentId(id), &template)?;
         }
         Ok(runtime)
     };
     let started = Instant::now();
 
     let mut runtime = open()?;
-    for id in 0..AGENTS {
+    for id in (0..AGENTS).map(AgentId) {
         runtime.send(id, b"increment")?;
         runtime.send(id, b"increment")?;
     }
@@ -63,6 +60,7 @@ fn main() -> Result<()> {
     }
 
     let counted_two = (0..AGENTS)
+        .map(AgentId)
         .filter(|&id| runtime.state(id).and_then(|state| state.get("count")) == Some(&"2".into()))
         .count();
     println!(
@@ -72,7 +70,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Stands in for the outside world: every counter is told to add 1.
+/// Stands in for the outside world.
 fn external_call(request: &[u8]) -> Vec<u8> {
     match request {
         b"amount" => b"1".to_vec(),

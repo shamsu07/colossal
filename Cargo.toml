@@ -3,6 +3,7 @@ name = "colossal"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.1"
+description = "A runtime for very many untrusted, stateful AI agents on few machines"
 license = "Apache-2.0"
 repository = "https://github.com/shamsu07/colossal"
 publish = false
@@ -14,6 +15,7 @@ prost = "0.11.9"
 raft = { version = "0.7.0", default-features = false, features = ["prost-codec"] }
 rand_chacha = "0.10.0"
 slog = "2.8.2"
+thiserror = "2.0.21"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 
@@ -21,3 +23,16 @@ wasmtime = { version = "51", default-features = false, features = ["cranelift", 
 tempfile = "3.27.0"
 tiny_http = "0.12.0"
 wat = "1.264.0"
+
+# CONTRIBUTING.md explains these. CI turns every warning into an error.
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# `Error` documents what each failure means, so functions need not repeat it.
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"

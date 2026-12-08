@@ -1,0 +1,142 @@
+# Contributing
+
+How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line after that.
+
+## Philosophy
+
+- **Small, working steps.** Each change runs, has a test that proves it, and moves toward
+  [the design](docs/design/architecture.md) along [the roadmap](docs/roadmap.md).
+- **Simple beats clever.** Write the smallest code that solves today's problem well. Add an
+  abstraction (a trait, a generic, a config option, a layer) when the second real use arrives.
+- **Every line has a purpose.** If you can't say what breaks without it, delete it.
+- **Correct, then measured, then fast.** A performance claim cites a number from
+  [measurements](docs/measurements.md) or a benchmark.
+- **Proven crates for hard, solved problems:** consensus (raft-rs), Wasm (wasmtime), HTTP and TLS
+  (ureq, rustls), checksums, randomness. Our own code for what is Colossal's: the agent model,
+  replay, and what the journal holds.
+- **Determinism is a rule.** Anything an agent can observe comes from the journal.
+
+## Design
+
+### Modules
+
+| Module | Owns |
+|---|---|
+| `runtime` | A node: applies committed entries, runs agents on the leader, releases calls. |
+| `agent` | One agent's queue, open invocation and replay. No I/O. |
+| `agent::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
+| `record` | The encoding of what a log entry holds: events and steps. |
+| `replica` | raft-rs: the ready loop, persistence and messages. |
+| `journal` | The Raft log and hard state on disk. Knows nothing of agents. |
+| `gateway` | External HTTP calls and their credentials. |
+| `error` | `Error` and `Result`. |
+
+Dependencies point one way: `runtime` uses `agent`, `record` and `replica`; `replica` uses
+`journal`. A lower module never reaches up. `agent` does not know the journal exists, and
+`journal` does not know what an entry holds. If a change needs an arrow pointing up, discuss the
+design first.
+
+### Principles
+
+- **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`,
+  the network to `gateway`, and time, transport and elections to the caller. The logic in between
+  is tested without mocks.
+- **Nodes agree by applying committed records,** and by no other path.
+- **Fail-stop over guessing.** When a write may have half happened, stop and require a reopen.
+- **A small public surface.** The API is what `lib.rs` re-exports. Everything else is `pub(crate)`,
+  or `pub(super)` when only the parent uses it.
+- **Types carry meaning where it is cheap:** newtypes for ids we own (`AgentId`, `CallId`), and
+  enums for states and records.
+
+### Patterns
+
+We use:
+
+- Sans-I/O cores the caller drives (`Runtime`, `Replica`).
+- Exhaustive `match` on our own enums, with no `_ =>`, so a new variant shows every place to
+  update.
+- Plain structs with public fields when there is no invariant (`Call`); private fields behind
+  methods when there is (`Runtime`).
+- Closures to pass data up without a lower module knowing our types (`Agent::advance`).
+- `new` for construction, `open` for things on disk, `Default` for an obvious empty value.
+
+We avoid, until a real need shows up:
+
+- Traits with one implementation, builders for small structs, and generics "for flexibility".
+- Global state, `Arc<Mutex<_>>`, threads and async.
+- Macros where a function works.
+- `unsafe` in the host crate, where it is forbidden. Guests use it only at the FFI boundary.
+
+## Rust conventions
+
+We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
+[Style Guide](https://doc.rust-lang.org/style-guide/) and
+[RFC 430](https://rust-lang.github.io/rfcs/0430-finalizing-naming-conventions.html) naming.
+
+- **Formatting:** `cargo fmt` with its defaults.
+- **Lints:** `[lints]` in `Cargo.toml` sets Clippy's pedantic group and a few rustc lints, and CI
+  denies warnings. To silence a lint, use `#[expect(lint, reason = "...")]` on the smallest item.
+- **Naming:**
+  - Acronyms are words: `Http`, `Wasm`, `Id`.
+  - Getters have no `get_`, conversions are `as_`/`to_`/`into_`, predicates are
+    `is_`/`has_`/`can_`, and methods that drain are `take_`.
+  - Use whole words (`message`, `index`), except universal ones (`id`, `len`, `ptr`). Name locals
+    after their type.
+  - Name a test for the behaviour it proves: `restart_while_waiting_loses_nothing`.
+- **Imports:** `std`, then external crates, then `crate` and `super`, separated by blank lines. No
+  globs, except `use super::*` in tests.
+- **Errors:**
+  - Library code returns `crate::Result`. `Error` has a variant for each thing a caller would do
+    differently. Failures the caller can only report carry their source (`Io`, `Raft`, `Wasm`,
+    `Http`).
+  - `wasmtime::Result` appears only in `agent::guest`, where wasmtime requires it.
+  - Messages are lowercase, with no trailing period, and name the thing: `no agent 7`.
+  - `unwrap`, `expect` and `assert!` are for broken invariants only, never for input, I/O or peer
+    messages. An `expect` states the invariant. Tests and `main` may unwrap.
+- **Numbers:** no lossy `as` casts. Use `try_from`, or a type that fits.
+
+## Comments and docs
+
+Write for a reader who knows Rust and has the design open.
+
+- Each module opens with a few `//!` lines: what it owns, and the rule a reader must not break.
+- A `///` doc is for a contract the name and signature don't show: what an error means, ordering,
+  what persists. Most private items need none.
+- A comment says why: an invariant, a reason, a trade-off, or a pointer to the design (`L3-D1`) or
+  the review (`review 2.2`). It never says what the next line does, and never tells the history of
+  a change.
+- Rename or restructure before you explain. No comment beats a stale one.
+
+## Tests
+
+- A behaviour change comes with a test that fails without it.
+- Unit tests sit beside the code in `mod tests`. Shared helpers live in `src/testing.rs`.
+- Tests are deterministic: seeded randomness, no sleeps, no network beyond localhost.
+- For `journal`, `replica` and `runtime`, break the code on purpose once and check that a test
+  catches it.
+- `cargo test --release cost -- --ignored --nocapture` measures cost. Update
+  `docs/measurements.md` when the numbers move.
+
+## Dependencies
+
+- Add a crate for a hard problem it solves well. Check its upkeep, its dependency tree, its license
+  (compatible with Apache-2.0) and its use of `unsafe`, and say why in the commit.
+- Turn off default features and enable only what we use.
+- `Cargo.lock` is committed.
+
+## Workflow
+
+Building needs the toolchain that `rust-toolchain.toml` pins, and `protoc`. Before you push:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+CI runs the same checks on every push and pull request.
+
+- **One logical change per commit.** The tree builds and passes at every commit.
+- **Commit messages:** subjects are `type: summary` (`feat`, `fix`, `refactor`, `docs`, `test`,
+  `chore`), imperative and lowercase. The body says why.
+- **Docs move with the code:** module docs, the roadmap and the measurements.

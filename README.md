@@ -31,6 +31,11 @@ simulated external service how much to add, and writes the sum. Each agent gets 
    finishes the first increment and starts the second.
 5. Every agent ends with a count of 2.
 
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how we write the code and the checks to run before
+pushing.
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).

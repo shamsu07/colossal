@@ -1,20 +1,14 @@
-//! The gateway: makes the agents' external calls over HTTP and holds the credentials for them.
+//! Makes agents' external calls over HTTP, holding the URLs and credentials they never see.
 //!
-//! An agent can only name an endpoint the gateway was given. It never sees the endpoint's URL or
-//! credential, so neither reaches the agent or the journal. A call's request is the endpoint's
-//! name, optionally followed by a newline and a body. The gateway POSTs the body to the endpoint
-//! and returns the response body as the call's result. The call's id goes out as the
-//! `Idempotency-Key` header, so a server that honours it runs a call that is made again after a
-//! crash only once.
+//! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
+//! goes out as `Idempotency-Key`, so a server that honours it runs a repeated call once.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::time::Duration;
 
-use wasmtime::{Result, bail, format_err};
+use crate::{Call, Error, Result};
 
-use crate::Call;
-
-/// Makes calls on the agents' behalf.
 pub struct Gateway {
     http: ureq::Agent,
     endpoints: HashMap<Vec<u8>, Endpoint>,
@@ -22,15 +16,14 @@ pub struct Gateway {
 
 struct Endpoint {
     url: String,
-    /// Sent as a bearer token.
+    /// A bearer token.
     credential: String,
 }
 
 impl Default for Gateway {
-    /// A gateway with no endpoints.
     fn default() -> Self {
+        // Never follow a redirect: a server must not steer a credential elsewhere.
         let config = ureq::Agent::config_builder()
-            // Calls go to the configured URL, never where a server redirects them.
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
             .build();
@@ -42,7 +35,6 @@ impl Default for Gateway {
 }
 
 impl Gateway {
-    /// Lets agents call `name`: a POST to `url`, with `credential` as a bearer token.
     pub fn add_endpoint(&mut self, name: &str, url: &str, credential: &str) {
         let endpoint = Endpoint {
             url: url.into(),
@@ -51,10 +43,8 @@ impl Gateway {
         self.endpoints.insert(name.as_bytes().to_vec(), endpoint);
     }
 
-    /// Makes `call` and returns the response body.
-    ///
-    /// An error means no answer came back, though the call may still have run. Make it again
-    /// later: it keeps its id.
+    /// Returns the response body. On error the call may still have run; retrying is safe because
+    /// it keeps its id.
     pub fn call(&self, call: &Call) -> Result<Vec<u8>> {
         let (name, body) = match call.request.iter().position(|&byte| byte == b'\n') {
             Some(newline) => (&call.request[..newline], &call.request[newline + 1..]),
@@ -63,17 +53,28 @@ impl Gateway {
         let endpoint = self
             .endpoints
             .get(name)
-            .ok_or_else(|| format_err!("no endpoint {:?}", String::from_utf8_lossy(name)))?;
+            .ok_or_else(|| Error::NoEndpoint(String::from_utf8_lossy(name).into_owned()))?;
         let mut response = self
             .http
             .post(&endpoint.url)
             .header("Authorization", format!("Bearer {}", endpoint.credential))
-            .header("Idempotency-Key", format!("{:032x}", call.id))
+            .header("Idempotency-Key", call.id.to_string())
             .send(body)?;
-        if !response.status().is_success() {
-            bail!("{} answered {}", endpoint.url, response.status());
-        }
         Ok(response.body_mut().read_to_vec()?)
+    }
+}
+
+impl fmt::Debug for Gateway {
+    // Names only: URLs and credentials stay out of logs.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self
+            .endpoints
+            .keys()
+            .map(|name| String::from_utf8_lossy(name))
+            .collect();
+        f.debug_struct("Gateway")
+            .field("endpoints", &names)
+            .finish_non_exhaustive()
     }
 }
 
@@ -83,13 +84,13 @@ mod tests {
     use std::{fs, thread};
 
     use super::*;
-    use crate::{Runtime, Template};
+    use crate::testing::{COUNTER, lone_node};
+    use crate::{AgentId, Template};
 
-    const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
     const CREDENTIAL: &str = "s3cr3t-token";
 
-    /// Starts an API on localhost that answers every call with an amount of 1, if it carries
-    /// `CREDENTIAL`. Returns its URL and the idempotency key of each call it received.
+    /// A local API that answers 1 to callers with `CREDENTIAL`. Returns its URL and the
+    /// idempotency keys it received.
     fn amount_api() -> (String, Arc<Mutex<Vec<String>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/amount", server.server_addr().to_ip().unwrap());
@@ -122,27 +123,25 @@ mod tests {
         let path = dir.path().join("journal");
         let template = Template::new(COUNTER).unwrap();
         let open = || {
-            let mut runtime = Runtime::open(&path, 1, &[1]).unwrap();
-            runtime.campaign().unwrap();
-            runtime.add(1, &template).unwrap();
+            let mut runtime = lone_node(&path);
+            runtime.add(AgentId(1), &template).unwrap();
             runtime
         };
 
         let mut runtime = open();
-        runtime.send(1, b"increment").unwrap();
+        runtime.send(AgentId(1), b"increment").unwrap();
         let calls = runtime.run().unwrap();
         gateway.call(&calls[0]).unwrap();
 
-        // The process dies after the call is sent, before its result is recorded. The restart
-        // releases the call again, and the gateway makes it again.
+        // Crash after the call is made but before its result is recorded.
         let mut runtime = open();
         let calls = runtime.run().unwrap();
         let result = gateway.call(&calls[0]).unwrap();
         runtime.resume(&calls[0], &result).unwrap();
         runtime.run().unwrap();
 
-        assert_eq!(runtime.state(1).unwrap()["count"], "1");
-        let key = format!("{:032x}", calls[0].id);
+        assert_eq!(runtime.state(AgentId(1)).unwrap()["count"], "1");
+        let key = calls[0].id.to_string();
         assert_eq!(
             *keys.lock().unwrap(),
             [key.clone(), key],

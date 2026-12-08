@@ -179,6 +179,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "slog",
  "tempfile",
+ "thiserror 2.0.21",
  "tiny_http",
  "ureq",
  "wasmtime",
