@@ -1,0 +1,38 @@
+# Roadmap
+
+We grow the runtime in small stages. Each stage ends with something that runs, a test that proves
+it, and a commit. The target is [the design](design/architecture.md). The order follows the review
+in `review/architecture.md`: get the single-agent rules right first, then measure cost, then go
+distributed.
+
+## Rules the review asked us to settle early
+
+These shape what an agent sees, so each one lands in the stage that first needs it:
+
+- **Reading state never changes the agent's program.** `kv_get` stays a plain synchronous call.
+  If the data isn't in memory, the host waits; the agent never sees the miss. (Review 1.1)
+- **Every step is recorded**, including steps that produce no output, together with any randomness
+  or time it used. (Review 1.2)
+- **One open invocation per agent.** Other requests queue until it finishes. (Review 1.3)
+- **One terminal rule.** `Done` commits the invocation's writes. A trap or budget exhaustion fails
+  the invocation and discards its staged writes; external calls it already made stay made.
+  (Review 1.4)
+
+## Stages
+
+| # | Stage | Done when |
+|---|---|---|
+| 1 | **Replay after eviction.** One agent reads state, makes a fake external call, is evicted and rebuilt by replay, then finishes. | Done. |
+| 2 | **Survive restarts.** The journal is a file and the only source of truth; state is rebuilt from it. A crash at any point resumes correctly, and the pending call can be re-issued. Traps end the invocation cleanly. | A test kills the runtime after every step and still ends with the right state; a trapping agent leaves state unchanged. |
+| 3 | **Many agents.** One runtime hosts many agents, by id, with one open invocation each and a queue for the rest. Waiting agents are evicted. | A demo runs thousands of agents through calls and evictions; a test sends two increments to one agent and gets 2. |
+| 4 | **Deterministic limits, time and randomness.** Steps run on a fuel budget; running out fails the invocation. `now` and `random` come from values recorded in the journal. | Replay after eviction gives the same random bytes and timestamps; an endless loop is stopped and fails cleanly. |
+| 5 | **Messages between agents.** An agent can send to another agent; delivery is exactly once through the journal. | A test crashes between send and delivery, and the message still arrives once. |
+| 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | A test crashes after the call is sent and before the result is recorded, then shows one call on the server. |
+| 7 | **Measure the cost** with a Python agent: startup, replay and memory per agent. | Numbers on a named machine, written down next to the design's estimates. |
+| 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Killing the leader mid-invocation loses nothing and repeats no released call. |
+| 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. | An agent that breaks out of Wasm still can't write the journal or reach the network. |
+| 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
+
+Later review items (Raft barrier after election, channel retirement, attestation base, archive
+retention, key scoping, signed results) are picked up in stages 5, 6, 8 and 9 when the code they
+apply to exists.
