@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::{fmt, mem};
+use std::{fmt, io, mem};
 
 use raft::eraftpb::Message;
 
-use crate::agent::{Agent, AgentId, Call, State, Template};
+use crate::agent::{Agent, AgentId, Call, Handle, State, Template};
 use crate::record::{self, Batch, Record};
 use crate::replica::Replica;
 use crate::{Error, Result};
@@ -110,6 +110,18 @@ impl Runtime {
         Ok(())
     }
 
+    /// Lets agent `holder` message agent `target`, through the returned handle. Either agent may be
+    /// added later. Tell the holder its handle, for example in an event.
+    pub fn grant(&mut self, holder: AgentId, target: AgentId) -> Result<Handle> {
+        self.check_serving()?;
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        let handle = Handle(u64::from_le_bytes(bytes));
+        self.batch.append_grant(holder, handle, target);
+        self.apply(holder, Record::Grant { handle, target });
+        Ok(handle)
+    }
+
     /// Delivers the result of `call`. A late duplicate fails with [`Error::NotWaiting`].
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_serving()?;
@@ -186,6 +198,15 @@ impl Runtime {
                 calls.push(call);
                 agent.evict();
             }
+            let sent: Vec<_> = sent
+                .into_iter()
+                .map(|(handle, message)| {
+                    let target = agent
+                        .target(handle)
+                        .expect("the agent held it when it sent");
+                    (target, message)
+                })
+                .collect();
             for (to, message) in sent {
                 self.queue(to, message);
             }
@@ -277,6 +298,7 @@ fn apply(agent: &mut Agent, record: Record) {
     match record {
         Record::Event(event) => agent.queue(event),
         Record::Step(step) => agent.settle(step),
+        Record::Grant { handle, target } => agent.grant(handle, target),
     }
 }
 
@@ -374,8 +396,9 @@ mod tests {
     }
 
     /// An agent that forwards every event to agent `to`.
-    fn relay(to: u64) -> Vec<u8> {
-        wat::parse_str(format!(
+    /// Forwards each event through the handle in its first 8 bytes.
+    fn relay() -> Vec<u8> {
+        wat::parse_str(
             r#"(module
                 (import "rt" "send" (func $send (param i64 i32 i32)))
                 (memory (export "memory") 1)
@@ -384,12 +407,15 @@ mod tests {
                     (global.set $len (local.get $len))
                     (i32.const 0))
                 (func (export "agent_step") (result i32)
-                    ;; The event starts after its tag byte.
-                    (call $send (i64.const {to}) (i32.const 1)
+                    (call $send (i64.load (i32.const 1)) (i32.const 1)
                         (i32.sub (global.get $len) (i32.const 1)))
-                    (i32.const 1)))"#
-        ))
+                    (i32.const 1)))"#,
+        )
         .unwrap()
+    }
+
+    fn forward(handle: Handle, message: &[u8]) -> Vec<u8> {
+        [&handle.0.to_le_bytes(), message].concat()
     }
 
     #[test]
@@ -535,11 +561,12 @@ mod tests {
     fn message_arrives_once_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let relay = relay(2);
+        let relay = relay();
         let agents: &[&[u8]] = &[&relay, COUNTER];
         let mut runtime = open(&path, agents);
-        runtime.send(AgentId(1), b"increment").unwrap();
-        runtime.send(AgentId(1), b"increment").unwrap();
+        let increment = forward(runtime.grant(AgentId(1), AgentId(2)).unwrap(), b"increment");
+        runtime.send(AgentId(1), &increment).unwrap();
+        runtime.send(AgentId(1), &increment).unwrap();
 
         let mut calls = vec![amount_call(&mut runtime, AgentId(2))];
         while !calls.is_empty() {
@@ -625,11 +652,40 @@ mod tests {
     fn a_run_takes_each_agent_once() {
         // Without this, an agent that messages itself would never let a run end.
         let dir = tempfile::tempdir().unwrap();
-        let mut runtime = open(&dir.path().join("journal"), &[&relay(1)]);
-        runtime.send(AgentId(1), b"ping").unwrap();
+        let mut runtime = open(&dir.path().join("journal"), &[&relay()]);
+        let to_self = runtime.grant(AgentId(1), AgentId(1)).unwrap();
+        runtime
+            .send(AgentId(1), &forward(to_self, b"ping"))
+            .unwrap();
         for _ in 0..3 {
             assert!(runtime.run().unwrap().is_empty());
             assert!(!runtime.is_idle());
         }
+    }
+
+    #[test]
+    fn an_agent_reaches_only_agents_it_holds_a_capability_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let relay = relay();
+        let agents: &[&[u8]] = &[&relay, COUNTER, COUNTER];
+        let mut runtime = open(&path, agents);
+        let granted = runtime.grant(AgentId(1), AgentId(2)).unwrap();
+        runtime
+            .send(AgentId(1), &forward(granted, b"increment"))
+            .unwrap();
+        // Agent 3's id, used as if it were a handle.
+        runtime
+            .send(AgentId(1), &forward(Handle(3), b"increment"))
+            .unwrap();
+
+        let calls = runtime.run().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].agent, AgentId(2));
+        assert_eq!(
+            open(&path, agents).run().unwrap(),
+            calls,
+            "the journal holds no message for agent 3"
+        );
     }
 }

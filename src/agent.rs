@@ -1,8 +1,11 @@
-//! An agent: its state, its queue of events, and the invocation it has open.
+//! An agent: its state, its capabilities, its queue of events, and the invocation it has open.
 //!
 //! An invocation is the steps that handle one event. The live Wasm instance is only a cache: once
 //! evicted, it is rebuilt by replaying the open invocation's steps, so a step must replay exactly.
 //! It records the time and random seed it saw, and runs on a fixed fuel budget.
+//!
+//! An agent reaches another only through a capability it was granted (L4). It names one by handle,
+//! and a step that uses a handle the agent does not hold fails.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +30,11 @@ pub struct AgentId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CallId(pub u128);
 
+/// How an agent names a capability it holds. Handles are random and local to their holder, so
+/// one says nothing about any other agent's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Handle(pub u64);
+
 pub type State = BTreeMap<String, String>;
 
 /// An external call an agent waits on.
@@ -46,7 +54,7 @@ pub(crate) enum Output {
     },
     Call(Vec<u8>),
     Send {
-        to: AgentId,
+        to: Handle,
         message: Vec<u8>,
     },
 }
@@ -75,6 +83,7 @@ pub(crate) struct Agent {
     id: AgentId,
     template: Template,
     state: State,
+    capabilities: BTreeMap<Handle, AgentId>,
     /// The front event is the one the open invocation handles.
     inbox: VecDeque<Vec<u8>>,
     in_flight: Vec<Step>,
@@ -95,8 +104,14 @@ impl fmt::Display for CallId {
     }
 }
 
+impl fmt::Display for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
 impl Step {
-    pub(crate) fn messages(&self) -> impl Iterator<Item = (AgentId, &[u8])> {
+    pub(crate) fn messages(&self) -> impl Iterator<Item = (Handle, &[u8])> {
         self.outputs.iter().filter_map(|output| match output {
             Output::Send { to, message } => Some((*to, message.as_slice())),
             Output::Put { .. } | Output::Call(_) => None,
@@ -110,6 +125,7 @@ impl Agent {
             id,
             template,
             state: State::new(),
+            capabilities: BTreeMap::new(),
             inbox: VecDeque::new(),
             in_flight: Vec::new(),
             result: None,
@@ -119,6 +135,15 @@ impl Agent {
 
     pub(crate) fn queue(&mut self, event: Vec<u8>) {
         self.inbox.push_back(event);
+    }
+
+    pub(crate) fn grant(&mut self, handle: Handle, target: AgentId) {
+        self.capabilities.insert(handle, target);
+    }
+
+    /// The agent a held capability reaches.
+    pub(crate) fn target(&self, handle: Handle) -> Option<AgentId> {
+        self.capabilities.get(&handle).copied()
     }
 
     /// Applies a journaled step without running any code.
@@ -208,9 +233,10 @@ impl Agent {
         let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let (status, outputs) = live
-            .run(self.input(result.as_deref()), time, seed)
-            .unwrap_or((Status::Failed, Vec::new()));
+        let (status, outputs) = match live.run(self.input(result.as_deref()), time, seed) {
+            Ok((status, outputs)) if self.holds_every_handle(&outputs) => (status, outputs),
+            _ => (Status::Failed, Vec::new()),
+        };
         if status == Status::Waiting {
             self.live = Some(live);
         }
@@ -233,6 +259,13 @@ impl Agent {
             }
         }
         Ok(live)
+    }
+
+    fn holds_every_handle(&self, outputs: &[Output]) -> bool {
+        outputs.iter().all(|output| match output {
+            Output::Send { to, .. } => self.capabilities.contains_key(to),
+            Output::Put { .. } | Output::Call(_) => true,
+        })
     }
 
     fn input<'a>(&'a self, result: Option<&'a [u8]>) -> Input<'a> {

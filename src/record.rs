@@ -1,15 +1,17 @@
-//! The contents of a log entry: events queued for agents and steps they ran.
+//! The contents of a log entry: events queued for agents, steps they ran, and capabilities granted
+//! to them.
 //!
-//! An entry is a sequence of length-prefixed records: agent id, kind byte, then the event or step.
+//! An entry is a sequence of length-prefixed records: agent id, kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length.
 
-use crate::agent::{AgentId, Output, Status, Step};
+use crate::agent::{AgentId, Handle, Output, Status, Step};
 use crate::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Record {
     Event(Vec<u8>),
     Step(Step),
+    Grant { handle: Handle, target: AgentId },
 }
 
 /// One entry's records, encoded as they are added.
@@ -31,6 +33,14 @@ impl Batch {
         put_bytes(&mut self.0, &record);
     }
 
+    pub(crate) fn append_grant(&mut self, agent: AgentId, handle: Handle, target: AgentId) {
+        let mut record = agent.0.to_le_bytes().to_vec();
+        record.push(2);
+        record.extend(handle.0.to_le_bytes());
+        record.extend(target.0.to_le_bytes());
+        put_bytes(&mut self.0, &record);
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -49,6 +59,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(AgentId, Record)>> {
         let record = match record.byte()? {
             0 => Record::Event(record.bytes()?.to_vec()),
             1 => Record::Step(decode_step(record)?),
+            2 => Record::Grant {
+                handle: Handle(record.u64()?),
+                target: AgentId(record.u64()?),
+            },
             _ => return Err(corrupt("unknown record kind")),
         };
         records.push((agent, record));
@@ -114,7 +128,7 @@ fn decode_step(mut step: Reader<'_>) -> Result<Step> {
             },
             1 => Output::Call(step.bytes()?.to_vec()),
             2 => Output::Send {
-                to: AgentId(step.u64()?),
+                to: Handle(step.u64()?),
                 message: step.bytes()?.to_vec(),
             },
             _ => return Err(corrupt("unknown output kind")),
@@ -200,7 +214,7 @@ mod tests {
                     value: "1".into(),
                 },
                 Output::Send {
-                    to: AgentId(1),
+                    to: Handle(7),
                     message: b"counted".to_vec(),
                 },
             ],
@@ -208,6 +222,13 @@ mod tests {
         vec![
             (AgentId(1), Record::Event(b"increment".to_vec())),
             (AgentId(1), Record::Step(waiting)),
+            (
+                AgentId(2),
+                Record::Grant {
+                    handle: Handle(7),
+                    target: AgentId(1),
+                },
+            ),
             (AgentId(2), Record::Step(done)),
         ]
     }
@@ -218,6 +239,7 @@ mod tests {
             match record {
                 Record::Event(event) => batch.append_event(*agent, event),
                 Record::Step(step) => batch.append_step(*agent, step),
+                Record::Grant { handle, target } => batch.append_grant(*agent, *handle, *target),
             }
         }
         batch.into_bytes()

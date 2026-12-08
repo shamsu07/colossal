@@ -14,7 +14,7 @@ use wasmtime::{
     bail, format_err,
 };
 
-use super::{AgentId, Output, State, Status};
+use super::{Handle, Output, State, Status};
 
 mod wasi;
 
@@ -170,9 +170,9 @@ fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
     Ok(())
 }
 
-fn send(mut caller: Caller<'_, Context>, to: u64, ptr: u32, len: u32) -> Result<()> {
+fn send(mut caller: Caller<'_, Context>, handle: u64, ptr: u32, len: u32) -> Result<()> {
     let message = read(&mut caller, ptr, len)?;
-    let to = AgentId(to);
+    let to = Handle(handle);
     caller.data_mut().outputs.push(Output::Send { to, message });
     Ok(())
 }

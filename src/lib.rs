@@ -22,7 +22,7 @@ mod runtime;
 #[cfg(test)]
 mod testing;
 
-pub use agent::{AgentId, Call, CallId, State, Template};
+pub use agent::{AgentId, Call, CallId, Handle, State, Template};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
 pub use raft::eraftpb::Message;
