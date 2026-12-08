@@ -21,9 +21,10 @@ This runs the `greeter` agent through one invocation:
 
 1. The agent reads its state.
 2. It requests a simulated external call.
-3. It is evicted while it waits.
-4. It is rebuilt by replay when the result arrives.
-5. It finishes and commits its new state.
+3. The process crashes while it waits. Only the agent's journal file is left.
+4. A restart reads the journal and re-issues the pending call.
+5. The agent is rebuilt by replay when the result arrives.
+6. It finishes and commits its new state.
 
 ## License
 
