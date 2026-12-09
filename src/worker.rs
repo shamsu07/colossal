@@ -51,7 +51,8 @@ const LOAD: u8 = 0;
 const RUN: u8 = 1;
 
 /// Runs agents' steps beside the caller's loop, one per core at most, in workers of each step's
-/// tenant. Each worker runs one step at a time, and the rest wait their turn (see [`Queue`]).
+/// tenant. Each worker runs one step at a time, and the rest wait their turn: the next comes from
+/// the tenant that has used the least core time.
 pub struct Workers {
     program: PathBuf,
     step_time: Duration,
