@@ -1,8 +1,9 @@
 //! A node: its replica of every partition, and what it says to other nodes and to clients.
 //!
 //! `Node` does no I/O, as `Runtime` doesn't. Its caller hands it what arrives, ticks its clock,
-//! makes its agents' calls, and delivers what it sends, which may be lost, repeated or reordered.
-//! `server` is that caller over TCP, and tests drive it over a simulated network.
+//! runs its agents' steps in workers, makes their calls, and delivers what it sends, which may be
+//! lost, repeated or reordered. `server` is that caller over TCP, and tests drive it over a
+//! simulated network.
 //!
 //! Each partition's group elects its leader as its clock runs (see `replica`), and Raft's
 //! heartbeats repair lost messages. Sending what is unacknowledged again every `RESEND` ticks
@@ -17,7 +18,7 @@ use std::{fmt, fs, mem};
 
 use raft::raw_node::is_local_msg;
 
-use crate::agent::{AgentId, Call, State, Template, TenantId};
+use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
 use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
@@ -52,15 +53,14 @@ pub struct Node {
 }
 
 impl Node {
-    /// Opens node `id` of `cluster`, with its journals in `dir`. Agents run in `worker` (see
-    /// [`Runtime::open`]).
-    pub fn open(dir: &Path, id: u64, cluster: Cluster, worker: &Path) -> Result<Self> {
+    /// Opens node `id` of `cluster`, with its journals in `dir`.
+    pub fn open(dir: &Path, id: u64, cluster: Cluster) -> Result<Self> {
         fs::create_dir_all(dir)?;
         let members: Vec<u64> = cluster.nodes.keys().copied().collect();
         let mut partitions = BTreeMap::new();
         for partition in Partition::all(cluster.depth) {
             let path = dir.join(format!("partition-{}", partition.prefix));
-            let runtime = Runtime::open(&path, partition, id, &members, worker)?;
+            let runtime = Runtime::open(&path, partition, id, &members)?;
             partitions.insert(partition, runtime);
         }
         Ok(Self {
@@ -134,13 +134,28 @@ impl Node {
         Ok(())
     }
 
-    /// Runs each partition this node serves (see [`Runtime::run`]), and returns the calls its
-    /// agents wait on.
-    pub fn run(&mut self) -> Result<Vec<Call>> {
+    /// Steps for workers to run, from every partition this node serves (see
+    /// [`Runtime::take_jobs`]).
+    pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
+        let mut jobs = Vec::new();
+        for runtime in self.partitions.values_mut() {
+            jobs.extend(runtime.take_jobs()?);
+        }
+        Ok(jobs)
+    }
+
+    /// See [`Runtime::finish`].
+    pub fn finish(&mut self, answer: Answer) {
+        self.runtime(answer.agent).finish(answer);
+    }
+
+    /// Proposes each partition this node serves (see [`Runtime::propose`]), and returns the calls
+    /// its agents wait on.
+    pub fn propose(&mut self) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
         for runtime in self.partitions.values_mut() {
             if runtime.is_serving() {
-                calls.extend(runtime.run()?);
+                calls.extend(runtime.propose()?);
             }
         }
         Ok(calls)

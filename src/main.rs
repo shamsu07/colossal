@@ -12,7 +12,9 @@ use std::str::FromStr;
 use std::time::Instant;
 use std::{env, fs, io, process};
 
-use colossal::{AgentId, Cluster, Gateway, Node, Partition, Result, Runtime, Template, TenantId};
+use colossal::{
+    AgentId, Cluster, Gateway, Node, Partition, Result, Runtime, Template, TenantId, Workers,
+};
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
@@ -29,14 +31,14 @@ fn main() -> Result<()> {
                 depth: parse(depth),
             };
             let worker = env::current_exe()?.with_file_name("colossal-worker");
-            let mut node = Node::open(Path::new(dir), id, cluster, &worker)?;
+            let mut node = Node::open(Path::new(dir), id, cluster)?;
             for agent in agents {
                 let (agent, rest): (u64, String) = pair(agent, ':');
                 let (tenant, wasm): (u64, String) = pair(&rest, ':');
                 let template = Template::new(&fs::read(wasm)?);
                 node.add(AgentId(agent), TenantId(tenant), &template)?;
             }
-            node.serve(&Gateway::default())
+            node.serve(&worker, &Gateway::default())
         }
         _ => usage(),
     }
@@ -53,7 +55,7 @@ fn demo() -> Result<()> {
     let worker = env::current_exe()?.with_file_name("colossal-worker");
     let template = Template::new(COUNTER);
     let open = || -> Result<Runtime> {
-        let mut runtime = Runtime::open(&dir.join("journal"), Partition::ALL, 1, &[1], &worker)?;
+        let mut runtime = Runtime::open(&dir.join("journal"), Partition::ALL, 1, &[1])?;
         runtime.campaign()?;
         for id in 0..AGENTS {
             runtime.add(AgentId(id), TenantId(1), &template)?;
@@ -62,12 +64,13 @@ fn demo() -> Result<()> {
     };
     let started = Instant::now();
 
+    let mut workers = Workers::new(&worker);
     let mut runtime = open()?;
     for id in (0..AGENTS).map(AgentId) {
         runtime.send(id, b"increment")?;
         runtime.send(id, b"increment")?;
     }
-    let calls = runtime.run()?;
+    let calls = runtime.run(&mut workers)?;
     println!("sent:     two increments to each of {AGENTS} agents");
     println!(
         "run:      {} agents read their count and wait on a call; the second increments queue",
@@ -76,7 +79,7 @@ fn demo() -> Result<()> {
 
     drop(runtime);
     let mut runtime = open()?;
-    let mut calls = runtime.run()?;
+    let mut calls = runtime.run(&mut workers)?;
     println!(
         "crash:    restarted from the journal, which released {} calls again",
         calls.len()
@@ -87,7 +90,7 @@ fn demo() -> Result<()> {
         for call in calls {
             runtime.resume(&call, &external_call(&call.request))?;
         }
-        calls = runtime.run()?;
+        calls = runtime.run(&mut workers)?;
         println!(
             "answer:   {answered} calls answered, {} new calls made",
             calls.len()

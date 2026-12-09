@@ -25,17 +25,17 @@ impl Pair {
     }
 
     /// Opens, or reopens, the partition that holds `agent`, with `wasm` as that agent.
-    fn open(&self, agent: AgentId, wasm: &[u8]) -> Runtime {
+    fn open(&self, agent: AgentId, wasm: &[u8]) -> Runner {
         let path = self.dir.path().join(agent.0.to_string());
         let partition = Partition::of(agent, 1);
-        let mut runtime = Runtime::open(&path, partition, 1, &[1], Path::new(WORKER)).unwrap();
+        let mut runtime = Runtime::open(&path, partition, 1, &[1]).unwrap();
         runtime.campaign().unwrap();
         runtime.add(agent, TENANT, &Template::new(wasm)).unwrap();
-        runtime
+        Runner::new(runtime, WORKER)
     }
 
     /// Has the relay forward an increment to the counter, and returns the mail that leaves.
-    fn forward_increment(&self, sender: &mut Runtime) -> Vec<Mail> {
+    fn forward_increment(&self, sender: &mut Runner) -> Vec<Mail> {
         let handle = sender.grant(self.relay, self.counter).unwrap();
         sender
             .send(self.relay, &forward(handle, b"increment"))

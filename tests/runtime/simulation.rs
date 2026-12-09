@@ -1,8 +1,9 @@
 //! Three nodes on a simulated network, in the manner of the simulators that test `FoundationDB` and
 //! `TigerBeetle`. A seed drives every choice the test makes: how often messages are lost, repeated
-//! and delayed, which nodes are cut off, crash and restart, and when clients send and give up
-//! waiting. Safety is checked after every tick. Then the faults stop, and the cluster must finish
-//! its work in bounded time, with every node agreeing and every event taken exactly once.
+//! and delayed, how long steps take, which nodes are cut off, crash and restart, and when clients
+//! send and give up waiting. Safety is checked after every tick. Then the faults stop, and the
+//! cluster must finish its work in bounded time, with every node agreeing and every event taken
+//! exactly once.
 //!
 //! `COLOSSAL_SEEDS=n` runs seeds 0 to n - 1 instead of a few, and `COLOSSAL_SEED=s` runs seed s.
 
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::net::{Ipv4Addr, SocketAddr};
 
-use colossal::{Cluster, Node, Reply, Request, RequestId};
+use colossal::{Answer, Cluster, Node, Reply, Request, RequestId, Workers};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
@@ -46,6 +47,8 @@ struct Faults {
     repeated: u64,
     /// The most ticks a message takes.
     delay: u64,
+    /// The most ticks a step takes, which may be longer than an election.
+    slow: u64,
     /// Per thousand ticks.
     crashes: u64,
     cuts: u64,
@@ -66,6 +69,9 @@ struct Simulation {
     cut: BTreeSet<u64>,
     now: u64,
     flights: Vec<Flight>,
+    workers: Workers,
+    /// Steps running in workers.
+    out: Vec<Out>,
     clients: Vec<Client>,
     connections: u64,
     /// Replies for connections no client holds.
@@ -79,6 +85,13 @@ struct Flight {
     from: u64,
     to: u64,
     request: Request,
+}
+
+/// A step a node handed out, and when its answer comes back.
+struct Out {
+    at: u64,
+    node: u64,
+    answer: Answer,
 }
 
 /// Sends `EVENTS` events, one at a time, through a relay to a tally in the other partition. It sends
@@ -101,6 +114,7 @@ impl Simulation {
             lost: random.next_u64() % 20,
             repeated: random.next_u64() % 10,
             delay: 1 + random.next_u64() % 10,
+            slow: 1 + random.next_u64() % 30,
             crashes: random.next_u64() % 20,
             cuts: random.next_u64() % 20,
             impatience: random.next_u64() % 20,
@@ -141,6 +155,8 @@ impl Simulation {
             cut: BTreeSet::new(),
             now: 0,
             flights: Vec::new(),
+            workers: Workers::new(Path::new(WORKER)),
+            out: Vec::new(),
             clients: Vec::new(),
             connections: 0,
             answers: BTreeMap::new(),
@@ -203,7 +219,7 @@ impl Simulation {
 
     fn start(&mut self, id: u64) {
         let dir = self.dir.path().join(id.to_string());
-        let mut node = Node::open(&dir, id, self.cluster.clone(), Path::new(WORKER)).unwrap();
+        let mut node = Node::open(&dir, id, self.cluster.clone()).unwrap();
         for (agent, wasm) in &self.agents {
             node.add(*agent, TENANT, &Template::new(wasm)).unwrap();
         }
@@ -239,6 +255,13 @@ impl Simulation {
             let reachable = !self.cut.contains(&flight.from) && !self.cut.contains(&flight.to);
             if reachable && let Some(node) = self.node(flight.to) {
                 node.receive(0, flight.request).unwrap();
+            }
+        }
+        let mut answered: Vec<Out> = self.out.extract_if(.., |out| out.at <= now).collect();
+        self.shuffle(&mut answered);
+        for out in answered {
+            if let Some(node) = self.node(out.node) {
+                node.finish(out.answer);
             }
         }
         for id in order {
@@ -300,9 +323,26 @@ impl Simulation {
         let Some(node) = self.node(id) else {
             return;
         };
-        assert!(node.run().unwrap().is_empty(), "no agent here makes calls");
+        let jobs = node.take_jobs().unwrap();
+        assert!(
+            node.propose().unwrap().is_empty(),
+            "no agent here makes calls"
+        );
         let messages = node.take_messages();
         let replies = node.take_replies();
+        for job in jobs {
+            let answer = self.workers.run(&job).unwrap();
+            let took = if self.calm {
+                1
+            } else {
+                1 + self.pick(self.faults.slow)
+            };
+            self.out.push(Out {
+                at: self.now + took,
+                node: id,
+                answer,
+            });
+        }
         for (to, request) in messages {
             let copies = if self.calm {
                 1

@@ -4,10 +4,10 @@
 //! which may wait on external calls; the caller makes them, for example through a [`Gateway`], and
 //! feeds the results back with [`Runtime::resume`].
 //!
-//! Every event and step is recorded in a journal that Raft replicates. The leader runs agents in
-//! batches, proposing each batch as one log entry, and releases a batch's calls only once the
-//! entry commits. Followers apply committed entries without running any code, so any up-to-date
-//! node can take over.
+//! Every event and step is recorded in a journal that Raft replicates. The leader hands agents'
+//! steps out as [`Job`]s, journals the [`Answer`]s in batches of one log entry each, and releases a
+//! batch's calls only once the entry commits. Followers apply committed entries without running
+//! any code, so any up-to-date node can take over.
 //!
 //! Agents' code runs in locked-down worker processes, one per tenant, which hold nothing of the
 //! node's: not the journal, the network or credentials. A worker replays an invocation's earlier
@@ -16,8 +16,9 @@
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
 //! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.
 //!
-//! A [`Runtime`] leaves the network to its caller, which ticks the clock, may designate leaders,
-//! and carries messages between nodes and mail between partitions. A [`Node`] is such a caller: a
+//! A [`Runtime`] leaves workers and the network to its caller, which runs steps in [`Workers`],
+//! ticks the clock, may designate leaders, and carries messages between nodes and mail between
+//! partitions. A [`Node`] is such a caller: a
 //! process that holds a replica of every partition and talks to other nodes, and to [`Client`]s,
 //! over TCP.
 
@@ -34,7 +35,7 @@ mod runtime;
 mod testing;
 mod worker;
 
-pub use agent::{AgentId, Call, CallId, Handle, State, Template, TenantId};
+pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
 pub use node::{Client, Cluster, Node, Reply, Request};
@@ -42,4 +43,4 @@ pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use record::RequestId;
 pub use runtime::{Receipt, Runtime};
-pub use worker::{lock_down, serve_worker};
+pub use worker::{Workers, lock_down, serve_worker};

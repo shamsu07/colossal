@@ -8,12 +8,13 @@ mod simulation;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use colossal::{
     AgentId, Call, Error, Handle, Mail, Message, Partition, Receipt, RequestId, Runtime, Template,
-    TenantId,
+    TenantId, Workers,
 };
 
 /// Built by `build.rs`.
@@ -21,15 +22,46 @@ const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const WORKER: &str = env!("CARGO_BIN_EXE_colossal-worker");
 const TENANT: TenantId = TenantId(1);
 
+/// A runtime with workers of its own, which runs its agents' steps as a partition run alone does.
+struct Runner {
+    runtime: Runtime,
+    workers: Workers,
+}
+
+impl Runner {
+    fn new(runtime: Runtime, worker: &str) -> Self {
+        let workers = Workers::new(Path::new(worker));
+        Self { runtime, workers }
+    }
+
+    fn run(&mut self) -> colossal::Result<Vec<Call>> {
+        self.runtime.run(&mut self.workers)
+    }
+}
+
+impl Deref for Runner {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        &self.runtime
+    }
+}
+
+impl DerefMut for Runner {
+    fn deref_mut(&mut self) -> &mut Runtime {
+        &mut self.runtime
+    }
+}
+
 /// A one-node group running agents in `worker`, already leading.
-fn lone_node(path: &Path, worker: &str) -> Runtime {
-    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1], Path::new(worker)).unwrap();
+fn lone_node(path: &Path, worker: &str) -> Runner {
+    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1]).unwrap();
     runtime.campaign().unwrap();
-    runtime
+    Runner::new(runtime, worker)
 }
 
 /// A lone leader with `agents` as agents 1, 2, ….
-fn open(path: &Path, agents: &[&[u8]]) -> Runtime {
+fn open(path: &Path, agents: &[&[u8]]) -> Runner {
     let mut runtime = lone_node(path, WORKER);
     for (id, wasm) in (1..).zip(agents) {
         runtime
@@ -44,7 +76,7 @@ fn count(runtime: &Runtime, id: AgentId) -> Option<&str> {
 }
 
 /// Runs `runtime`, expecting one call: agent `id` asking for an amount.
-fn amount_call(runtime: &mut Runtime, id: AgentId) -> Call {
+fn amount_call(runtime: &mut Runner, id: AgentId) -> Call {
     let mut calls = runtime.run().unwrap();
     assert_eq!(calls.len(), 1);
     let call = calls.remove(0);
@@ -57,7 +89,7 @@ fn amount_call(runtime: &mut Runtime, id: AgentId) -> Call {
 struct Cluster {
     dir: tempfile::TempDir,
     template: Template,
-    nodes: BTreeMap<u64, Runtime>,
+    nodes: BTreeMap<u64, Runner>,
 }
 
 impl Cluster {
@@ -76,13 +108,12 @@ impl Cluster {
     /// Starts node `id`, or restarts it from its journal.
     fn start(&mut self, id: u64) {
         let path = self.dir.path().join(format!("node{id}"));
-        let mut node =
-            Runtime::open(&path, Partition::ALL, id, &[1, 2, 3], Path::new(WORKER)).unwrap();
+        let mut node = Runtime::open(&path, Partition::ALL, id, &[1, 2, 3]).unwrap();
         node.add(AgentId(1), TENANT, &self.template).unwrap();
-        self.nodes.insert(id, node);
+        self.nodes.insert(id, Runner::new(node, WORKER));
     }
 
-    fn node(&mut self, id: u64) -> &mut Runtime {
+    fn node(&mut self, id: u64) -> &mut Runner {
         self.nodes.get_mut(&id).unwrap()
     }
 
@@ -92,7 +123,7 @@ impl Cluster {
         let sent: Vec<Message> = self
             .nodes
             .values_mut()
-            .flat_map(Runtime::take_messages)
+            .flat_map(|node| node.take_messages())
             .collect();
         let any = !sent.is_empty();
         for message in sent {
@@ -521,16 +552,40 @@ fn a_deposed_leader_forgets_what_it_ran_alone() {
 }
 
 #[test]
-fn a_run_takes_each_agent_once() {
-    // Without this, an agent that messages itself would never let a run end.
-    let dir = tempfile::tempdir().unwrap();
-    let mut runtime = open(&dir.path().join("journal"), &[&relay()]);
-    let to_self = runtime.grant(AgentId(1), AgentId(1)).unwrap();
-    runtime
-        .send(AgentId(1), &forward(to_self, b"ping"))
-        .unwrap();
-    for _ in 0..3 {
-        assert!(runtime.run().unwrap().is_empty());
-        assert!(!runtime.is_idle());
+fn a_step_out_when_the_lead_is_lost_runs_again_and_counts_once() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    cluster.node(1).send(AgentId(1), b"increment").unwrap();
+    cluster.node(1).propose().unwrap();
+    cluster.settle(all);
+    let stale = cluster.node(1).take_jobs().unwrap();
+    assert_eq!(stale.len(), 1);
+    assert!(
+        cluster.node(1).take_jobs().unwrap().is_empty(),
+        "one step out per agent"
+    );
+
+    // Node 1 loses the lead and wins it back while the step is out, so it starts it again.
+    cluster.node(2).campaign().unwrap();
+    cluster.settle(all);
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    let fresh = cluster.node(1).take_jobs().unwrap();
+    assert_eq!(fresh.len(), 1);
+    let node = cluster.node(1);
+    for job in [&stale[0], &fresh[0], &stale[0]] {
+        let answer = node.workers.run(job).unwrap();
+        node.finish(answer);
+    }
+    node.propose().unwrap();
+    cluster.settle(all);
+    let calls = cluster.node(1).run().unwrap();
+    assert_eq!(calls.len(), 1);
+    cluster.node(1).resume(&calls[0], b"1").unwrap();
+    cluster.node(1).run().unwrap();
+    cluster.settle(all);
+    for id in 1..=3 {
+        assert_eq!(count(cluster.node(id), AgentId(1)), Some("1"), "node {id}");
     }
 }

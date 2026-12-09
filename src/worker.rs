@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 
-use crate::agent::{Job, Output, State, Status, Template, TenantId};
+use crate::agent::{Answer, Job, Output, State, Status, Template, TenantId};
 use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
 use crate::{Error, Result};
 
@@ -47,8 +48,8 @@ const LOAD: u8 = 0;
 /// A request to run a step, answered with its outcome.
 const RUN: u8 = 1;
 
-/// One worker per tenant, started when first needed.
-pub(crate) struct Workers {
+/// Runs agents' steps: one worker per tenant, started when first needed.
+pub struct Workers {
     program: PathBuf,
     step_time: Duration,
     running: HashMap<TenantId, Worker>,
@@ -63,7 +64,8 @@ struct Worker {
 }
 
 impl Workers {
-    pub(crate) fn new(program: &Path) -> Self {
+    /// Workers run `program`, the `colossal-worker` program.
+    pub fn new(program: &Path) -> Self {
         Self {
             program: program.to_path_buf(),
             step_time: STEP_TIME,
@@ -71,20 +73,29 @@ impl Workers {
         }
     }
 
-    /// Runs `job` in `tenant`'s worker. Fails only if a worker doesn't start, which is the host's
+    /// Runs `job` in its tenant's worker. Fails only if a worker doesn't start, which is the host's
     /// fault rather than the tenant's.
-    pub(crate) fn run(&mut self, tenant: TenantId, job: &Job<'_>) -> Result<(Status, Vec<Output>)> {
-        let worker = match self.running.entry(tenant) {
+    pub fn run(&mut self, job: &Job) -> Result<Answer> {
+        let worker = match self.running.entry(job.tenant) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(Worker::start(&self.program)?),
         };
         let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
-        if let Ok(outcome) = worker.run(job, Instant::now() + self.step_time * steps) {
-            return Ok(outcome);
+        if let Ok((status, outputs)) = worker.run(job, Instant::now() + self.step_time * steps) {
+            return Ok(job.answer(status, outputs));
         }
         // It may be compromised, so it runs nothing more.
-        self.running.remove(&tenant);
-        Ok((Status::Failed, Vec::new()))
+        self.running.remove(&job.tenant);
+        Ok(job.answer(Status::Failed, Vec::new()))
+    }
+}
+
+impl fmt::Debug for Workers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workers")
+            .field("program", &self.program)
+            .field("running", &self.running.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -116,9 +127,12 @@ impl Worker {
         Ok(worker)
     }
 
-    fn run(&mut self, job: &Job<'_>, deadline: Instant) -> Result<(Status, Vec<Output>)> {
+    fn run(&mut self, job: &Job, deadline: Instant) -> Result<(Status, Vec<Output>)> {
         let mut requests = Timed::new(&mut self.requests, deadline);
-        let loaded = self.templates.iter().position(|sent| sent.is(job.template));
+        let loaded = self
+            .templates
+            .iter()
+            .position(|sent| sent.is(&job.template));
         let template = if let Some(template) = loaded {
             template
         } else {
@@ -226,22 +240,22 @@ fn compile(wasm: &[u8]) -> Option<Compiled> {
         .ok()
 }
 
-fn encode_run(template: usize, job: &Job<'_>) -> Vec<u8> {
+fn encode_run(template: usize, job: &Job) -> Vec<u8> {
     let mut run = vec![RUN];
     run.extend((template as u64).to_le_bytes());
     run.extend((job.state.len() as u64).to_le_bytes());
-    for (key, value) in job.state {
+    for (key, value) in &job.state {
         put_bytes(&mut run, key.as_bytes());
         put_bytes(&mut run, value.as_bytes());
     }
-    put_bytes(&mut run, job.event);
+    put_bytes(&mut run, &job.event);
     run.extend((job.replay.len() as u64).to_le_bytes());
-    for step in job.replay {
+    for step in &job.replay {
         let mut encoded = Vec::new();
         record::encode_step(&mut encoded, step);
         put_bytes(&mut run, &encoded);
     }
-    record::encode_inputs(&mut run, job.result, job.time, job.seed);
+    record::encode_inputs(&mut run, job.result.as_deref(), job.time, job.seed);
     run
 }
 
@@ -295,21 +309,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::agent::Step;
+    use crate::agent::{AgentId, Step};
     use crate::testing::COUNTER;
+
+    fn job(template: &[u8], event: &[u8], replay: Vec<Step>, result: Option<&[u8]>) -> Job {
+        Job {
+            agent: AgentId(1),
+            tenant: TenantId(1),
+            template: Template::new(template),
+            state: State::new(),
+            event: event.to_vec(),
+            replay,
+            result: result.map(<[u8]>::to_vec),
+            time: 0,
+            seed: [0; 32],
+        }
+    }
 
     /// Runs the counter's second step, replaying `first`, as a worker would.
     fn resume(first: Step) -> Option<(Status, Vec<Output>)> {
-        let template = Template::new(COUNTER);
-        let job = Job {
-            template: &template,
-            state: &State::new(),
-            event: b"increment",
-            replay: &[first],
-            result: Some(b"1"),
-            time: 0,
-            seed: [0; 32],
-        };
+        let job = job(COUNTER, b"increment", vec![first], Some(b"1"));
         let request = encode_run(0, &job);
         let templates = [Some(Compiled::new(COUNTER).unwrap())];
         run(&templates, Reader(&request[1..])).unwrap()
@@ -354,23 +373,15 @@ mod tests {
     #[test]
     fn a_worker_that_stops_reading_or_answering_fails_its_step_in_time() {
         // More than a pipe holds, so a worker that doesn't read can't take it.
-        let template = Template::new(&vec![0; 1 << 20]);
-        let job = Job {
-            template: &template,
-            state: &State::new(),
-            event: b"",
-            replay: &[],
-            result: None,
-            time: 0,
-            seed: [0; 32],
-        };
+        let job = job(&vec![0; 1 << 20], b"", Vec::new(), None);
         let dir = tempfile::tempdir().unwrap();
         for script in ["exec sleep 60", "exec cat >/dev/null"] {
             let mut workers = Workers::new(&fake_worker(dir.path(), script));
             workers.step_time = Duration::from_millis(100);
             let started = Instant::now();
+            let answer = workers.run(&job).unwrap();
             assert_eq!(
-                workers.run(TenantId(1), &job).unwrap(),
+                (answer.status, answer.outputs),
                 (Status::Failed, Vec::new()),
                 "{script}"
             );

@@ -1,5 +1,10 @@
 //! One node's share of a partition: its replica of the partition's journal, and the agents applied
 //! from it.
+//!
+//! The runtime runs no agent code. On the serving leader it hands agents' steps out as jobs, and
+//! journals a step when the caller brings back a worker's answer, so Raft never waits on an agent
+//! (L1-D7). TiKV keeps applying apart from its Raft loop, and Restate's log never waits on a
+//! handler, for the same reason.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -7,7 +12,7 @@ use std::{fmt, io, mem};
 
 use raft::eraftpb::Message;
 
-use crate::agent::{Agent, AgentId, Call, Handle, State, Template, TenantId};
+use crate::agent::{Agent, AgentId, Answer, Call, Handle, Job, State, Template, TenantId};
 use crate::partition::{Admission, Channels, Mail, Partition};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
@@ -19,7 +24,6 @@ use crate::{Error, Result};
 pub struct Runtime {
     partition: Partition,
     replica: Replica,
-    workers: Workers,
     agents: HashMap<AgentId, Agent>,
     /// Records for agents not added yet.
     parked: HashMap<AgentId, Vec<AgentRecord>>,
@@ -32,7 +36,7 @@ pub struct Runtime {
     batch: Batch,
     /// What the next entry releases once it commits.
     unproposed: Vec<Release>,
-    /// Agents that may have input.
+    /// Agents that may have a step to start.
     ready: BTreeSet<AgentId>,
     /// Held back until their entry, by index, commits.
     waiting: Vec<(u64, Release)>,
@@ -46,19 +50,10 @@ pub struct Runtime {
 impl Runtime {
     /// Opens node `node` of the group `members` that holds `partition`, with its journal at
     /// `path`. Recorded agents come back as they are added again.
-    ///
-    /// Agents run in `worker`, the `colossal-worker` program, one process for each tenant.
-    pub fn open(
-        path: &Path,
-        partition: Partition,
-        node: u64,
-        members: &[u64],
-        worker: &Path,
-    ) -> Result<Self> {
+    pub fn open(path: &Path, partition: Partition, node: u64, members: &[u64]) -> Result<Self> {
         Ok(Self {
             partition,
             replica: Replica::open(path, node, members)?,
-            workers: Workers::new(worker),
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
@@ -291,18 +286,49 @@ impl Runtime {
         Ok(())
     }
 
-    /// Runs every agent with input once and proposes their steps as one log entry. Returns the
-    /// calls that have committed since the last run.
-    ///
-    /// Input that arrives during the run, such as a message an agent sends itself, waits for the
-    /// next one (see [`Runtime::is_idle`]).
-    pub fn run(&mut self) -> Result<Vec<Call>> {
-        self.change(Self::run_agents)
+    /// Starts a step for each agent with input and no step out, for the caller to run in a worker
+    /// and bring back to [`Runtime::finish`]. Only the serving leader runs agents.
+    pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
+        let mut jobs = Vec::new();
+        while self.serving
+            && let Some(id) = self.ready.pop_first()
+        {
+            if let Some(agent) = self.agents.get_mut(&id) {
+                jobs.extend(agent.start()?);
+            }
+        }
+        Ok(jobs)
     }
 
-    /// Whether the next run has nothing to do.
-    pub fn is_idle(&self) -> bool {
-        self.ready.is_empty()
+    /// Journals the step `answer` is for, to be proposed with the next entry. An answer to a job
+    /// this node no longer waits on, such as one it handed out before it lost the lead, is dropped.
+    pub fn finish(&mut self, answer: Answer) {
+        self.journal_step(answer);
+    }
+
+    /// Proposes what this node has taken and journaled since it last did, as one log entry, and
+    /// returns the calls that have committed since.
+    pub fn propose(&mut self) -> Result<Vec<Call>> {
+        self.change(Self::propose_batch)
+    }
+
+    /// Runs steps in `workers`, one at a time, until no agent has one to start, then proposes
+    /// them. For a partition run on its own; a node runs steps beside its loop instead. An agent
+    /// that keeps messaging itself keeps this running.
+    ///
+    /// A worker that doesn't start leaves its step out for good, so the runtime stops.
+    pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
+        self.change(|runtime| {
+            loop {
+                let jobs = runtime.take_jobs()?;
+                if jobs.is_empty() {
+                    return runtime.propose_batch();
+                }
+                for job in &jobs {
+                    runtime.finish(workers.run(job)?);
+                }
+            }
+        })
     }
 
     /// The agent's state as of the entries this node has applied, which on the leader may not be
@@ -330,45 +356,33 @@ impl Runtime {
         Ok(())
     }
 
-    fn run_agents(&mut self) -> Result<Vec<Call>> {
-        self.check_serving()?;
-        let mut ran = BTreeSet::new();
-        let mut later = BTreeSet::new();
-        while let Some(id) = self.ready.pop_first() {
-            if !ran.insert(id) {
-                later.insert(id);
-                continue;
-            }
-            let agent = self
-                .agents
-                .get_mut(&id)
-                .expect("only added agents get input");
-            let tenant = agent.tenant();
-            let workers = &mut self.workers;
-            let batch = &mut self.batch;
-            let mut sent = Vec::new();
-            let call = agent.advance(
-                |job| workers.run(tenant, job),
-                |step| {
-                    batch.append_step(id, step);
-                    sent.extend(step.messages().map(|(to, message)| (to, message.to_vec())));
-                },
-            )?;
-            self.unproposed.extend(call.map(Release::Call));
-            let sent: Vec<_> = sent
-                .into_iter()
-                .map(|(handle, message)| {
-                    let target = agent
-                        .target(handle)
-                        .expect("the agent held it when it sent");
-                    (target, message)
-                })
-                .collect();
-            for (to, message) in sent {
-                self.queue(to, message);
-            }
+    fn journal_step(&mut self, answer: Answer) {
+        let id = answer.agent;
+        let Some(agent) = self.agents.get_mut(&id) else {
+            return;
+        };
+        let Some(step) = agent.finish(answer) else {
+            return;
+        };
+        self.batch.append_step(id, &step);
+        let sent: Vec<_> = step
+            .messages()
+            .map(|(handle, message)| {
+                let target = agent.target(handle).expect("checked before it was taken");
+                (target, message.to_vec())
+            })
+            .collect();
+        agent.settle(step);
+        self.unproposed
+            .extend(agent.pending_call().map(Release::Call));
+        self.ready.insert(id);
+        for (to, message) in sent {
+            self.queue(to, message);
         }
-        self.ready = later;
+    }
+
+    fn propose_batch(&mut self) -> Result<Vec<Call>> {
+        self.check_serving()?;
         if !self.batch.is_empty() {
             let index = self
                 .replica

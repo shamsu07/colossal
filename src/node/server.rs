@@ -1,11 +1,12 @@
 //! Serves a [`Node`] over TCP, on one thread. It waits on its sockets until the next tick, hands
-//! the node what arrives, makes its agents' calls, and sends what it produces, framed as in
-//! `record`. Peers aren't authenticated yet, so a node trusts whoever connects: run a cluster on a
-//! private network.
+//! the node what arrives, runs its agents' steps and makes their calls, and sends what it produces,
+//! framed as in `record`. Peers aren't authenticated yet, so a node trusts whoever connects: run a
+//! cluster on a private network.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
@@ -15,6 +16,7 @@ use super::Node;
 use super::wire::Request;
 use crate::gateway::Gateway;
 use crate::record::put_bytes;
+use crate::worker::Workers;
 use crate::{Error, Result};
 
 /// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
@@ -29,18 +31,28 @@ const MAX_UNSENT: usize = 64 << 20;
 
 impl Node {
     /// Listens at this node's address and serves until a partition fails, which stops the node
-    /// (see [`Error::Stopped`]). Agents' calls go to `gateway`, and each holds up the node until it
-    /// returns.
-    pub fn serve(&mut self, gateway: &Gateway) -> Result<()> {
+    /// (see [`Error::Stopped`]), or a worker doesn't start. Agents run in `worker`, the
+    /// `colossal-worker` program, and their calls go to `gateway`. Each step and each call holds
+    /// up the node until it returns.
+    pub fn serve(&mut self, worker: &Path, gateway: &Gateway) -> Result<()> {
         let mut server = Server::bind(self.id, &self.cluster.nodes)?;
+        let mut workers = Workers::new(worker);
         let mut next = Instant::now() + TICK;
+        let mut ran = false;
         loop {
-            server.wait(self, next)?;
+            // Steps that ran may have left agents more to do, so look and come straight back.
+            server.wait(self, if ran { Instant::now() } else { next })?;
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
             }
-            for call in self.run()? {
+            let jobs = self.take_jobs()?;
+            ran = !jobs.is_empty();
+            for job in &jobs {
+                let answer = workers.run(job)?;
+                self.finish(answer);
+            }
+            for call in self.propose()? {
                 match gateway.call(&call) {
                     Ok(result) => self.resume(&call, &result)?,
                     // The call stays pending: a new leader makes it again.

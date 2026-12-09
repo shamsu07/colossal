@@ -1,9 +1,10 @@
 //! An agent: its state, its capabilities, its queue of events, and the invocation it has open.
 //!
 //! An invocation is the steps that handle one event. The agent never runs its own code: it hands
-//! each step to a worker as a [`Job`], which replays the invocation's earlier steps on a fresh
+//! each step out as a [`Job`] for a worker, which replays the invocation's earlier steps on a fresh
 //! instance and then runs the new one. So a step must replay exactly: it records the time and
-//! random seed it saw, and runs on a fixed fuel budget.
+//! random seed it saw, and runs on a fixed fuel budget. An agent has at most one step out at a
+//! time, and takes an [`Answer`] only for that step (L1-D7).
 //!
 //! Nothing a worker returns is trusted: a step that breaks the rules fails. One of them is that an
 //! agent reaches another only through a capability it was granted (L4), which it names by handle.
@@ -49,7 +50,7 @@ pub struct Call {
     pub request: Vec<u8>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Output {
     /// Staged until the invocation ends.
     Put {
@@ -72,7 +73,7 @@ pub(crate) enum Status {
     Failed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Step {
     /// `None` for the step that opens an invocation: its event is journaled when queued.
     pub(crate) result: Option<Vec<u8>>,
@@ -83,20 +84,50 @@ pub(crate) struct Step {
     pub(crate) outputs: Vec<Output>,
 }
 
-/// What a worker needs to run an agent's next step.
+/// An agent's next step, for a worker to run (see [`Workers`](crate::Workers)).
 #[derive(Debug)]
-pub(crate) struct Job<'a> {
-    pub(crate) template: &'a Template,
+pub struct Job {
+    pub(crate) agent: AgentId,
+    pub(crate) tenant: TenantId,
+    pub(crate) template: Template,
     /// As of the start of the invocation.
-    pub(crate) state: &'a State,
+    pub(crate) state: State,
     /// The event the invocation handles.
-    pub(crate) event: &'a [u8],
+    pub(crate) event: Vec<u8>,
     /// The invocation's steps so far, which the worker runs again first.
-    pub(crate) replay: &'a [Step],
+    pub(crate) replay: Vec<Step>,
     /// The input of the new step: `None` for the event.
-    pub(crate) result: Option<&'a [u8]>,
+    pub(crate) result: Option<Vec<u8>>,
     pub(crate) time: i64,
+    /// Random, so it also tells this step from any other.
     pub(crate) seed: [u8; 32],
+}
+
+/// What a worker made of a [`Job`]. Nothing in it is trusted.
+#[derive(Debug)]
+pub struct Answer {
+    pub(crate) agent: AgentId,
+    pub(crate) seed: [u8; 32],
+    pub(crate) status: Status,
+    pub(crate) outputs: Vec<Output>,
+}
+
+impl Job {
+    pub(crate) fn answer(&self, status: Status, outputs: Vec<Output>) -> Answer {
+        Answer {
+            agent: self.agent,
+            seed: self.seed,
+            status,
+            outputs,
+        }
+    }
+}
+
+/// The step an agent has out: what it will journal with the worker's answer.
+struct Out {
+    result: Option<Vec<u8>>,
+    time: i64,
+    seed: [u8; 32],
 }
 
 pub(crate) struct Agent {
@@ -110,6 +141,8 @@ pub(crate) struct Agent {
     in_flight: Vec<Step>,
     /// Delivered, but not yet run.
     result: Option<Vec<u8>>,
+    /// Boxed, so an idle agent pays only a pointer for it.
+    out: Option<Box<Out>>,
 }
 
 impl fmt::Display for AgentId {
@@ -171,11 +204,8 @@ impl Agent {
             inbox: VecDeque::new(),
             in_flight: Vec::new(),
             result: None,
+            out: None,
         }
-    }
-
-    pub(crate) fn tenant(&self) -> TenantId {
-        self.tenant
     }
 
     pub(crate) fn queue(&mut self, event: Vec<u8>) {
@@ -216,7 +246,8 @@ impl Agent {
     }
 
     pub(crate) fn deliver(&mut self, id: CallId, result: &[u8]) -> Result<()> {
-        if self.result.is_some() || self.pending_call().is_none_or(|call| call.id != id) {
+        let resumed = self.result.is_some() || self.out.is_some();
+        if resumed || self.pending_call().is_none_or(|call| call.id != id) {
             return Err(Error::NotWaiting {
                 agent: self.id,
                 call: id,
@@ -226,27 +257,58 @@ impl Agent {
         Ok(())
     }
 
-    /// Runs steps through `run` while the agent has input, passing each to `journal` before
-    /// applying it. Returns the call the agent is left waiting on, if any.
-    ///
-    /// An error from `run` is the host's fault, and its step is not journaled.
-    pub(crate) fn advance(
-        &mut self,
-        mut run: impl FnMut(&Job<'_>) -> Result<(Status, Vec<Output>)>,
-        mut journal: impl FnMut(&Step),
-    ) -> Result<Option<Call>> {
-        let mut stepped = false;
-        loop {
-            let result = match self.result.take() {
-                Some(result) => Some(result),
-                None if self.in_flight.is_empty() && !self.inbox.is_empty() => None,
-                None => return Ok(self.pending_call().filter(|_| stepped)),
-            };
-            let step = self.step(result, &mut run)?;
-            journal(&step);
-            self.settle(step);
-            stepped = true;
+    /// Starts the agent's next step, if it has input and no step out.
+    pub(crate) fn start(&mut self) -> Result<Option<Job>> {
+        if self.out.is_some() {
+            return Ok(None);
         }
+        let result = match self.result.take() {
+            Some(result) => Some(result),
+            None if self.in_flight.is_empty() && !self.inbox.is_empty() => None,
+            None => return Ok(None),
+        };
+        let since_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).map_err(io::Error::other)?;
+        let job = Job {
+            agent: self.id,
+            tenant: self.tenant,
+            template: self.template.clone(),
+            state: self.state.clone(),
+            event: self
+                .inbox
+                .front()
+                .expect("an invocation has its event")
+                .clone(),
+            replay: self.in_flight.clone(),
+            result: result.clone(),
+            time,
+            seed,
+        };
+        self.out = Some(Box::new(Out { result, time, seed }));
+        Ok(Some(job))
+    }
+
+    /// The step to journal and then settle, from a worker's answer to the step out. A step that
+    /// breaks the rules fails. An answer to any other step, such as one started before the node
+    /// last lost the lead, is `None`.
+    pub(crate) fn finish(&mut self, answer: Answer) -> Option<Step> {
+        let out = self.out.take_if(|out| out.seed == answer.seed)?;
+        let (status, outputs) = if self.accepts(answer.status, &answer.outputs) {
+            (answer.status, answer.outputs)
+        } else {
+            (Status::Failed, Vec::new())
+        };
+        Some(Step {
+            result: out.result,
+            time: out.time,
+            seed: out.seed,
+            status,
+            outputs,
+        })
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -263,39 +325,6 @@ impl Agent {
             agent: self.id,
             id: call_id(step.seed),
             request: request.clone(),
-        })
-    }
-
-    fn step(
-        &self,
-        result: Option<Vec<u8>>,
-        run: &mut impl FnMut(&Job<'_>) -> Result<(Status, Vec<Output>)>,
-    ) -> Result<Step> {
-        let since_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
-        let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
-        let mut seed = [0; 32];
-        getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let job = Job {
-            template: &self.template,
-            state: &self.state,
-            event: self.inbox.front().expect("an invocation has its event"),
-            replay: &self.in_flight,
-            result: result.as_deref(),
-            time,
-            seed,
-        };
-        let (status, outputs) = match run(&job)? {
-            (status, outputs) if self.accepts(status, &outputs) => (status, outputs),
-            _ => (Status::Failed, Vec::new()),
-        };
-        Ok(Step {
-            result,
-            time,
-            seed,
-            status,
-            outputs,
         })
     }
 
@@ -356,33 +385,52 @@ mod tests {
         ];
         for (status, outputs, journaled) in cases {
             let case = format!("{status:?} {outputs:?}");
-            let mut outputs = Some(outputs);
-            let mut steps = Vec::new();
-            agent()
-                .advance(
-                    |_| Ok((status, outputs.take().unwrap())),
-                    |step| steps.push(step.status),
-                )
-                .unwrap();
-            assert_eq!(steps, [journaled], "{case}");
+            let mut agent = agent();
+            let job = agent.start().unwrap().unwrap();
+            let step = agent.finish(job.answer(status, outputs)).unwrap();
+            assert_eq!(step.status, journaled, "{case}");
         }
+    }
+
+    #[test]
+    fn an_agent_takes_an_answer_only_for_its_one_step_out() {
+        let mut agent = agent();
+        agent.queue(b"later".to_vec());
+        let job = agent.start().unwrap().unwrap();
+        assert!(agent.start().unwrap().is_none(), "one step out at a time");
+
+        let mut stale = job.answer(Status::Done, Vec::new());
+        stale.seed[0] ^= 1;
+        assert!(agent.finish(stale).is_none());
+        let step = agent.finish(job.answer(Status::Done, Vec::new())).unwrap();
+        assert!(
+            agent.finish(job.answer(Status::Done, Vec::new())).is_none(),
+            "answered once"
+        );
+        agent.settle(step);
+        assert_eq!(agent.start().unwrap().unwrap().event, b"later");
     }
 
     #[test]
     fn a_resumed_step_replays_the_invocation_so_far() {
         let mut agent = agent();
-        let calls_out = |_: &Job<'_>| Ok((Status::Waiting, vec![Output::Call(b"amount".to_vec())]));
-        agent.advance(calls_out, |_| ()).unwrap();
+        let job = agent.start().unwrap().unwrap();
+        let calls_out = job.answer(Status::Waiting, vec![Output::Call(b"amount".to_vec())]);
+        let step = agent.finish(calls_out).unwrap();
+        agent.settle(step);
         let call = agent.pending_call().unwrap();
         agent.deliver(call.id, b"1").unwrap();
 
-        let resume = |job: &Job<'_>| {
-            assert_eq!(job.event, b"go");
-            assert_eq!(job.replay.len(), 1);
-            assert_eq!(job.result, Some(&b"1"[..]));
-            Ok((Status::Done, Vec::new()))
-        };
-        agent.advance(resume, |_| ()).unwrap();
+        let job = agent.start().unwrap().unwrap();
+        assert_eq!(job.event, b"go");
+        assert_eq!(job.replay.len(), 1);
+        assert_eq!(job.result.as_deref(), Some(&b"1"[..]));
+        assert!(
+            agent.deliver(call.id, b"1").is_err(),
+            "a repeated result can't run the step again"
+        );
+        let step = agent.finish(job.answer(Status::Done, Vec::new())).unwrap();
+        agent.settle(step);
         assert!(agent.pending_call().is_none());
     }
 }

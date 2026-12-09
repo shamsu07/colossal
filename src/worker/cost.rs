@@ -86,10 +86,11 @@ fn measure(name: &str, wasm: &[u8]) {
     for id in (0..=RUNS as u64).map(AgentId) {
         runtime.add(id, TenantId(1), &template).unwrap();
     }
-    increment(&mut runtime, [AgentId(0)]);
+    let mut workers = Workers::new(&worker());
+    increment(&mut runtime, &mut workers, [AgentId(0)]);
     let agents = (1..=RUNS as u64).map(AgentId);
     let started = Instant::now();
-    increment(&mut runtime, agents.clone());
+    increment(&mut runtime, &mut workers, agents.clone());
     let elapsed = started.elapsed();
     assert!(
         agents
@@ -102,14 +103,18 @@ fn measure(name: &str, wasm: &[u8]) {
     );
 }
 
-fn increment(runtime: &mut Runtime, agents: impl IntoIterator<Item = AgentId>) {
+fn increment(
+    runtime: &mut Runtime,
+    workers: &mut Workers,
+    agents: impl IntoIterator<Item = AgentId>,
+) {
     for id in agents {
         runtime.send(id, b"increment").unwrap();
     }
-    for call in runtime.run().unwrap() {
+    for call in runtime.run(workers).unwrap() {
         runtime.resume(&call, b"1").unwrap();
     }
-    runtime.run().unwrap();
+    runtime.run(workers).unwrap();
 }
 
 fn idle_agents() {
@@ -135,7 +140,7 @@ fn journal_bytes() {
         .add(AgentId(1), TenantId(1), &Template::new(COUNTER))
         .unwrap();
     let before = fs::metadata(&path).unwrap().len();
-    increment(&mut runtime, [AgentId(1)]);
+    increment(&mut runtime, &mut Workers::new(&worker()), [AgentId(1)]);
     println!(
         "journal: {} bytes for one invocation, in two entries",
         fs::metadata(&path).unwrap().len() - before
@@ -144,7 +149,7 @@ fn journal_bytes() {
 
 /// A one-node group, already leading.
 fn lone_node(path: &Path) -> Runtime {
-    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1], &worker()).unwrap();
+    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1]).unwrap();
     runtime.campaign().unwrap();
     runtime
 }

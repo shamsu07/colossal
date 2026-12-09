@@ -35,7 +35,7 @@ measurement.
 | Rebuild by replay, median / p99 | 8.0–8.6 µs / 13.9–16.8 µs | 92–93 µs / 124–139 µs |
 | Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
 | Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 59–60 µs | 234–240 µs |
+| One invocation, end to end | 59–60 µs | 241–244 µs |
 
 - **Fresh instance:** a new store and instance. For Go this includes `_initialize`, which starts
   the Go runtime.
@@ -54,7 +54,8 @@ measurement.
 
 Two more numbers don't depend on the language:
 
-- **An idle agent**, one with nothing to run, takes 434–436 bytes. Measured over 100,000 agents.
+- **An idle agent**, one with nothing to run, takes 450–452 bytes. Measured over 100,000 agents.
+  Each holds a pointer for the step it may have out, which costs 16 bytes of that.
 - **The journal** takes 235 bytes for one invocation: 126 for the event and the first step, 109
   for the second step. Each is one log entry, which carries its Raft term.
 

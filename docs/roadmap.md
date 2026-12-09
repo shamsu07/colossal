@@ -79,6 +79,14 @@ loop, so a step slower than a second can move the lead; step 3 runs steps beside
 group; quiescence (L3-D1), as CockroachDB quiesces ranges and TiKV hibernates regions, waits until a
 node holds thousands of partitions.
 
+Step 3 starts by taking agents' code out of the partition's path. On the leader, a partition hands
+each agent's next step out as a job and journals the worker's answer when it comes back, one step
+out per agent, so Raft never waits on an agent (L1-D7). TiKV applies apart from its Raft loop in the
+same way, and Restate's partition processor leaves handlers to its invoker. Each job carries a
+random seed, and an answer is taken only for the step its agent has out, so one that comes back
+after the node lost the lead is dropped and the step runs again. The node still runs its jobs one at
+a time on its own loop; running them in workers beside it comes next.
+
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every
