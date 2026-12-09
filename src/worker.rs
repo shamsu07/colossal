@@ -25,7 +25,7 @@ use std::{fmt, mem, thread};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
-use crate::agent::{Answer, Job, Output, State, Status, Template, TenantId};
+use crate::agent::{Answer, Event, Job, Output, State, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
@@ -355,7 +355,7 @@ fn encode_run(template: usize, job: &Job) -> Vec<u8> {
         put_bytes(&mut run, key.as_bytes());
         put_bytes(&mut run, value.as_bytes());
     }
-    put_bytes(&mut run, &job.event);
+    record::put_event(&mut run, &job.event);
     run.extend((job.replay.len() as u64).to_le_bytes());
     for step in &job.replay {
         let mut encoded = Vec::new();
@@ -380,7 +380,7 @@ fn run(
     for _ in 0..request.u64()? {
         state.insert(request.string()?, request.string()?);
     }
-    let event = request.bytes()?;
+    let event = request.event()?;
     let mut replay = Vec::new();
     for _ in 0..request.u64()? {
         replay.push(record::decode_step(Reader(request.bytes()?))?);
@@ -394,19 +394,23 @@ fn run(
         return Ok(None);
     };
     for step in &replay {
-        let outcome = live.run(input(event, step.result.as_deref()), step.time, step.seed);
+        let outcome = live.run(input(&event, step.result.as_deref()), step.time, step.seed);
         if !outcome.is_ok_and(|(status, outputs)| status == step.status && outputs == step.outputs)
         {
             return Ok(None);
         }
     }
-    Ok(live.run(input(event, result.as_deref()), time, seed).ok())
+    Ok(live.run(input(&event, result.as_deref()), time, seed).ok())
 }
 
-fn input<'a>(event: &'a [u8], result: Option<&'a [u8]>) -> Input<'a> {
-    match result {
-        Some(result) => Input::Result(result),
-        None => Input::Event(event),
+fn input<'a>(event: &'a Event, result: Option<&'a [u8]>) -> Input<'a> {
+    match (result, event) {
+        (Some(result), _) => Input::Result(result),
+        (None, Event::Message(message)) => Input::Event(message),
+        (None, Event::Bounced { handle, message }) => Input::Bounced {
+            handle: *handle,
+            message,
+        },
     }
 }
 
@@ -426,7 +430,7 @@ mod tests {
             tenant: TenantId(1),
             template: Template::new(template),
             state: State::new(),
-            event: event.to_vec(),
+            event: Event::Message(event.to_vec()),
             replay,
             result: result.map(<[u8]>::to_vec),
             time: 0,

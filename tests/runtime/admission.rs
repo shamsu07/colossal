@@ -55,3 +55,32 @@ fn a_leader_deposed_and_reelected_counts_its_backlog_once() {
         .count();
     assert_eq!(taken, 15);
 }
+
+#[test]
+fn a_message_for_a_tenant_with_a_full_backlog_bounces_back_to_its_sender() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"), WORKER);
+    runtime
+        .add(AgentId(1), TENANT, &Template::new(&relay()))
+        .unwrap();
+    runtime
+        .add(AgentId(2), TenantId(2), &Template::new(COUNTER))
+        .unwrap();
+    let handle = runtime.grant(AgentId(1), AgentId(2)).unwrap();
+    let call = fill_backlog(&mut runtime, AgentId(2));
+
+    runtime
+        .send(AgentId(1), &forward(handle, b"first"))
+        .unwrap();
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(bounced(&runtime, AgentId(1)), Some("first"));
+
+    // The call's result ends the counter's first invocation, which makes room.
+    runtime.resume(&call, b"1").unwrap();
+    runtime.run().unwrap();
+    runtime
+        .send(AgentId(1), &forward(handle, b"second"))
+        .unwrap();
+    runtime.run().unwrap();
+    assert_eq!(bounced(&runtime, AgentId(1)), Some("first"));
+}

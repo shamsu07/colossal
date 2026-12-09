@@ -1,5 +1,7 @@
 //! Agents in different partitions, each held by a Raft group of its own, messaging each other.
 
+use std::slice;
+
 use super::*;
 
 /// Two partitions, each a lone node with a journal of its own: the relay in one, the counter in
@@ -133,4 +135,56 @@ fn mail_survives_restarts_on_both_sides() {
     sender.run().unwrap();
     drop(sender);
     assert!(pair.open(pair.relay, &relay).take_mail().is_empty());
+}
+
+#[test]
+fn a_message_refused_once_bounces_back_once() {
+    let pair = Pair::new();
+    let relay = relay();
+    let mut sender = pair.open(pair.relay, &relay);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    let call = fill_backlog(&mut receiver, pair.counter);
+    let sent = pair.forward_increment(&mut sender);
+
+    receiver.deliver(sent[0].clone()).unwrap();
+    receiver.deliver(sent[0].clone()).unwrap();
+    assert!(receiver.run().unwrap().is_empty());
+    let refused = receiver.take_mail();
+    assert_eq!(refused.len(), 2);
+    assert_eq!(refused[0], pair.ack(1));
+    assert!(matches!(
+        &refused[1],
+        Mail::Message { agent, letter: Letter::Bounced { message, .. }, .. }
+            if *agent == pair.relay && message == b"increment"
+    ));
+
+    // The refusal stands once there is room: a copy that comes later is acknowledged again.
+    receiver.resume(&call, b"1").unwrap();
+    receiver.run().unwrap();
+    receiver.deliver(sent[0].clone()).unwrap();
+    assert_eq!(receiver.take_mail(), [pair.ack(1)]);
+
+    let bounce = refused[1].clone();
+    sender.deliver(bounce.clone()).unwrap();
+    sender.deliver(bounce.clone()).unwrap();
+    assert!(sender.run().unwrap().is_empty());
+    assert_eq!(bounced(&sender, pair.relay), Some("increment"));
+    let taken = Mail::Ack {
+        from: Partition::of(pair.relay, 1),
+        to: Partition::of(pair.counter, 1),
+        through: 1,
+    };
+    assert_eq!(sender.take_mail(), slice::from_ref(&taken));
+
+    drop(receiver);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    assert_eq!(
+        receiver.take_mail(),
+        refused,
+        "unacknowledged, so the bounce is sent again"
+    );
+    receiver.deliver(taken).unwrap();
+    receiver.run().unwrap();
+    drop(receiver);
+    assert_eq!(pair.open(pair.counter, COUNTER).take_mail(), [pair.ack(1)]);
 }

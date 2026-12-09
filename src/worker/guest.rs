@@ -1,7 +1,9 @@
 //! The guest ABI: compiling an agent's Wasm, running a step, and the `rt` host functions.
 //!
 //! A guest exports `memory`, `agent_buffer(len) -> ptr` and `agent_step() -> status`, where 0 means
-//! waiting on the one call the step made and 1 done. Each input is a tag byte (0 event, 1 call result) and a payload.
+//! waiting on the one call the step made and 1 done. Each input is a tag byte (0 event, 1 call
+//! result, 2 bounce) and a payload. A bounce's payload is the handle the message was sent through,
+//! as a little-endian `u64`, and then the message.
 //!
 //! Only a worker runs this code. Errors here are `wasmtime::Error`, which host functions must
 //! return.
@@ -29,6 +31,7 @@ pub(super) struct Compiled(InstancePre<Context>);
 pub(super) enum Input<'a> {
     Event(&'a [u8]),
     Result(&'a [u8]),
+    Bounced { handle: Handle, message: &'a [u8] },
 }
 
 pub(super) struct Live {
@@ -108,6 +111,9 @@ impl Live {
         let input = match input {
             Input::Event(event) => [&[0], event].concat(),
             Input::Result(result) => [&[1], result].concat(),
+            Input::Bounced { handle, message } => {
+                [&[2], &handle.0.to_le_bytes()[..], message].concat()
+            }
         };
         let ptr = buffer.call(&mut *store, u32::try_from(input.len())?)?;
         memory.write(&mut *store, usize::try_from(ptr)?, &input)?;

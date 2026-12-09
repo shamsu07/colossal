@@ -14,8 +14,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use colossal::{
-    AgentId, Call, Error, Handle, Mail, Message, Partition, Receipt, RequestId, Runtime, Template,
-    TenantId, Workers,
+    AgentId, Call, Error, Handle, Letter, Mail, Message, Partition, Receipt, RequestId, Runtime,
+    Template, TenantId, Workers,
 };
 
 /// Built by `build.rs`.
@@ -74,6 +74,23 @@ fn open(path: &Path, agents: &[&[u8]]) -> Runner {
 
 fn count(runtime: &Runtime, id: AgentId) -> Option<&str> {
     runtime.state(id)?.get("count").map(String::as_str)
+}
+
+fn bounced(runtime: &Runtime, id: AgentId) -> Option<&str> {
+    runtime.state(id)?.get("bounced").map(String::as_str)
+}
+
+/// Fills the backlog of counter `id`'s tenant: 16 MiB waits behind the call its first event makes,
+/// which this returns.
+fn fill_backlog(runtime: &mut Runner, id: AgentId) -> Call {
+    let event = vec![0; 1 << 20];
+    runtime.send(id, &event).unwrap();
+    let call = amount_call(runtime, id);
+    let taken = (0..32)
+        .take_while(|_| runtime.send(id, &event).is_ok())
+        .count();
+    assert!(taken < 32, "never refused");
+    call
 }
 
 /// Runs `runtime`, expecting one call: agent `id` asking for an amount.
@@ -146,19 +163,25 @@ fn all(_: u64, _: u64) -> bool {
     true
 }
 
-/// An agent that forwards each event through the handle in its first 8 bytes.
+/// An agent that sends what follows the first 8 bytes of each event through the handle they hold
+/// (see [`forward`]), and keeps the last message that bounced at `bounced`.
 fn relay() -> Vec<u8> {
     wat::parse_str(
         r#"(module
             (import "rt" "send" (func $send (param i64 i32 i32)))
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
             (memory (export "memory") 1)
+            (data (i32.const 1024) "bounced")
             (global $len (mut i32) (i32.const 0))
             (func (export "agent_buffer") (param $len i32) (result i32)
                 (global.set $len (local.get $len))
                 (i32.const 0))
             (func (export "agent_step") (result i32)
-                (call $send (i64.load (i32.const 1)) (i32.const 1)
-                    (i32.sub (global.get $len) (i32.const 1)))
+                (if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 2))
+                    (then (call $put (i32.const 1024) (i32.const 7) (i32.const 9)
+                        (i32.sub (global.get $len) (i32.const 9))))
+                    (else (call $send (i64.load (i32.const 1)) (i32.const 9)
+                        (i32.sub (global.get $len) (i32.const 9)))))
                 (i32.const 1)))"#,
     )
     .unwrap()
@@ -187,6 +210,7 @@ fn tally() -> Vec<u8> {
     .unwrap()
 }
 
+/// An event that has the relay send `message` through `handle`.
 fn forward(handle: Handle, message: &[u8]) -> Vec<u8> {
     [&handle.0.to_le_bytes(), message].concat()
 }

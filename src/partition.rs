@@ -5,12 +5,16 @@
 //! A message for an agent in another partition is journaled where it was sent, and leaves as
 //! [`Mail`] once that commits. The receiver takes each sender's messages in order, so all it keeps
 //! of them is how far it has got, and acknowledges them once they commit there. The sender keeps a
-//! message until then, and its next leader sends what is unacknowledged again, so each message
-//! becomes exactly one event.
+//! message until then, and its next leader sends what is unacknowledged again.
+//!
+//! The receiver decides once whether to take a message, and journals the decision before it
+//! acknowledges. One it refuses goes back to the agent that sent it, as a bounce on the channel
+//! the other way, which is never refused. So each message becomes exactly one event: where it was
+//! sent, or as a bounce where it came from (L4-D2).
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::agent::AgentId;
+use crate::agent::{AgentId, Handle};
 
 /// The agents whose ids hash to `prefix` in their top `depth` bits: one Raft group's share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,13 +64,13 @@ fn hash(agent: AgentId) -> u64 {
 /// [`Runtime::deliver`](crate::Runtime::deliver)), and may lose or repeat it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mail {
-    /// The `seq`th message `from` has sent `to`: an event for `agent`.
+    /// The `seq`th message `from` has sent `to`, for `agent`.
     Message {
         from: Partition,
         to: Partition,
         seq: u64,
         agent: AgentId,
-        event: Vec<u8>,
+        letter: Letter,
     },
     /// `from` has taken the messages `to` sent it, through the `through`th.
     Ack {
@@ -74,6 +78,19 @@ pub enum Mail {
         to: Partition,
         through: u64,
     },
+}
+
+/// What a message between partitions carries to its agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Letter {
+    /// A message `sender` sent through its `handle`, which becomes an event if it is taken.
+    Sent {
+        sender: AgentId,
+        handle: Handle,
+        message: Vec<u8>,
+    },
+    /// A message the agent sent through its `handle`, which the partition of its target refused.
+    Bounced { handle: Handle, message: Vec<u8> },
 }
 
 impl Mail {
@@ -127,8 +144,8 @@ impl Channels {
         }
     }
 
-    /// Keeps `event` for `agent`, who is in another partition, until it is acknowledged.
-    pub(crate) fn send(&mut self, agent: AgentId, event: Vec<u8>) -> Mail {
+    /// Keeps `letter` for `agent`, who is in another partition, until it is acknowledged.
+    pub(crate) fn send(&mut self, agent: AgentId, letter: Letter) -> Mail {
         let to = Partition::of(agent, self.here.depth);
         let outbox = self.sent.entry(to).or_default();
         outbox.last += 1;
@@ -137,7 +154,7 @@ impl Channels {
             to,
             seq: outbox.last,
             agent,
-            event,
+            letter,
         };
         outbox.unacked.push_back((outbox.last, mail.clone()));
         mail
@@ -259,8 +276,13 @@ mod tests {
             .unwrap();
         let to = Partition::of(agent, 1);
         let mut channels = Channels::new(here);
-        channels.send(agent, b"1".to_vec());
-        let second = channels.send(agent, b"2".to_vec());
+        let letter = |message: &[u8]| Letter::Sent {
+            sender: AgentId(0),
+            handle: Handle(1),
+            message: message.to_vec(),
+        };
+        channels.send(agent, letter(b"1"));
+        let second = channels.send(agent, letter(b"2"));
         assert!(!channels.is_new_ack(to, 3), "never sent");
         assert!(channels.is_new_ack(to, 1));
         channels.retire(to, 1);

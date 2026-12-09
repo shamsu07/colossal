@@ -66,6 +66,15 @@ pub(crate) enum Output {
     },
 }
 
+/// What an invocation handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// From a client or another agent.
+    Message(Vec<u8>),
+    /// A message the agent sent through `handle`, which its target's partition refused (L4-D2).
+    Bounced { handle: Handle, message: Vec<u8> },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     Waiting,
@@ -94,8 +103,7 @@ pub struct Job {
     pub(crate) template: Template,
     /// As of the start of the invocation.
     pub(crate) state: State,
-    /// The event the invocation handles.
-    pub(crate) event: Vec<u8>,
+    pub(crate) event: Event,
     /// The invocation's steps so far, which the worker runs again first.
     pub(crate) replay: Vec<Step>,
     /// The input of the new step: `None` for the event.
@@ -139,7 +147,7 @@ pub(crate) struct Agent {
     state: State,
     capabilities: BTreeMap<Handle, AgentId>,
     /// The front event is the one the open invocation handles.
-    inbox: VecDeque<Vec<u8>>,
+    inbox: VecDeque<Event>,
     in_flight: Vec<Step>,
     /// Delivered, but not yet run.
     result: Option<Vec<u8>>,
@@ -210,7 +218,7 @@ impl Agent {
         }
     }
 
-    pub(crate) fn queue(&mut self, event: Vec<u8>) {
+    pub(crate) fn queue(&mut self, event: Event) {
         self.inbox.push_back(event);
     }
 
@@ -225,7 +233,7 @@ impl Agent {
 
     /// Applies a journaled step without running any code. Returns the event whose invocation the
     /// step ends, if it ends one.
-    pub(crate) fn settle(&mut self, step: Step) -> Option<Vec<u8>> {
+    pub(crate) fn settle(&mut self, step: Step) -> Option<Event> {
         match step.status {
             Status::Waiting => {
                 self.in_flight.push(step);
@@ -372,7 +380,7 @@ mod tests {
     fn agent() -> Agent {
         let mut agent = Agent::new(AgentId(1), TenantId(1), Template::new(b""));
         agent.grant(Handle(7), AgentId(2));
-        agent.queue(b"go".to_vec());
+        agent.queue(Event::Message(b"go".to_vec()));
         agent
     }
 
@@ -403,7 +411,7 @@ mod tests {
     #[test]
     fn an_agent_takes_an_answer_only_for_its_one_step_out() {
         let mut agent = agent();
-        agent.queue(b"later".to_vec());
+        agent.queue(Event::Message(b"later".to_vec()));
         let job = agent.start().unwrap().unwrap();
         assert!(agent.start().unwrap().is_none(), "one step out at a time");
 
@@ -416,7 +424,10 @@ mod tests {
             "answered once"
         );
         agent.settle(step);
-        assert_eq!(agent.start().unwrap().unwrap().event, b"later");
+        assert_eq!(
+            agent.start().unwrap().unwrap().event,
+            Event::Message(b"later".to_vec())
+        );
     }
 
     #[test]
@@ -430,7 +441,7 @@ mod tests {
         agent.deliver(call.id, b"1").unwrap();
 
         let job = agent.start().unwrap().unwrap();
-        assert_eq!(job.event, b"go");
+        assert_eq!(job.event, Event::Message(b"go".to_vec()));
         assert_eq!(job.replay.len(), 1);
         assert_eq!(job.result.as_deref(), Some(&b"1"[..]));
         assert!(

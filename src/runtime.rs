@@ -12,8 +12,10 @@ use std::{fmt, io, mem};
 
 use raft::eraftpb::Message;
 
-use crate::agent::{Agent, AgentId, Answer, Call, Handle, Job, State, Step, Template, TenantId};
-use crate::partition::{Admission, Channels, Mail, Partition};
+use crate::agent::{
+    Agent, AgentId, Answer, Call, Event, Handle, Job, State, Step, Template, TenantId,
+};
+use crate::partition::{Admission, Channels, Letter, Mail, Partition};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
 use crate::worker::Workers;
@@ -146,15 +148,16 @@ impl Runtime {
 
     /// Queues `event` for agent `id`, which may be added later. Fails with [`Error::Busy`] if the
     /// agent's tenant has 16 MiB of input waiting on this partition, so that a tenant that sends
-    /// more than its share of the cores can run fills no more of the node's memory (L6-D5). Mail
-    /// and call results are never refused, so what is underway finishes and makes room.
+    /// more than its share of the cores can run fills no more of the node's memory (L6-D5).
+    /// Messages from other agents are bounced instead (see [`Runtime::deliver`]). Call results
+    /// and bounces are never refused, so what is underway finishes and makes room.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
         }
         self.admit(id)?;
-        self.queue(id, event.to_vec());
+        self.queue(id, Event::Message(event.to_vec()));
         Ok(())
     }
 
@@ -187,7 +190,9 @@ impl Runtime {
     }
 
     /// Takes mail from another partition. A message becomes an event for its agent, unless it was
-    /// taken before or came ahead of one still missing, and is acknowledged once that commits.
+    /// taken before or came ahead of one still missing, and is acknowledged once that commits. A
+    /// message for an agent whose tenant has too much waiting is refused instead, and goes back to
+    /// its sender as a bounce. Bounces are never refused.
     pub fn deliver(&mut self, mail: Mail) -> Result<()> {
         self.check_serving()?;
         if mail.to() != self.partition {
@@ -198,7 +203,7 @@ impl Runtime {
                 from,
                 seq,
                 agent,
-                event,
+                letter,
                 ..
             } => {
                 if !self.partition.holds(agent) {
@@ -212,16 +217,7 @@ impl Runtime {
                 match self.channels.admit(from, seq) {
                     Admission::Take => {
                         self.unproposed.push(Release::Mail(ack(seq)));
-                        self.batch.append_received(from, seq, agent, &event);
-                        if self.agents.contains_key(&agent) {
-                            self.ready.insert(agent);
-                        }
-                        self.apply(Record::Received {
-                            from,
-                            seq,
-                            agent,
-                            event,
-                        });
+                        self.take(from, seq, agent, letter);
                     }
                     Admission::Taken {
                         acked: Some(through),
@@ -365,17 +361,54 @@ impl Runtime {
         Ok(())
     }
 
-    /// Refuses new input for agent `id` while its tenant has a full backlog. Input for an agent not
-    /// added yet has no tenant to count against.
-    fn admit(&self, id: AgentId) -> Result<()> {
-        let Some(agent) = self.agents.get(&id) else {
-            return Ok(());
+    /// Takes the `seq`th message from `from`, for `agent`: as an event, or as a bounce for its
+    /// sender if `agent`'s tenant has too much waiting.
+    fn take(&mut self, from: Partition, seq: u64, agent: AgentId, letter: Letter) {
+        let event = match letter {
+            Letter::Sent {
+                sender,
+                handle,
+                message,
+            } if !self.has_room(agent) => {
+                self.batch
+                    .append_refused(from, seq, sender, handle, &message);
+                self.channels.take(from, seq);
+                let mail = self
+                    .channels
+                    .send(sender, Letter::Bounced { handle, message });
+                self.unproposed.push(Release::Mail(mail));
+                return;
+            }
+            Letter::Sent { message, .. } => Event::Message(message),
+            Letter::Bounced { handle, message } => Event::Bounced { handle, message },
         };
-        let backlog = self.backlog.get(&agent.tenant()).copied().unwrap_or(0);
-        if backlog >= MAX_BACKLOG {
+        self.batch.append_received(from, seq, agent, &event);
+        if self.agents.contains_key(&agent) {
+            self.ready.insert(agent);
+        }
+        self.apply(Record::Received {
+            from,
+            seq,
+            agent,
+            event,
+        });
+    }
+
+    /// Refuses new input for agent `id` while its tenant has a full backlog.
+    fn admit(&self, id: AgentId) -> Result<()> {
+        if !self.has_room(id) {
             return Err(Error::Busy);
         }
         Ok(())
+    }
+
+    /// Whether agent `id`'s tenant can have more waiting. An agent not added yet has no tenant to
+    /// count against.
+    fn has_room(&self, id: AgentId) -> bool {
+        self.agents.get(&id).is_none_or(|agent| {
+            let backlog = self.backlog.get(&agent.tenant()).copied().unwrap_or(0);
+            backlog < MAX_BACKLOG
+        })
     }
 
     fn journal_step(&mut self, answer: Answer) {
@@ -391,7 +424,7 @@ impl Runtime {
             .messages()
             .map(|(handle, message)| {
                 let target = agent.target(handle).expect("checked before it was taken");
-                (target, message.to_vec())
+                (handle, target, message.to_vec())
             })
             .collect();
         let backlog = self.backlog.entry(agent.tenant()).or_default();
@@ -399,8 +432,28 @@ impl Runtime {
         self.unproposed
             .extend(agent.pending_call().map(Release::Call));
         self.ready.insert(id);
-        for (to, message) in sent {
-            self.queue(to, message);
+        for (handle, to, message) in sent {
+            self.route(id, handle, to, message);
+        }
+    }
+
+    /// Mails `message` if `to` is in another partition, whose leader decides whether to take it.
+    /// Otherwise queues it for `to`, or bounces it back to `sender` if `to`'s tenant has too much
+    /// waiting.
+    fn route(&mut self, sender: AgentId, handle: Handle, to: AgentId, message: Vec<u8>) {
+        if !self.partition.holds(to) {
+            self.batch.append_sent(sender, handle, to, &message);
+            let letter = Letter::Sent {
+                sender,
+                handle,
+                message,
+            };
+            let mail = self.channels.send(to, letter);
+            self.unproposed.push(Release::Mail(mail));
+        } else if self.has_room(to) {
+            self.queue(to, Event::Message(message));
+        } else {
+            self.queue(sender, Event::Bounced { handle, message });
         }
     }
 
@@ -484,26 +537,31 @@ impl Runtime {
         self.mail.clear();
     }
 
-    /// Queues `event` for agent `id`, or sends it if `id` is in another partition.
-    fn queue(&mut self, id: AgentId, event: Vec<u8>) {
+    /// Queues `event` for agent `id`, of this partition.
+    fn queue(&mut self, id: AgentId, event: Event) {
         self.batch.append_event(id, &event);
-        if self.partition.holds(id) {
-            if self.agents.contains_key(&id) {
-                self.ready.insert(id);
-            }
-            self.apply(Record::Agent(id, AgentRecord::Event(event)));
-        } else {
-            let mail = self.channels.send(id, event);
-            self.unproposed.push(Release::Mail(mail));
+        if self.agents.contains_key(&id) {
+            self.ready.insert(id);
         }
+        self.apply_to(id, AgentRecord::Event(event));
     }
 
     fn apply(&mut self, record: Record) {
         match record {
-            Record::Agent(id, AgentRecord::Event(event)) if !self.partition.holds(id) => {
-                self.channels.send(id, event);
-            }
             Record::Agent(id, record) => self.apply_to(id, record),
+            Record::Sent {
+                sender,
+                handle,
+                to,
+                message,
+            } => {
+                let letter = Letter::Sent {
+                    sender,
+                    handle,
+                    message,
+                };
+                self.channels.send(to, letter);
+            }
             Record::Received {
                 from,
                 seq,
@@ -512,6 +570,17 @@ impl Runtime {
             } => {
                 self.channels.take(from, seq);
                 self.apply_to(agent, AgentRecord::Event(event));
+            }
+            Record::Refused {
+                from,
+                seq,
+                sender,
+                handle,
+                message,
+            } => {
+                self.channels.take(from, seq);
+                self.channels
+                    .send(sender, Letter::Bounced { handle, message });
             }
             Record::Acked { to, through } => self.channels.retire(to, through),
             Record::Input {
@@ -522,7 +591,7 @@ impl Runtime {
                 // The state machine takes each id once, as in the Raft dissertation (6.3). The
                 // leader checks first only to keep duplicates out of the log and refuse reuse.
                 if self.requests.take(request, digest_of(agent, &event)) {
-                    self.apply_to(agent, AgentRecord::Event(event));
+                    self.apply_to(agent, AgentRecord::Event(Event::Message(event)));
                 }
             }
         }
@@ -611,8 +680,9 @@ impl fmt::Debug for Runtime {
 const MAX_BACKLOG: usize = 16 << 20;
 
 /// What a queued event takes of memory.
-fn footprint(event: &[u8]) -> usize {
-    mem::size_of::<Vec<u8>>() + event.len()
+fn footprint(event: &Event) -> usize {
+    let (Event::Message(message) | Event::Bounced { message, .. }) = event;
+    mem::size_of::<Event>() + message.len()
 }
 
 /// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's.

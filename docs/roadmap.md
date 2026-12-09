@@ -117,10 +117,23 @@ A tenant that sends more than its share runs sheds new input first, as L6-D5 ask
 counts the bytes waiting in each tenant's agents' queues, and once a tenant has 16 MiB waiting, the
 leader refuses its clients' new input with `Busy` before journaling it, as Temporal refuses signals
 to a workflow with too many pending and Orleans refuses requests to a grain whose queue is full.
-Mail and call results are never refused, so what is underway finishes and makes room, and other
-tenants' input still goes in. A client that hears `Busy` sends again later under the same request
-id. Gaps remain. Mail isn't bounded yet, so an agent that holds a capability can fill another's
-queue until flow control between partitions (L4-D3) arrives. The budget is each partition's own,
+Call results are never refused, so what is underway finishes and makes room, and other tenants'
+input still goes in. A client that hears `Busy` sends again later under the same request id.
+
+Messages between agents count against the same budget, so an agent that holds a capability can't
+fill another tenant's queues. A message for an agent whose tenant has 16 MiB waiting goes back to
+the agent that sent it as a bounce: an event of its own that names the handle it went through, so
+the sender can try again later or give up (L4-D2). In one partition, the leader decides as it
+journals the step that sent the message. Across partitions, the receiver's leader decides once and
+journals a refusal before it acknowledges, so a copy that comes again once there is room is still
+not taken. The bounce goes back on the channel the other way, sent again until acknowledged like
+any message, and is never refused itself, as SMTP sends bounces from the null address so that none
+is ever bounced (RFC 5321), so bounces can't loop. Each message becomes exactly one event, where
+it was sent or as a bounce where it came from.
+
+Gaps remain. A sender learns that a tenant is full only by sending into it: the credit windows
+L4-D3 has receivers grant with their acknowledgements, so that senders wait instead, are still to
+come, as is a bound on the mail a sender holds unacknowledged. The budget is each partition's own,
 not a share of one for the whole cluster leased to each node, as L6-D5 has it. And the rates
 L6-D5 lists (gas, journal bytes and wake I/O per second, per tenant) and the share kept for new
 sessions are still to come.

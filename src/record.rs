@@ -1,5 +1,6 @@
 //! The contents of a log entry: events queued for agents, input from outside, steps agents ran,
-//! capabilities granted to them, and the partition's traffic with other partitions.
+//! capabilities granted to them, and the partition's traffic with other partitions: messages sent,
+//! messages taken or refused, and acknowledgements.
 //!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
@@ -8,7 +9,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Handle, Output, Status, Step};
+use crate::agent::{AgentId, Event, Handle, Output, Status, Step};
 use crate::partition::Partition;
 use crate::{Error, Result};
 
@@ -16,12 +17,28 @@ use crate::{Error, Result};
 pub(crate) enum Record {
     /// For an agent of this partition, or an event to send one elsewhere.
     Agent(AgentId, AgentRecord),
-    /// The `seq`th message from partition `from`: an event for `agent`.
+    /// `sender` sent `message` through its `handle` to `to`, an agent of another partition.
+    Sent {
+        sender: AgentId,
+        handle: Handle,
+        to: AgentId,
+        message: Vec<u8>,
+    },
+    /// The `seq`th message from partition `from`, taken: an event for `agent`.
     Received {
         from: Partition,
         seq: u64,
         agent: AgentId,
-        event: Vec<u8>,
+        event: Event,
+    },
+    /// The `seq`th message from partition `from`, which `sender` sent through its `handle`,
+    /// refused: it goes back as a bounce.
+    Refused {
+        from: Partition,
+        seq: u64,
+        sender: AgentId,
+        handle: Handle,
+        message: Vec<u8>,
     },
     /// Partition `to` has taken this one's messages through the `through`th.
     Acked { to: Partition, through: u64 },
@@ -55,7 +72,7 @@ impl fmt::Display for RequestId {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AgentRecord {
-    Event(Vec<u8>),
+    Event(Event),
     Step(Step),
     Grant { handle: Handle, target: AgentId },
 }
@@ -65,10 +82,10 @@ pub(crate) enum AgentRecord {
 pub(crate) struct Batch(Vec<u8>);
 
 impl Batch {
-    pub(crate) fn append_event(&mut self, agent: AgentId, event: &[u8]) {
+    pub(crate) fn append_event(&mut self, agent: AgentId, event: &Event) {
         let mut record = vec![0];
         record.extend(agent.0.to_le_bytes());
-        put_bytes(&mut record, event);
+        put_event(&mut record, event);
         put_bytes(&mut self.0, &record);
     }
 
@@ -92,13 +109,45 @@ impl Batch {
         from: Partition,
         seq: u64,
         agent: AgentId,
-        event: &[u8],
+        event: &Event,
     ) {
         let mut record = vec![3];
         put_partition(&mut record, from);
         record.extend(seq.to_le_bytes());
         record.extend(agent.0.to_le_bytes());
-        put_bytes(&mut record, event);
+        put_event(&mut record, event);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_sent(
+        &mut self,
+        sender: AgentId,
+        handle: Handle,
+        to: AgentId,
+        message: &[u8],
+    ) {
+        let mut record = vec![6];
+        record.extend(sender.0.to_le_bytes());
+        record.extend(handle.0.to_le_bytes());
+        record.extend(to.0.to_le_bytes());
+        put_bytes(&mut record, message);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_refused(
+        &mut self,
+        from: Partition,
+        seq: u64,
+        sender: AgentId,
+        handle: Handle,
+        message: &[u8],
+    ) {
+        let mut record = vec![7];
+        put_partition(&mut record, from);
+        record.extend(seq.to_le_bytes());
+        record.extend(sender.0.to_le_bytes());
+        record.extend(handle.0.to_le_bytes());
+        put_bytes(&mut record, message);
         put_bytes(&mut self.0, &record);
     }
 
@@ -132,10 +181,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
     while !entry.0.is_empty() {
         let mut record = Reader(entry.bytes()?);
         records.push(match record.byte()? {
-            0 => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Event(record.bytes()?.to_vec()),
-            ),
+            0 => Record::Agent(AgentId(record.u64()?), AgentRecord::Event(record.event()?)),
             1 => Record::Agent(
                 AgentId(record.u64()?),
                 AgentRecord::Step(decode_step(record)?),
@@ -151,7 +197,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 from: record.partition()?,
                 seq: record.u64()?,
                 agent: AgentId(record.u64()?),
-                event: record.bytes()?.to_vec(),
+                event: record.event()?,
             },
             4 => Record::Acked {
                 to: record.partition()?,
@@ -162,10 +208,38 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 agent: AgentId(record.u64()?),
                 event: record.bytes()?.to_vec(),
             },
+            6 => Record::Sent {
+                sender: AgentId(record.u64()?),
+                handle: Handle(record.u64()?),
+                to: AgentId(record.u64()?),
+                message: record.bytes()?.to_vec(),
+            },
+            7 => Record::Refused {
+                from: record.partition()?,
+                seq: record.u64()?,
+                sender: AgentId(record.u64()?),
+                handle: Handle(record.u64()?),
+                message: record.bytes()?.to_vec(),
+            },
             _ => return Err(corrupt("unknown record kind")),
         });
     }
     Ok(records)
+}
+
+/// A kind byte, 0 for a message and 1 for a bounce with its handle, then the bytes.
+pub(crate) fn put_event(out: &mut Vec<u8>, event: &Event) {
+    match event {
+        Event::Message(message) => {
+            out.push(0);
+            put_bytes(out, message);
+        }
+        Event::Bounced { handle, message } => {
+            out.push(1);
+            out.extend(handle.0.to_le_bytes());
+            put_bytes(out, message);
+        }
+    }
 }
 
 pub(crate) fn put_partition(out: &mut Vec<u8>, partition: Partition) {
@@ -341,6 +415,17 @@ impl<'a> Reader<'a> {
         })
     }
 
+    pub(crate) fn event(&mut self) -> Result<Event> {
+        Ok(match self.byte()? {
+            0 => Event::Message(self.bytes()?.to_vec()),
+            1 => Event::Bounced {
+                handle: Handle(self.u64()?),
+                message: self.bytes()?.to_vec(),
+            },
+            _ => return Err(corrupt("unknown event kind")),
+        })
+    }
+
     pub(crate) fn string(&mut self) -> Result<String> {
         String::from_utf8(self.bytes()?.to_vec())
             .map_err(|_| corrupt("a key or value is not UTF-8"))
@@ -377,7 +462,17 @@ mod tests {
         };
         let elsewhere = Partition::of(AgentId(3), 2);
         vec![
-            Record::Agent(AgentId(1), AgentRecord::Event(b"increment".to_vec())),
+            Record::Agent(
+                AgentId(1),
+                AgentRecord::Event(Event::Message(b"increment".to_vec())),
+            ),
+            Record::Agent(
+                AgentId(2),
+                AgentRecord::Event(Event::Bounced {
+                    handle: Handle(7),
+                    message: b"counted".to_vec(),
+                }),
+            ),
             Record::Agent(AgentId(1), AgentRecord::Step(waiting)),
             Record::Agent(
                 AgentId(2),
@@ -387,11 +482,24 @@ mod tests {
                 },
             ),
             Record::Agent(AgentId(2), AgentRecord::Step(done)),
+            Record::Sent {
+                sender: AgentId(2),
+                handle: Handle(8),
+                to: AgentId(3),
+                message: b"increment".to_vec(),
+            },
             Record::Received {
                 from: elsewhere,
                 seq: 4,
                 agent: AgentId(1),
-                event: b"increment".to_vec(),
+                event: Event::Message(b"increment".to_vec()),
+            },
+            Record::Refused {
+                from: elsewhere,
+                seq: 5,
+                sender: AgentId(3),
+                handle: Handle(9),
+                message: b"increment".to_vec(),
             },
             Record::Acked {
                 to: elsewhere,
@@ -416,12 +524,25 @@ mod tests {
                 Record::Agent(agent, AgentRecord::Grant { handle, target }) => {
                     batch.append_grant(*agent, *handle, *target);
                 }
+                Record::Sent {
+                    sender,
+                    handle,
+                    to,
+                    message,
+                } => batch.append_sent(*sender, *handle, *to, message),
                 Record::Received {
                     from,
                     seq,
                     agent,
                     event,
                 } => batch.append_received(*from, *seq, *agent, event),
+                Record::Refused {
+                    from,
+                    seq,
+                    sender,
+                    handle,
+                    message,
+                } => batch.append_refused(*from, *seq, *sender, *handle, message),
                 Record::Acked { to, through } => batch.append_acked(*to, *through),
                 Record::Input {
                     request,

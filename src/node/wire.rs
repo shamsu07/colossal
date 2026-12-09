@@ -4,7 +4,7 @@ use prost::Message as _;
 use raft::eraftpb::Message;
 
 use crate::agent::{AgentId, Handle, State};
-use crate::partition::{Mail, Partition};
+use crate::partition::{Letter, Mail, Partition};
 use crate::record::{Reader, RequestId, put_bytes, put_partition};
 use crate::{Error, Result};
 
@@ -57,14 +57,14 @@ impl Request {
                 to,
                 seq,
                 agent,
-                event,
+                letter,
             }) => {
                 out.push(1);
                 put_partition(&mut out, *from);
                 put_partition(&mut out, *to);
                 out.extend(seq.to_le_bytes());
                 out.extend(agent.0.to_le_bytes());
-                put_bytes(&mut out, event);
+                put_letter(&mut out, letter);
             }
             Self::Mail(Mail::Ack { from, to, through }) => {
                 out.push(2);
@@ -107,7 +107,7 @@ impl Request {
                 to: frame.partition()?,
                 seq: frame.u64()?,
                 agent: AgentId(frame.u64()?),
-                event: frame.bytes()?.to_vec(),
+                letter: letter(&mut frame)?,
             }),
             2 => Self::Mail(Mail::Ack {
                 from: frame.partition()?,
@@ -183,6 +183,71 @@ impl Reply {
     }
 }
 
+fn put_letter(out: &mut Vec<u8>, letter: &Letter) {
+    match letter {
+        Letter::Sent {
+            sender,
+            handle,
+            message,
+        } => {
+            out.push(0);
+            out.extend(sender.0.to_le_bytes());
+            out.extend(handle.0.to_le_bytes());
+            put_bytes(out, message);
+        }
+        Letter::Bounced { handle, message } => {
+            out.push(1);
+            out.extend(handle.0.to_le_bytes());
+            put_bytes(out, message);
+        }
+    }
+}
+
+fn letter(frame: &mut Reader<'_>) -> Result<Letter> {
+    Ok(match frame.byte()? {
+        0 => Letter::Sent {
+            sender: AgentId(frame.u64()?),
+            handle: Handle(frame.u64()?),
+            message: frame.bytes()?.to_vec(),
+        },
+        1 => Letter::Bounced {
+            handle: Handle(frame.u64()?),
+            message: frame.bytes()?.to_vec(),
+        },
+        _ => return Err(corrupt("letter kind")),
+    })
+}
+
 fn corrupt(what: &str) -> Error {
     Error::Corrupt(format!("frame: {what}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_decode_as_they_were_encoded() {
+        let sent = Letter::Sent {
+            sender: AgentId(1),
+            handle: Handle(2),
+            message: b"increment".to_vec(),
+        };
+        let bounced = Letter::Bounced {
+            handle: Handle(2),
+            message: b"increment".to_vec(),
+        };
+        for letter in [sent, bounced] {
+            let mail = Mail::Message {
+                from: Partition::of(AgentId(1), 1),
+                to: Partition::of(AgentId(3), 1),
+                seq: 4,
+                agent: AgentId(3),
+                letter,
+            };
+            let frame = Request::Mail(mail.clone()).encode();
+            let decoded = Request::decode(&frame).unwrap();
+            assert!(matches!(decoded, Request::Mail(decoded) if decoded == mail));
+        }
+    }
 }
