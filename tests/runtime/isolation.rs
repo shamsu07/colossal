@@ -1,8 +1,10 @@
-//! What isolates agents: capabilities between them, and worker processes around them.
+//! What isolates agents: capabilities between them, and worker and gateway processes around
+//! them.
 
 use std::fs;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::process::Command;
 
 use super::*;
@@ -90,14 +92,26 @@ fn a_worker_that_cannot_lock_down_stops_the_node() {
 
 #[test]
 fn an_agent_that_breaks_out_of_wasm_reaches_neither_the_journal_nor_the_network() {
+    drill(&[]);
+}
+
+#[test]
+fn a_gateway_reaches_neither_the_journal_nor_the_hosts_unix_sockets() {
+    drill(&["gateway"]);
+}
+
+/// Runs the drill as a step or a call would run: locked down, with nothing in its environment, and
+/// with a journal, a TCP listener and a Unix socket to aim at.
+fn drill(sandbox: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("journal");
     let _node = lone_node(&journal, WORKER);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _socket = UnixListener::bind(journal.with_extension("socket")).unwrap();
 
-    // The drill runs where a step would: in a locked-down worker, with nothing in its environment.
     let drill = Command::new(WORKER)
         .arg("drill")
+        .args(sandbox)
         .arg(&journal)
         .arg(listener.local_addr().unwrap().to_string())
         .env_clear()

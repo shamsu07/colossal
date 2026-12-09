@@ -100,8 +100,9 @@ as it polls workers. A gateway makes up to 256 calls at once, each on a thread, 
 waits on the network and `ureq` blocks, as libuv and Tokio run blocking work on a pool of threads.
 It answers each call by id as it returns, so a slow call holds up no other. A gateway that stops
 answering is given up on once a call has had its 30 seconds, and its calls fail. A failed call
-stays pending until a new leader makes it again, and gateways aren't yet locked down as workers
-are.
+stays pending until a new leader makes it again. A gateway parses what servers send back, so it
+locks itself down as a worker does, but may connect out over IP and read what name resolution
+needs: a drill run in its sandbox can't open the journal or reach the host's Unix sockets.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and

@@ -28,15 +28,14 @@ use rustix::io::Errno;
 use crate::agent::{Answer, Job, Output, State, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
+use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
 #[cfg(test)]
 mod cost;
 mod guest;
-mod sandbox;
 
 use guest::{Compiled, Input, Live};
-pub use sandbox::lock_down;
 
 /// Bounds what a compromised worker can make the node allocate.
 const MAX_ANSWER: usize = 64 << 20;
@@ -246,7 +245,7 @@ impl Worker {
 /// Runs this process as a worker: locks it down, then runs the steps the node sends on stdin and
 /// answers on stdout, until stdin closes.
 pub fn serve_worker() -> Result<()> {
-    lock_down()?;
+    lock_down(Sandbox::Worker)?;
     let mut requests = io::stdin().lock();
     let mut answers = io::stdout().lock();
     write_frame(&mut answers, &[])?;

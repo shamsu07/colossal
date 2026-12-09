@@ -32,6 +32,7 @@ mod partition;
 mod record;
 mod replica;
 mod runtime;
+mod sandbox;
 #[cfg(test)]
 mod testing;
 mod worker;
@@ -44,4 +45,5 @@ pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use record::RequestId;
 pub use runtime::{Receipt, Runtime};
-pub use worker::{Workers, lock_down, serve_worker};
+pub use sandbox::{Sandbox, lock_down};
+pub use worker::{Workers, serve_worker};

@@ -12,10 +12,12 @@ const GATEWAY: &str = env!("CARGO_BIN_EXE_colossal");
 const CREDENTIAL: &str = "s3cr3t-token";
 
 /// A local API that answers 1 to callers with `CREDENTIAL`. Returns its URL and the
-/// idempotency keys it received.
+/// idempotency keys it received. The URL names the host, so a gateway resolves it as it would a
+/// real API's.
 fn amount_api() -> (String, Arc<Mutex<Vec<String>>>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/amount", server.server_addr().to_ip().unwrap());
+    let port = server.server_addr().to_ip().unwrap().port();
+    let url = format!("http://localhost:{port}/amount");
     let keys = Arc::new(Mutex::new(Vec::new()));
     let received = Arc::clone(&keys);
     thread::spawn(move || {

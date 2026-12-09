@@ -5,6 +5,11 @@
 //! it does for workers' answers. A gateway makes each call on a thread of its own, since a call
 //! mostly waits on the network, and answers it by id as soon as it returns.
 //!
+//! Before it takes its endpoints, a gateway locks itself down (see `sandbox`): it may connect out
+//! over IP and resolve names, but it can open no other file and reach no Unix socket. So a server
+//! whose response takes a gateway over gets one tenant's credentials, never the journal or another
+//! tenant's.
+//!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
 //! goes out as `Idempotency-Key`, so a server that honours it runs a repeated call once.
 
@@ -21,6 +26,7 @@ use rustix::io::Errno;
 use crate::agent::{Call, CallId, TenantId};
 use crate::child::Child;
 use crate::record::{Reader, put_bytes, read_frame, write_frame};
+use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
 /// Bounds what a compromised gateway can make the node allocate.
@@ -199,6 +205,7 @@ fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
 /// node sends on stdin, each on a thread of its own, and answers each on stdout as it returns,
 /// until stdin closes.
 pub fn serve_gateway() -> Result<()> {
+    lock_down(Sandbox::Gateway)?;
     write_frame(&mut io::stdout().lock(), &[])?;
     let mut requests = io::stdin().lock();
     let gateway = Gateway::new(Reader(&read_frame(&mut requests, u64::MAX)?))?;
