@@ -12,7 +12,7 @@ use std::{env, fs};
 use super::*;
 use crate::agent::AgentId;
 use crate::testing::COUNTER;
-use crate::{Runtime, TenantId};
+use crate::{Partition, Runtime, TenantId};
 
 const RUNS: usize = 1_000;
 
@@ -144,7 +144,7 @@ fn journal_bytes() {
 
 /// A one-node group, already leading.
 fn lone_node(path: &Path) -> Runtime {
-    let mut runtime = Runtime::open(path, 1, &[1], &worker()).unwrap();
+    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1], &worker()).unwrap();
     runtime.campaign().unwrap();
     runtime
 }

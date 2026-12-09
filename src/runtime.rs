@@ -1,4 +1,5 @@
-//! A node: its replica of the journal and the agents applied from it.
+//! One node's share of a partition: its replica of the partition's journal, and the agents applied
+//! from it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -7,49 +8,66 @@ use std::{fmt, io, mem};
 use raft::eraftpb::Message;
 
 use crate::agent::{Agent, AgentId, Call, Handle, State, Template, TenantId};
-use crate::record::{self, Batch, Record};
+use crate::partition::{Admission, Channels, Mail, Partition};
+use crate::record::{self, AgentRecord, Batch, Record};
 use crate::replica::Replica;
 use crate::worker::Workers;
 use crate::{Error, Result};
 
-/// One node of a group: its replica of the journal and the agents applied from it.
+/// One node of the Raft group that holds a partition: its replica of the journal and the agents
+/// applied from it.
 pub struct Runtime {
+    partition: Partition,
     replica: Replica,
     workers: Workers,
     agents: HashMap<AgentId, Agent>,
     /// Records for agents not added yet.
-    parked: HashMap<AgentId, Vec<Record>>,
+    parked: HashMap<AgentId, Vec<AgentRecord>>,
+    channels: Channels,
     /// The last entry the agents reflect. On the serving leader it may not be committed yet.
     applied: u64,
     serving: bool,
     /// The leader's next entry.
     batch: Batch,
+    /// What the next entry releases once it commits.
+    unproposed: Vec<Release>,
     /// Agents that may have input.
     ready: BTreeSet<AgentId>,
-    /// Calls held back until their entry, by index, commits.
-    waiting: Vec<(u64, Call)>,
+    /// Held back until their entry, by index, commits.
+    waiting: Vec<(u64, Release)>,
     released: Vec<Call>,
+    mail: Vec<Mail>,
     /// Set while a change may write the journal, and left set if it fails.
     stopped: bool,
 }
 
 impl Runtime {
-    /// Opens node `node` of the group `members`, with its journal at `path`. Recorded agents come
-    /// back as they are added again.
+    /// Opens node `node` of the group `members` that holds `partition`, with its journal at
+    /// `path`. Recorded agents come back as they are added again.
     ///
     /// Agents run in `worker`, the `colossal-worker` program, one process for each tenant.
-    pub fn open(path: &Path, node: u64, members: &[u64], worker: &Path) -> Result<Self> {
+    pub fn open(
+        path: &Path,
+        partition: Partition,
+        node: u64,
+        members: &[u64],
+        worker: &Path,
+    ) -> Result<Self> {
         Ok(Self {
+            partition,
             replica: Replica::open(path, node, members)?,
             workers: Workers::new(worker),
             agents: HashMap::new(),
             parked: HashMap::new(),
+            channels: Channels::new(partition),
             applied: 0,
             serving: false,
             batch: Batch::default(),
+            unproposed: Vec::new(),
             ready: BTreeSet::new(),
             waiting: Vec::new(),
             released: Vec::new(),
+            mail: Vec::new(),
             stopped: false,
         })
     }
@@ -60,6 +78,9 @@ impl Runtime {
     /// If this node serves and the agent waits on a call, the next run releases the call again,
     /// since no one can know whether it was made.
     pub fn add(&mut self, id: AgentId, tenant: TenantId, template: &Template) -> Result<()> {
+        if !self.partition.holds(id) {
+            return Err(Error::WrongPartition);
+        }
         if self.agents.contains_key(&id) {
             return Err(Error::AgentExists(id));
         }
@@ -112,19 +133,84 @@ impl Runtime {
     /// Queues `event` for agent `id`, which may be added later.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
+        if !self.partition.holds(id) {
+            return Err(Error::WrongPartition);
+        }
         self.queue(id, event.to_vec());
         Ok(())
+    }
+
+    /// Takes mail from another partition. A message becomes an event for its agent, unless it was
+    /// taken before or came ahead of one still missing, and is acknowledged once that commits.
+    pub fn deliver(&mut self, mail: Mail) -> Result<()> {
+        self.check_serving()?;
+        if mail.to() != self.partition {
+            return Err(Error::WrongPartition);
+        }
+        match mail {
+            Mail::Message {
+                from,
+                seq,
+                agent,
+                event,
+                ..
+            } => {
+                if !self.partition.holds(agent) {
+                    return Err(Error::WrongPartition);
+                }
+                let ack = |through| Mail::Ack {
+                    from: self.partition,
+                    to: from,
+                    through,
+                };
+                match self.channels.admit(from, seq) {
+                    Admission::Take => {
+                        self.unproposed.push(Release::Mail(ack(seq)));
+                        self.batch.append_received(from, seq, agent, &event);
+                        if self.agents.contains_key(&agent) {
+                            self.ready.insert(agent);
+                        }
+                        self.apply(Record::Received {
+                            from,
+                            seq,
+                            agent,
+                            event,
+                        });
+                    }
+                    Admission::Taken {
+                        acked: Some(through),
+                    } => self.mail.push(ack(through)),
+                    Admission::Taken { acked: None } | Admission::Early => {}
+                }
+            }
+            Mail::Ack { from, through, .. } => {
+                if self.channels.is_new_ack(from, through) {
+                    self.batch.append_acked(from, through);
+                    self.apply(Record::Acked { to: from, through });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Mail for the caller to carry to other partitions. Each message leaves once it commits here,
+    /// and again whenever a new leader of this partition starts to serve, until it is acknowledged.
+    pub fn take_mail(&mut self) -> Vec<Mail> {
+        mem::take(&mut self.mail)
     }
 
     /// Lets agent `holder` message agent `target`, through the returned handle. Either agent may be
     /// added later. Tell the holder its handle, for example in an event.
     pub fn grant(&mut self, holder: AgentId, target: AgentId) -> Result<Handle> {
         self.check_serving()?;
+        if !self.partition.holds(holder) {
+            return Err(Error::WrongPartition);
+        }
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         let handle = Handle(u64::from_le_bytes(bytes));
         self.batch.append_grant(holder, handle, target);
-        self.apply(holder, Record::Grant { handle, target });
+        self.apply(Record::Agent(holder, AgentRecord::Grant { handle, target }));
         Ok(handle)
     }
 
@@ -183,7 +269,6 @@ impl Runtime {
         self.check_serving()?;
         let mut ran = BTreeSet::new();
         let mut later = BTreeSet::new();
-        let mut calls = Vec::new();
         while let Some(id) = self.ready.pop_first() {
             if !ran.insert(id) {
                 later.insert(id);
@@ -204,7 +289,7 @@ impl Runtime {
                     sent.extend(step.messages().map(|(to, message)| (to, message.to_vec())));
                 },
             )?;
-            calls.extend(call);
+            self.unproposed.extend(call.map(Release::Call));
             let sent: Vec<_> = sent
                 .into_iter()
                 .map(|(handle, message)| {
@@ -225,7 +310,7 @@ impl Runtime {
                 .propose(mem::take(&mut self.batch).into_bytes())?;
             self.applied = index;
             self.waiting
-                .extend(calls.into_iter().map(|call| (index, call)));
+                .extend(self.unproposed.drain(..).map(|release| (index, release)));
         }
         self.catch_up()?;
         Ok(mem::take(&mut self.released))
@@ -245,8 +330,8 @@ impl Runtime {
             if entry.index <= self.applied {
                 continue;
             }
-            for (id, record) in record::decode(&entry.data)? {
-                self.apply(id, record);
+            for record in record::decode(&entry.data)? {
+                self.apply(record);
             }
             self.applied = entry.index;
         }
@@ -254,11 +339,22 @@ impl Runtime {
             self.serving = true;
             self.released
                 .extend(self.agents.values().filter_map(Agent::pending_call));
+            self.mail.extend(self.channels.resend());
             self.ready.extend(self.agents.keys());
         }
         let commit = self.replica.commit_index();
-        let committed = self.waiting.extract_if(.., |(index, _)| *index <= commit);
-        self.released.extend(committed.map(|(_, call)| call));
+        for (_, release) in self.waiting.extract_if(.., |(index, _)| *index <= commit) {
+            match release {
+                Release::Call(call) => self.released.push(call),
+                Release::Mail(mail) => {
+                    match mail {
+                        Mail::Ack { to, through, .. } => self.channels.acked(to, through),
+                        Mail::Message { .. } => {}
+                    }
+                    self.mail.push(mail);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -267,23 +363,51 @@ impl Runtime {
             agent.reset();
         }
         self.parked.clear();
+        self.channels = Channels::new(self.partition);
         self.applied = 0;
         self.serving = false;
         self.batch = Batch::default();
+        self.unproposed.clear();
         self.ready.clear();
         self.waiting.clear();
         self.released.clear();
+        self.mail.clear();
     }
 
+    /// Queues `event` for agent `id`, or sends it if `id` is in another partition.
     fn queue(&mut self, id: AgentId, event: Vec<u8>) {
         self.batch.append_event(id, &event);
-        if self.agents.contains_key(&id) {
-            self.ready.insert(id);
+        if self.partition.holds(id) {
+            if self.agents.contains_key(&id) {
+                self.ready.insert(id);
+            }
+            self.apply(Record::Agent(id, AgentRecord::Event(event)));
+        } else {
+            let mail = self.channels.send(id, event);
+            self.unproposed.push(Release::Mail(mail));
         }
-        self.apply(id, Record::Event(event));
     }
 
-    fn apply(&mut self, id: AgentId, record: Record) {
+    fn apply(&mut self, record: Record) {
+        match record {
+            Record::Agent(id, AgentRecord::Event(event)) if !self.partition.holds(id) => {
+                self.channels.send(id, event);
+            }
+            Record::Agent(id, record) => self.apply_to(id, record),
+            Record::Received {
+                from,
+                seq,
+                agent,
+                event,
+            } => {
+                self.channels.take(from, seq);
+                self.apply_to(agent, AgentRecord::Event(event));
+            }
+            Record::Acked { to, through } => self.channels.retire(to, through),
+        }
+    }
+
+    fn apply_to(&mut self, id: AgentId, record: AgentRecord) {
         match self.agents.get_mut(&id) {
             Some(agent) => apply(agent, record),
             None => self.parked.entry(id).or_default().push(record),
@@ -291,9 +415,16 @@ impl Runtime {
     }
 }
 
+/// What a committed entry lets go.
+enum Release {
+    Call(Call),
+    Mail(Mail),
+}
+
 impl fmt::Debug for Runtime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Runtime")
+            .field("partition", &self.partition)
             .field("serving", &self.serving)
             .field("applied", &self.applied)
             .field("agents", &self.agents.len())
@@ -301,10 +432,10 @@ impl fmt::Debug for Runtime {
     }
 }
 
-fn apply(agent: &mut Agent, record: Record) {
+fn apply(agent: &mut Agent, record: AgentRecord) {
     match record {
-        Record::Event(event) => agent.queue(event),
-        Record::Step(step) => agent.settle(step),
-        Record::Grant { handle, target } => agent.grant(handle, target),
+        AgentRecord::Event(event) => agent.queue(event),
+        AgentRecord::Step(step) => agent.settle(step),
+        AgentRecord::Grant { handle, target } => agent.grant(handle, target),
     }
 }

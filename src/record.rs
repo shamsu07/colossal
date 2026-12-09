@@ -1,15 +1,31 @@
-//! The contents of a log entry: events queued for agents, steps they ran, and capabilities granted
-//! to them.
+//! The contents of a log entry: events queued for agents, steps they ran, capabilities granted to
+//! them, and the partition's traffic with other partitions.
 //!
-//! An entry is a sequence of length-prefixed records: agent id, kind byte, then the record's body.
+//! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
 //! same encoding.
 
 use crate::agent::{AgentId, Handle, Output, Status, Step};
+use crate::partition::Partition;
 use crate::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Record {
+    /// For an agent of this partition, or an event to send one elsewhere.
+    Agent(AgentId, AgentRecord),
+    /// The `seq`th message from partition `from`: an event for `agent`.
+    Received {
+        from: Partition,
+        seq: u64,
+        agent: AgentId,
+        event: Vec<u8>,
+    },
+    /// Partition `to` has taken this one's messages through the `through`th.
+    Acked { to: Partition, through: u64 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AgentRecord {
     Event(Vec<u8>),
     Step(Step),
     Grant { handle: Handle, target: AgentId },
@@ -21,24 +37,46 @@ pub(crate) struct Batch(Vec<u8>);
 
 impl Batch {
     pub(crate) fn append_event(&mut self, agent: AgentId, event: &[u8]) {
-        let mut record = agent.0.to_le_bytes().to_vec();
-        record.push(0);
+        let mut record = vec![0];
+        record.extend(agent.0.to_le_bytes());
         put_bytes(&mut record, event);
         put_bytes(&mut self.0, &record);
     }
 
     pub(crate) fn append_step(&mut self, agent: AgentId, step: &Step) {
-        let mut record = agent.0.to_le_bytes().to_vec();
-        record.push(1);
+        let mut record = vec![1];
+        record.extend(agent.0.to_le_bytes());
         encode_step(&mut record, step);
         put_bytes(&mut self.0, &record);
     }
 
     pub(crate) fn append_grant(&mut self, agent: AgentId, handle: Handle, target: AgentId) {
-        let mut record = agent.0.to_le_bytes().to_vec();
-        record.push(2);
+        let mut record = vec![2];
+        record.extend(agent.0.to_le_bytes());
         record.extend(handle.0.to_le_bytes());
         record.extend(target.0.to_le_bytes());
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_received(
+        &mut self,
+        from: Partition,
+        seq: u64,
+        agent: AgentId,
+        event: &[u8],
+    ) {
+        let mut record = vec![3];
+        put_partition(&mut record, from);
+        record.extend(seq.to_le_bytes());
+        record.extend(agent.0.to_le_bytes());
+        put_bytes(&mut record, event);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_acked(&mut self, to: Partition, through: u64) {
+        let mut record = vec![4];
+        put_partition(&mut record, to);
+        record.extend(through.to_le_bytes());
         put_bytes(&mut self.0, &record);
     }
 
@@ -51,24 +89,46 @@ impl Batch {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(AgentId, Record)>> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
     let mut entry = Reader(bytes);
     let mut records = Vec::new();
     while !entry.0.is_empty() {
         let mut record = Reader(entry.bytes()?);
-        let agent = AgentId(record.u64()?);
-        let record = match record.byte()? {
-            0 => Record::Event(record.bytes()?.to_vec()),
-            1 => Record::Step(decode_step(record)?),
-            2 => Record::Grant {
-                handle: Handle(record.u64()?),
-                target: AgentId(record.u64()?),
+        records.push(match record.byte()? {
+            0 => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Event(record.bytes()?.to_vec()),
+            ),
+            1 => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Step(decode_step(record)?),
+            ),
+            2 => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Grant {
+                    handle: Handle(record.u64()?),
+                    target: AgentId(record.u64()?),
+                },
+            ),
+            3 => Record::Received {
+                from: record.partition()?,
+                seq: record.u64()?,
+                agent: AgentId(record.u64()?),
+                event: record.bytes()?.to_vec(),
+            },
+            4 => Record::Acked {
+                to: record.partition()?,
+                through: record.u64()?,
             },
             _ => return Err(corrupt("unknown record kind")),
-        };
-        records.push((agent, record));
+        });
     }
     Ok(records)
+}
+
+fn put_partition(out: &mut Vec<u8>, partition: Partition) {
+    out.push(partition.depth);
+    out.extend(partition.prefix.to_le_bytes());
 }
 
 pub(crate) fn encode_step(out: &mut Vec<u8>, step: &Step) {
@@ -205,6 +265,13 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
+    fn partition(&mut self) -> Result<Partition> {
+        Ok(Partition {
+            depth: self.byte()?,
+            prefix: self.u64()?,
+        })
+    }
+
     pub(crate) fn string(&mut self) -> Result<String> {
         String::from_utf8(self.bytes()?.to_vec())
             .map_err(|_| corrupt("a key or value is not UTF-8"))
@@ -215,7 +282,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    fn sample() -> Vec<(AgentId, Record)> {
+    fn sample() -> Vec<Record> {
         let waiting = Step {
             result: None,
             time: 1_700_000_000_000_000_000,
@@ -239,27 +306,49 @@ mod tests {
                 },
             ],
         };
+        let elsewhere = Partition::of(AgentId(3), 2);
         vec![
-            (AgentId(1), Record::Event(b"increment".to_vec())),
-            (AgentId(1), Record::Step(waiting)),
-            (
+            Record::Agent(AgentId(1), AgentRecord::Event(b"increment".to_vec())),
+            Record::Agent(AgentId(1), AgentRecord::Step(waiting)),
+            Record::Agent(
                 AgentId(2),
-                Record::Grant {
+                AgentRecord::Grant {
                     handle: Handle(7),
                     target: AgentId(1),
                 },
             ),
-            (AgentId(2), Record::Step(done)),
+            Record::Agent(AgentId(2), AgentRecord::Step(done)),
+            Record::Received {
+                from: elsewhere,
+                seq: 4,
+                agent: AgentId(1),
+                event: b"increment".to_vec(),
+            },
+            Record::Acked {
+                to: elsewhere,
+                through: 5,
+            },
         ]
     }
 
-    fn encode(records: &[(AgentId, Record)]) -> Vec<u8> {
+    fn encode(records: &[Record]) -> Vec<u8> {
         let mut batch = Batch::default();
-        for (agent, record) in records {
+        for record in records {
             match record {
-                Record::Event(event) => batch.append_event(*agent, event),
-                Record::Step(step) => batch.append_step(*agent, step),
-                Record::Grant { handle, target } => batch.append_grant(*agent, *handle, *target),
+                Record::Agent(agent, AgentRecord::Event(event)) => {
+                    batch.append_event(*agent, event);
+                }
+                Record::Agent(agent, AgentRecord::Step(step)) => batch.append_step(*agent, step),
+                Record::Agent(agent, AgentRecord::Grant { handle, target }) => {
+                    batch.append_grant(*agent, *handle, *target);
+                }
+                Record::Received {
+                    from,
+                    seq,
+                    agent,
+                    event,
+                } => batch.append_received(*from, *seq, *agent, event),
+                Record::Acked { to, through } => batch.append_acked(*to, *through),
             }
         }
         batch.into_bytes()

@@ -31,15 +31,34 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 7 | **Measure the cost** of agents written in Rust and in Go: startup, replay and memory per agent. | Done. The numbers are in [measurements.md](measurements.md). |
 | 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Done, with TiKV's raft-rs. Killing the leader mid-invocation loses nothing, and the new leader releases the waiting call again under the same id rather than making a new one. |
 | 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | Done. Agents run in a worker process per tenant, locked down with Landlock and seccomp on Linux and the system sandbox on macOS. A drill run inside a worker can't open the journal, reach the network or signal the node, and a step that sends through a handle its agent doesn't hold fails. |
-| 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
+| 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. In progress: see the steps below. |
 
 Later review items (channel retirement, attestation base, archive retention, key scoping, signed
 results) are picked up when the code they apply to exists. Stage 8 settled the Raft barrier after
 election (review 2.2): a new leader serves only once it has committed an entry of its own term.
-Channel retirement waits for stage 10: all agents still share one Raft group, so a message and its
-delivery are one write, and there are no channels to retire. Signed results wait until the
-gateway runs apart from the node that trusts its answers; stage 9 kept the gateway and its keys in
-the node.
+Channel retirement waits for splits and merges: until then a receiver keeps each sender's place for
+good, so a stale copy can never become a second event. Signed results wait until the gateway runs
+apart from the node that trusts its answers; stage 9 kept the gateway and its keys in the node.
+
+Stage 10 comes in steps, each with a test of its own:
+
+1. **Partitions.** Agents are spread over Raft groups by a hash of their id, each group with a
+   journal of its own. A message for another partition is journaled where it was sent, leaves once
+   that commits, and is acknowledged once it commits where it arrives. Done.
+2. **A network.** A node process per machine holds its replicas of every partition and carries
+   Raft messages and mail over TCP, sending again what goes unacknowledged.
+3. **Steps side by side.** A node runs its partitions on every core, with a worker per core and
+   trust domain (L1-D7).
+4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
+5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
+   and state on disk with memory as its cache (L6-D4).
+6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
+7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
+
+Step 1 fixes the partitions when the nodes start; splits and merges (L3-D8) wait until a partition
+needs one. Mail leaves when it commits and again when a new leader serves; until the network sends
+unacknowledged mail again, mail lost in flight waits for the sender's next leader. Partitions don't
+yet carry the tenant in their key, as L3 asks; that comes with per-tenant keys.
 
 Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv/raft-rs), the
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its

@@ -4,7 +4,7 @@
 use std::time::Instant;
 use std::{env, fs, io};
 
-use colossal::{AgentId, Result, Runtime, Template, TenantId};
+use colossal::{AgentId, Partition, Result, Runtime, Template, TenantId};
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
@@ -20,7 +20,7 @@ fn main() -> Result<()> {
     let worker = env::current_exe()?.with_file_name("colossal-worker");
     let template = Template::new(COUNTER);
     let open = || -> Result<Runtime> {
-        let mut runtime = Runtime::open(&dir.join("journal"), 1, &[1], &worker)?;
+        let mut runtime = Runtime::open(&dir.join("journal"), Partition::ALL, 1, &[1], &worker)?;
         runtime.campaign()?;
         for id in 0..AGENTS {
             runtime.add(AgentId(id), TenantId(1), &template)?;

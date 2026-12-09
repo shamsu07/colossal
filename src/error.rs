@@ -22,6 +22,10 @@ pub enum Error {
     #[error("no agent {0}")]
     NoAgent(AgentId),
 
+    /// Send it to the partition it names, or that holds its agent, instead.
+    #[error("for another partition")]
+    WrongPartition,
+
     /// Usually a late duplicate result. Safe to drop.
     #[error("agent {agent} is not waiting on call {call}")]
     NotWaiting { agent: AgentId, call: CallId },

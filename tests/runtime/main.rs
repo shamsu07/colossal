@@ -2,13 +2,16 @@
 
 mod gateway;
 mod isolation;
+mod partitions;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use colossal::{AgentId, Call, Error, Handle, Message, Runtime, Template, TenantId};
+use colossal::{
+    AgentId, Call, Error, Handle, Mail, Message, Partition, Runtime, Template, TenantId,
+};
 
 /// Built by `build.rs`.
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
@@ -17,7 +20,7 @@ const TENANT: TenantId = TenantId(1);
 
 /// A one-node group running agents in `worker`, already leading.
 fn lone_node(path: &Path, worker: &str) -> Runtime {
-    let mut runtime = Runtime::open(path, 1, &[1], Path::new(worker)).unwrap();
+    let mut runtime = Runtime::open(path, Partition::ALL, 1, &[1], Path::new(worker)).unwrap();
     runtime.campaign().unwrap();
     runtime
 }
@@ -70,7 +73,8 @@ impl Cluster {
     /// Starts node `id`, or restarts it from its journal.
     fn start(&mut self, id: u64) {
         let path = self.dir.path().join(format!("node{id}"));
-        let mut node = Runtime::open(&path, id, &[1, 2, 3], Path::new(WORKER)).unwrap();
+        let mut node =
+            Runtime::open(&path, Partition::ALL, id, &[1, 2, 3], Path::new(WORKER)).unwrap();
         node.add(AgentId(1), TENANT, &self.template).unwrap();
         self.nodes.insert(id, node);
     }

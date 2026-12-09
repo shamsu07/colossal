@@ -6,7 +6,8 @@ strict consistency and zero ambient trust.
 Each agent is a WebAssembly module that runs in short, deterministic steps. An agent's durable
 state is explicit key-value data. Its code runs in a locked-down worker process, one per tenant,
 that can reach neither the journal nor the network. Workers keep no instances: each step starts a
-fresh one and replays the journaled steps before it.
+fresh one and replays the journaled steps before it. Agents are spread over partitions, each
+replicated by a Raft group of its own, and a message between partitions becomes exactly one event.
 
 > **Status:** early prototype. The full design is in
 > [docs/design/architecture.md](docs/design/architecture.md). The code is built toward it in small,

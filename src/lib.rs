@@ -13,13 +13,17 @@
 //! node's: not the journal, the network or credentials. A worker replays an invocation's earlier
 //! steps on a fresh instance before running the next one.
 //!
+//! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
+//! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.
+//!
 //! The caller is the controller: it decides who campaigns, ticks the clock, and carries messages
-//! between nodes.
+//! between nodes and mail between partitions.
 
 mod agent;
 mod error;
 mod gateway;
 mod journal;
+mod partition;
 mod record;
 mod replica;
 mod runtime;
@@ -30,6 +34,7 @@ mod worker;
 pub use agent::{AgentId, Call, CallId, Handle, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
+pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use runtime::Runtime;
 pub use worker::{lock_down, serve_worker};
