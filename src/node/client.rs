@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::net::TcpStream;
 use std::thread;
 use std::time::Duration;
+
+use rustix::event::{self, PollFd, PollFlags, Timespec};
 
 use super::Cluster;
 use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
@@ -25,6 +28,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Client {
     cluster: Cluster,
     leaders: BTreeMap<Partition, u64>,
+    /// A connection to each node asked, kept open between requests, as HTTP keeps connections
+    /// alive. One that failed is closed, so none has a reply waiting.
+    connections: BTreeMap<u64, TcpStream>,
 }
 
 impl Client {
@@ -32,6 +38,7 @@ impl Client {
         Self {
             cluster,
             leaders: BTreeMap::new(),
+            connections: BTreeMap::new(),
         }
     }
 
@@ -92,17 +99,20 @@ impl Client {
         let frame = request.encode();
         let mut node = self.leader(agent).unwrap_or(first);
         for _ in 0..TRIES {
-            let Some(address) = self.cluster.nodes.get(&node) else {
+            if !self.cluster.nodes.contains_key(&node) {
                 node = first;
                 continue;
-            };
-            // A connection for each request, so a node that is down refuses it before it is sent.
-            let Ok(mut stream) = TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
+            }
+            let Some(stream) = self.connect(node) else {
                 node = next(node);
                 thread::sleep(PAUSE);
                 continue;
             };
-            match exchange(&mut stream, &frame) {
+            let reply = exchange(stream, &frame);
+            if reply.is_err() {
+                self.connections.remove(&node);
+            }
+            match reply {
                 Ok(Reply::NotLeader(Some(leader))) if leader != node => node = leader,
                 Ok(Reply::NotLeader(_)) => {
                     node = next(node);
@@ -133,15 +143,104 @@ impl Client {
             Error::NotServing
         })
     }
+
+    /// The connection to `node`, opened if there is none. `None` if `node` can't be reached.
+    fn connect(&mut self, node: u64) -> Option<&mut TcpStream> {
+        // A node that stopped has closed its end, and a request sent on it would be lost, so a
+        // node that is down refuses a request before it is sent.
+        if self
+            .connections
+            .get(&node)
+            .is_some_and(|stream| !is_open(stream))
+        {
+            self.connections.remove(&node);
+        }
+        match self.connections.entry(node) {
+            Entry::Occupied(entry) => Some(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let address = self.cluster.nodes.get(&node)?;
+                let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT).ok()?;
+                stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok()?;
+                stream.set_nodelay(true).ok()?;
+                Some(entry.insert(stream))
+            }
+        }
+    }
+}
+
+/// Whether the other end still holds `stream` open. It has no reply waiting, so anything to read
+/// means it closed.
+fn is_open(stream: &TcpStream) -> bool {
+    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    let now = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    matches!(event::poll(&mut fds, Some(&now)), Ok(0))
 }
 
 fn exchange(stream: &mut TcpStream, frame: &[u8]) -> Result<Reply> {
-    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
-    stream.set_nodelay(true)?;
     write_frame(stream, frame)?;
     Reply::decode(&read_frame(stream, MAX_FRAME)?)
 }
 
 fn unexpected(reply: &Reply) -> Error {
     Error::Corrupt(format!("reply: unexpected {reply:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::agent::AgentId;
+    use crate::record::{read_frame, write_frame};
+
+    fn listen() -> (TcpListener, Client) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cluster = Cluster {
+            nodes: BTreeMap::from([(1, listener.local_addr().unwrap())]),
+            depth: 0,
+        };
+        (listener, Client::new(cluster))
+    }
+
+    /// Answers each request on `stream` with an empty state, until it closes.
+    fn answer(mut stream: TcpStream) {
+        while let Ok(frame) = read_frame(&mut stream, MAX_FRAME) {
+            Request::decode(&frame).unwrap();
+            write_frame(&mut stream, &Reply::State(State::new()).encode()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_client_sends_its_requests_on_one_connection() {
+        let (listener, mut client) = listen();
+        let node = thread::spawn(move || {
+            answer(listener.accept().unwrap().0);
+            // Once the client hangs up, nothing else connected.
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err());
+        });
+        for _ in 0..3 {
+            client.state(AgentId(1)).unwrap();
+        }
+        drop(client);
+        node.join().unwrap();
+    }
+
+    #[test]
+    fn a_connection_the_other_end_closed_is_not_open() {
+        let (listener, _) = listen();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        assert!(is_open(&stream));
+        drop(accepted);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_open(&stream) {
+            assert!(Instant::now() < deadline, "the close never showed");
+        }
+    }
 }
