@@ -1,5 +1,6 @@
 //! The runtime through its public API, with agents running in real worker processes.
 
+mod admission;
 mod gateway;
 mod isolation;
 mod network;

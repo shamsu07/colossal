@@ -134,3 +134,16 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
     send(&mut client);
     wait_for(&mut client, counter, 15);
 }
+
+#[test]
+fn a_client_hears_that_its_tenant_has_too_much_waiting() {
+    let nodes = Nodes::start(&[(AgentId(1), COUNTER)]);
+    let mut client = Client::new(nodes.cluster.clone());
+    // No gateway holds the endpoint agent 1 calls, so it waits and what is sent to it queues.
+    let event = vec![0; 1 << 20];
+    let taken = (0..32)
+        .take_while(|_| client.send(AgentId(1), &event).is_ok())
+        .count();
+    assert_eq!(taken, 16);
+    assert!(matches!(client.send(AgentId(1), &event), Err(Error::Busy)));
+}

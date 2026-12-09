@@ -37,7 +37,8 @@ impl Client {
 
     /// Queues `event` for agent `id` once (see [`Runtime::send_once`](crate::Runtime::send_once)),
     /// returning once it has committed. It sends it again under the same request id until a
-    /// leader says so, as AWS's clients retry with a client token.
+    /// leader says so, as AWS's clients retry with a client token. Fails with [`Error::Busy`]
+    /// while the agent's tenant has as much waiting as it may.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
         let request = Request::Send {
             request: RequestId::random()?,
@@ -107,6 +108,7 @@ impl Client {
                     thread::sleep(PAUSE);
                 }
                 Ok(Reply::Failed(message)) => return Err(Error::Refused(message)),
+                Ok(Reply::Busy) => return Err(Error::Busy),
                 Ok(Reply::Unknown) if sends => {
                     unsure = true;
                     node = next(node);

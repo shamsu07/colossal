@@ -39,6 +39,8 @@ pub enum Reply {
     Failed(String),
     /// The node lost the lead before the input committed. Send it again, under the same request id.
     Unknown,
+    /// See [`Error::Busy`](crate::Error::Busy).
+    Busy,
 }
 
 impl Request {
@@ -152,6 +154,7 @@ impl Reply {
                 out.extend(message.as_bytes());
             }
             Self::Unknown => out.push(5),
+            Self::Busy => out.push(6),
         }
         out
     }
@@ -174,6 +177,7 @@ impl Reply {
             }
             4 => Self::Failed(String::from_utf8_lossy(frame.0).into_owned()),
             5 => Self::Unknown,
+            6 => Self::Busy,
             _ => return Err(corrupt("reply kind")),
         })
     }

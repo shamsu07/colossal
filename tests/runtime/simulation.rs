@@ -391,7 +391,7 @@ impl Simulation {
                 self.clients[index].node = NODES[usize::try_from(self.pick(3)).unwrap()];
             }
             Reply::NotLeader(Some(leader)) => self.clients[index].node = leader,
-            reply @ (Reply::Granted(_) | Reply::State(_) | Reply::Failed(_)) => {
+            reply @ (Reply::Granted(_) | Reply::State(_) | Reply::Failed(_) | Reply::Busy) => {
                 panic!("unexpected {reply:?}")
             }
         }

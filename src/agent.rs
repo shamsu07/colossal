@@ -223,12 +223,13 @@ impl Agent {
         self.capabilities.get(&handle).copied()
     }
 
-    /// Applies a journaled step without running any code.
-    pub(crate) fn settle(&mut self, step: Step) {
+    /// Applies a journaled step without running any code. Returns the event whose invocation the
+    /// step ends, if it ends one.
+    pub(crate) fn settle(&mut self, step: Step) -> Option<Vec<u8>> {
         match step.status {
             Status::Waiting => {
                 self.in_flight.push(step);
-                return;
+                return None;
             }
             Status::Done => {
                 self.in_flight.push(step);
@@ -240,7 +241,7 @@ impl Agent {
             }
             Status::Failed => self.in_flight.clear(),
         }
-        self.inbox.pop_front();
+        self.inbox.pop_front()
     }
 
     pub(crate) fn reset(&mut self) {
@@ -311,6 +312,10 @@ impl Agent {
             status,
             outputs,
         })
+    }
+
+    pub(crate) fn tenant(&self) -> TenantId {
+        self.tenant
     }
 
     pub(crate) fn state(&self) -> &State {

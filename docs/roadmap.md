@@ -113,6 +113,18 @@ tenants by what they have used. A tenant that comes back after a quiet spell sta
 others, so it takes turns rather than every core until it has caught up. A step that hangs still
 holds its core until its deadline.
 
+A tenant that sends more than its share runs sheds new input first, as L6-D5 asks. Each partition
+counts the bytes waiting in each tenant's agents' queues, and once a tenant has 16 MiB waiting, the
+leader refuses its clients' new input with `Busy` before journaling it, as Temporal refuses signals
+to a workflow with too many pending and Orleans refuses requests to a grain whose queue is full.
+Mail and call results are never refused, so what is underway finishes and makes room, and other
+tenants' input still goes in. A client that hears `Busy` sends again later under the same request
+id. Gaps remain. Mail isn't bounded yet, so an agent that holds a capability can fill another's
+queue until flow control between partitions (L4-D3) arrives. The budget is each partition's own,
+not a share of one for the whole cluster leased to each node, as L6-D5 has it. And the rates
+L6-D5 lists (gas, journal bytes and wake I/O per second, per tenant) and the share kept for new
+sessions are still to come.
+
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every

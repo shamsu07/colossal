@@ -220,6 +220,7 @@ impl Node {
         match answer {
             Ok(reply) => reply,
             Err(Error::NotServing) => Reply::NotLeader(self.runtime(agent).leader()),
+            Err(Error::Busy) => Reply::Busy,
             Err(err) => Reply::Failed(err.to_string()),
         }
     }

@@ -12,7 +12,7 @@ use std::{fmt, io, mem};
 
 use raft::eraftpb::Message;
 
-use crate::agent::{Agent, AgentId, Answer, Call, Handle, Job, State, Template, TenantId};
+use crate::agent::{Agent, AgentId, Answer, Call, Handle, Job, State, Step, Template, TenantId};
 use crate::partition::{Admission, Channels, Mail, Partition};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
@@ -38,6 +38,8 @@ pub struct Runtime {
     unproposed: Vec<Release>,
     /// Agents that may have a step to start.
     ready: BTreeSet<AgentId>,
+    /// What each tenant's agents have waiting in their queues, as [`footprint`] counts it.
+    backlog: HashMap<TenantId, usize>,
     /// Held back until their entry, by index, commits.
     waiting: Vec<(u64, Release)>,
     released: Vec<Call>,
@@ -63,6 +65,7 @@ impl Runtime {
             batch: Batch::default(),
             unproposed: Vec::new(),
             ready: BTreeSet::new(),
+            backlog: HashMap::new(),
             waiting: Vec::new(),
             released: Vec::new(),
             mail: Vec::new(),
@@ -84,8 +87,9 @@ impl Runtime {
             return Err(Error::AgentExists(id));
         }
         let mut agent = Agent::new(id, tenant, template.clone());
+        let backlog = self.backlog.entry(tenant).or_default();
         for record in self.parked.remove(&id).unwrap_or_default() {
-            apply(&mut agent, record);
+            apply(&mut agent, record, backlog);
         }
         if self.serving {
             self.released.extend(agent.pending_call());
@@ -140,12 +144,16 @@ impl Runtime {
         self.replica.term()
     }
 
-    /// Queues `event` for agent `id`, which may be added later.
+    /// Queues `event` for agent `id`, which may be added later. Fails with [`Error::Busy`] if the
+    /// agent's tenant has 16 MiB of input waiting on this partition, so that a tenant that sends
+    /// more than its share of the cores can run fills no more of the node's memory (L6-D5). Mail
+    /// and call results are never refused, so what is underway finishes and makes room.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
         }
+        self.admit(id)?;
         self.queue(id, event.to_vec());
         Ok(())
     }
@@ -153,7 +161,7 @@ impl Runtime {
     /// Queues `event` for agent `id` unless an input with the same `request` was taken recently,
     /// so a client can send it again until it hears that it committed. The partition remembers its
     /// last 100,000 inputs. Reusing `request` for another event fails with
-    /// [`Error::RequestReused`].
+    /// [`Error::RequestReused`], and new input fails as [`Runtime::send`] does.
     pub fn send_once(&mut self, request: RequestId, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
         if !self.partition.holds(id) {
@@ -163,6 +171,7 @@ impl Runtime {
             Some(digest) if digest != digest_of(id, event) => Err(Error::RequestReused(request)),
             Some(_) => Ok(()),
             None => {
+                self.admit(id)?;
                 self.batch.append_input(request, id, event);
                 if self.agents.contains_key(&id) {
                     self.ready.insert(id);
@@ -356,6 +365,19 @@ impl Runtime {
         Ok(())
     }
 
+    /// Refuses new input for agent `id` while its tenant has a full backlog. Input for an agent not
+    /// added yet has no tenant to count against.
+    fn admit(&self, id: AgentId) -> Result<()> {
+        let Some(agent) = self.agents.get(&id) else {
+            return Ok(());
+        };
+        let backlog = self.backlog.get(&agent.tenant()).copied().unwrap_or(0);
+        if backlog >= MAX_BACKLOG {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
     fn journal_step(&mut self, answer: Answer) {
         let id = answer.agent;
         let Some(agent) = self.agents.get_mut(&id) else {
@@ -372,7 +394,8 @@ impl Runtime {
                 (target, message.to_vec())
             })
             .collect();
-        agent.settle(step);
+        let backlog = self.backlog.entry(agent.tenant()).or_default();
+        settle(agent, step, backlog);
         self.unproposed
             .extend(agent.pending_call().map(Release::Call));
         self.ready.insert(id);
@@ -456,6 +479,7 @@ impl Runtime {
                 Release::Call(_) | Release::Mail(_) => None,
             }));
         self.ready.clear();
+        self.backlog.clear();
         self.released.clear();
         self.mail.clear();
     }
@@ -506,7 +530,10 @@ impl Runtime {
 
     fn apply_to(&mut self, id: AgentId, record: AgentRecord) {
         match self.agents.get_mut(&id) {
-            Some(agent) => apply(agent, record),
+            Some(agent) => {
+                let backlog = self.backlog.entry(agent.tenant()).or_default();
+                apply(agent, record, backlog);
+            }
             None => self.parked.entry(id).or_default().push(record),
         }
     }
@@ -578,11 +605,33 @@ impl fmt::Debug for Runtime {
     }
 }
 
-fn apply(agent: &mut Agent, record: AgentRecord) {
+/// How much input a tenant's agents may have waiting on a partition before its clients' new input
+/// is refused. A send that finds less goes in whatever its size, so the backlog can pass this by
+/// one frame.
+const MAX_BACKLOG: usize = 16 << 20;
+
+/// What a queued event takes of memory.
+fn footprint(event: &[u8]) -> usize {
+    mem::size_of::<Vec<u8>>() + event.len()
+}
+
+/// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's.
+fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) {
     match record {
-        AgentRecord::Event(event) => agent.queue(event),
-        AgentRecord::Step(step) => agent.settle(step),
+        AgentRecord::Event(event) => {
+            *backlog += footprint(&event);
+            agent.queue(event);
+        }
+        AgentRecord::Step(step) => settle(agent, step, backlog),
         AgentRecord::Grant { handle, target } => agent.grant(handle, target),
+    }
+}
+
+fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) {
+    if let Some(event) = agent.settle(step) {
+        *backlog = backlog
+            .checked_sub(footprint(&event))
+            .expect("an event was counted when it was queued");
     }
 }
 

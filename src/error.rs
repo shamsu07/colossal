@@ -29,6 +29,11 @@ pub enum Error {
     #[error("the request may or may not have taken effect")]
     OutcomeUnknown,
 
+    /// The agent's tenant has as much input waiting on its partition as it may. Send it again
+    /// later, under the same request id.
+    #[error("too much input is waiting; send it again later")]
+    Busy,
+
     /// The request id was taken before with another event. Send this one under a new id.
     #[error("request {0} was taken before with another event")]
     RequestReused(RequestId),

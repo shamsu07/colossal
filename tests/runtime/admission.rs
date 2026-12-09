@@ -1,0 +1,57 @@
+//! What a partition takes in when a tenant sends more than its share of the cores can run.
+
+use super::*;
+
+#[test]
+fn a_tenant_with_a_full_backlog_is_refused_new_input_but_not_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"), WORKER);
+    runtime
+        .add(AgentId(1), TENANT, &Template::new(COUNTER))
+        .unwrap();
+    runtime
+        .add(AgentId(2), TenantId(2), &Template::new(COUNTER))
+        .unwrap();
+    let event = vec![0; 1 << 20];
+    runtime.send(AgentId(1), &event).unwrap();
+    let call = amount_call(&mut runtime, AgentId(1));
+
+    // Agent 1 waits on its call, so what is sent to it queues behind, up to 16 MiB in all.
+    let taken = (0..32)
+        .take_while(|_| runtime.send(AgentId(1), &event).is_ok())
+        .count();
+    assert_eq!(taken, 15);
+    assert!(matches!(
+        runtime.send_once(RequestId(7), AgentId(1), b"increment"),
+        Err(Error::Busy)
+    ));
+
+    // Another tenant's input still goes in, as does the result agent 1 waits on, which ends its
+    // first invocation and makes room.
+    runtime.send(AgentId(2), b"increment").unwrap();
+    runtime.resume(&call, b"1").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(count(&runtime, AgentId(1)), Some("1"));
+    runtime.send(AgentId(1), &event).unwrap();
+}
+
+#[test]
+fn a_leader_deposed_and_reelected_counts_its_backlog_once() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    let event = vec![0; 1 << 20];
+    cluster.node(1).send(AgentId(1), &event).unwrap();
+    cluster.node(1).run().unwrap();
+    cluster.settle(all);
+
+    // Losing the lead, node 1 applies its log again from the start.
+    cluster.node(2).campaign().unwrap();
+    cluster.settle(all);
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    let taken = (0..32)
+        .take_while(|_| cluster.node(1).send(AgentId(1), &event).is_ok())
+        .count();
+    assert_eq!(taken, 15);
+}
