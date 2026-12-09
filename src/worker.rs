@@ -9,15 +9,19 @@
 //! Workers keep no agent state. A step arrives with its agent's state and the invocation's steps
 //! so far, which the worker replays on a fresh instance before it runs the new step.
 //!
-//! Nothing a worker says is trusted. One that dies, or answers with something that doesn't decode,
-//! fails the step it was running, as a trap would, and is replaced. An answer that decodes is
-//! checked like any step (see `agent`).
+//! Nothing a worker says is trusted. One that dies, takes too long, or answers with something that
+//! doesn't decode fails the step it was running, as a trap would, and is replaced. An answer that
+//! decodes is checked like any step (see `agent`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use rustix::event::{self, PollFd, PollFlags, Timespec};
 
 use crate::agent::{Job, Output, State, Status, Template, TenantId};
 use crate::record::{self, Reader, put_bytes};
@@ -34,6 +38,10 @@ pub use sandbox::lock_down;
 /// Bounds what a compromised worker can make the node allocate.
 const MAX_ANSWER: u64 = 64 << 20;
 
+/// How long a worker may take over each step it runs or replays, compiling included. Fuel ends a step long before, so only a worker that has left Wasm, or a stalled
+/// machine, takes longer. Budgets stay gas: this only keeps a worker from holding up the node.
+const STEP_TIME: Duration = Duration::from_secs(10);
+
 /// A request that sends the worker a template, which later requests name by the order they came.
 const LOAD: u8 = 0;
 /// A request to run a step, answered with its outcome.
@@ -42,6 +50,7 @@ const RUN: u8 = 1;
 /// One worker per tenant, started when first needed.
 pub(crate) struct Workers {
     program: PathBuf,
+    step_time: Duration,
     running: HashMap<TenantId, Worker>,
 }
 
@@ -57,6 +66,7 @@ impl Workers {
     pub(crate) fn new(program: &Path) -> Self {
         Self {
             program: program.to_path_buf(),
+            step_time: STEP_TIME,
             running: HashMap::new(),
         }
     }
@@ -68,7 +78,8 @@ impl Workers {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(Worker::start(&self.program)?),
         };
-        if let Ok(outcome) = worker.run(job) {
+        let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
+        if let Ok(outcome) = worker.run(job, Instant::now() + self.step_time * steps) {
             return Ok(outcome);
         }
         // It may be compromised, so it runs nothing more.
@@ -90,29 +101,35 @@ impl Worker {
             process,
             templates: Vec::new(),
         };
-        // A worker announces itself with an empty answer once it is locked down.
-        match read_frame(&mut worker.answers, MAX_ANSWER) {
-            Ok(ready) if ready.is_empty() => Ok(worker),
-            _ => Err(Error::Io(io::Error::other(format!(
+        // A worker announces itself with an empty answer once it is locked down. Until it reads a
+        // request it runs only our code, so it needs no deadline yet.
+        let ready = read_frame(&mut worker.answers, MAX_ANSWER);
+        if !ready.is_ok_and(|ready| ready.is_empty()) {
+            return Err(Error::Io(io::Error::other(format!(
                 "worker {} did not start; its stderr says why",
                 program.display()
-            )))),
+            ))));
         }
+        rustix::io::ioctl_fionbio(&worker.requests, true)
+            .and_then(|()| rustix::io::ioctl_fionbio(&worker.answers, true))
+            .map_err(io::Error::from)?;
+        Ok(worker)
     }
 
-    fn run(&mut self, job: &Job<'_>) -> Result<(Status, Vec<Output>)> {
+    fn run(&mut self, job: &Job<'_>, deadline: Instant) -> Result<(Status, Vec<Output>)> {
+        let mut requests = Timed::new(&mut self.requests, deadline);
         let loaded = self.templates.iter().position(|sent| sent.is(job.template));
         let template = if let Some(template) = loaded {
             template
         } else {
             let mut load = vec![LOAD];
             put_bytes(&mut load, job.template.wasm());
-            write_frame(&mut self.requests, &load)?;
+            write_frame(&mut requests, &load)?;
             self.templates.push(job.template.clone());
             self.templates.len() - 1
         };
-        write_frame(&mut self.requests, &encode_run(template, job))?;
-        let answer = read_frame(&mut self.answers, MAX_ANSWER)?;
+        write_frame(&mut requests, &encode_run(template, job))?;
+        let answer = read_frame(&mut Timed::new(&mut self.answers, deadline), MAX_ANSWER)?;
         record::decode_outcome(Reader(&answer))
     }
 }
@@ -122,6 +139,54 @@ impl Drop for Worker {
         // Already gone if it died; nothing more to do either way.
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+/// The node's end of a pipe to a worker, which doesn't block: reading or writing waits for the
+/// worker until `deadline`, then fails.
+struct Timed<'a, P> {
+    pipe: &'a mut P,
+    deadline: Instant,
+}
+
+impl<'a, P: AsFd> Timed<'a, P> {
+    fn new(pipe: &'a mut P, deadline: Instant) -> Self {
+        Self { pipe, deadline }
+    }
+
+    fn wait(&self, ready: PollFlags) -> io::Result<()> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).map_err(io::Error::other)?;
+        match event::poll(&mut [PollFd::new(&*self.pipe, ready)], Some(&left))? {
+            0 => Err(io::ErrorKind::TimedOut.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl<P: AsFd + Read> Read for Timed<'_, P> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.pipe.read(buf) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.wait(PollFlags::IN)?,
+                read => return read,
+            }
+        }
+    }
+}
+
+impl<P: AsFd + Write> Write for Timed<'_, P> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.pipe.write(buf) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.wait(PollFlags::OUT)?,
+                written => return written,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pipe.flush()
     }
 }
 
@@ -249,6 +314,9 @@ fn read_frame(input: &mut impl Read, max: u64) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::agent::Step;
     use crate::testing::COUNTER;
@@ -295,5 +363,42 @@ mod tests {
     #[test]
     fn replay_that_diverges_from_the_journal_fails_the_step() {
         assert_eq!(resume(first_step(b"something else")), None);
+    }
+
+    /// A stand-in for the worker program, which runs `script` after saying it is ready.
+    fn fake_worker(dir: &Path, script: &str) -> PathBuf {
+        let program = dir.join("worker");
+        let ready = r"printf '\000\000\000\000\000\000\000\000'";
+        fs::write(&program, format!("#!/bin/sh\n{ready}; {script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[test]
+    fn a_worker_that_stops_reading_or_answering_fails_its_step_in_time() {
+        // More than a pipe holds, so a worker that doesn't read can't take it.
+        let template = Template::new(&vec![0; 1 << 20]);
+        let job = Job {
+            template: &template,
+            state: &State::new(),
+            event: b"",
+            replay: &[],
+            result: None,
+            time: 0,
+            seed: [0; 32],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for script in ["exec sleep 60", "exec cat >/dev/null"] {
+            let mut workers = Workers::new(&fake_worker(dir.path(), script));
+            workers.step_time = Duration::from_millis(100);
+            let started = Instant::now();
+            assert_eq!(
+                workers.run(TenantId(1), &job).unwrap(),
+                (Status::Failed, Vec::new()),
+                "{script}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+            assert!(workers.running.is_empty(), "{script}");
+        }
     }
 }

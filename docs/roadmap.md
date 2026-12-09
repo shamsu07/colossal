@@ -53,11 +53,12 @@ Stage 9 sends a worker one step at a time, with the agent's state and the invoca
 and takes the answer only as the reply to that step. Everything in it is checked as untrusted input,
 and a worker that dies or answers nonsense fails the step, as a trap would. A worker can't act on
 other processes either: seccomp denies it signals, and changes to their limits and scheduling, and
-Landlock denies tracing them. Three gaps remain. A worker that stops reading or answering stalls the
-node; the design's broker rings, with timeouts, come with stage 10. There is one worker per tenant
-rather than per core and trust domain, with none of the cache flushes between domains that L1-D7
-asks for. And macOS's sandbox comes from `sandbox-exec`, which Apple deprecates but still ships;
-production targets Linux.
+Landlock denies tracing them. A worker that stops reading or answering fails its step once it has
+had ten seconds for each step it runs or replays, far longer than fuel lasts, so budgets stay gas.
+Three gaps remain. Until stage 10 runs steps side by side, a stalling worker still holds up the node
+that long. There is one worker per tenant rather than per core and trust domain, with none of the
+cache flushes between domains that L1-D7 asks for. And macOS's sandbox comes from `sandbox-exec`,
+which Apple deprecates but still ships; production targets Linux.
 
 The journal file stays our own: one Raft group needs little from it. When stage 10 puts many
 groups on one machine, they should share one write-ahead log, and TiKV's raft-engine, which is
