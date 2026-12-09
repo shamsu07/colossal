@@ -13,6 +13,8 @@
 //!
 //! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Instant;
@@ -39,8 +41,9 @@ fn main() -> Result<()> {
                 depth: parse(depth),
             };
             let mut node = Node::open(Path::new(dir), id, cluster)?;
+            let mut templates = HashMap::new();
             for agent in agents {
-                let (agent, tenant, template) = parse_agent(agent)?;
+                let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
                 node.add(agent, tenant, &template)?;
             }
             node.serve(&worker()?, Gateways::new(&env::current_exe()?))
@@ -51,9 +54,10 @@ fn main() -> Result<()> {
 }
 
 fn replay(journal: &str, agents: &[String]) -> Result<()> {
+    let mut templates = HashMap::new();
     let agents: Vec<_> = agents
         .iter()
-        .map(|agent| parse_agent(agent))
+        .map(|agent| parse_agent(agent, &mut templates))
         .collect::<Result<_>>()?;
     let mut workers = Workers::new(&worker()?);
     let replay = colossal::replay(Path::new(journal), &agents, &mut workers)?;
@@ -78,15 +82,22 @@ fn replay(journal: &str, agents: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// An agent as `ID:TENANT:WASM`.
-fn parse_agent(text: &str) -> Result<(AgentId, TenantId, Template)> {
+/// An agent as `ID:TENANT:WASM`. Agents given the same file share its template, held in
+/// `templates` by path, so a worker compiles it once for all of them.
+fn parse_agent(
+    text: &str,
+    templates: &mut HashMap<String, Template>,
+) -> Result<(AgentId, TenantId, Template)> {
     let (agent, rest): (u64, String) = pair(text, ':');
     let (tenant, wasm): (u64, String) = pair(&rest, ':');
-    Ok((
-        AgentId(agent),
-        TenantId(tenant),
-        Template::new(&fs::read(wasm)?),
-    ))
+    let template = match templates.entry(wasm) {
+        Entry::Occupied(entry) => entry.get().clone(),
+        Entry::Vacant(entry) => {
+            let template = Template::new(&fs::read(entry.key())?);
+            entry.insert(template).clone()
+        }
+    };
+    Ok((AgentId(agent), TenantId(tenant), template))
 }
 
 fn worker() -> Result<PathBuf> {
