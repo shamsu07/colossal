@@ -125,8 +125,7 @@ impl Node {
             Request::State(agent) => {
                 let runtime = self.runtime(agent);
                 let state = if runtime.is_serving() {
-                    let state = runtime.state(agent).ok_or(Error::NoAgent(agent));
-                    state.map(|state| Reply::State(state.clone()))
+                    runtime.state(agent).map(Reply::State)
                 } else {
                     Err(Error::NotServing)
                 };
@@ -186,9 +185,9 @@ impl Node {
     }
 
     /// Agent `id`'s state as this node has applied it.
-    pub fn state(&self, id: AgentId) -> Option<&State> {
+    pub fn state(&self, id: AgentId) -> Result<State> {
         let partition = Partition::of(id, self.cluster.depth);
-        self.partitions.get(&partition)?.state(id)
+        self.partitions[&partition].state(id)
     }
 
     /// The term in which this node serves `partition`'s lead, if it does.

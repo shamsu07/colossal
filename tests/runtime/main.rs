@@ -72,12 +72,12 @@ fn open(path: &Path, agents: &[&[u8]]) -> Runner {
     runtime
 }
 
-fn count(runtime: &Runtime, id: AgentId) -> Option<&str> {
-    runtime.state(id)?.get("count").map(String::as_str)
+fn count(runtime: &Runtime, id: AgentId) -> Option<String> {
+    runtime.state(id).ok()?.remove("count")
 }
 
-fn bounced(runtime: &Runtime, id: AgentId) -> Option<&str> {
-    runtime.state(id)?.get("bounced").map(String::as_str)
+fn bounced(runtime: &Runtime, id: AgentId) -> Option<String> {
+    runtime.state(id).ok()?.remove("bounced")
 }
 
 /// Fills the backlog of counter `id`'s tenant: 16 MiB waits behind the call its first event makes,
@@ -102,11 +102,11 @@ fn amount_call(runtime: &mut Runner, id: AgentId) -> Call {
     call
 }
 
-/// Nodes 1 to 3, each with the counter as agent 1, and a network that carries messages only
-/// when the test says so.
+/// Nodes 1 to 3, each with the counter as agent 1 and the tally as agent 2, and a network that
+/// carries messages only when the test says so.
 struct Cluster {
     dir: tempfile::TempDir,
-    template: Template,
+    templates: [Template; 2],
     nodes: BTreeMap<u64, Runner>,
 }
 
@@ -114,7 +114,7 @@ impl Cluster {
     fn new() -> Self {
         let mut cluster = Self {
             dir: tempfile::tempdir().unwrap(),
-            template: Template::new(COUNTER),
+            templates: [Template::new(COUNTER), Template::new(&tally())],
             nodes: BTreeMap::new(),
         };
         for id in 1..=3 {
@@ -125,9 +125,12 @@ impl Cluster {
 
     /// Starts node `id`, or restarts it from its journal.
     fn start(&mut self, id: u64) {
+        self.nodes.remove(&id);
         let path = self.dir.path().join(format!("node{id}"));
         let mut node = Runtime::open(&path, Partition::ALL, id, &[1, 2, 3]).unwrap();
-        node.add(AgentId(1), TENANT, &self.template).unwrap();
+        for (id, template) in (1..).map(AgentId).zip(&self.templates) {
+            node.add(id, TENANT, template).unwrap();
+        }
         self.nodes.insert(id, Runner::new(node, WORKER));
     }
 
@@ -233,7 +236,7 @@ fn increments_queue_behind_the_open_invocation() {
     runtime.resume(&second, b"1").unwrap();
     assert!(runtime.run().unwrap().is_empty());
 
-    assert_eq!(count(&runtime, AgentId(1)), Some("2"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("2".into()));
     assert!(
         runtime.resume(&second, b"1").is_err(),
         "nothing waits for a result"
@@ -255,6 +258,7 @@ fn input_sent_again_under_its_request_id_is_taken_once() {
     runtime.run().unwrap();
     assert_eq!(tallied(&runtime), "xx");
 
+    drop(runtime);
     let mut runtime = open(&path, &[&tally()]);
     runtime.send_once(second, AgentId(1), b"two").unwrap();
     runtime.run().unwrap();
@@ -276,12 +280,17 @@ fn restart_while_waiting_loses_nothing() {
     let mut calls = runtime.run().unwrap();
     while !calls.is_empty() {
         // Crash before the answer: the restart must release the same call.
+        drop(runtime);
         runtime = open(&path, &[COUNTER]);
         assert_eq!(runtime.run().unwrap(), calls);
         runtime.resume(&calls[0], b"1").unwrap();
         calls = runtime.run().unwrap();
     }
-    assert_eq!(count(&open(&path, &[COUNTER]), AgentId(1)), Some("2"));
+    drop(runtime);
+    assert_eq!(
+        count(&open(&path, &[COUNTER]), AgentId(1)),
+        Some("2".into())
+    );
 }
 
 #[test]
@@ -302,13 +311,52 @@ fn a_restart_starts_from_a_snapshot_and_the_entries_after_it() {
     assert!(bytes < 128 << 10, "{bytes} bytes kept of 256 KiB sent");
 
     // The invocation left open replays from the snapshot: it waits on the same call.
+    drop(runtime);
     let mut runtime = open(&path, &[COUNTER]);
-    assert_eq!(count(&runtime, AgentId(1)), Some("31"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("31".into()));
     let calls = runtime.run().unwrap();
     assert_eq!(calls, [call.unwrap()]);
     runtime.resume(&calls[0], b"1").unwrap();
     runtime.run().unwrap();
-    assert_eq!(count(&runtime, AgentId(1)), Some("32"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("32".into()));
+}
+
+#[test]
+fn a_crash_that_loses_the_stores_last_writes_loses_no_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let store = path.with_extension("store");
+    let mut runtime = open(&path, &[COUNTER, COUNTER]);
+    let increment = |runtime: &mut Runner, id: AgentId, event: &[u8]| {
+        runtime.send(id, event).unwrap();
+        let call = amount_call(runtime, id);
+        runtime.resume(&call, b"1").unwrap();
+        runtime.run().unwrap();
+    };
+    increment(&mut runtime, AgentId(1), b"increment");
+    // Agent 2 fills the journal until it is trimmed behind a snapshot that holds all agent 1
+    // wrote. The store is synced first.
+    let mut journal = 0;
+    let mut increments = 0;
+    while fs::metadata(&path).unwrap().len() >= journal {
+        journal = fs::metadata(&path).unwrap().len();
+        increment(&mut runtime, AgentId(2), &[b'x'; 8 << 10]);
+        increments += 1;
+    }
+
+    // A crash keeps only what the store has synced, as this copy does.
+    let crashed = dir.path().join("crashed");
+    fs::copy(&store, &crashed).unwrap();
+    increment(&mut runtime, AgentId(2), b"increment");
+    drop(runtime);
+    fs::rename(&crashed, &store).unwrap();
+
+    let runtime = open(&path, &[COUNTER, COUNTER]);
+    assert_eq!(count(&runtime, AgentId(1)), Some("1".into()));
+    assert_eq!(
+        count(&runtime, AgentId(2)),
+        Some((increments + 1).to_string())
+    );
 }
 
 #[test]
@@ -321,6 +369,7 @@ fn a_snapshot_remembers_the_request_ids_taken() {
     runtime.send_once(RequestId(1), AgentId(1), &event).unwrap();
     amount_call(&mut runtime, AgentId(1));
 
+    drop(runtime);
     let mut runtime = open(&path, &[COUNTER]);
     assert!(matches!(
         runtime.send_once(RequestId(1), AgentId(1), b"other"),
@@ -336,6 +385,7 @@ fn a_snapshot_keeps_input_for_an_agent_not_added_yet() {
     runtime.send(AgentId(1), &vec![b'x'; 64 << 10]).unwrap();
     runtime.run().unwrap();
 
+    drop(runtime);
     let mut runtime = open(&path, &[COUNTER]);
     amount_call(&mut runtime, AgentId(1));
 }
@@ -370,10 +420,11 @@ fn trap_fails_the_invocation_and_the_next_one_runs() {
     runtime.resume(&call, b"1").unwrap();
     runtime.run().unwrap();
 
-    assert_eq!(count(&runtime, AgentId(1)), Some("1"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("1".into()));
+    drop(runtime);
     assert_eq!(
         count(&open(&path, &[COUNTER]), AgentId(1)),
-        Some("1"),
+        Some("1".into()),
         "the journal agrees"
     );
 }
@@ -409,6 +460,7 @@ fn replay_gets_the_same_time_and_random_bytes() {
     assert_ne!(random, [0; 8]);
     assert!((before..=after).contains(&time));
 
+    drop(runtime);
     let mut runtime = open(&path, &[&wasm]);
     assert_eq!(runtime.run().unwrap(), calls);
     runtime.resume(&calls[0], b"").unwrap();
@@ -458,12 +510,14 @@ fn message_arrives_once_across_restarts() {
     let mut calls = vec![amount_call(&mut runtime, AgentId(2))];
     while !calls.is_empty() {
         // Crash while the counter waits with a message still queued.
+        drop(runtime);
         runtime = open(&path, agents);
         assert_eq!(runtime.run().unwrap(), calls);
         runtime.resume(&calls[0], b"1").unwrap();
         calls = runtime.run().unwrap();
     }
-    assert_eq!(count(&open(&path, agents), AgentId(2)), Some("2"));
+    drop(runtime);
+    assert_eq!(count(&open(&path, agents), AgentId(2)), Some("2".into()));
 }
 
 #[test]
@@ -499,7 +553,11 @@ fn killing_the_leader_mid_invocation_loses_nothing() {
     cluster.node(2).run().unwrap();
     cluster.settle(all);
     for id in 1..=3 {
-        assert_eq!(count(cluster.node(id), AgentId(1)), Some("1"), "node {id}");
+        assert_eq!(
+            count(cluster.node(id), AgentId(1)),
+            Some("1".into()),
+            "node {id}"
+        );
     }
 }
 
@@ -561,7 +619,11 @@ fn a_leader_deposed_and_reelected_still_runs_the_input_it_took() {
     }
     cluster.settle(all);
     for id in 1..=3 {
-        assert_eq!(count(cluster.node(id), AgentId(1)), Some("2"), "node {id}");
+        assert_eq!(
+            count(cluster.node(id), AgentId(1)),
+            Some("2".into()),
+            "node {id}"
+        );
     }
 }
 
@@ -609,8 +671,10 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
     cluster.node(1).campaign().unwrap();
     cluster.settle(all);
 
-    // Node 3 misses more than node 1's log keeps.
+    // Node 3 misses more than node 1's log keeps, starting with a tally that nothing writes again.
     let apart = |from, to| from != 3 && to != 3;
+    cluster.node(1).send(AgentId(2), b"tally").unwrap();
+    cluster.node(1).run().unwrap();
     let event = vec![b'x'; 8 << 10];
     for _ in 0..32 {
         cluster.node(1).send(AgentId(1), &event).unwrap();
@@ -647,7 +711,8 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
     assert!(lost);
     cluster.node(1).tick().unwrap();
     cluster.settle(all);
-    assert_eq!(count(cluster.node(3), AgentId(1)), Some("32"));
+    assert_eq!(count(cluster.node(3), AgentId(1)), Some("32".into()));
+    assert_eq!(cluster.node(3).state(AgentId(2)).unwrap()["tally"], "x");
 
     // Node 3 restarts from the snapshot it was sent, and leads.
     cluster.start(3);
@@ -661,7 +726,12 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
     cluster.node(3).run().unwrap();
     cluster.settle(all);
     for id in 1..=3 {
-        assert_eq!(count(cluster.node(id), AgentId(1)), Some("33"), "node {id}");
+        assert_eq!(
+            count(cluster.node(id), AgentId(1)),
+            Some("33".into()),
+            "node {id}"
+        );
+        assert_eq!(cluster.node(id).state(AgentId(2)).unwrap()["tally"], "x");
     }
 }
 
@@ -701,7 +771,7 @@ fn a_leader_snapshots_only_what_it_has_proposed() {
         };
         cluster.node(1).resume(call, b"1").unwrap();
     }
-    assert_eq!(count(cluster.node(1), AgentId(1)), Some("3"));
+    assert_eq!(count(cluster.node(1), AgentId(1)), Some("3".into()));
 }
 
 #[test]
@@ -710,9 +780,11 @@ fn a_deposed_leader_forgets_what_it_ran_alone() {
     cluster.node(1).campaign().unwrap();
     cluster.settle(all);
 
-    // Node 1 runs an increment while partitioned; node 2 takes over and runs its own.
+    // Node 1 runs an increment and a tally while partitioned; node 2 takes over and runs its own
+    // increment.
     let apart = |from, to| from != 1 && to != 1;
     cluster.node(1).send(AgentId(1), b"increment").unwrap();
+    cluster.node(1).send(AgentId(2), b"tally").unwrap();
     cluster.node(1).run().unwrap();
     cluster.node(2).campaign().unwrap();
     cluster.settle(apart);
@@ -732,7 +804,13 @@ fn a_deposed_leader_forgets_what_it_ran_alone() {
     cluster.settle(all);
     assert!(cluster.node(1).run().unwrap().is_empty());
     for id in 1..=3 {
-        assert_eq!(count(cluster.node(id), AgentId(1)), Some("1"), "node {id}");
+        assert_eq!(
+            count(cluster.node(id), AgentId(1)),
+            Some("1".into()),
+            "node {id}"
+        );
+        let tally = cluster.node(id).state(AgentId(2)).unwrap();
+        assert!(tally.is_empty(), "node {id}");
     }
 }
 
@@ -758,7 +836,7 @@ fn a_template_larger_than_a_pipe_holds_runs() {
     let call = amount_call(&mut runtime, AgentId(1));
     runtime.resume(&call, b"1").unwrap();
     runtime.run().unwrap();
-    assert_eq!(count(&runtime, AgentId(1)), Some("1"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("1".into()));
 }
 
 #[test]
@@ -797,6 +875,10 @@ fn a_step_out_when_the_lead_is_lost_runs_again_and_counts_once() {
     cluster.node(1).run().unwrap();
     cluster.settle(all);
     for id in 1..=3 {
-        assert_eq!(count(cluster.node(id), AgentId(1)), Some("1"), "node {id}");
+        assert_eq!(
+            count(cluster.node(id), AgentId(1)),
+            Some("1".into()),
+            "node {id}"
+        );
     }
 }

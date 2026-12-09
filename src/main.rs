@@ -101,10 +101,16 @@ fn demo() -> Result<()> {
         );
     }
 
-    let counted_two = (0..AGENTS)
-        .map(AgentId)
-        .filter(|&id| runtime.state(id).and_then(|state| state.get("count")) == Some(&"2".into()))
-        .count();
+    let mut counted_two = 0;
+    for id in (0..AGENTS).map(AgentId) {
+        if runtime
+            .state(id)?
+            .get("count")
+            .is_some_and(|count| count == "2")
+        {
+            counted_two += 1;
+        }
+    }
     println!(
         "done:     {counted_two} of {AGENTS} agents counted to 2 in {:.2?}",
         started.elapsed()

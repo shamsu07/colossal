@@ -35,7 +35,7 @@ measurement.
 | Rebuild by replay, median / p99 | 8.0–8.6 µs / 13.9–16.8 µs | 92–93 µs / 124–139 µs |
 | Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
 | Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 53–55 µs | 231–232 µs |
+| One invocation, end to end | 75–76 µs | 245–258 µs |
 
 - **Fresh instance:** a new store and instance. For Go this includes `_initialize`, which starts
   the Go runtime.
@@ -49,12 +49,15 @@ measurement.
   held, divided by 1,000.
 - **End to end:** 1,000 agents each run one increment through the runtime: the event, the first
   step, a journal sync, the result, a rebuild by replay, the second step and another sync. Each
-  step is a round trip to the tenant's worker process. The two syncs are shared by all 1,000
-  agents. The worker is already running and has compiled the template.
+  step is a round trip to the tenant's worker process, and reads its agent's state from the
+  partition's store first. The two syncs, and the store write that the second steps' counts go
+  into, are shared by all 1,000 agents. The worker is already running and has compiled the
+  template.
 
 Two more numbers don't depend on the language:
 
-- **An idle agent**, one with nothing to run, takes 431–433 bytes. Measured over 100,000 agents.
+- **An idle agent**, one with nothing to run, takes 376–377 bytes. Measured over 100,000 agents.
+  Its state is in the store, so it takes no more memory than that, beyond what the store caches.
 - **The journal** takes 236 bytes for one invocation: 127 for the event and the first step, 109
   for the second step. Each is one log entry, which carries its Raft term.
 
@@ -81,8 +84,8 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    need it more.
 3. **Replay is cheap while invocations are short.** A resumed step costs one fresh instance plus
    the steps it replays.
-4. **Idle agents are nearly free.** At about 450 bytes each, a million idle agents fit in under
-   half a GiB.
+4. **Idle agents are nearly free.** At under 400 bytes each, a million idle agents fit in under
+   400 MiB, whatever state they hold.
 5. **The journal stored each event twice** at first: once when it was queued, and again as the
    input of the step that handled it, so an event over about 145 bytes broke G2.1. Now the step
    that opens an invocation doesn't copy its event. The event stays in the agent's queue until the
@@ -92,3 +95,8 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    worker takes about 11 ms and compiling its templates as long as above, once for each worker. The
    first start of a freshly built worker takes about 0.4 s on macOS, which checks a new program
    when it first runs.
+7. **State on disk costs about 7 µs an invocation.** With agents' state in memory, an invocation
+   end to end took 68–70 µs in Rust and 241–247 µs in Go, measured beside the numbers above.
+   Reading the state from the store before each step, and writing what the invocation wrote,
+   adds 6–7 µs in Rust; Go's spread hides it. An idle agent no longer holds a map for its state,
+   which saved 58 bytes even when the map was empty.

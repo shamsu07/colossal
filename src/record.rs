@@ -4,7 +4,8 @@
 //!
 //! A snapshot is records too: ones that rebuild a partition's state from nothing, as Redis rewrites
 //! its append-only file as the commands that make its data. Agents' state, the request ids a
-//! partition remembers and its channels have records of their own, found only in snapshots.
+//! partition remembers and its channels have records of their own, found only in snapshots, and
+//! agents' state only in those a leader sends.
 //!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
@@ -98,7 +99,7 @@ pub(crate) enum AgentRecord {
         target: AgentId,
         tenant: TenantId,
     },
-    /// What the agent's finished invocations wrote.
+    /// What the agent's finished invocations wrote, as the leader's store held it.
     State(State),
 }
 

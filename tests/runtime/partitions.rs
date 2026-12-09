@@ -116,7 +116,7 @@ fn a_message_to_another_partition_becomes_one_event() {
         receiver.run().unwrap().is_empty(),
         "a second event would ask again"
     );
-    assert_eq!(count(&receiver, pair.counter), Some("1"));
+    assert_eq!(count(&receiver, pair.counter), Some("1".into()));
 
     sender.deliver(pair.ack(1)).unwrap();
     sender.run().unwrap();
@@ -201,7 +201,7 @@ fn a_message_refused_once_bounces_back_once() {
     sender.deliver(bounce.clone()).unwrap();
     sender.deliver(bounce.clone()).unwrap();
     assert!(sender.run().unwrap().is_empty());
-    assert_eq!(bounced(&sender, pair.relay), Some("increment"));
+    assert_eq!(bounced(&sender, pair.relay), Some("increment".into()));
     let taken = Mail::Ack {
         from: Partition::of(pair.relay, 1),
         to: Partition::of(pair.counter, 1),
@@ -261,7 +261,10 @@ fn a_sender_holds_messages_for_a_full_tenant_until_it_has_room() {
         sender.deliver(mail).unwrap();
     }
     sender.run().unwrap();
-    assert_eq!(bounced(&sender, pair.relay).map(str::len), Some(64 << 10));
+    assert_eq!(
+        bounced(&sender, pair.relay).map(|message| message.len()),
+        Some(64 << 10)
+    );
     sender.take_mail();
     assert!(pair.forward(&mut sender, handle, b"second").is_empty());
     assert!(pair.forward(&mut sender, handle, b"third").is_empty());
@@ -362,7 +365,7 @@ fn a_message_that_must_wait_bounces_if_its_senders_tenant_is_full() {
         .count();
     assert!(taken < 32, "never refused");
     sender.run().unwrap();
-    assert_eq!(bounced(&sender, pair.relay), Some("second"));
+    assert_eq!(bounced(&sender, pair.relay), Some("second".into()));
     assert!(sender.take_mail().is_empty(), "it never left");
 }
 

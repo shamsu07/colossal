@@ -31,7 +31,7 @@ fn a_tenant_with_a_full_backlog_is_refused_new_input_but_not_results() {
     runtime.send(AgentId(2), b"increment").unwrap();
     runtime.resume(&call, b"1").unwrap();
     runtime.run().unwrap();
-    assert_eq!(count(&runtime, AgentId(1)), Some("1"));
+    assert_eq!(count(&runtime, AgentId(1)), Some("1".into()));
     runtime.send(AgentId(1), &event).unwrap();
 }
 
@@ -73,7 +73,7 @@ fn a_message_for_a_tenant_with_a_full_backlog_bounces_back_to_its_sender() {
         .send(AgentId(1), &forward(handle, b"first"))
         .unwrap();
     assert!(runtime.run().unwrap().is_empty());
-    assert_eq!(bounced(&runtime, AgentId(1)), Some("first"));
+    assert_eq!(bounced(&runtime, AgentId(1)), Some("first".into()));
 
     // The call's result ends the counter's first invocation, which makes room.
     runtime.resume(&call, b"1").unwrap();
@@ -82,5 +82,5 @@ fn a_message_for_a_tenant_with_a_full_backlog_bounces_back_to_its_sender() {
         .send(AgentId(1), &forward(handle, b"second"))
         .unwrap();
     runtime.run().unwrap();
-    assert_eq!(bounced(&runtime, AgentId(1)), Some("first"));
+    assert_eq!(bounced(&runtime, AgentId(1)), Some("first".into()));
 }

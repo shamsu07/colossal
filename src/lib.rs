@@ -36,6 +36,7 @@ mod record;
 mod replica;
 mod runtime;
 mod sandbox;
+mod store;
 #[cfg(test)]
 mod testing;
 mod worker;

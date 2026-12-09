@@ -28,6 +28,7 @@ fn an_agent_reaches_only_agents_it_holds_a_capability_for() {
     let calls = runtime.run().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].agent, AgentId(2));
+    drop(runtime);
     assert_eq!(
         open(&path, agents).run().unwrap(),
         calls,
@@ -67,6 +68,7 @@ fn a_worker_that_dies_or_lies_fails_only_its_step() {
             "a new worker ran the next step"
         );
 
+        drop(runtime);
         let mut runtime = open(&path, &[COUNTER]);
         assert!(
             runtime.run().unwrap().is_empty(),

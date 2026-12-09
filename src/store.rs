@@ -1,0 +1,159 @@
+//! Agents' state on disk: what their finished invocations wrote, as far as the log has committed.
+//! Knows nothing of the log. Memory holds only what the store caches (L6-D4).
+//!
+//! A write is durable once a later [`Store::sync`] returns. A crash loses the writes since the
+//! last sync, and keeps the rest in order. Each write sets keys to what the log says and none
+//! removes one, so applying the log again from any entry the store already holds ends in the same
+//! state: what the caller must not do is trim the log past the last sync, just as etcd trims its
+//! log only behind what its backend has committed.
+//!
+//! The store is [redb](https://www.redb.org): a copy-on-write B-tree in one file, as etcd keeps
+//! its state in bbolt. The design asks for an LSM tree that keeps values apart from keys, so that
+//! long values are written about once (L2-D4). A B-tree also writes each value once per put, but
+//! rewrites a whole page for a small one; gate G2.4 will tell whether that is too much.
+
+use std::path::Path;
+
+use redb::{Database, Durability, Error, ReadableDatabase, ReadableTable, TableDefinition};
+
+use crate::Result;
+use crate::agent::{AgentId, State};
+
+/// Each agent's keys, in order of agent and then key.
+const STATE: TableDefinition<(u64, &str), &str> = TableDefinition::new("state");
+
+/// How much of a partition's store stays in memory. A node of 64 partitions spends at most 1 GiB,
+/// redb's default for one store.
+const CACHE: usize = 16 << 20;
+
+pub(crate) struct Store(Database);
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
+        let database = Database::builder().set_cache_size(CACHE).create(path)?;
+        let transaction = database.begin_write()?;
+        transaction.open_table(STATE)?;
+        transaction.commit()?;
+        Ok(Self(database))
+    }
+
+    /// What agent `id`'s finished invocations wrote.
+    pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
+        let transaction = self.0.begin_read()?;
+        let table = transaction.open_table(STATE)?;
+        let mut state = State::new();
+        for pair in table.range((id.0, "")..)? {
+            let (key, value) = pair?;
+            let (agent, key) = key.value();
+            if agent != id.0 {
+                break;
+            }
+            state.insert(key.to_owned(), value.value().to_owned());
+        }
+        Ok(state)
+    }
+
+    /// Calls `visit` with each agent that has state, and its state, in order of agent.
+    pub(crate) fn each(&self, mut visit: impl FnMut(AgentId, State)) -> Result<(), Error> {
+        let transaction = self.0.begin_read()?;
+        let table = transaction.open_table(STATE)?;
+        let mut current: Option<(AgentId, State)> = None;
+        for pair in table.iter()? {
+            let (key, value) = pair?;
+            let (agent, key) = key.value();
+            if let Some((id, state)) = current.take_if(|(id, _)| id.0 != agent) {
+                visit(id, state);
+            }
+            let (_, state) = current.get_or_insert_with(|| (AgentId(agent), State::new()));
+            state.insert(key.to_owned(), value.value().to_owned());
+        }
+        if let Some((id, state)) = current {
+            visit(id, state);
+        }
+        Ok(())
+    }
+
+    /// Sets each agent's keys to the values it is paired with, in one write.
+    pub(crate) fn write(&mut self, writes: &[(AgentId, State)]) -> Result<(), Error> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let mut transaction = self.0.begin_write()?;
+        transaction.set_durability(Durability::None)?;
+        {
+            let mut table = transaction.open_table(STATE)?;
+            for (id, state) in writes {
+                for (key, value) in state {
+                    table.insert((id.0, key.as_str()), value.as_str())?;
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Makes every write so far durable.
+    pub(crate) fn sync(&mut self) -> Result<(), Error> {
+        self.0.begin_write()?.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(pairs: &[(&str, &str)]) -> State {
+        let pairs = pairs.iter();
+        pairs
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect()
+    }
+
+    #[test]
+    fn a_write_sets_keys_and_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store")).unwrap();
+        store
+            .write(&[(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
+            .unwrap();
+        store
+            .write(&[
+                (AgentId(1), state(&[("b", "2")])),
+                (AgentId(2), state(&[("a", "3")])),
+            ])
+            .unwrap();
+        assert_eq!(
+            store.state(AgentId(1)).unwrap(),
+            state(&[("a", "1"), ("b", "2")])
+        );
+        assert_eq!(store.state(AgentId(3)).unwrap(), State::new());
+
+        let mut each = Vec::new();
+        store.each(|id, state| each.push((id, state))).unwrap();
+        assert_eq!(
+            each,
+            [
+                (AgentId(1), state(&[("a", "1"), ("b", "2")])),
+                (AgentId(2), state(&[("a", "3")])),
+            ]
+        );
+    }
+
+    #[test]
+    fn writes_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let mut store = Store::open(&path).unwrap();
+        store
+            .write(&[(AgentId(u64::MAX), state(&[("a", "1")]))])
+            .unwrap();
+        store.sync().unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.state(AgentId(u64::MAX)).unwrap(),
+            state(&[("a", "1")])
+        );
+    }
+}

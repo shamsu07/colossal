@@ -1,4 +1,5 @@
-//! An agent: its state, its capabilities, its queue of events, and the invocation it has open.
+//! An agent: its capabilities, its queue of events, and the invocation it has open. Its state is
+//! kept apart, in the partition's store, and read when a step starts.
 //!
 //! An invocation is the steps that handle one event. The agent never runs its own code: it hands
 //! each step out as a [`Job`] for a worker, which replays the invocation's earlier steps on a fresh
@@ -157,7 +158,6 @@ pub(crate) struct Agent {
     id: AgentId,
     tenant: TenantId,
     template: Template,
-    state: State,
     /// The agent each capability reaches, and its tenant.
     capabilities: BTreeMap<Handle, (AgentId, TenantId)>,
     /// The front event is the one the open invocation handles.
@@ -223,7 +223,6 @@ impl Agent {
             id,
             tenant,
             template,
-            state: State::new(),
             capabilities: BTreeMap::new(),
             inbox: VecDeque::new(),
             in_flight: Vec::new(),
@@ -245,9 +244,10 @@ impl Agent {
         self.capabilities.get(&handle).copied()
     }
 
-    /// Applies a journaled step without running any code. Returns the event whose invocation the
-    /// step ends, if it ends one.
-    pub(crate) fn settle(&mut self, step: Step) -> Option<Event> {
+    /// Applies a journaled step without running any code. If the step ends an invocation, returns
+    /// the event it handled and what it wrote, which is nothing unless it finished.
+    pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
+        let mut writes = State::new();
         match step.status {
             Status::Waiting => {
                 self.in_flight.push(step);
@@ -257,13 +257,13 @@ impl Agent {
                 self.in_flight.push(step);
                 for output in self.in_flight.drain(..).flat_map(|step| step.outputs) {
                     if let Output::Put { key, value } = output {
-                        self.state.insert(key, value);
+                        writes.insert(key, value);
                     }
                 }
             }
             Status::Failed => self.in_flight.clear(),
         }
-        self.inbox.pop_front()
+        self.inbox.pop_front().map(|event| (event, writes))
     }
 
     pub(crate) fn reset(&mut self) {
@@ -282,8 +282,9 @@ impl Agent {
         Ok(())
     }
 
-    /// Starts the agent's next step, if it has input and no step out.
-    pub(crate) fn start(&mut self) -> Result<Option<Job>> {
+    /// Starts the agent's next step, if it has input and no step out. `state` reads what the
+    /// agent's finished invocations wrote, for the step to start from.
+    pub(crate) fn start(&mut self, state: impl FnOnce() -> Result<State>) -> Result<Option<Job>> {
         if self.out.is_some() {
             return Ok(None);
         }
@@ -302,7 +303,7 @@ impl Agent {
             agent: self.id,
             tenant: self.tenant,
             template: self.template.clone(),
-            state: self.state.clone(),
+            state: state()?,
             event: self
                 .inbox
                 .front()
@@ -338,15 +339,6 @@ impl Agent {
 
     pub(crate) fn tenant(&self) -> TenantId {
         self.tenant
-    }
-
-    pub(crate) fn state(&self) -> &State {
-        &self.state
-    }
-
-    /// Sets what the agent's finished invocations wrote, as a snapshot kept it.
-    pub(crate) fn set_state(&mut self, state: State) {
-        self.state = state;
     }
 
     /// Each capability the agent holds: its handle, and the agent it reaches and that agent's
@@ -438,7 +430,7 @@ mod tests {
         for (status, outputs, journaled) in cases {
             let case = format!("{status:?} {outputs:?}");
             let mut agent = agent();
-            let job = agent.start().unwrap().unwrap();
+            let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
             let step = agent.finish(job.answer(status, outputs)).unwrap();
             assert_eq!(step.status, journaled, "{case}");
         }
@@ -448,8 +440,11 @@ mod tests {
     fn an_agent_takes_an_answer_only_for_its_one_step_out() {
         let mut agent = agent();
         agent.queue(Event::Message(b"later".to_vec()));
-        let job = agent.start().unwrap().unwrap();
-        assert!(agent.start().unwrap().is_none(), "one step out at a time");
+        let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
+        assert!(
+            agent.start(|| Ok(State::new())).unwrap().is_none(),
+            "one step out at a time"
+        );
 
         let mut stale = job.answer(Status::Done, Vec::new());
         stale.seed[0] ^= 1;
@@ -461,7 +456,7 @@ mod tests {
         );
         agent.settle(step);
         assert_eq!(
-            agent.start().unwrap().unwrap().event,
+            agent.start(|| Ok(State::new())).unwrap().unwrap().event,
             Event::Message(b"later".to_vec())
         );
     }
@@ -469,14 +464,14 @@ mod tests {
     #[test]
     fn a_resumed_step_replays_the_invocation_so_far() {
         let mut agent = agent();
-        let job = agent.start().unwrap().unwrap();
+        let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
         let calls_out = job.answer(Status::Waiting, vec![Output::Call(b"amount".to_vec())]);
         let step = agent.finish(calls_out).unwrap();
         agent.settle(step);
         let call = agent.pending_call().unwrap();
         agent.deliver(call.id, b"1").unwrap();
 
-        let job = agent.start().unwrap().unwrap();
+        let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
         assert_eq!(job.event, Event::Message(b"go".to_vec()));
         assert_eq!(job.replay.len(), 1);
         assert_eq!(job.result.as_deref(), Some(&b"1"[..]));

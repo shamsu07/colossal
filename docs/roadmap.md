@@ -53,7 +53,7 @@ Stage 10 comes in steps, each with a test of its own:
 4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
    Done for now: what it leaves is under [left for later](#left-for-later).
 5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
-   and state on disk with memory as its cache (L6-D4). Snapshots are done.
+   and state on disk with memory as its cache (L6-D4). Done.
 6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
 7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
 
@@ -156,9 +156,9 @@ none of these stands in the way of the load test.
 
 Step 5 starts with snapshots, so a partition's log is trimmed and a restart applies only what came
 after (L2-D5). A snapshot holds the partition's state as records that rebuild it from nothing, as
-Redis rewrites its append-only file as the commands that make its data: each agent's state,
-capabilities and queue, the steps of its open invocation, the request ids the partition remembers,
-and its channels. An open invocation keeps its steps, so it replays as before, as L2-D5 asks in
+Redis rewrites its append-only file as the commands that make its data: each agent's capabilities
+and queue, the steps of its open invocation, the request ids the partition remembers, and its
+channels. Agents' state is left to the store, below. An open invocation keeps its steps, so it replays as before, as L2-D5 asks in
 never compacting the records of one in flight. The journal file starts with the snapshot.
 Compacting writes the snapshot and the entries after it to a new file and renames it over the old
 one, so a crash leaves one or the other whole. A partition snapshots once the entries after its
@@ -169,6 +169,22 @@ through the last, and saves the snapshot once that entry commits, instead of sto
 catch up. A follower that needs entries its leader no longer holds is sent the leader's snapshot
 instead, as etcd and TiKV do with raft-rs. The leader takes it as delivered: if it was lost, the
 follower turns down what follows, and the leader sends it again.
+
+Then agents' state moved to disk, so an idle agent's state costs no memory beyond what the store
+caches (L6-D4). Each partition has a store, [redb](https://www.redb.org), which holds what agents'
+finished invocations wrote as far as the log has committed, and a step reads its agent's state from
+it as the step starts. The leader runs ahead of the log, so it keeps what its steps wrote in memory
+until their entries commit, and its next steps read it there. A deposed leader drops it, so the
+store never holds what may not commit. The store writes without syncing, and a crash loses what it
+wrote since it last synced. Every write sets keys to what the log says, so applying the log again
+from before then ends in the same state. The store is synced before the journal is trimmed behind a
+snapshot, as etcd commits its backend before it compacts its log, so the entries a crash needs are
+always there. Snapshots leave agents' state out, except that one sent to a follower carries the
+leader's store, read as it goes out. It may hold what later entries wrote too, and the follower
+writes those again on its way. The design picks an LSM tree that keeps values apart from keys
+(L2-D4); redb is a B-tree, as etcd's bbolt is, chosen for having no dependencies and no threads of
+its own. It writes each value once per put too, but rewrites a page for a small one, and gate G2.4
+will tell whether that costs too much.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
@@ -229,10 +245,14 @@ What the steps so far left undone, gathered in one place. Each waits until a rea
 - **Security.** Peers and clients aren't authenticated, so a cluster belongs on a private network.
   Request ids aren't scoped to a principal, and partitions don't carry the tenant in their key
   (L3).
-- **Snapshots.** A snapshot is taken in one go on the node's thread, which stalls the node's other
-  partitions meanwhile, and goes to a follower as one message, so a partition's state must fit in
-  a 64 MiB frame; TiKV streams its snapshots in chunks. Trimmed entries are gone, until the
-  archive L2-D5 keeps for time travel (L7).
+- **Snapshots.** A snapshot for a follower is read from the store in one go on the node's thread,
+  which stalls the node's other partitions meanwhile, and goes as one message, so a partition's
+  state must fit in a 64 MiB frame; TiKV streams its snapshots in chunks. Trimmed entries are gone,
+  until the archive L2-D5 keeps for time travel (L7).
+- **State.** A step reads its agent's whole state, not only the pages it touches (L2-D4). An idle
+  agent's queue and capabilities still stay in memory, which L6-D3 would empty. Each partition has
+  a store of its own, where TiKV shares one per node. Nothing deletes a key yet; a delete would have
+  a follower clear its store before taking a leader's.
 - **Messaging.** A grant isn't deduplicated, so one sent again may mint a second handle. A
   partition remembers a count of inputs rather than a time, until entries carry the leader's clock
   (L3-D5). Channels are never retired, until splits and merges need it.

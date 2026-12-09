@@ -454,7 +454,7 @@ impl Simulation {
         for agent in agents {
             let states: BTreeSet<_> = NODES
                 .iter()
-                .map(|&id| self.node(id).unwrap().state(agent).cloned())
+                .map(|&id| self.node(id).unwrap().state(agent).ok())
                 .collect();
             if states.len() > 1 {
                 return false;
@@ -482,8 +482,9 @@ impl Simulation {
 
     fn tally(&self, id: u64, agent: AgentId) -> u64 {
         let node = self.nodes[&id].as_ref().unwrap();
-        let state = node.state(agent);
+        let state = node.state(agent).ok();
         let tally = state
+            .as_ref()
             .and_then(|state| state.get("tally"))
             .map_or(0, String::len);
         u64::try_from(tally).unwrap()

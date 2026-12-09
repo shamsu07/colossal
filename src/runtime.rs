@@ -9,6 +9,11 @@
 //! The leader applies what it journals before it commits, so its state is that of the log only
 //! while nothing is left unproposed: it snapshots only then, and saves the snapshot only once the
 //! entries it covers have committed.
+//!
+//! Agents' state lives in the partition's store, which holds only what has committed: the leader
+//! keeps what its steps wrote in memory until their entries commit, and steps read it from there
+//! meanwhile. Snapshots leave the agents' state to the store, which is synced before the journal
+//! is trimmed behind one, except that a snapshot sent to a follower carries the store's state.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -22,6 +27,7 @@ use crate::agent::{
 use crate::partition::{Admission, Channels, Letter, Mail, Partition};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
+use crate::store::Store;
 use crate::worker::Workers;
 use crate::{Error, Result};
 
@@ -30,6 +36,7 @@ use crate::{Error, Result};
 pub struct Runtime {
     partition: Partition,
     replica: Replica,
+    store: Store,
     agents: HashMap<AgentId, Agent>,
     /// Records for agents not added yet.
     parked: HashMap<AgentId, Vec<AgentRecord>>,
@@ -53,17 +60,25 @@ pub struct Runtime {
     receipts: Vec<Receipt>,
     /// A snapshot of the state through the entry at its index, saved once that entry commits.
     unsaved: Option<(u64, Vec<u8>)>,
+    /// What the leader's steps wrote that the store won't hold until their entries commit: each
+    /// agent's latest values, and how many entries they come from.
+    unstored: HashMap<AgentId, (usize, State)>,
+    /// What committed entries wrote, for the store at the end of the change. Only committed
+    /// records write here: the leader's own steps go through `unstored`.
+    unwritten: Vec<(AgentId, State)>,
     /// Set while a change may write the journal, and left set if it fails.
     stopped: bool,
 }
 
 impl Runtime {
     /// Opens node `node` of the group `members` that holds `partition`, with its journal at
-    /// `path`. Recorded agents come back as they are added again.
+    /// `path` and its store beside it, at `path` with the extension `store`. Recorded agents come
+    /// back as they are added again.
     pub fn open(path: &Path, partition: Partition, node: u64, members: &[u64]) -> Result<Self> {
         Ok(Self {
             partition,
             replica: Replica::open(path, node, members)?,
+            store: Store::open(&path.with_extension("store"))?,
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
@@ -79,6 +94,8 @@ impl Runtime {
             mail: Vec::new(),
             receipts: Vec::new(),
             unsaved: None,
+            unstored: HashMap::new(),
+            unwritten: Vec::new(),
             stopped: false,
         })
     }
@@ -95,17 +112,18 @@ impl Runtime {
         if self.agents.contains_key(&id) {
             return Err(Error::AgentExists(id));
         }
-        let mut agent = Agent::new(id, tenant, template.clone());
-        let backlog = self.backlog.entry(tenant).or_default();
-        for record in self.parked.remove(&id).unwrap_or_default() {
-            apply(&mut agent, record, backlog);
-        }
-        if self.serving {
-            self.released.extend(agent.pending_call());
-            self.ready.insert(id);
-        }
-        self.agents.insert(id, agent);
-        Ok(())
+        self.change(|runtime| {
+            let agent = Agent::new(id, tenant, template.clone());
+            runtime.agents.insert(id, agent);
+            for record in runtime.parked.remove(&id).unwrap_or_default() {
+                runtime.apply_to(id, record);
+            }
+            if runtime.serving {
+                runtime.released.extend(runtime.agents[&id].pending_call());
+                runtime.ready.insert(id);
+            }
+            runtime.flush()
+        })
     }
 
     /// Campaigns to lead at once, as the controller designates a leader (L3-D1); groups also elect
@@ -349,7 +367,8 @@ impl Runtime {
             && let Some(id) = self.ready.pop_first()
         {
             if let Some(agent) = self.agents.get_mut(&id) {
-                jobs.extend(agent.start()?);
+                let (store, unstored) = (&self.store, &self.unstored);
+                jobs.extend(agent.start(|| read_state(store, unstored, id))?);
             }
         }
         Ok(jobs)
@@ -388,8 +407,11 @@ impl Runtime {
 
     /// The agent's state as of the entries this node has applied, which on the leader may not be
     /// committed yet.
-    pub fn state(&self, id: AgentId) -> Option<&State> {
-        self.agents.get(&id).map(Agent::state)
+    pub fn state(&self, id: AgentId) -> Result<State> {
+        if !self.agents.contains_key(&id) {
+            return Err(Error::NoAgent(id));
+        }
+        read_state(&self.store, &self.unstored, id)
     }
 
     /// Fail-stop: if a change that may write the journal fails, memory may no longer match the
@@ -489,10 +511,16 @@ impl Runtime {
             })
             .collect();
         let backlog = self.backlog.entry(agent.tenant()).or_default();
-        settle(agent, step, backlog);
+        let writes = settle(agent, step, backlog);
         self.unproposed
             .extend(agent.pending_call().map(Release::Call));
         self.ready.insert(id);
+        if !writes.is_empty() {
+            let (entries, held) = self.unstored.entry(id).or_default();
+            *entries += 1;
+            held.extend(writes.clone());
+            self.unproposed.push(Release::Store(id, writes));
+        }
         for (handle, to, message) in sent {
             self.route(sender, handle, to, message);
         }
@@ -542,8 +570,8 @@ impl Runtime {
         Ok(mem::take(&mut self.released))
     }
 
-    /// Applies newly committed entries, releases calls that have committed, and snapshots the
-    /// state when the log has grown.
+    /// Applies newly committed entries, releases calls that have committed, writes what they
+    /// wrote to the store, and snapshots the state when the log has grown.
     ///
     /// A deposed leader first discards what it ran ahead of the log, and starts again from its
     /// snapshot. So does a replica whose leader sent a snapshot in place of entries it lacked. A
@@ -585,9 +613,32 @@ impl Runtime {
                     }
                     self.mail.push(mail);
                 }
+                Release::Store(id, writes) => {
+                    let (entries, _) = self.unstored.get_mut(&id).expect("held until stored");
+                    *entries -= 1;
+                    if *entries == 0 {
+                        self.unstored.remove(&id);
+                    }
+                    self.unwritten.push((id, writes));
+                }
             }
         }
+        self.flush()?;
+        // A follower that installs a snapshot lacks what the entries it covers wrote. The store
+        // may also hold what later entries wrote, which the follower then writes again.
+        let store = &self.store;
+        self.replica.fill_snapshots(|data| {
+            let mut batch = Batch::default();
+            store.each(|id, state| batch.append_state(id, &state))?;
+            data.extend(batch.into_bytes());
+            Ok(())
+        })?;
         self.compact()
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.store.write(&mem::take(&mut self.unwritten))?;
+        Ok(())
     }
 
     /// Rebuilds the state from the snapshot the log starts from.
@@ -612,21 +663,21 @@ impl Runtime {
         }
         let commit = self.replica.commit_index();
         if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= commit) {
+            // What the trimmed entries wrote must be on disk before they go.
+            self.store.sync()?;
             self.replica.compact(index, snapshot)?;
         }
         Ok(())
     }
 
-    /// The state as records that rebuild it, without what only a leader knows. An open
-    /// invocation keeps its steps, so it replays as before (L2-D5). Agents go in order of id,
-    /// so that a snapshot of the same state is the same bytes on every replica.
+    /// The state as records that rebuild it, without the agents' state, which the store holds,
+    /// and without what only a leader knows. An open invocation keeps its steps, so it replays as
+    /// before (L2-D5). Agents go in order of id, so that a snapshot of the same state is the same
+    /// bytes on every replica.
     fn snapshot(&self) -> Vec<u8> {
         let mut batch = Batch::default();
         let agents: BTreeMap<_, _> = self.agents.iter().collect();
         for (&id, agent) in agents {
-            if !agent.state().is_empty() {
-                batch.append_state(id, agent.state());
-            }
             for (handle, target, tenant) in agent.capabilities() {
                 batch.append_grant(id, handle, target, tenant);
             }
@@ -667,13 +718,14 @@ impl Runtime {
         self.receipts
             .extend(held.filter_map(|release| match release {
                 Release::Receipt(token) => Some(Receipt::Unknown(token)),
-                Release::Call(_) | Release::Mail(_) => None,
+                Release::Call(_) | Release::Mail(_) | Release::Store(..) => None,
             }));
         self.ready.clear();
         self.backlog.clear();
         self.released.clear();
         self.mail.clear();
         self.unsaved = None;
+        self.unstored.clear();
     }
 
     /// Queues `event` for agent `id`, of this partition.
@@ -747,7 +799,10 @@ impl Runtime {
         match self.agents.get_mut(&id) {
             Some(agent) => {
                 let backlog = self.backlog.entry(agent.tenant()).or_default();
-                apply(agent, record, backlog);
+                let writes = apply(agent, record, backlog);
+                if !writes.is_empty() {
+                    self.unwritten.push((id, writes));
+                }
             }
             None => self.parked.entry(id).or_default().push(record),
         }
@@ -805,6 +860,8 @@ enum Release {
     Call(Call),
     Mail(Mail),
     Receipt(u64),
+    /// What one of the leader's steps wrote, for the store.
+    Store(AgentId, State),
 }
 
 /// What became of the input a node had taken when its caller asked for a receipt.
@@ -831,29 +888,48 @@ impl fmt::Debug for Runtime {
 /// one frame.
 const MAX_BACKLOG: usize = 16 << 20;
 
+/// What agent `id`'s finished invocations wrote: the store's, with what the leader holds back from
+/// it laid over.
+fn read_state(
+    store: &Store,
+    unstored: &HashMap<AgentId, (usize, State)>,
+    id: AgentId,
+) -> Result<State> {
+    let mut state = store.state(id)?;
+    if let Some((_, held)) = unstored.get(&id) {
+        state.extend(held.clone());
+    }
+    Ok(state)
+}
+
 /// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's.
-fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) {
+/// Returns what it writes to the agent's state.
+fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) -> State {
     match record {
         AgentRecord::Event(event) => {
             *backlog += event.footprint();
             agent.queue(event);
         }
-        AgentRecord::Step(step) => settle(agent, step, backlog),
+        AgentRecord::Step(step) => return settle(agent, step, backlog),
         AgentRecord::Grant {
             handle,
             target,
             tenant,
         } => agent.grant(handle, target, tenant),
-        AgentRecord::State(state) => agent.set_state(state),
+        AgentRecord::State(state) => return state,
     }
+    State::new()
 }
 
-fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) {
-    if let Some(event) = agent.settle(step) {
-        *backlog = backlog
-            .checked_sub(event.footprint())
-            .expect("an event was counted when it was queued");
-    }
+/// Returns what the step wrote, which is nothing unless it finished an invocation.
+fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) -> State {
+    let Some((event, writes)) = agent.settle(step) else {
+        return State::new();
+    };
+    *backlog = backlog
+        .checked_sub(event.footprint())
+        .expect("an event was counted when it was queued");
+    writes
 }
 
 #[cfg(test)]

@@ -74,6 +74,7 @@ fn call_made_again_after_a_crash_keeps_its_id() {
     make(&mut gateways, &calls[0]).unwrap();
 
     // Crash after the call is made but before its result is recorded.
+    drop(runtime);
     let mut runtime = start();
     let calls = runtime.run().unwrap();
     let result = make(&mut gateways, &calls[0]).unwrap();

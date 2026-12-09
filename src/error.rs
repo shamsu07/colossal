@@ -65,6 +65,9 @@ pub enum Error {
     #[error(transparent)]
     Raft(#[from] raft::Error),
 
+    #[error(transparent)]
+    Store(#[from] redb::Error),
+
     /// An external call failed, for the reason its gateway gives. It may still have run.
     #[error("the call failed: {0}")]
     CallFailed(String),

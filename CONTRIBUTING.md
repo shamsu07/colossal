@@ -11,8 +11,8 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 - **Every line has a purpose.** If you can't say what breaks without it, delete it.
 - **Correct, then measured, then fast.** A performance claim cites a number from
   [measurements](docs/measurements.md) or a benchmark.
-- **Proven crates for hard, solved problems:** consensus (raft-rs), Wasm (wasmtime), HTTP and TLS
-  (ureq, rustls), checksums, randomness. Our own code for what is Colossal's: the agent model,
+- **Proven crates for hard, solved problems:** consensus (raft-rs), Wasm (wasmtime), storage
+  (redb), HTTP and TLS (ureq, rustls), checksums, randomness. Our own code for what is Colossal's: the agent model,
   replay, and what the journal holds.
 - **Determinism is a rule.** Anything an agent can observe comes from the journal.
 
@@ -34,21 +34,23 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
 | `journal` | The Raft log, the snapshot it starts from, and the hard state, on disk. Knows nothing of agents. |
+| `store` | Agents' state on disk, as far as the log has committed. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
 Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record`, `runtime` and
-`worker`; `runtime` uses `agent`, `partition`, `record`, `replica` and `worker`; `worker` and
-`gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses `record`; `record` uses
-`agent` and `partition`; `partition` uses `agent`; `replica` uses `journal`. A lower module never reaches up.
+`worker`; `runtime` uses `agent`, `partition`, `record`, `replica`, `store` and `worker`; `worker`
+and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses `record`; `record` uses
+`agent` and `partition`; `partition` and `store` use `agent`; `replica` uses `journal`. A lower
+module never reaches up.
 `agent` does not know the journal exists, and `journal` does not know what an entry holds. If a
 change needs an arrow pointing up, discuss the design first.
 
 ### Principles
 
-- **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`,
-  the network to `gateway`, worker processes to `worker`, and time, transport and elections to the
-  caller. The logic in between is tested without mocks.
+- **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`
+  and `store`, the network to `gateway`, worker processes to `worker`, and time, transport and
+  elections to the caller. The logic in between is tested without mocks.
 - **Agents' code runs only in locked-down workers,** and the node checks everything a worker
   returns. A worker that breaks fails the step it ran, never the node.
 - **Nodes agree by applying committed records,** and by no other path.

@@ -5,7 +5,7 @@
 //!
 //! The log starts from a snapshot of the state it built, which the caller makes and the replica
 //! keeps (L2-D5). A leader sends a follower its snapshot in place of entries it no longer holds,
-//! as etcd and TiKV do.
+//! as etcd and TiKV do, once the caller has added what it keeps outside the journal.
 //!
 //! Groups elect their own leaders, as etcd and TiKV run Raft (L3-D1). Pre-vote keeps a node that
 //! can't win from disrupting a leader, and check-quorum makes a leader cut off from its majority
@@ -35,6 +35,8 @@ pub(crate) struct Replica {
     node: RawNode<Log>,
     journal: Journal,
     outbox: Vec<Message>,
+    /// Snapshots to send, held until the caller fills them in.
+    snapshots: Vec<Message>,
     random: ChaCha20Rng,
     /// raft-rs draws a new timeout whenever its term or role changes, so the replica does too.
     drawn: Option<(u64, StateRole)>,
@@ -68,6 +70,7 @@ impl Replica {
             node,
             journal,
             outbox: Vec::new(),
+            snapshots: Vec::new(),
             random: ChaCha20Rng::seed_from_u64(id),
             drawn: None,
         })
@@ -155,20 +158,44 @@ impl Replica {
                 self.journal.restore(ready.snapshot())?;
                 self.node.mut_store().restore(ready.snapshot().clone());
             }
-            self.outbox.extend(ready.take_messages());
+            self.send(ready.take_messages());
             committed.extend(ready.take_committed_entries());
             self.journal.append(ready.entries())?;
             self.node.mut_store().append(ready.entries());
             if let Some(state) = ready.hs() {
                 self.journal.save_state(state)?;
             }
-            self.outbox.extend(ready.take_persisted_messages());
+            self.send(ready.take_persisted_messages());
             let mut light = self.node.advance(ready);
-            self.outbox.extend(light.take_messages());
+            self.send(light.take_messages());
             committed.extend(light.take_committed_entries());
             self.node.advance_apply();
         }
         Ok(committed)
+    }
+
+    /// Lets each snapshot waiting to be sent go, once `fill` has added to its data what the caller
+    /// keeps outside the journal.
+    pub(crate) fn fill_snapshots(
+        &mut self,
+        mut fill: impl FnMut(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        for mut message in mem::take(&mut self.snapshots) {
+            let snapshot = message.snapshot.as_mut();
+            fill(&mut snapshot.expect("a snapshot message carries one").data)?;
+            self.outbox.push(message);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, messages: Vec<Message>) {
+        for message in messages {
+            if message.msg_type() == MessageType::MsgSnapshot {
+                self.snapshots.push(message);
+            } else {
+                self.outbox.push(message);
+            }
+        }
     }
 
     /// The committed entries after the snapshot.
@@ -396,6 +423,7 @@ mod tests {
     fn advance(nodes: &mut BTreeMap<u64, Replica>, network: &mut Vec<Message>) {
         for node in nodes.values_mut() {
             node.advance().unwrap();
+            node.fill_snapshots(|_| Ok(())).unwrap();
             network.extend(node.take_messages());
         }
     }
