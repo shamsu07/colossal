@@ -49,7 +49,7 @@ Stage 10 comes in steps, each with a test of its own:
 2. **A network.** A node process per machine holds its replicas of every partition and carries
    Raft messages and mail over TCP, sending again what goes unacknowledged. Done.
 3. **Steps side by side.** A node runs its partitions on every core, with a worker per core and
-   trust domain (L1-D7).
+   trust domain (L1-D7). Done.
 4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
 5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
    and state on disk with memory as its cache (L6-D4).
@@ -87,11 +87,10 @@ after the node lost the lead is dropped and the step runs again.
 
 The node never waits on a worker. Its one thread polls the workers' pipes beside its sockets, as
 FoundationDB's and TigerBeetle's event loops wait on all their I/O at once, and the cores' work
-happens in the worker processes. Each tenant gets up to one worker per core, each running one step
-at a time, and the rest of its steps wait in the order they came. A worker that stops answering
-fails its step at its deadline and holds up no other. Starting a worker still waits the 11 ms it
-takes to lock itself down, idle workers are never stopped, and nothing yet bounds the workers all
-tenants have together; admission limits come in step 4.
+happens in the worker processes. Each tenant's steps run in workers of its own, each running one
+step at a time. A worker that stops answering fails its step at its deadline and holds up no
+other. Starting a worker still waits the 11 ms it takes to lock itself down, and idle workers are
+never stopped.
 
 External calls leave the node too, as L5-D8 asks. Each tenant's calls go to a gateway process of
 its own, which takes the tenant's endpoints and credentials over its stdin and holds nothing else of
@@ -103,6 +102,16 @@ answering is given up on once a call has had its 30 seconds, and its calls fail.
 stays pending until a new leader makes it again. A gateway parses what servers send back, so it
 locks itself down as a worker does, but may connect out over IP and read what name resolution
 needs: a drill run in its sandbox can't open the journal or reach the host's Unix sockets.
+
+Step 4 starts by sharing the cores between tenants. At most one step per core runs at once,
+whoever's it is, and the next comes from the tenant that has used the least core time, counted
+from when the node hands a step out to when its answer comes back. A tenant that sends many steps
+holds up no other. L6-D5 asks for deficit round-robin, which needs a step's cost before it runs,
+and a step's is known only after, so this is start-time fair queuing (Goyal, Vin and Cheng), which
+charges afterwards: Linux's CFS orders tasks the same way, and CockroachDB's admission queues order
+tenants by what they have used. A tenant that comes back after a quiet spell starts level with the
+others, so it takes turns rather than every core until it has caught up. A step that hangs still
+holds its core until its deadline.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
@@ -133,7 +142,7 @@ Workers also ask the kernel for L1-D7's flushes between trust domains: a branch 
 each switch and no speculative store bypass, where the CPU needs them, and an L1D flush where the
 host enables one (`l1d_flush=on`, which needs SMT off, or the kernel kills the worker). A stalling
 worker held up the node that long, and each tenant had one worker, until step 3 of stage 10 ran
-steps beside the node's loop on up to one worker per core and tenant. Two gaps remain. Keeping a
+steps beside the node's loop, one per core. Two gaps remain. Keeping a
 domain's SMT siblings to itself is left to the host. And macOS's sandbox comes from `sandbox-exec`,
 which Apple deprecates with no replacement for programs outside its App Sandbox, so macOS is for
 development and production targets Linux.

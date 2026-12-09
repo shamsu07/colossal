@@ -1,7 +1,7 @@
 //! Worker processes, which run agents' code apart from the node (L1-D7).
 //!
-//! A node starts workers from the `colossal-worker` program, up to one per core for each tenant,
-//! and sends each one step at a time over its stdin and stdout. It never waits on a worker: it
+//! A node starts workers from the `colossal-worker` program, each for one tenant, and sends each
+//! one step at a time over its stdin and stdout, with no more steps out than there are cores. It never waits on a worker: it
 //! polls their pipes beside its sockets. Before it reads a request, a worker locks itself down: it
 //! can open no file and no socket, and its environment is empty. So an agent that breaks out of
 //! Wasm holds only its own tenant's code and the inputs it was sent, never the journal, the network
@@ -14,7 +14,7 @@
 //! doesn't decode fails the step it was running, as a trap would, and is replaced. An answer that
 //! decodes is checked like any step (see `agent`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -50,16 +50,15 @@ const LOAD: u8 = 0;
 /// A request to run a step, answered with its outcome.
 const RUN: u8 = 1;
 
-/// Runs agents' steps beside the caller's loop: a tenant's steps go to up to one worker per core,
-/// each running one step at a time, and the rest wait their turn in the order they came.
+/// Runs agents' steps beside the caller's loop, one per core at most, in workers of each step's
+/// tenant. Each worker runs one step at a time, and the rest wait their turn (see [`Queue`]).
 pub struct Workers {
     program: PathBuf,
     step_time: Duration,
-    /// The most workers a tenant has at once.
-    lanes: usize,
+    /// The most steps that run at once, whoever's they are.
+    cores: usize,
     running: HashMap<TenantId, Vec<Worker>>,
-    /// Steps waiting for a worker of their tenant's.
-    queued: VecDeque<Job>,
+    queue: Queue,
     answers: Vec<Answer>,
 }
 
@@ -67,8 +66,32 @@ struct Worker {
     child: Child,
     /// What the worker has been sent, in order.
     templates: Vec<Template>,
-    /// The step it runs, which fails unless it answers by the deadline.
-    out: Option<(Answer, Instant)>,
+    out: Option<Out>,
+}
+
+/// The step a worker runs.
+struct Out {
+    /// What to answer if the worker doesn't.
+    answer: Answer,
+    since: Instant,
+    deadline: Instant,
+}
+
+/// Steps waiting for a core. The next comes from the tenant that has used the least core time, so
+/// a tenant that sends many steps holds up no other, and each tenant's run in the order they came.
+//
+// L6-D5 asks for deficit round-robin, which needs a step's cost before it runs. A step's cost is
+// known only once it answers, so this is start-time fair queuing (Goyal, Vin and Cheng, 1996),
+// which charges afterwards and is as fair. Linux's CFS orders tasks the same way, and
+// CockroachDB's admission queues order tenants by what they have used.
+#[derive(Default)]
+struct Queue {
+    waiting: BTreeMap<TenantId, VecDeque<Job>>,
+    /// The core time each tenant's steps have taken.
+    used: HashMap<TenantId, Duration>,
+    /// What its tenant had used when the latest step left the queue. A tenant with nothing
+    /// waiting starts here when it comes back, so it can't save up time while it is away.
+    clock: Duration,
 }
 
 impl Workers {
@@ -77,9 +100,9 @@ impl Workers {
         Self {
             program: program.to_path_buf(),
             step_time: STEP_TIME,
-            lanes: thread::available_parallelism().map_or(1, NonZeroUsize::get),
+            cores: thread::available_parallelism().map_or(1, NonZeroUsize::get),
             running: HashMap::new(),
-            queued: VecDeque::new(),
+            queue: Queue::default(),
             answers: Vec::new(),
         }
     }
@@ -99,7 +122,7 @@ impl Workers {
 
     /// Hands `job` to a worker, or queues it until one is free. Fails as [`Workers::run`] does.
     pub(crate) fn start(&mut self, job: Job) -> Result<()> {
-        self.queued.push_back(job);
+        self.queue.push(job);
         self.dispatch()
     }
 
@@ -116,7 +139,7 @@ impl Workers {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let workers = self.running.values().flatten();
         workers
-            .filter_map(|worker| Some(worker.out.as_ref()?.1))
+            .filter_map(|worker| Some(worker.out.as_ref()?.deadline))
             .min()
     }
 
@@ -124,30 +147,31 @@ impl Workers {
     /// Fails as [`Workers::run`] does.
     pub(crate) fn pump(&mut self) -> Result<()> {
         let now = Instant::now();
-        for workers in self.running.values_mut() {
+        for (tenant, workers) in &mut self.running {
             workers.retain_mut(|worker| {
-                let Some((answer, deadline)) = worker.out.take() else {
+                let Some(out) = worker.out.take() else {
                     return true;
                 };
-                match worker.exchange() {
-                    Ok(Some((status, outputs))) => {
-                        self.answers.push(Answer {
+                let (answer, keep) = match worker.exchange() {
+                    Ok(Some((status, outputs))) => (
+                        Answer {
                             status,
                             outputs,
-                            ..answer
-                        });
-                        true
-                    }
-                    Ok(None) if now < deadline => {
-                        worker.out = Some((answer, deadline));
-                        true
+                            ..out.answer
+                        },
+                        true,
+                    ),
+                    Ok(None) if now < out.deadline => {
+                        worker.out = Some(out);
+                        return true;
                     }
                     // It may be compromised, so it runs nothing more.
-                    Ok(None) | Err(_) => {
-                        self.answers.push(answer);
-                        false
-                    }
-                }
+                    Ok(None) | Err(_) => (out.answer, false),
+                };
+                self.queue
+                    .charge(*tenant, now.saturating_duration_since(out.since));
+                self.answers.push(answer);
+                keep
             });
         }
         self.dispatch()
@@ -173,20 +197,24 @@ impl Workers {
         self.pump()
     }
 
+    /// Starts waiting steps on the cores that are free. A tenant gets a new worker only when its
+    /// others are busy, so it never has more than there are cores.
     fn dispatch(&mut self) -> Result<()> {
-        for job in mem::take(&mut self.queued) {
+        let mut busy = self.busy().count();
+        while busy < self.cores
+            && let Some(job) = self.queue.pop()
+        {
             let workers = self.running.entry(job.tenant).or_default();
             let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
             let deadline = Instant::now() + self.step_time * steps;
             if let Some(worker) = workers.iter_mut().find(|worker| worker.out.is_none()) {
                 worker.send(&job, deadline);
-            } else if workers.len() < self.lanes {
+            } else {
                 let mut worker = Worker::start(&self.program)?;
                 worker.send(&job, deadline);
                 workers.push(worker);
-            } else {
-                self.queued.push_back(job);
             }
+            busy += 1;
         }
         Ok(())
     }
@@ -196,9 +224,9 @@ impl fmt::Debug for Workers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Workers")
             .field("program", &self.program)
-            .field("lanes", &self.lanes)
+            .field("cores", &self.cores)
             .field("busy", &self.busy().count())
-            .field("queued", &self.queued.len())
+            .field("queued", &self.queue.len())
             .finish_non_exhaustive()
     }
 }
@@ -228,7 +256,11 @@ impl Worker {
             self.templates.len() - 1
         };
         self.child.send(&encode_run(template, job));
-        self.out = Some((job.answer(Status::Failed, Vec::new()), deadline));
+        self.out = Some(Out {
+            answer: job.answer(Status::Failed, Vec::new()),
+            since: Instant::now(),
+            deadline,
+        });
     }
 
     /// The step's outcome once the worker has answered; an error if it broke the protocol or went
@@ -239,6 +271,43 @@ impl Worker {
             [answer] => record::decode_outcome(Reader(answer)).map(Some),
             [_, _, ..] => Err(Error::Corrupt("worker: answered twice".into())),
         }
+    }
+}
+
+impl Queue {
+    fn push(&mut self, job: Job) {
+        if !self.waiting.contains_key(&job.tenant) {
+            let used = self.used.entry(job.tenant).or_default();
+            *used = (*used).max(self.clock);
+        }
+        self.waiting.entry(job.tenant).or_default().push_back(job);
+    }
+
+    fn pop(&mut self) -> Option<Job> {
+        let (&tenant, _) = self
+            .waiting
+            .iter()
+            .min_by_key(|(tenant, _)| self.used(**tenant))?;
+        self.clock = self.used(tenant);
+        let jobs = self.waiting.get_mut(&tenant)?;
+        let job = jobs.pop_front();
+        if jobs.is_empty() {
+            self.waiting.remove(&tenant);
+        }
+        job
+    }
+
+    fn charge(&mut self, tenant: TenantId, time: Duration) {
+        let used = self.used.entry(tenant).or_default();
+        *used = used.saturating_add(time);
+    }
+
+    fn used(&self, tenant: TenantId) -> Duration {
+        self.used.get(&tenant).copied().unwrap_or_default()
+    }
+
+    fn len(&self) -> usize {
+        self.waiting.values().map(VecDeque::len).sum()
     }
 }
 
@@ -451,12 +520,66 @@ mod tests {
     }
 
     #[test]
+    fn a_step_waits_for_a_free_core_whichever_tenant_it_is_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+        workers.cores = 1;
+        workers.start(step_for(1, 1)).unwrap();
+        workers.start(step_for(2, 2)).unwrap();
+        assert_eq!((workers.busy().count(), workers.queue.len()), (1, 1));
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// A step of `agent`'s, whose tenant is `tenant`.
+    fn step_for(agent: u64, tenant: u64) -> Job {
+        Job {
+            agent: AgentId(agent),
+            tenant: TenantId(tenant),
+            ..job(b"", b"", Vec::new(), None)
+        }
+    }
+
+    /// Takes the next step from `queue` and runs it for `time` on the only core. Returns its agent.
+    fn take(queue: &mut Queue, time: Duration) -> u64 {
+        let job = queue.pop().unwrap();
+        queue.charge(job.tenant, time);
+        job.agent.0
+    }
+
+    #[test]
+    fn a_tenant_with_many_steps_holds_up_no_other() {
+        let mut queue = Queue::default();
+        for agent in 1..=3 {
+            queue.push(step_for(agent, 1));
+        }
+        queue.push(step_for(4, 2));
+        let order: Vec<_> = (0..4).map(|_| take(&mut queue, SECOND)).collect();
+        assert_eq!(order, [1, 4, 2, 3]);
+    }
+
+    #[test]
+    fn a_tenant_that_comes_back_takes_turns_rather_than_catching_up() {
+        let mut queue = Queue::default();
+        // Tenant 1 has had the cores to itself for 101 seconds.
+        queue.push(step_for(1, 1));
+        take(&mut queue, 100 * SECOND);
+        queue.push(step_for(2, 1));
+        take(&mut queue, SECOND);
+        queue.push(step_for(3, 2));
+        queue.push(step_for(4, 2));
+        queue.push(step_for(5, 1));
+        let order: Vec<_> = (0..3).map(|_| take(&mut queue, 2 * SECOND)).collect();
+        assert_eq!(order, [3, 5, 4]);
+    }
+
+    #[test]
     fn a_step_that_hangs_holds_up_no_other() {
         let dir = tempfile::tempdir().unwrap();
         // Each worker answers its first step and never another.
         let script = format!("printf '{}'; exec sleep 60", done());
         let mut workers = Workers::new(&fake_worker(dir.path(), &script));
-        workers.lanes = 2;
+        workers.cores = 2;
         let step = |seed| Job {
             seed: [seed; 32],
             ..job(b"", b"", Vec::new(), None)

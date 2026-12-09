@@ -9,8 +9,9 @@
 //! batch's calls only once the entry commits. Followers apply committed entries without running
 //! any code, so any up-to-date node can take over.
 //!
-//! Agents' code runs in locked-down worker processes, up to one per core for each tenant, which
-//! hold nothing of the node's: not the journal, the network or credentials. A worker replays an
+//! Agents' code runs in locked-down worker processes, each tenant's in its own, which hold nothing
+//! of the node's: not the journal, the network or credentials. At most one step per core runs at
+//! once, and the cores are shared fairly between tenants. A worker replays an
 //! invocation's earlier steps on a fresh instance before running the next one. External calls go
 //! out from a gateway process per tenant, which holds that tenant's credentials and nothing else.
 //!

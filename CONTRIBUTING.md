@@ -26,7 +26,7 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `node::server` | Serving a node over TCP. |
 | `runtime` | A node's replica of one partition: applies committed entries, hands agents' steps out on the leader and journals the answers, releases calls and mail. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
-| `worker` | Worker processes: starting up to one per core for each tenant, and the protocol. |
+| `worker` | Worker processes: running each tenant's steps in its own, sharing the cores fairly between tenants, and the protocol. |
 | `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
 | `sandbox` | Locking a worker or gateway process down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
