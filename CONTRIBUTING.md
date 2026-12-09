@@ -26,7 +26,7 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `node::server` | Serving a node over TCP. |
 | `runtime` | A node's replica of one partition: applies committed entries, hands agents' steps out on the leader and journals the answers, releases calls and mail. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
-| `worker` | Worker processes: starting one per tenant, the protocol, and locking a worker down. |
+| `worker` | Worker processes: starting up to one per core for each tenant, the protocol, and locking a worker down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
 | `record` | The encoding of what a log entry holds (events, steps and mail), and of frames between processes. |

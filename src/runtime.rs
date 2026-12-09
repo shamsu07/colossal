@@ -324,7 +324,7 @@ impl Runtime {
                 if jobs.is_empty() {
                     return runtime.propose_batch();
                 }
-                for job in &jobs {
+                for job in jobs {
                     runtime.finish(workers.run(job)?);
                 }
             }

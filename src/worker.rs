@@ -1,10 +1,11 @@
 //! Worker processes, which run agents' code apart from the node (L1-D7).
 //!
-//! A node starts one worker per tenant from the `colossal-worker` program and sends it one step at
-//! a time over its stdin and stdout. Before it reads a request, a worker locks itself down: it can
-//! open no file and no socket, and its environment is empty. So an agent that breaks out of Wasm
-//! holds only its own tenant's code and the inputs it was sent, never the journal, the network or
-//! the gateway's credentials.
+//! A node starts workers from the `colossal-worker` program, up to one per core for each tenant,
+//! and sends each one step at a time over its stdin and stdout. It never waits on a worker: it
+//! polls their pipes beside its sockets. Before it reads a request, a worker locks itself down: it
+//! can open no file and no socket, and its environment is empty. So an agent that breaks out of
+//! Wasm holds only its own tenant's code and the inputs it was sent, never the journal, the network
+//! or the gateway's credentials.
 //!
 //! Workers keep no agent state. A step arrives with its agent's state and the invocation's steps
 //! so far, which the worker replays on a fresh instance before it runs the new step.
@@ -13,16 +14,17 @@
 //! doesn't decode fails the step it was running, as a trap would, and is replaced. An answer that
 //! decodes is checked like any step (see `agent`).
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::fmt;
+use std::cmp::Ordering;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{fmt, iter, mem, thread};
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
 
 use crate::agent::{Answer, Job, Output, State, Status, Template, TenantId};
 use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
@@ -37,10 +39,11 @@ use guest::{Compiled, Input, Live};
 pub use sandbox::lock_down;
 
 /// Bounds what a compromised worker can make the node allocate.
-const MAX_ANSWER: u64 = 64 << 20;
+const MAX_ANSWER: usize = 64 << 20;
 
-/// How long a worker may take over each step it runs or replays, compiling included. Fuel ends a step long before, so only a worker that has left Wasm, or a stalled
-/// machine, takes longer. Budgets stay gas: this only keeps a worker from holding up the node.
+/// How long a worker may take over each step it runs or replays, compiling included. Fuel ends a
+/// step long before, so only a worker that has left Wasm, or a stalled machine, takes longer.
+/// Budgets stay gas: this only frees a worker's lane from one that has stopped.
 const STEP_TIME: Duration = Duration::from_secs(10);
 
 /// A request that sends the worker a template, which later requests name by the order they came.
@@ -48,11 +51,17 @@ const LOAD: u8 = 0;
 /// A request to run a step, answered with its outcome.
 const RUN: u8 = 1;
 
-/// Runs agents' steps: one worker per tenant, started when first needed.
+/// Runs agents' steps beside the caller's loop: a tenant's steps go to up to one worker per core,
+/// each running one step at a time, and the rest wait their turn in the order they came.
 pub struct Workers {
     program: PathBuf,
     step_time: Duration,
-    running: HashMap<TenantId, Worker>,
+    /// The most workers a tenant has at once.
+    lanes: usize,
+    running: HashMap<TenantId, Vec<Worker>>,
+    /// Steps waiting for a worker of their tenant's.
+    queued: VecDeque<Job>,
+    answers: Vec<Answer>,
 }
 
 struct Worker {
@@ -61,6 +70,12 @@ struct Worker {
     answers: ChildStdout,
     /// What the worker has been sent, in order.
     templates: Vec<Template>,
+    /// Requests the worker hasn't taken yet.
+    unsent: Vec<u8>,
+    /// The start of an answer.
+    received: Vec<u8>,
+    /// The step it runs, which fails unless it answers by the deadline.
+    out: Option<(Answer, Instant)>,
 }
 
 impl Workers {
@@ -69,24 +84,118 @@ impl Workers {
         Self {
             program: program.to_path_buf(),
             step_time: STEP_TIME,
+            lanes: thread::available_parallelism().map_or(1, NonZeroUsize::get),
             running: HashMap::new(),
+            queued: VecDeque::new(),
+            answers: Vec::new(),
         }
     }
 
-    /// Runs `job` in its tenant's worker. Fails only if a worker doesn't start, which is the host's
-    /// fault rather than the tenant's.
-    pub fn run(&mut self, job: &Job) -> Result<Answer> {
-        let worker = match self.running.entry(job.tenant) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Worker::start(&self.program)?),
-        };
-        let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
-        if let Ok((status, outputs)) = worker.run(job, Instant::now() + self.step_time * steps) {
-            return Ok(job.answer(status, outputs));
+    /// Runs `job` and waits for its answer, for a caller that runs one step at a time. Fails only
+    /// if a worker doesn't start, which is the host's fault rather than the tenant's.
+    pub fn run(&mut self, job: Job) -> Result<Answer> {
+        let seed = job.seed;
+        self.start(job)?;
+        loop {
+            if let Some(at) = self.answers.iter().position(|answer| answer.seed == seed) {
+                return Ok(self.answers.swap_remove(at));
+            }
+            self.wait()?;
         }
-        // It may be compromised, so it runs nothing more.
-        self.running.remove(&job.tenant);
-        Ok(job.answer(Status::Failed, Vec::new()))
+    }
+
+    /// Hands `job` to a worker, or queues it until one is free. Fails as [`Workers::run`] does.
+    pub(crate) fn start(&mut self, job: Job) -> Result<()> {
+        self.queued.push_back(job);
+        self.dispatch()
+    }
+
+    pub(crate) fn take_answers(&mut self) -> Vec<Answer> {
+        mem::take(&mut self.answers)
+    }
+
+    /// The pipes to poll for the steps out to move along.
+    pub(crate) fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
+        self.busy().flat_map(Worker::poll_fds)
+    }
+
+    /// When the next step out runs out of time.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        let workers = self.running.values().flatten();
+        workers
+            .filter_map(|worker| Some(worker.out.as_ref()?.1))
+            .min()
+    }
+
+    /// Moves the steps out along as far as their pipes allow now, and fails those out of time.
+    /// Fails as [`Workers::run`] does.
+    pub(crate) fn pump(&mut self) -> Result<()> {
+        let now = Instant::now();
+        for workers in self.running.values_mut() {
+            workers.retain_mut(|worker| {
+                let Some((answer, deadline)) = worker.out.take() else {
+                    return true;
+                };
+                match worker.exchange() {
+                    Ok(Some((status, outputs))) => {
+                        self.answers.push(Answer {
+                            status,
+                            outputs,
+                            ..answer
+                        });
+                        true
+                    }
+                    Ok(None) if now < deadline => {
+                        worker.out = Some((answer, deadline));
+                        true
+                    }
+                    // It may be compromised, so it runs nothing more.
+                    Ok(None) | Err(_) => {
+                        self.answers.push(answer);
+                        false
+                    }
+                }
+            });
+        }
+        self.dispatch()
+    }
+
+    fn busy(&self) -> impl Iterator<Item = &Worker> {
+        self.running
+            .values()
+            .flatten()
+            .filter(|worker| worker.out.is_some())
+    }
+
+    fn wait(&mut self) -> Result<()> {
+        if let Some(deadline) = self.deadline() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let left = Timespec::try_from(left).map_err(io::Error::other)?;
+            let mut pipes: Vec<_> = self.poll_fds().collect();
+            match event::poll(&mut pipes, Some(&left)) {
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(err) => return Err(io::Error::from(err).into()),
+            }
+        }
+        self.pump()
+    }
+
+    fn dispatch(&mut self) -> Result<()> {
+        for job in mem::take(&mut self.queued) {
+            let workers = self.running.entry(job.tenant).or_default();
+            let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
+            let deadline = Instant::now() + self.step_time * steps;
+            if let Some(worker) = workers.iter_mut().find(|worker| worker.out.is_none()) {
+                worker.send(&job, deadline);
+            } else if workers.len() < self.lanes {
+                let mut worker = Worker::start(&self.program)?;
+                worker.send(&job, deadline);
+                workers.push(worker);
+            } else {
+                self.queued.push_back(job);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -94,7 +203,9 @@ impl fmt::Debug for Workers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Workers")
             .field("program", &self.program)
-            .field("running", &self.running.len())
+            .field("lanes", &self.lanes)
+            .field("busy", &self.busy().count())
+            .field("queued", &self.queued.len())
             .finish_non_exhaustive()
     }
 }
@@ -111,11 +222,13 @@ impl Worker {
             answers: process.stdout.take().expect("stdout is piped"),
             process,
             templates: Vec::new(),
+            unsent: Vec::new(),
+            received: Vec::new(),
+            out: None,
         };
         // A worker announces itself with an empty answer once it is locked down. Until it reads a
         // request it runs only our code, so it needs no deadline yet.
-        let ready = read_frame(&mut worker.answers, MAX_ANSWER);
-        if !ready.is_ok_and(|ready| ready.is_empty()) {
+        if read_frame(&mut worker.answers, 0).is_err() {
             return Err(Error::Io(io::Error::other(format!(
                 "worker {} did not start; its stderr says why",
                 program.display()
@@ -127,8 +240,8 @@ impl Worker {
         Ok(worker)
     }
 
-    fn run(&mut self, job: &Job, deadline: Instant) -> Result<(Status, Vec<Output>)> {
-        let mut requests = Timed::new(&mut self.requests, deadline);
+    /// Queues `job` for the worker, to be answered by `deadline`.
+    fn send(&mut self, job: &Job, deadline: Instant) {
         let loaded = self
             .templates
             .iter()
@@ -138,13 +251,60 @@ impl Worker {
         } else {
             let mut load = vec![LOAD];
             put_bytes(&mut load, job.template.wasm());
-            write_frame(&mut requests, &load)?;
+            put_bytes(&mut self.unsent, &load);
             self.templates.push(job.template.clone());
             self.templates.len() - 1
         };
-        write_frame(&mut requests, &encode_run(template, job))?;
-        let answer = read_frame(&mut Timed::new(&mut self.answers, deadline), MAX_ANSWER)?;
-        record::decode_outcome(Reader(&answer))
+        put_bytes(&mut self.unsent, &encode_run(template, job));
+        self.out = Some((job.answer(Status::Failed, Vec::new()), deadline));
+    }
+
+    fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
+        let writing = !self.unsent.is_empty();
+        let requests = writing.then(|| PollFd::new(&self.requests, PollFlags::OUT));
+        iter::once(PollFd::new(&self.answers, PollFlags::IN)).chain(requests)
+    }
+
+    /// Writes what the worker takes now and reads what it has said. The step's outcome once the
+    /// worker has answered; an error if it broke the protocol or went away.
+    fn exchange(&mut self) -> Result<Option<(Status, Vec<Output>)>> {
+        while !self.unsent.is_empty() {
+            match self.requests.write(&self.unsent) {
+                Ok(written) => {
+                    self.unsent.drain(..written);
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let mut buffer = [0; 16 << 10];
+        loop {
+            match self.answers.read(&mut buffer) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+                Ok(read) => self.received.extend(&buffer[..read]),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err.into()),
+            }
+            if self.received.len() > 8 + MAX_ANSWER {
+                return Err(Error::Corrupt("worker: answer too large".into()));
+            }
+        }
+        let Some((len, answer)) = self.received.split_first_chunk() else {
+            return Ok(None);
+        };
+        let len = usize::try_from(u64::from_le_bytes(*len))
+            .ok()
+            .filter(|len| *len <= MAX_ANSWER)
+            .ok_or_else(|| Error::Corrupt("worker: answer too large".into()))?;
+        let outcome = match answer.len().cmp(&len) {
+            Ordering::Less => return Ok(None),
+            Ordering::Equal => record::decode_outcome(Reader(answer))?,
+            Ordering::Greater => return Err(Error::Corrupt("worker: answered twice".into())),
+        };
+        self.received.clear();
+        Ok(Some(outcome))
     }
 }
 
@@ -153,54 +313,6 @@ impl Drop for Worker {
         // Already gone if it died; nothing more to do either way.
         let _ = self.process.kill();
         let _ = self.process.wait();
-    }
-}
-
-/// The node's end of a pipe to a worker, which doesn't block: reading or writing waits for the
-/// worker until `deadline`, then fails.
-struct Timed<'a, P> {
-    pipe: &'a mut P,
-    deadline: Instant,
-}
-
-impl<'a, P: AsFd> Timed<'a, P> {
-    fn new(pipe: &'a mut P, deadline: Instant) -> Self {
-        Self { pipe, deadline }
-    }
-
-    fn wait(&self, ready: PollFlags) -> io::Result<()> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        let left = Timespec::try_from(left).map_err(io::Error::other)?;
-        match event::poll(&mut [PollFd::new(&*self.pipe, ready)], Some(&left))? {
-            0 => Err(io::ErrorKind::TimedOut.into()),
-            _ => Ok(()),
-        }
-    }
-}
-
-impl<P: AsFd + Read> Read for Timed<'_, P> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.pipe.read(buf) {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.wait(PollFlags::IN)?,
-                read => return read,
-            }
-        }
-    }
-}
-
-impl<P: AsFd + Write> Write for Timed<'_, P> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.pipe.write(buf) {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.wait(PollFlags::OUT)?,
-                written => return written,
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.pipe.flush()
     }
 }
 
@@ -305,6 +417,7 @@ fn input<'a>(event: &'a [u8], result: Option<&'a [u8]>) -> Input<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -373,20 +486,63 @@ mod tests {
     #[test]
     fn a_worker_that_stops_reading_or_answering_fails_its_step_in_time() {
         // More than a pipe holds, so a worker that doesn't read can't take it.
-        let job = job(&vec![0; 1 << 20], b"", Vec::new(), None);
+        let job = || job(&vec![0; 1 << 20], b"", Vec::new(), None);
         let dir = tempfile::tempdir().unwrap();
         for script in ["exec sleep 60", "exec cat >/dev/null"] {
             let mut workers = Workers::new(&fake_worker(dir.path(), script));
             workers.step_time = Duration::from_millis(100);
             let started = Instant::now();
-            let answer = workers.run(&job).unwrap();
+            let answer = workers.run(job()).unwrap();
             assert_eq!(
                 (answer.status, answer.outputs),
                 (Status::Failed, Vec::new()),
                 "{script}"
             );
             assert!(started.elapsed() < Duration::from_secs(5), "{script}");
-            assert!(workers.running.is_empty(), "{script}");
+            assert!(workers.running.values().all(Vec::is_empty), "{script}");
         }
+    }
+
+    /// An answer that a step finished, as `printf` takes it.
+    fn done() -> String {
+        let mut outcome = Vec::new();
+        record::encode_outcome(&mut outcome, Status::Done, &[]);
+        let mut frame = Vec::new();
+        put_bytes(&mut frame, &outcome);
+        frame.iter().fold(String::new(), |mut octal, byte| {
+            write!(octal, "\\{byte:03o}").unwrap();
+            octal
+        })
+    }
+
+    #[test]
+    fn a_worker_that_answers_twice_fails_its_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!("printf '{0}{0}'; exec sleep 60", done());
+        let mut workers = Workers::new(&fake_worker(dir.path(), &script));
+        let answer = workers.run(job(b"", b"", Vec::new(), None)).unwrap();
+        assert_eq!(answer.status, Status::Failed);
+    }
+
+    #[test]
+    fn a_step_that_hangs_holds_up_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each worker answers its first step and never another.
+        let script = format!("printf '{}'; exec sleep 60", done());
+        let mut workers = Workers::new(&fake_worker(dir.path(), &script));
+        workers.lanes = 2;
+        let step = |seed| Job {
+            seed: [seed; 32],
+            ..job(b"", b"", Vec::new(), None)
+        };
+
+        assert_eq!(workers.run(step(1)).unwrap().status, Status::Done);
+        workers.start(step(2)).unwrap();
+        assert_eq!(workers.run(step(3)).unwrap().status, Status::Done);
+        assert_eq!(
+            workers.busy().count(),
+            1,
+            "the step that hangs is still out"
+        );
     }
 }

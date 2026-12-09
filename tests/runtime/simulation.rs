@@ -331,7 +331,7 @@ impl Simulation {
         let messages = node.take_messages();
         let replies = node.take_replies();
         for job in jobs {
-            let answer = self.workers.run(&job).unwrap();
+            let answer = self.workers.run(job).unwrap();
             let took = if self.calm {
                 1
             } else {

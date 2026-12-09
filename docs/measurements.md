@@ -35,7 +35,7 @@ measurement.
 | Rebuild by replay, median / p99 | 8.0–8.6 µs / 13.9–16.8 µs | 92–93 µs / 124–139 µs |
 | Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
 | Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 59–60 µs | 241–244 µs |
+| One invocation, end to end | 53–55 µs | 231–232 µs |
 
 - **Fresh instance:** a new store and instance. For Go this includes `_initialize`, which starts
   the Go runtime.
@@ -54,8 +54,7 @@ measurement.
 
 Two more numbers don't depend on the language:
 
-- **An idle agent**, one with nothing to run, takes 450–452 bytes. Measured over 100,000 agents.
-  Each holds a pointer for the step it may have out, which costs 16 bytes of that.
+- **An idle agent**, one with nothing to run, takes 431–433 bytes. Measured over 100,000 agents.
 - **The journal** takes 235 bytes for one invocation: 126 for the event and the first step, 109
   for the second step. Each is one log entry, which carries its Raft term.
 
@@ -90,6 +89,6 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    invocation ends, and replay reads it from there. A test holds a 10 KB event to G2.1.
 6. **Isolation is cheap per step.** Running agents in a worker process instead of the node adds
    about 15 µs to an invocation here: a pipe round trip for each of its two steps. Starting a
-   worker takes about 11 ms and compiling its templates as long as above, once per tenant. The
+   worker takes about 11 ms and compiling its templates as long as above, once for each worker. The
    first start of a freshly built worker takes about 0.4 s on macOS, which checks a new program
    when it first runs.

@@ -9,9 +9,9 @@
 //! batch's calls only once the entry commits. Followers apply committed entries without running
 //! any code, so any up-to-date node can take over.
 //!
-//! Agents' code runs in locked-down worker processes, one per tenant, which hold nothing of the
-//! node's: not the journal, the network or credentials. A worker replays an invocation's earlier
-//! steps on a fresh instance before running the next one.
+//! Agents' code runs in locked-down worker processes, up to one per core for each tenant, which
+//! hold nothing of the node's: not the journal, the network or credentials. A worker replays an
+//! invocation's earlier steps on a fresh instance before running the next one.
 //!
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
 //! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.

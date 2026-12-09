@@ -73,8 +73,8 @@ same way.
 Gaps remain. Peers and clients aren't authenticated, so a cluster belongs on a private network, and
 request ids aren't yet scoped to a principal. The partition remembers a count of inputs rather than
 a time, until entries carry the leader's clock (L3-D5). A grant isn't deduplicated, so one sent
-again may mint a second handle to the same agent. A step or an external call holds up the node's
-loop, so a step slower than a second can move the lead; step 3 runs steps beside the loop.
+again may mint a second handle to the same agent. An external call holds up the node's loop, so a
+call slower than a second can move the lead; step 3 makes calls beside the loop.
 `colossal node` can't yet be given the gateway's endpoints. And every replica ticks, even in an idle
 group; quiescence (L3-D1), as CockroachDB quiesces ranges and TiKV hibernates regions, waits until a
 node holds thousands of partitions.
@@ -84,8 +84,15 @@ each agent's next step out as a job and journals the worker's answer when it com
 out per agent, so Raft never waits on an agent (L1-D7). TiKV applies apart from its Raft loop in the
 same way, and Restate's partition processor leaves handlers to its invoker. Each job carries a
 random seed, and an answer is taken only for the step its agent has out, so one that comes back
-after the node lost the lead is dropped and the step runs again. The node still runs its jobs one at
-a time on its own loop; running them in workers beside it comes next.
+after the node lost the lead is dropped and the step runs again.
+
+The node never waits on a worker. Its one thread polls the workers' pipes beside its sockets, as
+FoundationDB's and TigerBeetle's event loops wait on all their I/O at once, and the cores' work
+happens in the worker processes. Each tenant gets up to one worker per core, each running one step
+at a time, and the rest of its steps wait in the order they came. A worker that stops answering
+fails its step at its deadline and holds up no other. Starting a worker still waits the 11 ms it
+takes to lock itself down, idle workers are never stopped, and nothing yet bounds the workers all
+tenants have together; admission limits come in step 4.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
@@ -114,9 +121,9 @@ Landlock denies tracing them. A worker that stops reading or answering fails its
 had ten seconds for each step it runs or replays, far longer than fuel lasts, so budgets stay gas.
 Workers also ask the kernel for L1-D7's flushes between trust domains: a branch predictor barrier on
 each switch and no speculative store bypass, where the CPU needs them, and an L1D flush where the
-host enables one (`l1d_flush=on`, which needs SMT off, or the kernel kills the worker). Three gaps
-remain. Until stage 10 runs steps side by side, a stalling worker still holds up the node that long,
-and there is one worker per tenant rather than L1-D7's one per core and trust domain. Keeping a
+host enables one (`l1d_flush=on`, which needs SMT off, or the kernel kills the worker). A stalling
+worker held up the node that long, and each tenant had one worker, until step 3 of stage 10 ran
+steps beside the node's loop on up to one worker per core and tenant. Two gaps remain. Keeping a
 domain's SMT siblings to itself is left to the host. And macOS's sandbox comes from `sandbox-exec`,
 which Apple deprecates with no replacement for programs outside its App Sandbox, so macOS is for
 development and production targets Linux.

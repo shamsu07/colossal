@@ -1,7 +1,7 @@
-//! Serves a [`Node`] over TCP, on one thread. It waits on its sockets until the next tick, hands
-//! the node what arrives, runs its agents' steps and makes their calls, and sends what it produces,
-//! framed as in `record`. Peers aren't authenticated yet, so a node trusts whoever connects: run a
-//! cluster on a private network.
+//! Serves a [`Node`] over TCP, on one thread. It waits on its sockets and its workers' pipes until
+//! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
+//! sends what it produces, framed as in `record`. Peers aren't authenticated yet, so a node trusts
+//! whoever connects: run a cluster on a private network.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -32,24 +32,23 @@ const MAX_UNSENT: usize = 64 << 20;
 impl Node {
     /// Listens at this node's address and serves until a partition fails, which stops the node
     /// (see [`Error::Stopped`]), or a worker doesn't start. Agents run in `worker`, the
-    /// `colossal-worker` program, and their calls go to `gateway`. Each step and each call holds
-    /// up the node until it returns.
+    /// `colossal-worker` program, beside the node's loop, and their calls go to `gateway`. Each
+    /// call holds up the node until it returns.
     pub fn serve(&mut self, worker: &Path, gateway: &Gateway) -> Result<()> {
         let mut server = Server::bind(self.id, &self.cluster.nodes)?;
         let mut workers = Workers::new(worker);
         let mut next = Instant::now() + TICK;
-        let mut ran = false;
         loop {
-            // Steps that ran may have left agents more to do, so look and come straight back.
-            server.wait(self, if ran { Instant::now() } else { next })?;
+            let deadline = workers
+                .deadline()
+                .map_or(next, |deadline| deadline.min(next));
+            server.wait(self, &workers, deadline)?;
+            workers.pump()?;
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
             }
-            let jobs = self.take_jobs()?;
-            ran = !jobs.is_empty();
-            for job in &jobs {
-                let answer = workers.run(job)?;
+            for answer in workers.take_answers() {
                 self.finish(answer);
             }
             for call in self.propose()? {
@@ -61,6 +60,9 @@ impl Node {
                         self.id, call.agent
                     ),
                 }
+            }
+            for job in self.take_jobs()? {
+                workers.start(job)?;
             }
             server.send(self);
         }
@@ -99,23 +101,25 @@ impl Server {
         })
     }
 
-    /// Waits until something arrives or `deadline` passes, then hands `node` what has arrived.
-    fn wait(&mut self, node: &mut Node, deadline: Instant) -> Result<()> {
+    /// Waits until something arrives, from the network or from `workers`, or `deadline` passes,
+    /// then hands `node` what has arrived from the network.
+    fn wait(&mut self, node: &mut Node, workers: &Workers, deadline: Instant) -> Result<()> {
         let left = deadline.saturating_duration_since(Instant::now());
         let left = Timespec::try_from(left).map_err(io::Error::other)?;
-        let mut sockets = vec![PollFd::new(&self.listener, PollFlags::IN)];
+        let mut fds = vec![PollFd::new(&self.listener, PollFlags::IN)];
         for connection in self.accepted.values().chain(self.peers.values()) {
             let mut ready = PollFlags::IN;
             if !connection.unsent.is_empty() {
                 ready |= PollFlags::OUT;
             }
-            sockets.push(PollFd::new(&connection.stream, ready));
+            fds.push(PollFd::new(&connection.stream, ready));
         }
-        match event::poll(&mut sockets, Some(&left)) {
+        fds.extend(workers.poll_fds());
+        match event::poll(&mut fds, Some(&left)) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err).into()),
         }
-        drop(sockets);
+        drop(fds);
 
         loop {
             match self.listener.accept() {

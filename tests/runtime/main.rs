@@ -552,6 +552,31 @@ fn a_deposed_leader_forgets_what_it_ran_alone() {
 }
 
 #[test]
+fn a_template_larger_than_a_pipe_holds_runs() {
+    let mut counter = COUNTER.to_vec();
+    // A custom section, which changes nothing the module does.
+    let mut section = vec![7];
+    section.extend(b"padding");
+    section.resize(1 << 20, 0);
+    counter.push(0);
+    let mut len = section.len();
+    while len >= 0x80 {
+        counter.push(u8::try_from(len & 0x7f).unwrap() | 0x80);
+        len >>= 7;
+    }
+    counter.push(u8::try_from(len).unwrap());
+    counter.extend(section);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = open(&dir.path().join("journal"), &[&counter]);
+    runtime.send(AgentId(1), b"increment").unwrap();
+    let call = amount_call(&mut runtime, AgentId(1));
+    runtime.resume(&call, b"1").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(count(&runtime, AgentId(1)), Some("1"));
+}
+
+#[test]
 fn a_step_out_when_the_lead_is_lost_runs_again_and_counts_once() {
     let mut cluster = Cluster::new();
     cluster.node(1).campaign().unwrap();
@@ -574,8 +599,9 @@ fn a_step_out_when_the_lead_is_lost_runs_again_and_counts_once() {
     let fresh = cluster.node(1).take_jobs().unwrap();
     assert_eq!(fresh.len(), 1);
     let node = cluster.node(1);
-    for job in [&stale[0], &fresh[0], &stale[0]] {
-        let answer = node.workers.run(job).unwrap();
+    let jobs = stale.into_iter().chain(fresh);
+    let answers: Vec<_> = jobs.map(|job| node.workers.run(job).unwrap()).collect();
+    for answer in answers {
         node.finish(answer);
     }
     node.propose().unwrap();
