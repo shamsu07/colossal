@@ -393,6 +393,44 @@ fn a_receipt_waits_for_commit_and_is_unknown_once_the_lead_is_lost() {
 }
 
 #[test]
+fn a_leader_cut_off_from_its_majority_steps_down() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+
+    let apart = |from, to| from != 1 && to != 1;
+    cluster.node(1).send(AgentId(2), b"stranded").unwrap();
+    cluster.node(1).receipt(1);
+    cluster.node(1).run().unwrap();
+    for _ in 0..20 {
+        cluster.node(1).tick().unwrap();
+        cluster.settle(apart);
+    }
+    assert!(!cluster.node(1).is_serving(), "check-quorum");
+    assert_eq!(cluster.node(1).take_receipts(), [Receipt::Unknown(1)]);
+}
+
+#[test]
+fn a_node_cut_off_rejoins_without_deposing_the_leader() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+
+    // Alone, node 3 times out again and again, but can't win a pre-vote.
+    let alone = |from, to| from != 3 && to != 3;
+    for _ in 0..50 {
+        for id in 1..=3 {
+            cluster.node(id).tick().unwrap();
+        }
+        cluster.settle(alone);
+    }
+    cluster.node(1).tick().unwrap();
+    cluster.settle(all);
+    assert!(cluster.node(1).is_serving(), "pre-vote");
+    assert_eq!(cluster.node(3).leader(), Some(1));
+}
+
+#[test]
 fn a_deposed_leader_forgets_what_it_ran_alone() {
     let mut cluster = Cluster::new();
     cluster.node(1).campaign().unwrap();

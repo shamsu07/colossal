@@ -19,6 +19,7 @@ Companion documents:
 | v2.1 | Round 1 (L1–L2). (1) Wall-clock budgets → deterministic gas. (2) uffd-wp dirty tracking → card marking. (3) A trusted broker plus untrusted compute processes per trust domain. (4) The "no time source" claim retracted. (5) Quiescent-point upgrades. |
 | v2.2 | Round 2 (L3–L4). (6) Sealable loglets → controller-driven multi-Raft. (7) C-lists → MAC'd capability tokens. Also: per-tenant encryption, dedup through DecideOnce, host-minted ids. |
 | **v3.0** | Round 3 (L5–L7 + the whole system). **(8) The state model is reversed.** Agents now keep explicit, journaled key-value state, and their instances live only for the length of one invocation ("E-actors"). Heap persistence becomes an opt-in *image profile*. The reasons: NAND endurance, eviction cost, upgrade convergence and recovery storms (L2-D0). Also: commit certificates and signed results at the gateway, one gateway per trust domain, information-flow labels, escrow budgets, and seven deletions (Appendix C). |
+| v3.1 | L3-D1: groups elect their own leaders with pre-vote and check-quorum, as etcd and TiKV run Raft. The controller steers leadership by leader transfer instead of deciding every election. |
 
 ---
 
@@ -521,8 +522,8 @@ touch default-profile agents. Their eviction follows the break-even rule in L6-D
 - **Partition key.** A partition is `(tenant, domain class, prefix_d(H_kt(agent_id)))`. It is an
   extendible-hash bucket with a local depth, a hash keyed per tenant, and capped split and merge
   rates [R2-B9, R2-C8, R3-C12].
-- **One partition is one Raft group**, with R = 3. The owner is the leader, as placed by the
-  controller, and the epoch is the Raft term.
+- **One partition is one Raft group**, with R = 3. The owner is the leader, which the controller
+  steers onto it (L3-D1), and the epoch is the Raft term.
 - **State.** The state machine (KV state, partition state) is applied on every replica as
   ciphertext, and only the leader decrypts it.
 
@@ -543,12 +544,19 @@ touch default-profile agents. Their eviction follows the break-even rule in L6-D
 
 ### L3 Decisions
 
-**L3-D1: Multi-Raft, with leadership driven by the controller** [R2-A-steel].
+**L3-D1: Multi-Raft, with leadership steered by the controller** [R2-A-steel, amended in v3.1].
 
 - **Leadership.**
-  - The controller designates every leader through TimeoutNow. There are no autonomous elections.
-  - A controller outage therefore costs liveness, not safety.
-  - Raft's vote rule still guarantees leader completeness.
+  - Each group elects its own leader, as etcd and TiKV run Raft. Pre-vote keeps a replica that
+    can't win, such as one returning from a partition, from deposing a leader. Check-quorum makes
+    a leader cut off from its majority step down, and makes followers that hear from their leader
+    refuse to vote for another.
+  - The controller moves leadership, onto the owner or off a sick broker, by leader transfer
+    (TimeoutNow), as TiKV's placement driver does. A controller outage costs no failover.
+  - Raft's vote rule guarantees leader completeness.
+  - v2.2 had the controller designate every leader, to avoid election storms. Pre-vote and
+    check-quorum are the proven answer to those, and designated leaders made the controller the
+    failure detector for every group, on the failover path.
 - **Efficiency.**
   - Leader = owner broker.
   - Groups are quiescent when idle.
@@ -640,7 +648,7 @@ touch default-profile agents. Their eviction follows the break-even rule in L6-D
 
 | Gate | Pass criterion |
 |---|---|
-| G3.1 | Deterministic simulation + Jepsen + **TLA+ (controller-driven Raft, the split barrier, DecideOnce, effects with `Attempt`/`LateResult`)**: invariants Prefix, TermStable, CommitBeforeActivation, NoResurrect, OutputCommit, DecideOnce, DedupSound, FIFO, Time, TrimSafe |
+| G3.1 | Deterministic simulation + Jepsen + **TLA+ (Raft with pre-vote and check-quorum, the split barrier, DecideOnce, effects with `Attempt`/`LateResult`)**: invariants Prefix, TermStable, CommitBeforeActivation, NoResurrect, OutputCommit, DecideOnce, DedupSound, FIFO, Time, TrimSafe |
 | G3.2 | Commit p50/p99 at light *and* heavy load: bare metal ≤ 100/250 µs; cloud ≤ 1.5/4 ms |
 | G3.3 | Node loss: new leaders within 5 s of detection, which itself takes ≤ 3 s |
 | G3.4 | A false suspicion of a leader: ≤ 1 term change, with zero lost or duplicated outputs |
@@ -649,7 +657,6 @@ touch default-profile agents. Their eviction follows the break-even rule in L6-D
 
 ### L3 Risks
 
-- **Controller availability** gates every failover.
 - **The key service** sits on the failover path.
 
 ---
@@ -1065,7 +1072,7 @@ was updated for v3.0.
 | 7 | Gateway parser RCE | G5.3, G5.8 |
 | 8 | The cost of trust domains (template RAM, sandbox agents) | G1.9, G6.3 |
 | 9 | Image-profile machinery: card misses or seal-sequence gaps | G1.2, plus the whole-image hash |
-| 10 | The controller and key service as availability bottlenecks | G3.3 |
+| 10 | The key service as an availability bottleneck | G3.3 |
 
 **Run these five gates first.** Each is the cheapest information per dollar.
 
@@ -1073,7 +1080,7 @@ was updated for v3.0.
    This takes days, and it decides whether E-actors are affordable for Python.
 2. **G2.5 + G2.7.** Run a capacity model fed by traces of real LLM agents (await counts, state
    sizes, bytes). This is spreadsheet-cheap, and it decides the density claim.
-3. **G3.1, the TLA+ part.** Controller-driven Raft, the split barrier, DecideOnce and the effect
+3. **G3.1, the TLA+ part.** Raft with pre-vote and check-quorum, the split barrier, DecideOnce and the effect
    lifecycle (`Attempt`, `LateResult`, `UpgradeForced`).
 4. **G1.3.** Differential fuzzing across engine builds, architectures and Pulley. This costs
    CPU-hours with existing fuzzers.

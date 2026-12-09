@@ -98,7 +98,9 @@ impl Runtime {
         Ok(())
     }
 
-    /// Campaigns to lead. The node serves once it wins and commits an entry of its own term.
+    /// Campaigns to lead at once, as the controller designates a leader (L3-D1); groups also elect
+    /// leaders on their own as their clocks run. The node serves once it wins and commits an entry
+    /// of its own term.
     pub fn campaign(&mut self) -> Result<()> {
         self.change(|node| {
             node.replica.campaign()?;
@@ -139,11 +141,6 @@ impl Runtime {
 
     pub(crate) fn term(&self) -> u64 {
         self.replica.term()
-    }
-
-    /// Whether this node knows `node` as the leader, or voted for it, in the current term.
-    pub(crate) fn backs(&self, node: u64) -> bool {
-        self.leader() == Some(node) || self.replica.vote() == Some(node)
     }
 
     /// Queues `event` for agent `id`, which may be added later.

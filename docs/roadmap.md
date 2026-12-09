@@ -61,26 +61,30 @@ it is acknowledged. Partitions don't yet carry the tenant in their key, as L3 as
 per-tenant keys.
 
 Step 2 runs a node as `colossal node`, on one thread: it waits on its sockets, hands what arrives to
-its partitions, and sends what they produce. Every node holds a replica of every partition. With no
-controller yet (L3-D2), nodes pick leaders themselves: a follower that has neither heard from its
-leader nor voted for a second campaigns, the next node in line first. A client hears that its input
-was taken once it has committed. If the node it asked fails first, the client hears that the
-outcome is unknown, because nothing removes duplicates until ingress does (L4-D6). Three gaps
-remain. Peers aren't authenticated, so a cluster belongs on a private network. A step or an external
-call holds up the node's loop, so a step slower than a second moves the lead; step 3 runs steps
-beside the loop. And `colossal node` can't yet be given the gateway's endpoints.
+its partitions, and sends what they produce. Every node holds a replica of every partition. Each
+partition's group elects its own leader with raft-rs's pre-vote and check-quorum, set as etcd and
+TiKV set them: a tick every 100 ms, a heartbeat every tick, and an election after one to two seconds
+without one (L3-D1). A client hears that its input was taken once it has committed. If the node it
+asked fails first, the client hears that the outcome is unknown, because nothing removes duplicates
+until ingress does (L4-D6). Four gaps remain. Peers aren't authenticated, so a cluster belongs on a
+private network. A step or an external call holds up the node's loop, so a step slower than a second
+can move the lead; step 3 runs steps beside the loop. `colossal node` can't yet be given the
+gateway's endpoints. And every replica ticks, even in an idle group; quiescence (L3-D1), as
+CockroachDB quiesces ranges and TiKV hibernates regions, waits until a node holds thousands of
+partitions.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed and how often nodes crash or are cut off, and then every choice along the way. The test
-checks after every tick that no two nodes lead a partition in the same term. Once the faults stop,
-every client must be answered, every node must agree on every agent, and each count must include
-every event acknowledged to its client and nothing sent twice.
+checks after every tick that no two nodes lead a partition in the same term. Election timeouts come
+from a generator seeded with the node's id, not raft-rs's unseeded one, so a seed replays exactly.
+Once the faults stop, every client must be answered, every node must agree on every agent, and each
+count must include every event acknowledged to its client and nothing sent twice.
 
 Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv/raft-rs), the
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its
-messages. The caller also ticks the leader's clock and decides when a node campaigns, as the
-design's controller would; a network between machines came with stage 10. Stage 8 left two
+messages. The caller also ticks the clocks, and can make a node campaign at once, as the design's
+controller would by leader transfer; a network between machines came with stage 10. Stage 8 left two
 simplifications. The whole log stays in memory and is applied again after a restart, with no
 snapshots, until step 5 of stage 10. And the sender of an event wasn't told when it committed, so an
 event sent to a leader that died first could be lost; step 2 of stage 10 added receipts, which tell

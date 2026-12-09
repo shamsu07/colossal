@@ -17,7 +17,8 @@ use crate::gateway::Gateway;
 use crate::record::put_bytes;
 use crate::{Error, Result};
 
-const TICK: Duration = Duration::from_millis(20);
+/// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
+const TICK: Duration = Duration::from_millis(100);
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long to wait before connecting again to a peer that refused.
 const RECONNECT: Duration = Duration::from_secs(1);

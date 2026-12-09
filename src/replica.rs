@@ -3,24 +3,36 @@
 //! raft-rs does no I/O: the replica persists what it has ready to the journal and queues its
 //! messages for the caller to deliver, which may lose, repeat or reorder them.
 //!
-//! Nodes never start elections on their own; the controller decides who campaigns (L3-D1). Only
-//! the leader's clock runs, and its heartbeats repair lost messages.
+//! Groups elect their own leaders, as etcd and TiKV run Raft (L3-D1). Pre-vote keeps a node that
+//! can't win from disrupting a leader, and check-quorum makes a leader cut off from its majority
+//! step down. Elections time out after 10 to 20 ticks, ten times the heartbeat, as etcd suggests.
+//!
+//! raft-rs draws each election timeout from the thread's random generator, which nothing can seed.
+//! The replica draws them again from a generator seeded with its node's id, so that a simulated
+//! run is the same every time its seed runs.
 
 use std::mem;
 use std::path::Path;
 
-use raft::eraftpb::{Entry, Message};
+use raft::eraftpb::{Entry, Message, MessageType};
 use raft::storage::MemStorage;
 use raft::{Config, GetEntriesContext, RawNode, StateRole, Storage};
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
 use slog::{Discard, Logger, o};
 
 use crate::journal::Journal;
 use crate::{Error, Result};
 
+const ELECTION_TICKS: usize = 10;
+
 pub(crate) struct Replica {
     node: RawNode<MemStorage>,
     journal: Journal,
     outbox: Vec<Message>,
+    random: ChaCha20Rng,
+    /// raft-rs draws a new timeout whenever its term or role changes, so the replica does too.
+    drawn: Option<(u64, StateRole)>,
 }
 
 impl Replica {
@@ -34,7 +46,10 @@ impl Replica {
         storage.wl().set_hardstate(state);
         let config = Config {
             id,
+            election_tick: ELECTION_TICKS,
             heartbeat_tick: 1,
+            pre_vote: true,
+            check_quorum: true,
             max_size_per_msg: 1 << 20,
             ..Config::default()
         };
@@ -43,6 +58,8 @@ impl Replica {
             node,
             journal,
             outbox: Vec::new(),
+            random: ChaCha20Rng::seed_from_u64(id),
+            drawn: None,
         })
     }
 
@@ -53,12 +70,6 @@ impl Replica {
 
     pub(crate) fn term(&self) -> u64 {
         self.node.raft.term
-    }
-
-    /// The node this one voted for in the current term.
-    pub(crate) fn vote(&self) -> Option<u64> {
-        let vote = self.node.raft.vote;
-        (vote != raft::INVALID_ID).then_some(vote)
     }
 
     pub(crate) fn is_leader(&self) -> bool {
@@ -75,14 +86,30 @@ impl Replica {
         self.node.raft.raft_log.committed
     }
 
+    /// Starts an election at once, skipping pre-vote and the followers' leases as a leadership
+    /// transfer does: how the controller designates a leader (L3-D1). A candidate ignores it.
     pub(crate) fn campaign(&mut self) -> Result<()> {
-        Ok(self.node.campaign()?)
+        let id = self.node.raft.id;
+        let mut timeout = Message::default();
+        timeout.set_msg_type(MessageType::MsgTimeoutNow);
+        timeout.from = id;
+        timeout.to = id;
+        Ok(self.node.step(timeout)?)
     }
 
-    /// Followers' clocks stand still, so they never time out and campaign.
     pub(crate) fn tick(&mut self) {
-        if self.is_leader() {
-            self.node.tick();
+        self.draw_timeout();
+        self.node.tick();
+        self.draw_timeout();
+    }
+
+    fn draw_timeout(&mut self) {
+        let raft = &mut self.node.raft;
+        let role = Some((raft.term, raft.state));
+        if self.drawn != role {
+            self.drawn = role;
+            let draw = usize::try_from(self.random.next_u32()).expect("a u32 fits in a usize");
+            raft.set_randomized_election_timeout(ELECTION_TICKS + draw % ELECTION_TICKS);
         }
     }
 

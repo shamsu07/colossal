@@ -4,11 +4,9 @@
 //! makes its agents' calls, and delivers what it sends, which may be lost, repeated or reordered.
 //! `server` is that caller over TCP, and tests drive it over a simulated network.
 //!
-//! There is no controller yet (L3-D2), so nodes pick leaders themselves. A follower counts the
-//! ticks since it last heard from its partition's leader or voted. After `FAILOVER` ticks the next
-//! node in line after the leader campaigns, after twice as many the one after it, and so on. With
-//! no leader known, the line starts at the partition's preferred node. Raft's heartbeats repair
-//! lost messages, and sending what is unacknowledged again every `RESEND` ticks repairs lost mail.
+//! Each partition's group elects its leader as its clock runs (see `replica`), and Raft's
+//! heartbeats repair lost messages. Sending what is unacknowledged again every `RESEND` ticks
+//! repairs lost mail.
 //!
 //! A client hears that its input was taken only once it has committed (see [`Runtime::receipt`]).
 
@@ -31,8 +29,7 @@ mod wire;
 pub use client::Client;
 pub use wire::{Reply, Request};
 
-const FAILOVER: u64 = 50;
-const RESEND: u64 = 50;
+const RESEND: u64 = 10;
 
 /// A cluster's nodes, and the depth of its partitions. Every node and client of it must agree.
 #[derive(Debug, Clone)]
@@ -47,8 +44,6 @@ pub struct Node {
     cluster: Cluster,
     partitions: BTreeMap<Partition, Runtime>,
     ticks: u64,
-    /// Ticks since each partition last heard from a leader, or this node voted or campaigned.
-    quiet: BTreeMap<Partition, u64>,
     /// Replies waiting on a receipt, by its token, and the connection they go to.
     held: BTreeMap<u64, (u64, Reply)>,
     tokens: u64,
@@ -73,7 +68,6 @@ impl Node {
             cluster,
             partitions,
             ticks: 0,
-            quiet: BTreeMap::new(),
             held: BTreeMap::new(),
             tokens: 0,
             messages: Vec::new(),
@@ -95,7 +89,7 @@ impl Node {
                 runtime.resend();
             }
         }
-        self.fail_over()
+        Ok(())
     }
 
     /// Takes `request`, which arrived on `connection`, a number of the caller's that replies to it
@@ -110,11 +104,6 @@ impl Node {
                     && !is_local_msg(message.msg_type());
                 if is_peer && let Some(runtime) = self.partitions.get_mut(&partition) {
                     runtime.receive(*message)?;
-                    // As in Raft, a vote restarts the count too, so a node doesn't campaign
-                    // against the one it has just voted for.
-                    if runtime.backs(from) {
-                        self.quiet.insert(partition, 0);
-                    }
                 }
             }
             Request::Mail(mail) => self.deliver(mail),
@@ -184,33 +173,6 @@ impl Node {
     pub fn serves(&self, partition: Partition) -> Option<u64> {
         let runtime = self.partitions.get(&partition)?;
         runtime.is_serving().then(|| runtime.term())
-    }
-
-    fn fail_over(&mut self) -> Result<()> {
-        let nodes: Vec<u64> = self.cluster.nodes.keys().copied().collect();
-        let count = u64::try_from(nodes.len()).expect("a node count fits a u64");
-        let place = |node| {
-            let place = nodes.iter().position(|&each| each == node).unwrap_or(0);
-            u64::try_from(place).expect("a node count fits a u64")
-        };
-        for (partition, runtime) in &mut self.partitions {
-            let quiet = self.quiet.entry(*partition).or_default();
-            if runtime.leader() == Some(self.id) {
-                *quiet = 0;
-                continue;
-            }
-            *quiet += 1;
-            let first = match runtime.leader() {
-                Some(leader) => place(leader) + 1,
-                None => partition.prefix % count,
-            };
-            let rank = (place(self.id) + count - first % count) % count + 1;
-            if *quiet >= FAILOVER * rank {
-                *quiet = 0;
-                runtime.campaign()?;
-            }
-        }
-        Ok(())
     }
 
     fn runtime(&mut self, agent: AgentId) -> &mut Runtime {

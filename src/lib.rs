@@ -16,7 +16,7 @@
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
 //! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.
 //!
-//! A [`Runtime`] leaves the network to its caller, which decides who campaigns, ticks the clock,
+//! A [`Runtime`] leaves the network to its caller, which ticks the clock, may designate leaders,
 //! and carries messages between nodes and mail between partitions. A [`Node`] is such a caller: a
 //! process that holds a replica of every partition and talks to other nodes, and to [`Client`]s,
 //! over TCP.
