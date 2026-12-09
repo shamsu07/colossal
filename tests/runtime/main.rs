@@ -170,17 +170,17 @@ fn relay() -> Vec<u8> {
         r#"(module
             (import "rt" "send" (func $send (param i64 i32 i32)))
             (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
-            (memory (export "memory") 1)
-            (data (i32.const 1024) "bounced")
+            (memory (export "memory") 32)
+            (data (i32.const 0) "bounced")
             (global $len (mut i32) (i32.const 0))
             (func (export "agent_buffer") (param $len i32) (result i32)
                 (global.set $len (local.get $len))
-                (i32.const 0))
+                (i32.const 16))
             (func (export "agent_step") (result i32)
-                (if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 2))
-                    (then (call $put (i32.const 1024) (i32.const 7) (i32.const 9)
+                (if (i32.eq (i32.load8_u (i32.const 16)) (i32.const 2))
+                    (then (call $put (i32.const 0) (i32.const 7) (i32.const 25)
                         (i32.sub (global.get $len) (i32.const 9))))
-                    (else (call $send (i64.load (i32.const 1)) (i32.const 9)
+                    (else (call $send (i64.load (i32.const 17)) (i32.const 25)
                         (i32.sub (global.get $len) (i32.const 9)))))
                 (i32.const 1)))"#,
     )
@@ -392,7 +392,10 @@ fn message_arrives_once_across_restarts() {
     let relay = relay();
     let agents: &[&[u8]] = &[&relay, COUNTER];
     let mut runtime = open(&path, agents);
-    let increment = forward(runtime.grant(AgentId(1), AgentId(2)).unwrap(), b"increment");
+    let increment = forward(
+        runtime.grant(AgentId(1), AgentId(2), TENANT).unwrap(),
+        b"increment",
+    );
     runtime.send(AgentId(1), &increment).unwrap();
     runtime.send(AgentId(1), &increment).unwrap();
 

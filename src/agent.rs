@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fmt, io};
+use std::{fmt, io, mem};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -73,6 +73,19 @@ pub(crate) enum Event {
     Message(Vec<u8>),
     /// A message the agent sent through `handle`, which its target's partition refused (L4-D2).
     Bounced { handle: Handle, message: Vec<u8> },
+}
+
+impl Event {
+    /// What the event takes of memory while it waits.
+    pub(crate) fn footprint(&self) -> usize {
+        let (Self::Message(message) | Self::Bounced { message, .. }) = self;
+        footprint(message)
+    }
+}
+
+/// What `message` takes of memory while it waits as an event, or as mail.
+pub(crate) fn footprint(message: &[u8]) -> usize {
+    mem::size_of::<Event>() + message.len()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +158,8 @@ pub(crate) struct Agent {
     tenant: TenantId,
     template: Template,
     state: State,
-    capabilities: BTreeMap<Handle, AgentId>,
+    /// The agent each capability reaches, and its tenant.
+    capabilities: BTreeMap<Handle, (AgentId, TenantId)>,
     /// The front event is the one the open invocation handles.
     inbox: VecDeque<Event>,
     in_flight: Vec<Step>,
@@ -222,12 +236,12 @@ impl Agent {
         self.inbox.push_back(event);
     }
 
-    pub(crate) fn grant(&mut self, handle: Handle, target: AgentId) {
-        self.capabilities.insert(handle, target);
+    pub(crate) fn grant(&mut self, handle: Handle, target: AgentId, tenant: TenantId) {
+        self.capabilities.insert(handle, (target, tenant));
     }
 
-    /// The agent a held capability reaches.
-    pub(crate) fn target(&self, handle: Handle) -> Option<AgentId> {
+    /// The agent a held capability reaches, and its tenant.
+    pub(crate) fn target(&self, handle: Handle) -> Option<(AgentId, TenantId)> {
         self.capabilities.get(&handle).copied()
     }
 
@@ -379,7 +393,7 @@ mod tests {
 
     fn agent() -> Agent {
         let mut agent = Agent::new(AgentId(1), TenantId(1), Template::new(b""));
-        agent.grant(Handle(7), AgentId(2));
+        agent.grant(Handle(7), AgentId(2), TenantId(2));
         agent.queue(Event::Message(b"go".to_vec()));
         agent
     }

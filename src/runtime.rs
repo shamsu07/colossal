@@ -40,7 +40,7 @@ pub struct Runtime {
     unproposed: Vec<Release>,
     /// Agents that may have a step to start.
     ready: BTreeSet<AgentId>,
-    /// What each tenant's agents have waiting in their queues, as [`footprint`] counts it.
+    /// What each tenant's agents have waiting in their queues, as [`Event::footprint`] counts it.
     backlog: HashMap<TenantId, usize>,
     /// Held back until their entry, by index, commits.
     waiting: Vec<(u64, Release)>,
@@ -193,6 +193,11 @@ impl Runtime {
     /// taken before or came ahead of one still missing, and is acknowledged once that commits. A
     /// message for an agent whose tenant has too much waiting is refused instead, and goes back to
     /// its sender as a bounce. Bounces are never refused.
+    ///
+    /// An acknowledgement says how much room the agent's tenant has left, and the sender holds
+    /// further messages for that tenant's agents until there is room for them, so that they
+    /// wait instead of bouncing. A sender that holds messages asks for the room every
+    /// [`Runtime::resend`].
     pub fn deliver(&mut self, mail: Mail) -> Result<()> {
         self.check_serving()?;
         if mail.to() != self.partition {
@@ -209,30 +214,60 @@ impl Runtime {
                 if !self.partition.holds(agent) {
                     return Err(Error::WrongPartition);
                 }
-                let ack = |through| Mail::Ack {
-                    from: self.partition,
-                    to: from,
-                    through,
-                };
                 match self.channels.admit(from, seq) {
                     Admission::Take => {
-                        self.unproposed.push(Release::Mail(ack(seq)));
                         self.take(from, seq, agent, letter);
+                        let ack = self.ack(from, seq, agent);
+                        self.unproposed.push(Release::Mail(ack));
                     }
                     Admission::Taken {
                         acked: Some(through),
-                    } => self.mail.push(ack(through)),
+                    } => {
+                        let ack = self.ack(from, through, agent);
+                        self.mail.push(ack);
+                    }
                     Admission::Taken { acked: None } | Admission::Early => {}
                 }
             }
-            Mail::Ack { from, through, .. } => {
-                if self.channels.is_new_ack(from, through) {
-                    self.batch.append_acked(from, through);
-                    self.apply(Record::Acked { to: from, through });
+            Mail::Ack {
+                from,
+                through,
+                rooms,
+                ..
+            } => {
+                if self.channels.is_new_ack(from, through, &rooms) {
+                    self.batch.append_acked(from, through, &rooms);
+                    let sent = self.channels.acknowledge(from, through, &rooms);
+                    self.unproposed.extend(sent.into_iter().map(Release::Mail));
                 }
+            }
+            Mail::Blocked { from, tenants, .. } => {
+                let rooms = tenants
+                    .into_iter()
+                    .map(|tenant| (tenant, self.room(tenant)));
+                self.mail.push(Mail::Ack {
+                    from: self.partition,
+                    to: from,
+                    through: self.channels.acknowledged(from),
+                    rooms: rooms.collect(),
+                });
             }
         }
         Ok(())
+    }
+
+    /// An acknowledgement to `from` through `through`, with the room left for `agent`'s tenant.
+    fn ack(&self, from: Partition, through: u64, agent: AgentId) -> Mail {
+        let tenant = self.agents.get(&agent).map(Agent::tenant);
+        Mail::Ack {
+            from: self.partition,
+            to: from,
+            through,
+            rooms: tenant
+                .map(|tenant| (tenant, self.room(tenant)))
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// Mail for the caller to carry to other partitions. Each message leaves once it commits here,
@@ -257,16 +292,19 @@ impl Runtime {
         mem::take(&mut self.receipts)
     }
 
-    /// On the serving leader, sends every unacknowledged message again, for any lost on the way.
+    /// On the serving leader, sends every unacknowledged message again, for any lost on the way,
+    /// and asks for room wherever messages are held.
     pub fn resend(&mut self) {
         if self.serving {
             self.mail.extend(self.channels.unacked().cloned());
+            self.mail.extend(self.channels.blocked());
         }
     }
 
-    /// Lets agent `holder` message agent `target`, through the returned handle. Either agent may be
-    /// added later. Tell the holder its handle, for example in an event.
-    pub fn grant(&mut self, holder: AgentId, target: AgentId) -> Result<Handle> {
+    /// Lets agent `holder` message agent `target`, an agent of `tenant`, through the returned
+    /// handle. Either agent may be added later. Tell the holder its handle, for example in an
+    /// event.
+    pub fn grant(&mut self, holder: AgentId, target: AgentId, tenant: TenantId) -> Result<Handle> {
         self.check_serving()?;
         if !self.partition.holds(holder) {
             return Err(Error::WrongPartition);
@@ -274,8 +312,13 @@ impl Runtime {
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         let handle = Handle(u64::from_le_bytes(bytes));
-        self.batch.append_grant(holder, handle, target);
-        self.apply(Record::Agent(holder, AgentRecord::Grant { handle, target }));
+        self.batch.append_grant(holder, handle, target, tenant);
+        let grant = AgentRecord::Grant {
+            handle,
+            target,
+            tenant,
+        };
+        self.apply(Record::Agent(holder, grant));
         Ok(handle)
     }
 
@@ -373,9 +416,7 @@ impl Runtime {
                 self.batch
                     .append_refused(from, seq, sender, handle, &message);
                 self.channels.take(from, seq);
-                let mail = self
-                    .channels
-                    .send(sender, Letter::Bounced { handle, message });
+                let mail = self.channels.bounce(sender, handle, message);
                 self.unproposed.push(Release::Mail(mail));
                 return;
             }
@@ -405,10 +446,22 @@ impl Runtime {
     /// Whether agent `id`'s tenant can have more waiting. An agent not added yet has no tenant to
     /// count against.
     fn has_room(&self, id: AgentId) -> bool {
-        self.agents.get(&id).is_none_or(|agent| {
-            let backlog = self.backlog.get(&agent.tenant()).copied().unwrap_or(0);
-            backlog < MAX_BACKLOG
-        })
+        self.agents
+            .get(&id)
+            .is_none_or(|agent| self.room(agent.tenant()) > 0)
+    }
+
+    /// What more `tenant` can have waiting here: in its agents' queues, and sent by them and held
+    /// for credit.
+    fn room(&self, tenant: TenantId) -> u64 {
+        let queued = self.backlog.get(&tenant).copied().unwrap_or(0);
+        let waiting = queued + self.channels.held(tenant);
+        MAX_BACKLOG.saturating_sub(waiting) as u64
+    }
+
+    /// The tenant of agent `id`, if it has been added.
+    pub(crate) fn tenant(&self, id: AgentId) -> Option<TenantId> {
+        self.agents.get(&id).map(Agent::tenant)
     }
 
     fn journal_step(&mut self, answer: Answer) {
@@ -420,6 +473,7 @@ impl Runtime {
             return;
         };
         self.batch.append_step(id, &step);
+        let sender = (id, agent.tenant());
         let sent: Vec<_> = step
             .messages()
             .map(|(handle, message)| {
@@ -433,27 +487,37 @@ impl Runtime {
             .extend(agent.pending_call().map(Release::Call));
         self.ready.insert(id);
         for (handle, to, message) in sent {
-            self.route(id, handle, to, message);
+            self.route(sender, handle, to, message);
         }
     }
 
-    /// Mails `message` if `to` is in another partition, whose leader decides whether to take it.
-    /// Otherwise queues it for `to`, or bounces it back to `sender` if `to`'s tenant has too much
-    /// waiting.
-    fn route(&mut self, sender: AgentId, handle: Handle, to: AgentId, message: Vec<u8>) {
-        if !self.partition.holds(to) {
-            self.batch.append_sent(sender, handle, to, &message);
+    /// Sends `message`, which `sender` sent through its `handle`, to `to`, both an agent and its
+    /// tenant. In this partition it is queued if `to`'s tenant has room, and bounces back if not.
+    /// In another, whose leader decides, it is mailed, or held until that leader says there is
+    /// room for it, unless `sender`'s tenant has no room to hold it either, when it bounces.
+    fn route(
+        &mut self,
+        (sender, tenant): (AgentId, TenantId),
+        handle: Handle,
+        (to, to_tenant): (AgentId, TenantId),
+        message: Vec<u8>,
+    ) {
+        let here = self.partition.holds(to);
+        if here && self.has_room(to) {
+            self.queue(to, Event::Message(message));
+        } else if here || (self.channels.must_wait(to, to_tenant) && !self.has_room(sender)) {
+            self.queue(sender, Event::Bounced { handle, message });
+        } else {
+            self.batch
+                .append_sent((sender, tenant), handle, (to, to_tenant), &message);
             let letter = Letter::Sent {
                 sender,
                 handle,
                 message,
             };
-            let mail = self.channels.send(to, letter);
-            self.unproposed.push(Release::Mail(mail));
-        } else if self.has_room(to) {
-            self.queue(to, Event::Message(message));
-        } else {
-            self.queue(sender, Event::Bounced { handle, message });
+            if let Some(mail) = self.channels.send(tenant, to, to_tenant, letter) {
+                self.unproposed.push(Release::Mail(mail));
+            }
         }
     }
 
@@ -505,7 +569,7 @@ impl Runtime {
                 Release::Mail(mail) => {
                     match mail {
                         Mail::Ack { to, through, .. } => self.channels.acked(to, through),
-                        Mail::Message { .. } => {}
+                        Mail::Message { .. } | Mail::Blocked { .. } => {}
                     }
                     self.mail.push(mail);
                 }
@@ -551,8 +615,10 @@ impl Runtime {
             Record::Agent(id, record) => self.apply_to(id, record),
             Record::Sent {
                 sender,
+                tenant,
                 handle,
                 to,
+                to_tenant,
                 message,
             } => {
                 let letter = Letter::Sent {
@@ -560,7 +626,7 @@ impl Runtime {
                     handle,
                     message,
                 };
-                self.channels.send(to, letter);
+                self.channels.send(tenant, to, to_tenant, letter);
             }
             Record::Received {
                 from,
@@ -579,10 +645,11 @@ impl Runtime {
                 message,
             } => {
                 self.channels.take(from, seq);
-                self.channels
-                    .send(sender, Letter::Bounced { handle, message });
+                self.channels.bounce(sender, handle, message);
             }
-            Record::Acked { to, through } => self.channels.retire(to, through),
+            Record::Acked { to, through, rooms } => {
+                self.channels.acknowledge(to, through, &rooms);
+            }
             Record::Input {
                 request,
                 agent,
@@ -679,28 +746,26 @@ impl fmt::Debug for Runtime {
 /// one frame.
 const MAX_BACKLOG: usize = 16 << 20;
 
-/// What a queued event takes of memory.
-fn footprint(event: &Event) -> usize {
-    let (Event::Message(message) | Event::Bounced { message, .. }) = event;
-    mem::size_of::<Event>() + message.len()
-}
-
 /// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's.
 fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) {
     match record {
         AgentRecord::Event(event) => {
-            *backlog += footprint(&event);
+            *backlog += event.footprint();
             agent.queue(event);
         }
         AgentRecord::Step(step) => settle(agent, step, backlog),
-        AgentRecord::Grant { handle, target } => agent.grant(handle, target),
+        AgentRecord::Grant {
+            handle,
+            target,
+            tenant,
+        } => agent.grant(handle, target, tenant),
     }
 }
 
 fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) {
     if let Some(event) = agent.settle(step) {
         *backlog = backlog
-            .checked_sub(footprint(&event))
+            .checked_sub(event.footprint())
             .expect("an event was counted when it was queued");
     }
 }

@@ -66,7 +66,7 @@ fn a_message_for_a_tenant_with_a_full_backlog_bounces_back_to_its_sender() {
     runtime
         .add(AgentId(2), TenantId(2), &Template::new(COUNTER))
         .unwrap();
-    let handle = runtime.grant(AgentId(1), AgentId(2)).unwrap();
+    let handle = runtime.grant(AgentId(1), AgentId(2), TenantId(2)).unwrap();
     let call = fill_backlog(&mut runtime, AgentId(2));
 
     runtime

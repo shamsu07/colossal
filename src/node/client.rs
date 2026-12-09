@@ -51,7 +51,8 @@ impl Client {
         }
     }
 
-    /// See [`Runtime::grant`](crate::Runtime::grant). Returns once the grant has committed.
+    /// See [`Runtime::grant`](crate::Runtime::grant). Returns once the grant has committed. Fails
+    /// if the cluster has no agent `target`.
     pub fn grant(&mut self, holder: AgentId, target: AgentId) -> Result<Handle> {
         match self.request(holder, &Request::Grant { holder, target })? {
             Reply::Granted(handle) => Ok(handle),

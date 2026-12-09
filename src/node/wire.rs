@@ -3,9 +3,9 @@
 use prost::Message as _;
 use raft::eraftpb::Message;
 
-use crate::agent::{AgentId, Handle, State};
+use crate::agent::{AgentId, Handle, State, TenantId};
 use crate::partition::{Letter, Mail, Partition};
-use crate::record::{Reader, RequestId, put_bytes, put_partition};
+use crate::record::{Reader, RequestId, put_bytes, put_partition, put_rooms};
 use crate::{Error, Result};
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -66,11 +66,26 @@ impl Request {
                 out.extend(agent.0.to_le_bytes());
                 put_letter(&mut out, letter);
             }
-            Self::Mail(Mail::Ack { from, to, through }) => {
+            Self::Mail(Mail::Ack {
+                from,
+                to,
+                through,
+                rooms,
+            }) => {
                 out.push(2);
                 put_partition(&mut out, *from);
                 put_partition(&mut out, *to);
                 out.extend(through.to_le_bytes());
+                put_rooms(&mut out, rooms);
+            }
+            Self::Mail(Mail::Blocked { from, to, tenants }) => {
+                out.push(6);
+                put_partition(&mut out, *from);
+                put_partition(&mut out, *to);
+                out.extend((tenants.len() as u64).to_le_bytes());
+                for tenant in tenants {
+                    out.extend(tenant.0.to_le_bytes());
+                }
             }
             Self::Send {
                 request,
@@ -113,6 +128,7 @@ impl Request {
                 from: frame.partition()?,
                 to: frame.partition()?,
                 through: frame.u64()?,
+                rooms: frame.rooms()?,
             }),
             3 => Self::Send {
                 request: RequestId(u128::from_le_bytes(frame.array()?)),
@@ -124,6 +140,13 @@ impl Request {
                 target: AgentId(frame.u64()?),
             },
             5 => Self::State(AgentId(frame.u64()?)),
+            6 => Self::Mail(Mail::Blocked {
+                from: frame.partition()?,
+                to: frame.partition()?,
+                tenants: (0..frame.u64()?)
+                    .map(|_| Ok(TenantId(frame.u64()?)))
+                    .collect::<Result<_>>()?,
+            }),
             _ => return Err(corrupt("request kind")),
         })
     }
@@ -225,6 +248,28 @@ fn corrupt(what: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledgements_and_probes_decode_as_they_were_encoded() {
+        let from = Partition::of(AgentId(1), 1);
+        let to = Partition::of(AgentId(3), 1);
+        let ack = Mail::Ack {
+            from,
+            to,
+            through: 4,
+            rooms: vec![(TenantId(1), 7), (TenantId(2), 0)],
+        };
+        let blocked = Mail::Blocked {
+            from,
+            to,
+            tenants: vec![TenantId(1), TenantId(2)],
+        };
+        for mail in [ack, blocked] {
+            let frame = Request::Mail(mail.clone()).encode();
+            let decoded = Request::decode(&frame).unwrap();
+            assert!(matches!(decoded, Request::Mail(decoded) if decoded == mail));
+        }
+    }
 
     #[test]
     fn letters_decode_as_they_were_encoded() {

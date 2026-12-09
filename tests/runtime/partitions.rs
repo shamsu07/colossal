@@ -38,12 +38,24 @@ impl Pair {
 
     /// Has the relay forward an increment to the counter, and returns the mail that leaves.
     fn forward_increment(&self, sender: &mut Runner) -> Vec<Mail> {
-        let handle = sender.grant(self.relay, self.counter).unwrap();
-        sender
-            .send(self.relay, &forward(handle, b"increment"))
-            .unwrap();
+        let handle = sender.grant(self.relay, self.counter, TENANT).unwrap();
+        self.forward(sender, handle, b"increment")
+    }
+
+    /// Has the relay send `message` through `handle`, and returns the mail that leaves.
+    fn forward(&self, sender: &mut Runner, handle: Handle, message: &[u8]) -> Vec<Mail> {
+        sender.send(self.relay, &forward(handle, message)).unwrap();
         assert!(sender.run().unwrap().is_empty());
         sender.take_mail()
+    }
+
+    /// Has the relay send the counter 64 KiB, which spends the credit a partition starts with
+    /// for the counter's tenant. Returns the handle it sent through, and the mail that leaves.
+    fn spend_first_credit(&self, sender: &mut Runner) -> (Handle, Mail) {
+        let handle = sender.grant(self.relay, self.counter, TENANT).unwrap();
+        let mut sent = self.forward(sender, handle, "x".repeat(64 << 10).as_bytes());
+        assert_eq!(sent.len(), 1);
+        (handle, sent.remove(0))
     }
 
     fn ack(&self, through: u64) -> Mail {
@@ -51,8 +63,25 @@ impl Pair {
             from: Partition::of(self.counter, 1),
             to: Partition::of(self.relay, 1),
             through,
+            rooms: Vec::new(),
         }
     }
+}
+
+/// `mail` without the rooms its acknowledgements report.
+fn without_rooms(mail: Vec<Mail>) -> Vec<Mail> {
+    let strip = |mail| match mail {
+        Mail::Ack {
+            from, to, through, ..
+        } => Mail::Ack {
+            from,
+            to,
+            through,
+            rooms: Vec::new(),
+        },
+        Mail::Message { .. } | Mail::Blocked { .. } => mail,
+    };
+    mail.into_iter().map(strip).collect()
 }
 
 #[test]
@@ -75,10 +104,10 @@ fn a_message_to_another_partition_becomes_one_event() {
         "acknowledged only once it commits"
     );
     let call = amount_call(&mut receiver, pair.counter);
-    assert_eq!(receiver.take_mail(), [pair.ack(1)]);
+    assert_eq!(without_rooms(receiver.take_mail()), [pair.ack(1)]);
     receiver.deliver(sent[0].clone()).unwrap();
     assert_eq!(
-        receiver.take_mail(),
+        without_rooms(receiver.take_mail()),
         [pair.ack(1)],
         "a copy that arrives after the first commits is acknowledged again"
     );
@@ -122,12 +151,12 @@ fn mail_survives_restarts_on_both_sides() {
     drop(receiver);
     let mut receiver = pair.open(pair.counter, COUNTER);
     assert_eq!(
-        receiver.take_mail(),
+        without_rooms(receiver.take_mail()),
         [pair.ack(1)],
         "a new leader acknowledges what was taken"
     );
     receiver.deliver(sent[0].clone()).unwrap();
-    assert_eq!(receiver.take_mail(), [pair.ack(1)]);
+    assert_eq!(without_rooms(receiver.take_mail()), [pair.ack(1)]);
     let calls = receiver.run().unwrap();
     assert_eq!(calls.len(), 1, "the one invocation still waits on its call");
 
@@ -150,21 +179,25 @@ fn a_message_refused_once_bounces_back_once() {
     receiver.deliver(sent[0].clone()).unwrap();
     assert!(receiver.run().unwrap().is_empty());
     let refused = receiver.take_mail();
-    assert_eq!(refused.len(), 2);
-    assert_eq!(refused[0], pair.ack(1));
+    let [bounce, ack] = &refused[..] else {
+        panic!("{refused:?}");
+    };
     assert!(matches!(
-        &refused[1],
+        bounce,
         Mail::Message { agent, letter: Letter::Bounced { message, .. }, .. }
             if *agent == pair.relay && message == b"increment"
+    ));
+    assert!(matches!(
+        ack,
+        Mail::Ack { through: 1, rooms, .. } if *rooms == [(TENANT, 0)]
     ));
 
     // The refusal stands once there is room: a copy that comes later is acknowledged again.
     receiver.resume(&call, b"1").unwrap();
     receiver.run().unwrap();
     receiver.deliver(sent[0].clone()).unwrap();
-    assert_eq!(receiver.take_mail(), [pair.ack(1)]);
+    assert_eq!(without_rooms(receiver.take_mail()), [pair.ack(1)]);
 
-    let bounce = refused[1].clone();
     sender.deliver(bounce.clone()).unwrap();
     sender.deliver(bounce.clone()).unwrap();
     assert!(sender.run().unwrap().is_empty());
@@ -173,18 +206,192 @@ fn a_message_refused_once_bounces_back_once() {
         from: Partition::of(pair.relay, 1),
         to: Partition::of(pair.counter, 1),
         through: 1,
+        rooms: Vec::new(),
     };
-    assert_eq!(sender.take_mail(), slice::from_ref(&taken));
+    assert_eq!(without_rooms(sender.take_mail()), slice::from_ref(&taken));
 
     drop(receiver);
     let mut receiver = pair.open(pair.counter, COUNTER);
     assert_eq!(
         receiver.take_mail(),
-        refused,
+        [pair.ack(1), bounce.clone()],
         "unacknowledged, so the bounce is sent again"
     );
     receiver.deliver(taken).unwrap();
     receiver.run().unwrap();
     drop(receiver);
-    assert_eq!(pair.open(pair.counter, COUNTER).take_mail(), [pair.ack(1)]);
+    let mail = pair.open(pair.counter, COUNTER).take_mail();
+    assert_eq!(without_rooms(mail), [pair.ack(1)]);
+}
+
+#[test]
+fn acknowledgements_give_credit_as_messages_are_taken() {
+    let pair = Pair::new();
+    let relay = relay();
+    let mut sender = pair.open(pair.relay, &relay);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    let (handle, sent) = pair.spend_first_credit(&mut sender);
+
+    receiver.deliver(sent).unwrap();
+    amount_call(&mut receiver, pair.counter);
+    for mail in receiver.take_mail() {
+        sender.deliver(mail).unwrap();
+    }
+    sender.run().unwrap();
+    let sent = pair.forward(&mut sender, handle, b"increment");
+    assert!(
+        matches!(&sent[..], [Mail::Message { seq: 2, .. }]),
+        "the counter's tenant had room, so the next message goes at once"
+    );
+}
+
+#[test]
+fn a_sender_holds_messages_for_a_full_tenant_until_it_has_room() {
+    let pair = Pair::new();
+    let relay = relay();
+    let mut sender = pair.open(pair.relay, &relay);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    let call = fill_backlog(&mut receiver, pair.counter);
+    let (handle, sent) = pair.spend_first_credit(&mut sender);
+
+    // The first message is refused, and its acknowledgement says there is no room.
+    receiver.deliver(sent).unwrap();
+    receiver.run().unwrap();
+    for mail in receiver.take_mail() {
+        sender.deliver(mail).unwrap();
+    }
+    sender.run().unwrap();
+    assert_eq!(bounced(&sender, pair.relay).map(str::len), Some(64 << 10));
+    sender.take_mail();
+    assert!(pair.forward(&mut sender, handle, b"second").is_empty());
+    assert!(pair.forward(&mut sender, handle, b"third").is_empty());
+
+    drop(sender);
+    let mut sender = pair.open(pair.relay, &relay);
+    assert!(
+        matches!(&sender.take_mail()[..], [Mail::Ack { .. }]),
+        "held messages stay held"
+    );
+    sender.resend();
+    let probe = sender.take_mail();
+    let blocked = Mail::Blocked {
+        from: Partition::of(pair.relay, 1),
+        to: Partition::of(pair.counter, 1),
+        tenants: vec![TENANT],
+    };
+    assert_eq!(probe, slice::from_ref(&blocked));
+    receiver.deliver(blocked.clone()).unwrap();
+    let answer = receiver.take_mail();
+    assert!(matches!(
+        &answer[..],
+        [Mail::Ack { through: 1, rooms, .. }] if *rooms == [(TENANT, 0)]
+    ));
+    sender.deliver(answer[0].clone()).unwrap();
+    sender.run().unwrap();
+    assert!(sender.take_mail().is_empty(), "still no room");
+
+    // The call's result ends the counter's first invocation, which makes room.
+    receiver.resume(&call, b"1").unwrap();
+    receiver.run().unwrap();
+    receiver.deliver(blocked).unwrap();
+    for mail in receiver.take_mail() {
+        sender.deliver(mail).unwrap();
+    }
+    sender.run().unwrap();
+    let sent = sender.take_mail();
+    let letters: Vec<_> = sent
+        .iter()
+        .map(|mail| match mail {
+            Mail::Message {
+                seq,
+                letter: Letter::Sent { message, .. },
+                ..
+            } => (*seq, message.as_slice()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(letters, [(2, &b"second"[..]), (3, &b"third"[..])]);
+    drop(sender);
+    let mail = pair.open(pair.relay, &relay).take_mail();
+    assert!(
+        sent.iter().all(|sent| mail.contains(sent)),
+        "a new leader sends them again under the same numbers"
+    );
+    for mail in sent {
+        receiver.deliver(mail).unwrap();
+    }
+    receiver.run().unwrap();
+    assert!(
+        matches!(
+            &without_rooms(receiver.take_mail())[..],
+            [Mail::Ack { through: 2, .. }, Mail::Ack { through: 3, .. }]
+        ),
+        "taken, not refused"
+    );
+}
+
+#[test]
+fn a_message_that_must_wait_bounces_if_its_senders_tenant_is_full() {
+    let pair = Pair::new();
+    let relay = relay();
+    let mut sender = pair.open(pair.relay, &relay);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    fill_backlog(&mut receiver, pair.counter);
+    let (handle, sent) = pair.spend_first_credit(&mut sender);
+    receiver.deliver(sent).unwrap();
+    receiver.run().unwrap();
+    let refused = receiver.take_mail();
+    let ack = refused
+        .into_iter()
+        .find(|mail| matches!(mail, Mail::Ack { .. }));
+    sender.deliver(ack.unwrap()).unwrap();
+    sender.run().unwrap();
+
+    // The relay's next event is queued, and then the rest of its tenant's room is taken.
+    let hog = (2..1000)
+        .map(AgentId)
+        .find(|&id| id != pair.relay && Partition::of(pair.relay, 1).holds(id))
+        .unwrap();
+    sender.add(hog, TENANT, &Template::new(COUNTER)).unwrap();
+    sender
+        .send(pair.relay, &forward(handle, b"second"))
+        .unwrap();
+    let event = vec![0; 1 << 20];
+    let taken = (0..32)
+        .take_while(|_| sender.send(hog, &event).is_ok())
+        .count();
+    assert!(taken < 32, "never refused");
+    sender.run().unwrap();
+    assert_eq!(bounced(&sender, pair.relay), Some("second"));
+    assert!(sender.take_mail().is_empty(), "it never left");
+}
+
+#[test]
+fn held_messages_count_against_their_senders_tenant() {
+    let pair = Pair::new();
+    let relay = relay();
+    let mut sender = pair.open(pair.relay, &relay);
+    let mut receiver = pair.open(pair.counter, COUNTER);
+    fill_backlog(&mut receiver, pair.counter);
+    let (handle, sent) = pair.spend_first_credit(&mut sender);
+    receiver.deliver(sent).unwrap();
+    receiver.run().unwrap();
+    for mail in receiver.take_mail() {
+        sender.deliver(mail).unwrap();
+    }
+    sender.run().unwrap();
+    sender.take_mail();
+
+    let event = forward(handle, &vec![b'x'; 1 << 20]);
+    let held = (0..32)
+        .take_while(|_| {
+            let sent = sender.send(pair.relay, &event);
+            sent.is_ok() && sender.run().unwrap().is_empty()
+        })
+        .count();
+    assert_eq!(
+        held, 16,
+        "16 MiB held, and then the tenant's input is refused"
+    );
+    assert!(sender.take_mail().is_empty());
 }

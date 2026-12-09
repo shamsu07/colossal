@@ -116,7 +116,10 @@ impl Node {
                 self.reply_once_committed(connection, agent, taken.map(|()| Reply::Done));
             }
             Request::Grant { holder, target } => {
-                let taken = self.runtime(holder).grant(holder, target);
+                let taken = match self.runtime(target).tenant(target) {
+                    Some(tenant) => self.runtime(holder).grant(holder, target, tenant),
+                    None => Err(Error::NoAgent(target)),
+                };
                 self.reply_once_committed(connection, holder, taken.map(Reply::Granted));
             }
             Request::State(agent) => {

@@ -16,7 +16,7 @@ fn an_agent_reaches_only_agents_it_holds_a_capability_for() {
     let relay = relay();
     let agents: &[&[u8]] = &[&relay, COUNTER, COUNTER];
     let mut runtime = open(&path, agents);
-    let granted = runtime.grant(AgentId(1), AgentId(2)).unwrap();
+    let granted = runtime.grant(AgentId(1), AgentId(2), TENANT).unwrap();
     runtime
         .send(AgentId(1), &forward(granted, b"increment"))
         .unwrap();

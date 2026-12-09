@@ -131,12 +131,26 @@ any message, and is never refused itself, as SMTP sends bounces from the null ad
 is ever bounced (RFC 5321), so bounces can't loop. Each message becomes exactly one event, where
 it was sent or as a bounce where it came from.
 
-Gaps remain. A sender learns that a tenant is full only by sending into it: the credit windows
-L4-D3 has receivers grant with their acknowledgements, so that senders wait instead, are still to
-come, as is a bound on the mail a sender holds unacknowledged. The budget is each partition's own,
-not a share of one for the whole cluster leased to each node, as L6-D5 has it. And the rates
-L6-D5 lists (gas, journal bytes and wake I/O per second, per tenant) and the share kept for new
-sessions are still to come.
+Mail between partitions waits instead of bouncing where it can, with the credit windows L4-D3
+asks for. Each acknowledgement says how much room the agent's tenant has left, and the sender lets
+messages for that tenant's agents go only while what it has sent beyond what was acknowledged fits
+in that room. It holds the rest, in order. This is TCP's receive window, kept per tenant on a
+channel the tenants share, as HTTP/2 keeps one per stream on a shared connection, so that one full
+tenant holds up no other's mail. A partition may send another 64 KiB for a tenant before it hears,
+as an HTTP/2 stream starts with a 64 KiB window. A held message takes its sequence number only when
+it goes, so every replica of the sender releases it alike from the journal. Bounces never wait. A
+sender that holds messages asks for the room again every second, as TCP probes a zero window and
+QUIC sends `STREAM_DATA_BLOCKED`, so a lost answer can't leave them waiting for good. Held messages
+count against their sender's tenant, and a message that would have to wait bounces at once if that
+tenant has no room either. To know whose credit a message uses, a grant names the target's tenant,
+which the node looks up. The room is not reserved for a sender, as a TCP window's buffer is: several
+partitions may each hear of the same room, so a message can still bounce, and the 64 KiB a sender
+starts with is spent even when the tenant is full.
+
+Gaps remain. A held message waits for as long as its receiver has no room; timeouts are left to
+SDKs (L4). The budget is each partition's own, not a share of one for the whole cluster leased to
+each node, as L6-D5 has it. And the rates L6-D5 lists (gas, journal bytes and wake I/O per second,
+per tenant) and the share kept for new sessions are still to come.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and

@@ -13,8 +13,8 @@
 //! of the node's: not the journal, the network or credentials. A worker replays an invocation's
 //! earlier steps on a fresh instance before running the next one. At most one step per core runs
 //! at once, and the cores are shared fairly between tenants. A tenant whose input piles up faster
-//! than its share runs is refused more with [`Error::Busy`], and messages other agents send it
-//! bounce back to them, while call results still go in. External calls go out from a gateway
+//! than its share runs is refused more with [`Error::Busy`], and messages other agents send it wait
+//! for room or bounce back to them, while call results still go in. External calls go out from a gateway
 //! process per tenant, which holds that tenant's credentials and nothing else.
 //!
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an

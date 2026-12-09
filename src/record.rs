@@ -9,7 +9,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Event, Handle, Output, Status, Step};
+use crate::agent::{AgentId, Event, Handle, Output, Status, Step, TenantId};
 use crate::partition::Partition;
 use crate::{Error, Result};
 
@@ -17,11 +17,14 @@ use crate::{Error, Result};
 pub(crate) enum Record {
     /// For an agent of this partition, or an event to send one elsewhere.
     Agent(AgentId, AgentRecord),
-    /// `sender` sent `message` through its `handle` to `to`, an agent of another partition.
+    /// `sender`, an agent of `tenant`, sent `message` through its `handle` to `to`, an agent of
+    /// `to_tenant` in another partition.
     Sent {
         sender: AgentId,
+        tenant: TenantId,
         handle: Handle,
         to: AgentId,
+        to_tenant: TenantId,
         message: Vec<u8>,
     },
     /// The `seq`th message from partition `from`, taken: an event for `agent`.
@@ -40,8 +43,13 @@ pub(crate) enum Record {
         handle: Handle,
         message: Vec<u8>,
     },
-    /// Partition `to` has taken this one's messages through the `through`th.
-    Acked { to: Partition, through: u64 },
+    /// Partition `to` has taken this one's messages through the `through`th, and has had the
+    /// room for each tenant in `rooms` since.
+    Acked {
+        to: Partition,
+        through: u64,
+        rooms: Vec<(TenantId, u64)>,
+    },
     /// An event from outside the cluster for `agent`, taken only if no recent input had the same
     /// `request`.
     Input {
@@ -74,7 +82,12 @@ impl fmt::Display for RequestId {
 pub(crate) enum AgentRecord {
     Event(Event),
     Step(Step),
-    Grant { handle: Handle, target: AgentId },
+    /// A capability to reach `target`, an agent of `tenant`.
+    Grant {
+        handle: Handle,
+        target: AgentId,
+        tenant: TenantId,
+    },
 }
 
 /// One entry's records, encoded as they are added.
@@ -96,11 +109,18 @@ impl Batch {
         put_bytes(&mut self.0, &record);
     }
 
-    pub(crate) fn append_grant(&mut self, agent: AgentId, handle: Handle, target: AgentId) {
+    pub(crate) fn append_grant(
+        &mut self,
+        agent: AgentId,
+        handle: Handle,
+        target: AgentId,
+        tenant: TenantId,
+    ) {
         let mut record = vec![2];
         record.extend(agent.0.to_le_bytes());
         record.extend(handle.0.to_le_bytes());
         record.extend(target.0.to_le_bytes());
+        record.extend(tenant.0.to_le_bytes());
         put_bytes(&mut self.0, &record);
     }
 
@@ -121,15 +141,17 @@ impl Batch {
 
     pub(crate) fn append_sent(
         &mut self,
-        sender: AgentId,
+        (sender, tenant): (AgentId, TenantId),
         handle: Handle,
-        to: AgentId,
+        (to, to_tenant): (AgentId, TenantId),
         message: &[u8],
     ) {
         let mut record = vec![6];
         record.extend(sender.0.to_le_bytes());
+        record.extend(tenant.0.to_le_bytes());
         record.extend(handle.0.to_le_bytes());
         record.extend(to.0.to_le_bytes());
+        record.extend(to_tenant.0.to_le_bytes());
         put_bytes(&mut record, message);
         put_bytes(&mut self.0, &record);
     }
@@ -151,10 +173,11 @@ impl Batch {
         put_bytes(&mut self.0, &record);
     }
 
-    pub(crate) fn append_acked(&mut self, to: Partition, through: u64) {
+    pub(crate) fn append_acked(&mut self, to: Partition, through: u64, rooms: &[(TenantId, u64)]) {
         let mut record = vec![4];
         put_partition(&mut record, to);
         record.extend(through.to_le_bytes());
+        put_rooms(&mut record, rooms);
         put_bytes(&mut self.0, &record);
     }
 
@@ -191,6 +214,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 AgentRecord::Grant {
                     handle: Handle(record.u64()?),
                     target: AgentId(record.u64()?),
+                    tenant: TenantId(record.u64()?),
                 },
             ),
             3 => Record::Received {
@@ -202,6 +226,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
             4 => Record::Acked {
                 to: record.partition()?,
                 through: record.u64()?,
+                rooms: record.rooms()?,
             },
             5 => Record::Input {
                 request: RequestId(u128::from_le_bytes(record.array()?)),
@@ -210,8 +235,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
             },
             6 => Record::Sent {
                 sender: AgentId(record.u64()?),
+                tenant: TenantId(record.u64()?),
                 handle: Handle(record.u64()?),
                 to: AgentId(record.u64()?),
+                to_tenant: TenantId(record.u64()?),
                 message: record.bytes()?.to_vec(),
             },
             7 => Record::Refused {
@@ -239,6 +266,15 @@ pub(crate) fn put_event(out: &mut Vec<u8>, event: &Event) {
             out.extend(handle.0.to_le_bytes());
             put_bytes(out, message);
         }
+    }
+}
+
+/// A count, then each tenant and its room.
+pub(crate) fn put_rooms(out: &mut Vec<u8>, rooms: &[(TenantId, u64)]) {
+    out.extend((rooms.len() as u64).to_le_bytes());
+    for (tenant, room) in rooms {
+        out.extend(tenant.0.to_le_bytes());
+        out.extend(room.to_le_bytes());
     }
 }
 
@@ -415,6 +451,12 @@ impl<'a> Reader<'a> {
         })
     }
 
+    pub(crate) fn rooms(&mut self) -> Result<Vec<(TenantId, u64)>> {
+        (0..self.u64()?)
+            .map(|_| Ok((TenantId(self.u64()?), self.u64()?)))
+            .collect()
+    }
+
     pub(crate) fn event(&mut self) -> Result<Event> {
         Ok(match self.byte()? {
             0 => Event::Message(self.bytes()?.to_vec()),
@@ -479,13 +521,16 @@ mod tests {
                 AgentRecord::Grant {
                     handle: Handle(7),
                     target: AgentId(1),
+                    tenant: TenantId(1),
                 },
             ),
             Record::Agent(AgentId(2), AgentRecord::Step(done)),
             Record::Sent {
                 sender: AgentId(2),
+                tenant: TenantId(1),
                 handle: Handle(8),
                 to: AgentId(3),
+                to_tenant: TenantId(2),
                 message: b"increment".to_vec(),
             },
             Record::Received {
@@ -504,6 +549,7 @@ mod tests {
             Record::Acked {
                 to: elsewhere,
                 through: 5,
+                rooms: vec![(TenantId(1), 7), (TenantId(2), 0)],
             },
             Record::Input {
                 request: RequestId(u128::MAX - 1),
@@ -521,15 +567,22 @@ mod tests {
                     batch.append_event(*agent, event);
                 }
                 Record::Agent(agent, AgentRecord::Step(step)) => batch.append_step(*agent, step),
-                Record::Agent(agent, AgentRecord::Grant { handle, target }) => {
-                    batch.append_grant(*agent, *handle, *target);
-                }
+                Record::Agent(
+                    agent,
+                    AgentRecord::Grant {
+                        handle,
+                        target,
+                        tenant,
+                    },
+                ) => batch.append_grant(*agent, *handle, *target, *tenant),
                 Record::Sent {
                     sender,
+                    tenant,
                     handle,
                     to,
+                    to_tenant,
                     message,
-                } => batch.append_sent(*sender, *handle, *to, message),
+                } => batch.append_sent((*sender, *tenant), *handle, (*to, *to_tenant), message),
                 Record::Received {
                     from,
                     seq,
@@ -543,7 +596,7 @@ mod tests {
                     handle,
                     message,
                 } => batch.append_refused(*from, *seq, *sender, *handle, message),
-                Record::Acked { to, through } => batch.append_acked(*to, *through),
+                Record::Acked { to, through, rooms } => batch.append_acked(*to, *through, rooms),
                 Record::Input {
                     request,
                     agent,
