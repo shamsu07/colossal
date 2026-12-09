@@ -2,6 +2,10 @@
 //! capabilities granted to them, and the partition's traffic with other partitions: messages sent,
 //! messages taken or refused, and acknowledgements.
 //!
+//! A snapshot is records too: ones that rebuild a partition's state from nothing, as Redis rewrites
+//! its append-only file as the commands that make its data. Agents' state, the request ids a
+//! partition remembers and its channels have records of their own, found only in snapshots.
+//!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
 //! same encoding, and processes frame what they send each other as a byte string.
@@ -9,8 +13,8 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Event, Handle, Output, Status, Step, TenantId};
-use crate::partition::Partition;
+use crate::agent::{AgentId, Event, Handle, Output, State, Status, Step, TenantId};
+use crate::partition::{ChannelRecord, Letter, Partition};
 use crate::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +61,12 @@ pub(crate) enum Record {
         agent: AgentId,
         event: Vec<u8>,
     },
+    /// An input taken before, which carried an event with checksum `digest`.
+    Request {
+        request: RequestId,
+        digest: u32,
+    },
+    Channel(ChannelRecord),
 }
 
 /// Names one input from outside the cluster, so that sending it again takes it once (L4-D6).
@@ -88,6 +98,8 @@ pub(crate) enum AgentRecord {
         target: AgentId,
         tenant: TenantId,
     },
+    /// What the agent's finished invocations wrote.
+    State(State),
 }
 
 /// One entry's records, encoded as they are added.
@@ -189,6 +201,94 @@ impl Batch {
         put_bytes(&mut self.0, &record);
     }
 
+    pub(crate) fn append_state(&mut self, agent: AgentId, state: &State) {
+        let mut record = vec![8];
+        record.extend(agent.0.to_le_bytes());
+        for (key, value) in state {
+            put_bytes(&mut record, key.as_bytes());
+            put_bytes(&mut record, value.as_bytes());
+        }
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_agent(&mut self, agent: AgentId, record: &AgentRecord) {
+        match record {
+            AgentRecord::Event(event) => self.append_event(agent, event),
+            AgentRecord::Step(step) => self.append_step(agent, step),
+            AgentRecord::Grant {
+                handle,
+                target,
+                tenant,
+            } => self.append_grant(agent, *handle, *target, *tenant),
+            AgentRecord::State(state) => self.append_state(agent, state),
+        }
+    }
+
+    pub(crate) fn append_request(&mut self, request: RequestId, digest: u32) {
+        let mut record = vec![9];
+        record.extend(request.0.to_le_bytes());
+        record.extend(digest.to_le_bytes());
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_channel(&mut self, channel: &ChannelRecord) {
+        let mut record = Vec::new();
+        match channel {
+            ChannelRecord::Outbox { to, acked } => {
+                record.push(10);
+                put_partition(&mut record, *to);
+                record.extend(acked.to_le_bytes());
+            }
+            ChannelRecord::Unacked {
+                tenant,
+                agent,
+                letter,
+            } => {
+                record.push(11);
+                match tenant {
+                    None => record.push(0),
+                    Some(tenant) => {
+                        record.push(1);
+                        record.extend(tenant.0.to_le_bytes());
+                    }
+                }
+                record.extend(agent.0.to_le_bytes());
+                put_letter(&mut record, letter);
+            }
+            ChannelRecord::Credit {
+                to,
+                tenant,
+                sent,
+                acked,
+                limit,
+            } => {
+                record.push(12);
+                put_partition(&mut record, *to);
+                for field in [tenant.0, *sent, *acked, *limit] {
+                    record.extend(field.to_le_bytes());
+                }
+            }
+            ChannelRecord::Held {
+                tenant,
+                agent,
+                to_tenant,
+                letter,
+            } => {
+                record.push(13);
+                for field in [tenant.0, agent.0, to_tenant.0] {
+                    record.extend(field.to_le_bytes());
+                }
+                put_letter(&mut record, letter);
+            }
+            ChannelRecord::Inbox { from, last } => {
+                record.push(14);
+                put_partition(&mut record, *from);
+                record.extend(last.to_le_bytes());
+            }
+        }
+        put_bytes(&mut self.0, &record);
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -248,6 +348,48 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 handle: Handle(record.u64()?),
                 message: record.bytes()?.to_vec(),
             },
+            8 => {
+                let agent = AgentId(record.u64()?);
+                let mut state = State::new();
+                while !record.0.is_empty() {
+                    state.insert(record.string()?, record.string()?);
+                }
+                Record::Agent(agent, AgentRecord::State(state))
+            }
+            9 => Record::Request {
+                request: RequestId(record.u128()?),
+                digest: u32::from_le_bytes(record.array()?),
+            },
+            10 => Record::Channel(ChannelRecord::Outbox {
+                to: record.partition()?,
+                acked: record.u64()?,
+            }),
+            11 => Record::Channel(ChannelRecord::Unacked {
+                tenant: match record.byte()? {
+                    0 => None,
+                    1 => Some(TenantId(record.u64()?)),
+                    _ => return Err(corrupt("unknown credit")),
+                },
+                agent: AgentId(record.u64()?),
+                letter: record.letter()?,
+            }),
+            12 => Record::Channel(ChannelRecord::Credit {
+                to: record.partition()?,
+                tenant: TenantId(record.u64()?),
+                sent: record.u64()?,
+                acked: record.u64()?,
+                limit: record.u64()?,
+            }),
+            13 => Record::Channel(ChannelRecord::Held {
+                tenant: TenantId(record.u64()?),
+                agent: AgentId(record.u64()?),
+                to_tenant: TenantId(record.u64()?),
+                letter: record.letter()?,
+            }),
+            14 => Record::Channel(ChannelRecord::Inbox {
+                from: record.partition()?,
+                last: record.u64()?,
+            }),
             _ => return Err(corrupt("unknown record kind")),
         });
     }
@@ -275,6 +417,27 @@ pub(crate) fn put_rooms(out: &mut Vec<u8>, rooms: &[(TenantId, u64)]) {
     for (tenant, room) in rooms {
         out.extend(tenant.0.to_le_bytes());
         out.extend(room.to_le_bytes());
+    }
+}
+
+/// A kind byte, 0 for a message sent and 1 for a bounce, then its fields.
+pub(crate) fn put_letter(out: &mut Vec<u8>, letter: &Letter) {
+    match letter {
+        Letter::Sent {
+            sender,
+            handle,
+            message,
+        } => {
+            out.push(0);
+            out.extend(sender.0.to_le_bytes());
+            out.extend(handle.0.to_le_bytes());
+            put_bytes(out, message);
+        }
+        Letter::Bounced { handle, message } => {
+            out.push(1);
+            out.extend(handle.0.to_le_bytes());
+            put_bytes(out, message);
+        }
     }
 }
 
@@ -468,6 +631,21 @@ impl<'a> Reader<'a> {
         })
     }
 
+    pub(crate) fn letter(&mut self) -> Result<Letter> {
+        Ok(match self.byte()? {
+            0 => Letter::Sent {
+                sender: AgentId(self.u64()?),
+                handle: Handle(self.u64()?),
+                message: self.bytes()?.to_vec(),
+            },
+            1 => Letter::Bounced {
+                handle: Handle(self.u64()?),
+                message: self.bytes()?.to_vec(),
+            },
+            _ => return Err(corrupt("unknown letter kind")),
+        })
+    }
+
     pub(crate) fn string(&mut self) -> Result<String> {
         String::from_utf8(self.bytes()?.to_vec())
             .map_err(|_| corrupt("a key or value is not UTF-8"))
@@ -503,7 +681,7 @@ mod tests {
             ],
         };
         let elsewhere = Partition::of(AgentId(3), 2);
-        vec![
+        let mut records = vec![
             Record::Agent(
                 AgentId(1),
                 AgentRecord::Event(Event::Message(b"increment".to_vec())),
@@ -556,6 +734,64 @@ mod tests {
                 agent: AgentId(1),
                 event: b"increment".to_vec(),
             },
+        ];
+        records.extend(snapshot_sample(elsewhere));
+        records
+    }
+
+    /// Records found only in snapshots.
+    fn snapshot_sample(elsewhere: Partition) -> Vec<Record> {
+        vec![
+            Record::Agent(
+                AgentId(1),
+                AgentRecord::State(State::from([("count".into(), "1".into())])),
+            ),
+            Record::Request {
+                request: RequestId(u128::MAX - 1),
+                digest: 7,
+            },
+            Record::Channel(ChannelRecord::Outbox {
+                to: elsewhere,
+                acked: 5,
+            }),
+            Record::Channel(ChannelRecord::Unacked {
+                tenant: Some(TenantId(2)),
+                agent: AgentId(3),
+                letter: Letter::Sent {
+                    sender: AgentId(2),
+                    handle: Handle(8),
+                    message: b"increment".to_vec(),
+                },
+            }),
+            Record::Channel(ChannelRecord::Unacked {
+                tenant: None,
+                agent: AgentId(3),
+                letter: Letter::Bounced {
+                    handle: Handle(9),
+                    message: b"increment".to_vec(),
+                },
+            }),
+            Record::Channel(ChannelRecord::Credit {
+                to: elsewhere,
+                tenant: TenantId(2),
+                sent: 300,
+                acked: 100,
+                limit: 200,
+            }),
+            Record::Channel(ChannelRecord::Held {
+                tenant: TenantId(1),
+                agent: AgentId(3),
+                to_tenant: TenantId(2),
+                letter: Letter::Sent {
+                    sender: AgentId(2),
+                    handle: Handle(8),
+                    message: b"later".to_vec(),
+                },
+            }),
+            Record::Channel(ChannelRecord::Inbox {
+                from: elsewhere,
+                last: 4,
+            }),
         ]
     }
 
@@ -563,18 +799,7 @@ mod tests {
         let mut batch = Batch::default();
         for record in records {
             match record {
-                Record::Agent(agent, AgentRecord::Event(event)) => {
-                    batch.append_event(*agent, event);
-                }
-                Record::Agent(agent, AgentRecord::Step(step)) => batch.append_step(*agent, step),
-                Record::Agent(
-                    agent,
-                    AgentRecord::Grant {
-                        handle,
-                        target,
-                        tenant,
-                    },
-                ) => batch.append_grant(*agent, *handle, *target, *tenant),
+                Record::Agent(agent, record) => batch.append_agent(*agent, record),
                 Record::Sent {
                     sender,
                     tenant,
@@ -602,6 +827,8 @@ mod tests {
                     agent,
                     event,
                 } => batch.append_input(*request, *agent, event),
+                Record::Request { request, digest } => batch.append_request(*request, *digest),
+                Record::Channel(channel) => batch.append_channel(channel),
             }
         }
         batch.into_bytes()

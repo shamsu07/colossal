@@ -3,6 +3,10 @@
 //! raft-rs does no I/O: the replica persists what it has ready to the journal and queues its
 //! messages for the caller to deliver, which may lose, repeat or reorder them.
 //!
+//! The log starts from a snapshot of the state it built, which the caller makes and the replica
+//! keeps (L2-D5). A leader sends a follower its snapshot in place of entries it no longer holds,
+//! as etcd and TiKV do.
+//!
 //! Groups elect their own leaders, as etcd and TiKV run Raft (L3-D1). Pre-vote keeps a node that
 //! can't win from disrupting a leader, and check-quorum makes a leader cut off from its majority
 //! step down. Elections time out after 10 to 20 ticks, ten times the heartbeat, as etcd suggests.
@@ -14,9 +18,10 @@
 use std::mem;
 use std::path::Path;
 
-use raft::eraftpb::{Entry, Message, MessageType};
-use raft::storage::MemStorage;
-use raft::{Config, GetEntriesContext, RawNode, StateRole, Storage};
+use raft::eraftpb::{ConfState, Entry, Message, MessageType, Snapshot, SnapshotMetadata};
+use raft::{
+    Config, GetEntriesContext, RaftState, RawNode, SnapshotStatus, StateRole, Storage, StorageError,
+};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use slog::{Discard, Logger, o};
@@ -27,7 +32,7 @@ use crate::{Error, Result};
 const ELECTION_TICKS: usize = 10;
 
 pub(crate) struct Replica {
-    node: RawNode<MemStorage>,
+    node: RawNode<Log>,
     journal: Journal,
     outbox: Vec<Message>,
     random: ChaCha20Rng,
@@ -40,10 +45,15 @@ impl Replica {
         if !members.contains(&id) {
             return Err(Error::NotMember(id));
         }
-        let (journal, entries, state) = Journal::open(path)?;
-        let storage = MemStorage::new_with_conf_state((members.to_vec(), Vec::new()));
-        storage.wl().append(&entries)?;
-        storage.wl().set_hardstate(state);
+        let (journal, snapshot, entries, mut state) = Journal::open(path)?;
+        // The journal saves the commit index only with a new term or vote, and a snapshot holds
+        // only what has committed.
+        state.commit = state.commit.max(snapshot.get_metadata().index);
+        let storage = Log {
+            state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
+            snapshot,
+            entries,
+        };
         let config = Config {
             id,
             election_tick: ELECTION_TICKS,
@@ -124,7 +134,16 @@ impl Replica {
     }
 
     pub(crate) fn take_messages(&mut self) -> Vec<Message> {
-        mem::take(&mut self.outbox)
+        let messages = mem::take(&mut self.outbox);
+        for message in &messages {
+            if message.msg_type() == MessageType::MsgSnapshot {
+                // The caller may lose it. If it does, the follower turns down the entries after
+                // it, and the leader sends a snapshot again.
+                self.node
+                    .report_snapshot(message.to, SnapshotStatus::Finish);
+            }
+        }
+        messages
     }
 
     /// Runs raft-rs's ready loop and returns the newly committed entries, oldest first.
@@ -132,23 +151,19 @@ impl Replica {
         let mut committed = Vec::new();
         while self.node.has_ready() {
             let mut ready = self.node.ready();
-            // Nothing compacts the log yet, so no leader should send one.
             if !ready.snapshot().is_empty() {
-                return Err(Error::Unsupported("snapshots"));
+                self.journal.restore(ready.snapshot())?;
+                self.node.mut_store().restore(ready.snapshot().clone());
             }
             self.outbox.extend(ready.take_messages());
             committed.extend(ready.take_committed_entries());
             self.journal.append(ready.entries())?;
-            self.node.mut_store().wl().append(ready.entries())?;
+            self.node.mut_store().append(ready.entries());
             if let Some(state) = ready.hs() {
                 self.journal.save_state(state)?;
-                self.node.mut_store().wl().set_hardstate(state.clone());
             }
             self.outbox.extend(ready.take_persisted_messages());
             let mut light = self.node.advance(ready);
-            if let Some(commit) = light.commit_index() {
-                self.node.mut_store().wl().mut_hard_state().commit = commit;
-            }
             self.outbox.extend(light.take_messages());
             committed.extend(light.take_committed_entries());
             self.node.advance_apply();
@@ -156,12 +171,131 @@ impl Replica {
         Ok(committed)
     }
 
+    /// The committed entries after the snapshot.
     pub(crate) fn committed_entries(&self) -> Result<Vec<Entry>> {
+        let log = self.node.store();
         let context = GetEntriesContext::empty(false);
-        Ok(self
-            .node
-            .store()
-            .entries(1, self.commit_index() + 1, None, context)?)
+        Ok(log.entries(log.first(), self.commit_index() + 1, None, context)?)
+    }
+
+    /// The snapshot the log starts from: the last entry it covers, and the state through it.
+    pub(crate) fn snapshot(&self) -> (u64, &[u8]) {
+        let snapshot = &self.node.store().snapshot;
+        (snapshot.get_metadata().index, &snapshot.data)
+    }
+
+    /// Whether the log has grown enough since its snapshot to take another.
+    pub(crate) fn wants_snapshot(&self) -> bool {
+        self.journal.wants_compaction()
+    }
+
+    /// Replaces the entries through `index`, which has committed, with `state`: what they built.
+    pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
+        let log = self.node.store();
+        let snapshot = Snapshot {
+            data: state,
+            metadata: Some(SnapshotMetadata {
+                conf_state: Some(log.state.conf_state.clone()),
+                index,
+                term: log.term(index)?,
+            }),
+        };
+        self.journal.compact(&snapshot)?;
+        self.node.mut_store().compact(snapshot);
+        Ok(())
+    }
+}
+
+/// The log as raft-rs reads it: the snapshot it starts from and the entries after it, as the
+/// journal holds them.
+struct Log {
+    /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
+    state: RaftState,
+    snapshot: Snapshot,
+    entries: Vec<Entry>,
+}
+
+impl Log {
+    /// The first entry after the snapshot.
+    fn first(&self) -> u64 {
+        self.snapshot.get_metadata().index + 1
+    }
+
+    /// Where entry `index` is, or would go, in `entries`.
+    fn position(&self, index: u64) -> usize {
+        let position = index.checked_sub(self.first());
+        let position = position.and_then(|position| usize::try_from(position).ok());
+        position.expect("raft-rs asks only for entries after the snapshot")
+    }
+
+    fn append(&mut self, entries: &[Entry]) {
+        if let Some(first) = entries.first() {
+            self.entries.truncate(self.position(first.index));
+            self.entries.extend_from_slice(entries);
+        }
+    }
+
+    fn compact(&mut self, snapshot: Snapshot) {
+        let covered = self.position(snapshot.get_metadata().index + 1);
+        self.entries.drain(..covered);
+        self.snapshot = snapshot;
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.entries.clear();
+        self.snapshot = snapshot;
+    }
+}
+
+impl Storage for Log {
+    fn initial_state(&self) -> raft::Result<RaftState> {
+        Ok(self.state.clone())
+    }
+
+    fn entries(
+        &self,
+        low: u64,
+        high: u64,
+        max_size: impl Into<Option<u64>>,
+        _: GetEntriesContext,
+    ) -> raft::Result<Vec<Entry>> {
+        if low < self.first() {
+            return Err(raft::Error::Store(StorageError::Compacted));
+        }
+        let mut entries = self.entries[self.position(low)..self.position(high)].to_vec();
+        raft::util::limit_size(&mut entries, max_size.into());
+        Ok(entries)
+    }
+
+    fn term(&self, index: u64) -> raft::Result<u64> {
+        let covered = self.snapshot.get_metadata();
+        if index == covered.index {
+            return Ok(covered.term);
+        }
+        if index < covered.index {
+            return Err(raft::Error::Store(StorageError::Compacted));
+        }
+        let entry = self.entries.get(self.position(index));
+        entry
+            .map(|entry| entry.term)
+            .ok_or(raft::Error::Store(StorageError::Unavailable))
+    }
+
+    fn first_index(&self) -> raft::Result<u64> {
+        Ok(self.first())
+    }
+
+    fn last_index(&self) -> raft::Result<u64> {
+        Ok(self.snapshot.get_metadata().index + self.entries.len() as u64)
+    }
+
+    fn snapshot(&self, request_index: u64, _: u64) -> raft::Result<Snapshot> {
+        if self.snapshot.get_metadata().index < request_index {
+            return Err(raft::Error::Store(
+                StorageError::SnapshotTemporarilyUnavailable,
+            ));
+        }
+        Ok(self.snapshot.clone())
     }
 }
 
@@ -186,8 +320,9 @@ mod tests {
         let mut pick = |n: usize| random.next_u32() as usize % n;
         let mut committed = Vec::new();
         let mut leaders = BTreeMap::new();
+        let mut cut = None;
 
-        for step in 0..2_000_u32 {
+        for step in 0..3_000_u32 {
             let id = MEMBERS[pick(3)];
             let node = nodes.get_mut(&id).unwrap();
             match pick(40) {
@@ -198,13 +333,22 @@ mod tests {
                 }
                 // The node crashes and restarts from its journal.
                 8 => drop(nodes.insert(id, open(id))),
+                // The node snapshots what it has committed, and trims its log behind it.
+                9 if node.commit_index() > node.snapshot().0 => {
+                    let commit = node.commit_index();
+                    let state = built(&committed[..usize::try_from(commit).unwrap()]);
+                    node.compact(commit, state).unwrap();
+                }
+                // A node is cut off from the others for a while, or rejoins them.
+                10 => cut = if cut.is_some() { None } else { Some(id) },
                 // Messages arrive in any order. Some are lost, and some arrive twice.
                 _ if !network.is_empty() => {
                     let message: Message = network.swap_remove(pick(network.len()));
                     if pick(10) == 0 {
                         network.push(message.clone());
                     }
-                    if pick(10) != 0 {
+                    let reachable = ![message.from, message.to].contains(&cut.unwrap_or(0));
+                    if reachable && pick(10) != 0 {
                         nodes
                             .get_mut(&message.to)
                             .unwrap()
@@ -236,8 +380,17 @@ mod tests {
         deliver_all(&mut nodes, &mut network);
         check(&nodes, &mut committed, &mut leaders);
         for node in nodes.values() {
-            assert_eq!(node.node.raft.raft_log.all_entries(), committed);
+            let covered = usize::try_from(node.snapshot().0).unwrap();
+            assert_eq!(node.node.raft.raft_log.all_entries(), committed[covered..]);
         }
+    }
+
+    /// What a stand-in for the runtime builds from `entries`: their data, in order.
+    fn built(entries: &[Entry]) -> Vec<u8> {
+        entries
+            .iter()
+            .flat_map(|entry| entry.data.clone())
+            .collect()
     }
 
     fn advance(nodes: &mut BTreeMap<u64, Replica>, network: &mut Vec<Message>) {
@@ -260,12 +413,13 @@ mod tests {
     }
 
     /// Raft's safety rules: one leader per term, agreement on every committed entry, and a
-    /// majority holding each one.
+    /// majority holding each one, in its log or in a snapshot of what it built.
     fn check(
         nodes: &BTreeMap<u64, Replica>,
         committed: &mut Vec<Entry>,
         leaders: &mut BTreeMap<u64, u64>,
     ) {
+        let mut logs = Vec::new();
         for (&id, node) in nodes {
             let raft = &node.node.raft;
             if node.is_leader() {
@@ -276,18 +430,28 @@ mod tests {
                     "two leaders in {term}"
                 );
             }
+            let (covered, state) = node.snapshot();
+            let covered = usize::try_from(covered).unwrap();
+            assert!(
+                covered <= committed.len(),
+                "node {id} snapshots the unknown"
+            );
+            assert_eq!(state, built(&committed[..covered]), "node {id}'s snapshot");
             let log = raft.raft_log.all_entries();
-            let known = &log[..usize::try_from(node.commit_index()).unwrap()];
-            let shared = known.len().min(committed.len());
-            assert_eq!(known[..shared], committed[..shared], "node {id} disagrees");
-            if known.len() > committed.len() {
-                *committed = known.to_vec();
+            let commit = usize::try_from(node.commit_index()).unwrap();
+            let known = &log[..commit - covered];
+            let shared = commit.min(committed.len());
+            let disagrees = known[..shared - covered] != committed[covered..shared];
+            assert!(!disagrees, "node {id} disagrees");
+            if commit > committed.len() {
+                committed.extend_from_slice(&known[committed.len() - covered..]);
             }
+            logs.push((covered, log));
         }
         for (i, entry) in committed.iter().enumerate() {
-            let holders = nodes
-                .values()
-                .filter(|node| node.node.raft.raft_log.all_entries().get(i) == Some(entry));
+            let holders = logs
+                .iter()
+                .filter(|(covered, log)| i < *covered || log.get(i - covered) == Some(entry));
             assert!(holders.count() >= 2, "entry {} is on too few nodes", i + 1);
         }
     }

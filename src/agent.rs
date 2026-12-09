@@ -344,6 +344,28 @@ impl Agent {
         &self.state
     }
 
+    /// Sets what the agent's finished invocations wrote, as a snapshot kept it.
+    pub(crate) fn set_state(&mut self, state: State) {
+        self.state = state;
+    }
+
+    /// Each capability the agent holds: its handle, and the agent it reaches and that agent's
+    /// tenant.
+    pub(crate) fn capabilities(&self) -> impl Iterator<Item = (Handle, AgentId, TenantId)> {
+        let capabilities = self.capabilities.iter();
+        capabilities.map(|(&handle, &(target, tenant))| (handle, target, tenant))
+    }
+
+    /// The events waiting, the one the open invocation handles first.
+    pub(crate) fn inbox(&self) -> impl Iterator<Item = &Event> {
+        self.inbox.iter()
+    }
+
+    /// The steps the open invocation has journaled.
+    pub(crate) fn in_flight(&self) -> &[Step] {
+        &self.in_flight
+    }
+
     pub(crate) fn pending_call(&self) -> Option<Call> {
         let step = self.in_flight.last()?;
         let request = step.outputs.iter().find_map(|output| match output {

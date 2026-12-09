@@ -20,6 +20,9 @@ use super::*;
 const NODES: [u64; 3] = [1, 2, 3];
 /// Events each client sends, one at a time.
 const EVENTS: u64 = 12;
+/// What each event has relayed: big enough that partitions snapshot their state several times
+/// a run, under the same faults as everything else.
+const MESSAGE: usize = 8 << 10;
 /// Ticks of faults.
 const STORM: u64 = 1_500;
 /// Ticks the cluster has to finish once the faults stop.
@@ -305,7 +308,7 @@ impl Simulation {
             Request::Send {
                 request: client.request,
                 agent: client.relay,
-                event: forward(client.handle, b"one"),
+                event: forward(client.handle, &[b'x'; MESSAGE]),
             },
         );
         self.connections += 1;

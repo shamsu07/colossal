@@ -144,7 +144,8 @@ struct Unacked {
     seq: u64,
     /// The tenant whose credit the message used. A bounce uses none.
     tenant: Option<TenantId>,
-    mail: Mail,
+    agent: AgentId,
+    letter: Letter,
 }
 
 /// How much a partition may send another for one tenant's agents. It counts what the messages
@@ -167,6 +168,40 @@ struct Inbox {
     last: u64,
     /// The last message acknowledged, which has committed.
     acked: u64,
+}
+
+/// A piece of a partition's channels, as a snapshot keeps it. Restored in the order
+/// [`Channels::snapshot`] gives them, the pieces rebuild the channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChannelRecord {
+    /// The channel to `to`, which has had its messages through the `acked`th acknowledged.
+    Outbox { to: Partition, acked: u64 },
+    /// The next message on the channel to `agent`'s partition, which isn't acknowledged yet. It
+    /// used the credit of `tenant`, unless it is a bounce.
+    Unacked {
+        tenant: Option<TenantId>,
+        agent: AgentId,
+        letter: Letter,
+    },
+    /// What the channel to `to` has sent and had acknowledged for agents of `tenant`, and how far
+    /// it may send.
+    Credit {
+        to: Partition,
+        tenant: TenantId,
+        sent: u64,
+        acked: u64,
+        limit: u64,
+    },
+    /// The next message an agent of `tenant` sent `agent`, an agent of `to_tenant`, held for
+    /// credit.
+    Held {
+        tenant: TenantId,
+        agent: AgentId,
+        to_tenant: TenantId,
+        letter: Letter,
+    },
+    /// The channel from `from`, which has taken its messages through the `last`th.
+    Inbox { from: Partition, last: u64 },
 }
 
 /// What a partition does with a message it is sent.
@@ -273,11 +308,11 @@ impl Channels {
             .unacked
             .pop_front_if(|unacked| unacked.seq <= through)
         {
-            if let (Some(tenant), Mail::Message { letter, .. }) = (unacked.tenant, &unacked.mail) {
+            if let Some(tenant) = unacked.tenant {
                 let credit = outbox.credits.get_mut(&tenant);
                 credit
                     .expect("a message sent on credit has its credit")
-                    .acked += cost(letter);
+                    .acked += cost(&unacked.letter);
             }
         }
         outbox.acked = outbox.acked.max(through);
@@ -335,11 +370,12 @@ impl Channels {
         self.taken.get(&from).map_or(0, |inbox| inbox.acked)
     }
 
-    pub(crate) fn unacked(&self) -> impl Iterator<Item = &Mail> {
-        self.sent
-            .values()
-            .flat_map(|outbox| &outbox.unacked)
-            .map(|unacked| &unacked.mail)
+    pub(crate) fn unacked(&self) -> impl Iterator<Item = Mail> {
+        let here = self.here;
+        self.sent.iter().flat_map(move |(&to, outbox)| {
+            let unacked = outbox.unacked.iter();
+            unacked.map(move |unacked| unacked.mail(here, to))
+        })
     }
 
     /// A probe to each partition that this one holds messages for, which asks for credit. Sent
@@ -374,8 +410,101 @@ impl Channels {
             }
         });
         let mut mail: Vec<Mail> = acks.collect();
-        mail.extend(self.unacked().cloned());
+        mail.extend(self.unacked());
         mail
+    }
+
+    /// The channels as records that rebuild them, without what only a leader knows: which
+    /// acknowledgements it has sent.
+    pub(crate) fn snapshot(&self) -> Vec<ChannelRecord> {
+        let mut records = Vec::new();
+        for (&to, outbox) in &self.sent {
+            let acked = outbox.acked;
+            records.push(ChannelRecord::Outbox { to, acked });
+            for unacked in &outbox.unacked {
+                records.push(ChannelRecord::Unacked {
+                    tenant: unacked.tenant,
+                    agent: unacked.agent,
+                    letter: unacked.letter.clone(),
+                });
+            }
+            for (&to_tenant, credit) in &outbox.credits {
+                records.push(ChannelRecord::Credit {
+                    to,
+                    tenant: to_tenant,
+                    sent: credit.sent,
+                    acked: credit.acked,
+                    limit: credit.limit,
+                });
+                for (tenant, agent, letter) in &credit.held {
+                    records.push(ChannelRecord::Held {
+                        tenant: *tenant,
+                        agent: *agent,
+                        to_tenant,
+                        letter: letter.clone(),
+                    });
+                }
+            }
+        }
+        for (&from, inbox) in &self.taken {
+            let last = inbox.last;
+            records.push(ChannelRecord::Inbox { from, last });
+        }
+        records
+    }
+
+    /// Restores a piece of the channels that [`Channels::snapshot`] gave.
+    pub(crate) fn restore(&mut self, record: ChannelRecord) {
+        match record {
+            ChannelRecord::Outbox { to, acked } => {
+                let outbox = Outbox {
+                    last: acked,
+                    acked,
+                    ..Outbox::default()
+                };
+                self.sent.insert(to, outbox);
+            }
+            ChannelRecord::Unacked {
+                tenant,
+                agent,
+                letter,
+            } => {
+                let to = Partition::of(agent, self.here.depth);
+                let outbox = self.sent.entry(to).or_default();
+                outbox.push(self.here, to, agent, tenant, letter);
+            }
+            ChannelRecord::Credit {
+                to,
+                tenant,
+                sent,
+                acked,
+                limit,
+            } => {
+                let credit = Credit {
+                    sent,
+                    acked,
+                    limit,
+                    held: VecDeque::new(),
+                };
+                let outbox = self.sent.entry(to).or_default();
+                outbox.credits.insert(tenant, credit);
+            }
+            ChannelRecord::Held {
+                tenant,
+                agent,
+                to_tenant,
+                letter,
+            } => {
+                *self.held.entry(tenant).or_default() += footprint(letter.message());
+                let to = Partition::of(agent, self.here.depth);
+                let credits = &mut self.sent.entry(to).or_default().credits;
+                let credit = credits.entry(to_tenant).or_insert_with(Credit::new);
+                credit.held.push_back((tenant, agent, letter));
+            }
+            ChannelRecord::Inbox { from, last } => {
+                self.taken.insert(from, Inbox { last, acked: 0 });
+            }
+        }
     }
 }
 
@@ -390,21 +519,27 @@ impl Outbox {
         letter: Letter,
     ) -> Mail {
         self.last += 1;
-        let mail = Mail::Message {
-            from,
-            to,
+        let unacked = Unacked {
             seq: self.last,
+            tenant,
             agent,
             letter,
         };
-        let seq = self.last;
-        let unacked = Unacked {
-            seq,
-            tenant,
-            mail: mail.clone(),
-        };
+        let mail = unacked.mail(from, to);
         self.unacked.push_back(unacked);
         mail
+    }
+}
+
+impl Unacked {
+    fn mail(&self, from: Partition, to: Partition) -> Mail {
+        Mail::Message {
+            from,
+            to,
+            seq: self.seq,
+            agent: self.agent,
+            letter: self.letter.clone(),
+        }
     }
 }
 
@@ -547,5 +682,22 @@ mod tests {
         assert!(matches!(&sent[..], [Mail::Message { seq: 4, .. }]));
         assert_eq!(channels.held(SENDER), 0);
         assert_eq!(channels.blocked().count(), 0);
+    }
+
+    #[test]
+    fn channels_restored_from_a_snapshot_are_the_same() {
+        let (mut channels, agent, to) = channels();
+        channels.send(SENDER, agent, RECEIVER, letter(b"1"));
+        channels.send(SENDER, agent, RECEIVER, letter(&vec![0; 64 << 10]));
+        channels.send(SENDER, agent, RECEIVER, letter(b"held"));
+        channels.bounce(agent, Handle(1), b"back".to_vec());
+        channels.acknowledge(to, 1, &[(RECEIVER, 0)]);
+        channels.take(to, 5);
+
+        let mut restored = Channels::new(channels.here);
+        for record in channels.snapshot() {
+            restored.restore(record);
+        }
+        assert_eq!(format!("{restored:?}"), format!("{channels:?}"));
     }
 }

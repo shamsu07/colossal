@@ -31,16 +31,16 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `sandbox` | Locking a worker or gateway process down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
-| `record` | The encoding of what a log entry holds (events, steps and mail), and of frames between processes. |
+| `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
-| `journal` | The Raft log and hard state on disk. Knows nothing of agents. |
+| `journal` | The Raft log, the snapshot it starts from, and the hard state, on disk. Knows nothing of agents. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
 Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record`, `runtime` and
 `worker`; `runtime` uses `agent`, `partition`, `record`, `replica` and `worker`; `worker` and
-`gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses `record`; `record` and
-`partition` use `agent`; `replica` uses `journal`. A lower module never reaches up.
+`gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses `record`; `record` uses
+`agent` and `partition`; `partition` uses `agent`; `replica` uses `journal`. A lower module never reaches up.
 `agent` does not know the journal exists, and `journal` does not know what an entry holds. If a
 change needs an arrow pointing up, discuss the design first.
 

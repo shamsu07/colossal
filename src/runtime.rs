@@ -5,8 +5,12 @@
 //! journals a step when the caller brings back a worker's answer, so Raft never waits on an agent
 //! (L1-D7). TiKV keeps applying apart from its Raft loop, and Restate's log never waits on a
 //! handler, for the same reason.
+//!
+//! The leader applies what it journals before it commits, so its state is that of the log only
+//! while nothing is left unproposed: it snapshots only then, and saves the snapshot only once the
+//! entries it covers have committed.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, io, mem};
 
@@ -47,6 +51,8 @@ pub struct Runtime {
     released: Vec<Call>,
     mail: Vec<Mail>,
     receipts: Vec<Receipt>,
+    /// A snapshot of the state through the entry at its index, saved once that entry commits.
+    unsaved: Option<(u64, Vec<u8>)>,
     /// Set while a change may write the journal, and left set if it fails.
     stopped: bool,
 }
@@ -72,6 +78,7 @@ impl Runtime {
             released: Vec::new(),
             mail: Vec::new(),
             receipts: Vec::new(),
+            unsaved: None,
             stopped: false,
         })
     }
@@ -296,7 +303,7 @@ impl Runtime {
     /// and asks for room wherever messages are held.
     pub fn resend(&mut self) {
         if self.serving {
-            self.mail.extend(self.channels.unacked().cloned());
+            self.mail.extend(self.channels.unacked());
             self.mail.extend(self.channels.blocked());
         }
     }
@@ -535,14 +542,19 @@ impl Runtime {
         Ok(mem::take(&mut self.released))
     }
 
-    /// Applies newly committed entries and releases calls that have committed.
+    /// Applies newly committed entries, releases calls that have committed, and snapshots the
+    /// state when the log has grown.
     ///
-    /// A deposed leader first discards what it ran ahead of the log. A new leader releases every
-    /// pending call, since it cannot know which ones the old leader released.
+    /// A deposed leader first discards what it ran ahead of the log, and starts again from its
+    /// snapshot. So does a replica whose leader sent a snapshot in place of entries it lacked. A
+    /// new leader releases every pending call, since it cannot know which ones the old leader
+    /// released.
     fn catch_up(&mut self) -> Result<()> {
         let mut committed = self.replica.advance()?;
-        if self.serving && !self.replica.can_serve() {
+        let deposed = self.serving && !self.replica.can_serve();
+        if deposed || self.replica.snapshot().0 > self.applied {
             self.reset();
+            self.restore()?;
             committed = self.replica.committed_entries()?;
         }
         for entry in committed {
@@ -575,7 +587,69 @@ impl Runtime {
                 }
             }
         }
+        self.compact()
+    }
+
+    /// Rebuilds the state from the snapshot the log starts from.
+    fn restore(&mut self) -> Result<()> {
+        let (index, snapshot) = self.replica.snapshot();
+        for record in record::decode(snapshot)? {
+            self.apply(record);
+        }
+        self.applied = index;
         Ok(())
+    }
+
+    /// Snapshots the state once the log has outgrown its last snapshot, and saves the snapshot,
+    /// trimming the log behind it, once the entries it holds have committed. The state is that of
+    /// the entries through `applied` only while the leader has nothing unproposed, so a leader
+    /// can snapshot what it has run ahead of the log and need not stop to let commits catch up.
+    fn compact(&mut self) -> Result<()> {
+        let ahead = self.applied > self.replica.snapshot().0;
+        if ahead && self.unsaved.is_none() && self.batch.is_empty() && self.replica.wants_snapshot()
+        {
+            self.unsaved = Some((self.applied, self.snapshot()));
+        }
+        let commit = self.replica.commit_index();
+        if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= commit) {
+            self.replica.compact(index, snapshot)?;
+        }
+        Ok(())
+    }
+
+    /// The state as records that rebuild it, without what only a leader knows. An open
+    /// invocation keeps its steps, so it replays as before (L2-D5). Agents go in order of id,
+    /// so that a snapshot of the same state is the same bytes on every replica.
+    fn snapshot(&self) -> Vec<u8> {
+        let mut batch = Batch::default();
+        let agents: BTreeMap<_, _> = self.agents.iter().collect();
+        for (&id, agent) in agents {
+            if !agent.state().is_empty() {
+                batch.append_state(id, agent.state());
+            }
+            for (handle, target, tenant) in agent.capabilities() {
+                batch.append_grant(id, handle, target, tenant);
+            }
+            for event in agent.inbox() {
+                batch.append_event(id, event);
+            }
+            for step in agent.in_flight() {
+                batch.append_step(id, step);
+            }
+        }
+        let parked: BTreeMap<_, _> = self.parked.iter().collect();
+        for (&id, records) in parked {
+            for record in records {
+                batch.append_agent(id, record);
+            }
+        }
+        for (request, digest) in self.requests.iter() {
+            batch.append_request(request, digest);
+        }
+        for channel in self.channels.snapshot() {
+            batch.append_channel(&channel);
+        }
+        batch.into_bytes()
     }
 
     fn reset(&mut self) {
@@ -599,6 +673,7 @@ impl Runtime {
         self.backlog.clear();
         self.released.clear();
         self.mail.clear();
+        self.unsaved = None;
     }
 
     /// Queues `event` for agent `id`, of this partition.
@@ -661,6 +736,10 @@ impl Runtime {
                     self.apply_to(agent, AgentRecord::Event(Event::Message(event)));
                 }
             }
+            Record::Request { request, digest } => {
+                self.requests.take(request, digest);
+            }
+            Record::Channel(record) => self.channels.restore(record),
         }
     }
 
@@ -690,6 +769,12 @@ struct Requests {
 impl Requests {
     fn digest(&self, request: RequestId) -> Option<u32> {
         self.digests.get(&request).copied()
+    }
+
+    /// Oldest first, with each one's digest.
+    fn iter(&self) -> impl Iterator<Item = (RequestId, u32)> {
+        let order = self.order.iter();
+        order.map(|request| (*request, self.digests[request]))
     }
 
     /// Whether `request` is new, in which case it is remembered.
@@ -759,6 +844,7 @@ fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) {
             target,
             tenant,
         } => agent.grant(handle, target, tenant),
+        AgentRecord::State(state) => agent.set_state(state),
     }
 }
 

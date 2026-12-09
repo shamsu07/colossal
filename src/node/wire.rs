@@ -4,8 +4,8 @@ use prost::Message as _;
 use raft::eraftpb::Message;
 
 use crate::agent::{AgentId, Handle, State, TenantId};
-use crate::partition::{Letter, Mail, Partition};
-use crate::record::{Reader, RequestId, put_bytes, put_partition, put_rooms};
+use crate::partition::{Mail, Partition};
+use crate::record::{Reader, RequestId, put_bytes, put_letter, put_partition, put_rooms};
 use crate::{Error, Result};
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -122,7 +122,7 @@ impl Request {
                 to: frame.partition()?,
                 seq: frame.u64()?,
                 agent: AgentId(frame.u64()?),
-                letter: letter(&mut frame)?,
+                letter: frame.letter()?,
             }),
             2 => Self::Mail(Mail::Ack {
                 from: frame.partition()?,
@@ -206,41 +206,6 @@ impl Reply {
     }
 }
 
-fn put_letter(out: &mut Vec<u8>, letter: &Letter) {
-    match letter {
-        Letter::Sent {
-            sender,
-            handle,
-            message,
-        } => {
-            out.push(0);
-            out.extend(sender.0.to_le_bytes());
-            out.extend(handle.0.to_le_bytes());
-            put_bytes(out, message);
-        }
-        Letter::Bounced { handle, message } => {
-            out.push(1);
-            out.extend(handle.0.to_le_bytes());
-            put_bytes(out, message);
-        }
-    }
-}
-
-fn letter(frame: &mut Reader<'_>) -> Result<Letter> {
-    Ok(match frame.byte()? {
-        0 => Letter::Sent {
-            sender: AgentId(frame.u64()?),
-            handle: Handle(frame.u64()?),
-            message: frame.bytes()?.to_vec(),
-        },
-        1 => Letter::Bounced {
-            handle: Handle(frame.u64()?),
-            message: frame.bytes()?.to_vec(),
-        },
-        _ => return Err(corrupt("letter kind")),
-    })
-}
-
 fn corrupt(what: &str) -> Error {
     Error::Corrupt(format!("frame: {what}"))
 }
@@ -248,6 +213,7 @@ fn corrupt(what: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partition::Letter;
 
     #[test]
     fn acknowledgements_and_probes_decode_as_they_were_encoded() {

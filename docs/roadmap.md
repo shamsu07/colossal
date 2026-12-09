@@ -53,7 +53,7 @@ Stage 10 comes in steps, each with a test of its own:
 4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
    Done for now: what it leaves is under [left for later](#left-for-later).
 5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
-   and state on disk with memory as its cache (L6-D4).
+   and state on disk with memory as its cache (L6-D4). Snapshots are done.
 6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
 7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
 
@@ -154,6 +154,22 @@ each node, as L6-D5 has it. And the rates L6-D5 lists (gas, journal bytes and wa
 per tenant) and the share kept for new sessions are still to come. Step 4 stops here for now, since
 none of these stands in the way of the load test.
 
+Step 5 starts with snapshots, so a partition's log is trimmed and a restart applies only what came
+after (L2-D5). A snapshot holds the partition's state as records that rebuild it from nothing, as
+Redis rewrites its append-only file as the commands that make its data: each agent's state,
+capabilities and queue, the steps of its open invocation, the request ids the partition remembers,
+and its channels. An open invocation keeps its steps, so it replays as before, as L2-D5 asks in
+never compacting the records of one in flight. The journal file starts with the snapshot.
+Compacting writes the snapshot and the entries after it to a new file and renames it over the old
+one, so a crash leaves one or the other whole. A partition snapshots once the entries after its
+last snapshot outgrow it, and 64 KiB, so compacting at most doubles what is written, as Redis
+rewrites its file once it has doubled, and a restart applies at most twice the state. A leader runs
+ahead of the log, so it snapshots right after it proposes, when its state is that of the entries
+through the last, and saves the snapshot once that entry commits, instead of stopping to let commits
+catch up. A follower that needs entries its leader no longer holds is sent the leader's snapshot
+instead, as etcd and TiKV do with raft-rs. The leader takes it as delivered: if it was lost, the
+follower turns down what follows, and the leader sends it again.
+
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every
@@ -168,8 +184,8 @@ Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its
 messages. The caller also ticks the clocks, and can make a node campaign at once, as the design's
 controller would by leader transfer; a network between machines came with stage 10. Stage 8 left two
-simplifications. The whole log stays in memory and is applied again after a restart, with no
-snapshots, until step 5 of stage 10. And the sender of an event wasn't told when it committed, so an
+simplifications. The whole log stayed in memory and was applied again after a restart, until step 5
+of stage 10 added snapshots. And the sender of an event wasn't told when it committed, so an
 event sent to a leader that died first could be lost; step 2 of stage 10 added receipts, which tell
 the caller once its input has committed.
 
@@ -213,6 +229,10 @@ What the steps so far left undone, gathered in one place. Each waits until a rea
 - **Security.** Peers and clients aren't authenticated, so a cluster belongs on a private network.
   Request ids aren't scoped to a principal, and partitions don't carry the tenant in their key
   (L3).
+- **Snapshots.** A snapshot is taken in one go on the node's thread, which stalls the node's other
+  partitions meanwhile, and goes to a follower as one message, so a partition's state must fit in
+  a 64 MiB frame; TiKV streams its snapshots in chunks. Trimmed entries are gone, until the
+  archive L2-D5 keeps for time travel (L7).
 - **Messaging.** A grant isn't deduplicated, so one sent again may mint a second handle. A
   partition remembers a count of inputs rather than a time, until entries carry the leader's clock
   (L3-D5). Channels are never retired, until splits and merges need it.

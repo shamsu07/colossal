@@ -285,6 +285,62 @@ fn restart_while_waiting_loses_nothing() {
 }
 
 #[test]
+fn a_restart_starts_from_a_snapshot_and_the_entries_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let mut runtime = open(&path, &[COUNTER]);
+    let event = vec![b'x'; 8 << 10];
+    let mut call = None;
+    for _ in 0..32 {
+        if let Some(call) = call {
+            runtime.resume(&call, b"1").unwrap();
+        }
+        runtime.send(AgentId(1), &event).unwrap();
+        call = Some(amount_call(&mut runtime, AgentId(1)));
+    }
+    let bytes = fs::metadata(&path).unwrap().len();
+    assert!(bytes < 128 << 10, "{bytes} bytes kept of 256 KiB sent");
+
+    // The invocation left open replays from the snapshot: it waits on the same call.
+    let mut runtime = open(&path, &[COUNTER]);
+    assert_eq!(count(&runtime, AgentId(1)), Some("31"));
+    let calls = runtime.run().unwrap();
+    assert_eq!(calls, [call.unwrap()]);
+    runtime.resume(&calls[0], b"1").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(count(&runtime, AgentId(1)), Some("32"));
+}
+
+#[test]
+fn a_snapshot_remembers_the_request_ids_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let mut runtime = open(&path, &[COUNTER]);
+    // Big enough that the partition snapshots it and trims the entry that carried it.
+    let event = vec![b'x'; 64 << 10];
+    runtime.send_once(RequestId(1), AgentId(1), &event).unwrap();
+    amount_call(&mut runtime, AgentId(1));
+
+    let mut runtime = open(&path, &[COUNTER]);
+    assert!(matches!(
+        runtime.send_once(RequestId(1), AgentId(1), b"other"),
+        Err(Error::RequestReused(RequestId(1)))
+    ));
+}
+
+#[test]
+fn a_snapshot_keeps_input_for_an_agent_not_added_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let mut runtime = lone_node(&path, WORKER);
+    runtime.send(AgentId(1), &vec![b'x'; 64 << 10]).unwrap();
+    runtime.run().unwrap();
+
+    let mut runtime = open(&path, &[COUNTER]);
+    amount_call(&mut runtime, AgentId(1));
+}
+
+#[test]
 fn a_step_journals_its_event_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
@@ -545,6 +601,107 @@ fn a_node_cut_off_rejoins_without_deposing_the_leader() {
     cluster.settle(all);
     assert!(cluster.node(1).is_serving(), "pre-vote");
     assert_eq!(cluster.node(3).leader(), Some(1));
+}
+
+#[test]
+fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+
+    // Node 3 misses more than node 1's log keeps.
+    let apart = |from, to| from != 3 && to != 3;
+    let event = vec![b'x'; 8 << 10];
+    for _ in 0..32 {
+        cluster.node(1).send(AgentId(1), &event).unwrap();
+        cluster.node(1).run().unwrap();
+        cluster.settle(apart);
+        let calls = cluster.node(1).run().unwrap();
+        cluster.node(1).resume(&calls[0], b"1").unwrap();
+        cluster.node(1).run().unwrap();
+        cluster.settle(apart);
+    }
+    let bytes = fs::metadata(cluster.dir.path().join("node1"))
+        .unwrap()
+        .len();
+    assert!(bytes < 128 << 10, "{bytes} bytes kept of 256 KiB sent");
+
+    // The first snapshot node 1 sends is lost on the way, so it has to send another.
+    cluster.node(1).tick().unwrap();
+    let mut lost = false;
+    loop {
+        let sent: Vec<Message> = (1..=3)
+            .flat_map(|id| cluster.node(id).take_messages())
+            .collect();
+        if sent.is_empty() {
+            break;
+        }
+        for message in sent {
+            if message.snapshot.is_some() && !lost {
+                lost = true;
+            } else {
+                cluster.node(message.to).receive(message).unwrap();
+            }
+        }
+    }
+    assert!(lost);
+    cluster.node(1).tick().unwrap();
+    cluster.settle(all);
+    assert_eq!(count(cluster.node(3), AgentId(1)), Some("32"));
+
+    // Node 3 restarts from the snapshot it was sent, and leads.
+    cluster.start(3);
+    cluster.node(3).campaign().unwrap();
+    cluster.settle(all);
+    cluster.node(3).send(AgentId(1), b"increment").unwrap();
+    cluster.node(3).run().unwrap();
+    cluster.settle(all);
+    let calls = cluster.node(3).run().unwrap();
+    cluster.node(3).resume(&calls[0], b"1").unwrap();
+    cluster.node(3).run().unwrap();
+    cluster.settle(all);
+    for id in 1..=3 {
+        assert_eq!(count(cluster.node(id), AgentId(1)), Some("33"), "node {id}");
+    }
+}
+
+#[test]
+fn a_leader_snapshots_only_what_it_has_proposed() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+
+    // The first entry has node 1 snapshot, and the second has it want to again once that
+    // snapshot is saved, while it holds input it hasn't proposed.
+    cluster
+        .node(1)
+        .send(AgentId(1), &vec![b'x'; 128 << 10])
+        .unwrap();
+    cluster.node(1).propose().unwrap();
+    cluster
+        .node(1)
+        .send(AgentId(1), &vec![b'x'; 256 << 10])
+        .unwrap();
+    cluster.node(1).propose().unwrap();
+    cluster.node(1).send(AgentId(1), b"unproposed").unwrap();
+    cluster.settle(all);
+    cluster.node(1).propose().unwrap();
+    cluster.settle(all);
+
+    // After a restart, node 1 runs each of the three events once.
+    cluster.start(1);
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    loop {
+        cluster.node(1).run().unwrap();
+        cluster.settle(all);
+        let calls = cluster.node(1).run().unwrap();
+        let Some(call) = calls.first() else {
+            break;
+        };
+        cluster.node(1).resume(call, b"1").unwrap();
+    }
+    assert_eq!(count(cluster.node(1), AgentId(1)), Some("3"));
 }
 
 #[test]
