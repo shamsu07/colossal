@@ -51,6 +51,7 @@ Stage 10 comes in steps, each with a test of its own:
 3. **Steps side by side.** A node runs its partitions on every core, with a worker per core and
    trust domain (L1-D7). Done.
 4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
+   Done for now: what it leaves is under [left for later](#left-for-later).
 5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
    and state on disk with memory as its cache (L6-D4).
 6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
@@ -150,7 +151,8 @@ starts with is spent even when the tenant is full.
 Gaps remain. A held message waits for as long as its receiver has no room; timeouts are left to
 SDKs (L4). The budget is each partition's own, not a share of one for the whole cluster leased to
 each node, as L6-D5 has it. And the rates L6-D5 lists (gas, journal bytes and wake I/O per second,
-per tenant) and the share kept for new sessions are still to come.
+per tenant) and the share kept for new sessions are still to come. Step 4 stops here for now, since
+none of these stands in the way of the load test.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
@@ -195,3 +197,22 @@ start-up, not its steps, is what costs: Go's is about 85 µs and 1.4 MiB per fre
 CPython's is expected to be larger. Starting instances from a snapshot taken after start-up is the
 design's answer, and a Python agent on snapshots is where its biggest open question, G1.4, gets
 settled.
+
+## Left for later
+
+What the steps so far left undone, gathered in one place. Each waits until a real need shows.
+
+- **Admission.** Per-tenant rates for gas, journal bytes and wake I/O per second (L6-D5). A share
+  of capacity kept for new sessions, so work in progress can't crowd them out [R3-B5]. Budgets
+  leased to each node from one for the whole cluster, rather than each partition's own (L6-D5).
+- **Workers.** Idle workers are never stopped. A step that hangs holds its core until its
+  deadline. Keeping a trust domain's SMT siblings to itself is left to the host.
+- **Operations.** `colossal node` can't be given its tenants' endpoints. Idle groups still tick,
+  until quiescence (L3-D1). Many groups on one machine should share one write-ahead log, as
+  TiKV's raft-engine does.
+- **Security.** Peers and clients aren't authenticated, so a cluster belongs on a private network.
+  Request ids aren't scoped to a principal, and partitions don't carry the tenant in their key
+  (L3).
+- **Messaging.** A grant isn't deduplicated, so one sent again may mint a second handle. A
+  partition remembers a count of inputs rather than a time, until entries carry the leader's clock
+  (L3-D5). Channels are never retired, until splits and merges need it.
