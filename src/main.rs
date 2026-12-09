@@ -2,6 +2,8 @@
 //! in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is `ID:TENANT:WASM`.
 //! Every node must be given the same cluster and agents.
 //!
+//! `colossal gateway` runs a tenant's gateway, which a node starts itself.
+//!
 //! With no arguments, a demo: ten thousand counter agents, two increments each, with a crash while
 //! they wait on calls.
 //!
@@ -13,17 +15,19 @@ use std::time::Instant;
 use std::{env, fs, io, process};
 
 use colossal::{
-    AgentId, Cluster, Gateway, Node, Partition, Result, Runtime, Template, TenantId, Workers,
+    AgentId, Cluster, Gateways, Node, Partition, Result, Runtime, Template, TenantId, Workers,
 };
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
-const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM...]";
+const USAGE: &str =
+    "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
         [] => demo(),
+        [command] if command == "gateway" => colossal::serve_gateway(),
         [command, dir, id, depth, nodes, agents @ ..] if command == "node" => {
             let id = parse(id);
             let cluster = Cluster {
@@ -38,7 +42,7 @@ fn main() -> Result<()> {
                 let template = Template::new(&fs::read(wasm)?);
                 node.add(AgentId(agent), TenantId(tenant), &template)?;
             }
-            node.serve(&worker, &Gateway::default())
+            node.serve(&worker, Gateways::new(&env::current_exe()?))
         }
         _ => usage(),
     }

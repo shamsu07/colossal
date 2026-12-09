@@ -46,6 +46,8 @@ pub type State = BTreeMap<String, String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub agent: AgentId,
+    /// The trust domain the call is made in.
+    pub tenant: TenantId,
     pub id: CallId,
     pub request: Vec<u8>,
 }
@@ -323,6 +325,7 @@ impl Agent {
         })?;
         Some(Call {
             agent: self.id,
+            tenant: self.tenant,
             id: call_id(step.seed),
             request: request.clone(),
         })

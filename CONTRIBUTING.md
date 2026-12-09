@@ -33,15 +33,15 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `record` | The encoding of what a log entry holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
 | `journal` | The Raft log and hard state on disk. Knows nothing of agents. |
-| `gateway` | External HTTP calls and their credentials. |
+| `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
 Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record`, `runtime` and
 `worker`; `runtime` uses `agent`, `partition`, `record`, `replica` and `worker`; `worker` uses
-`agent`, `child` and `record`; `child` uses `record`; `record` and `partition` use `agent`;
-`replica` uses `journal`. A lower module never reaches up. `agent` does not know the journal
-exists, and `journal` does not know what an entry holds. If a change needs an arrow pointing up,
-discuss the design first.
+`agent`, `child` and `record`; `gateway` uses `agent`, `child` and `record`; `child` uses `record`;
+`record` and `partition` use `agent`; `replica` uses `journal`. A lower module never reaches up.
+`agent` does not know the journal exists, and `journal` does not know what an entry holds. If a
+change needs an arrow pointing up, discuss the design first.
 
 ### Principles
 
@@ -72,7 +72,8 @@ We use:
 We avoid, until a real need shows up:
 
 - Traits with one implementation, builders for small structs, and generics "for flexibility".
-- Global state, `Arc<Mutex<_>>`, threads and async.
+- Global state, `Arc<Mutex<_>>`, threads and async. The one exception so far: a gateway process
+  makes each call on a thread of its own, since `ureq` blocks and a call mostly waits.
 - Macros where a function works.
 - `unsafe` in the host crate, where it is forbidden. Guests use it only at the FFI boundary.
 

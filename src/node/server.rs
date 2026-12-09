@@ -14,7 +14,7 @@ use rustix::io::Errno;
 
 use super::Node;
 use super::wire::Request;
-use crate::gateway::Gateway;
+use crate::gateway::Gateways;
 use crate::record::put_bytes;
 use crate::worker::Workers;
 use crate::{Error, Result};
@@ -31,19 +31,22 @@ const MAX_UNSENT: usize = 64 << 20;
 
 impl Node {
     /// Listens at this node's address and serves until a partition fails, which stops the node
-    /// (see [`Error::Stopped`]), or a worker doesn't start. Agents run in `worker`, the
-    /// `colossal-worker` program, beside the node's loop, and their calls go to `gateway`. Each
-    /// call holds up the node until it returns.
-    pub fn serve(&mut self, worker: &Path, gateway: &Gateway) -> Result<()> {
+    /// (see [`Error::Stopped`]), or a worker or gateway doesn't start. Agents run in `worker`, the
+    /// `colossal-worker` program, and their calls go to `gateways`, both beside the node's loop.
+    pub fn serve(&mut self, worker: &Path, mut gateways: Gateways) -> Result<()> {
         let mut server = Server::bind(self.id, &self.cluster.nodes)?;
         let mut workers = Workers::new(worker);
         let mut next = Instant::now() + TICK;
         loop {
-            let deadline = workers
-                .deadline()
-                .map_or(next, |deadline| deadline.min(next));
-            server.wait(self, &workers, deadline)?;
+            let deadlines = [workers.deadline(), gateways.deadline()];
+            let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
+            server.wait(
+                self,
+                workers.poll_fds().chain(gateways.poll_fds()),
+                deadline,
+            )?;
             workers.pump()?;
+            gateways.pump()?;
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
@@ -51,15 +54,21 @@ impl Node {
             for answer in workers.take_answers() {
                 self.finish(answer);
             }
-            for call in self.propose()? {
-                match gateway.call(&call) {
-                    Ok(result) => self.resume(&call, &result)?,
-                    // The call stays pending: a new leader makes it again.
-                    Err(err) => eprintln!(
+            for (call, result) in gateways.take_results() {
+                let resumed = result.and_then(|result| self.resume(&call, &result));
+                // The call stays pending, and a new leader makes it again. A result that comes
+                // after the lead moved, or after another copy of itself, is dropped as well.
+                match resumed {
+                    Ok(()) | Err(Error::NotServing | Error::NotWaiting { .. }) => {}
+                    Err(Error::CallFailed(err)) => eprintln!(
                         "node {}: a call of agent {} failed: {err}",
                         self.id, call.agent
                     ),
+                    Err(err) => return Err(err),
                 }
+            }
+            for call in self.propose()? {
+                gateways.start(call)?;
             }
             for job in self.take_jobs()? {
                 workers.start(job)?;
@@ -101,12 +110,18 @@ impl Server {
         })
     }
 
-    /// Waits until something arrives, from the network or from `workers`, or `deadline` passes,
-    /// then hands `node` what has arrived from the network.
-    fn wait(&mut self, node: &mut Node, workers: &Workers, deadline: Instant) -> Result<()> {
+    /// Waits until something arrives, from the network or on `pipes`, or `deadline` passes, then
+    /// hands `node` what has arrived from the network.
+    fn wait<'a>(
+        &mut self,
+        node: &mut Node,
+        pipes: impl Iterator<Item = PollFd<'a>>,
+        deadline: Instant,
+    ) -> Result<()> {
         let left = deadline.saturating_duration_since(Instant::now());
         let left = Timespec::try_from(left).map_err(io::Error::other)?;
-        let mut fds = vec![PollFd::new(&self.listener, PollFlags::IN)];
+        let mut fds: Vec<_> = pipes.collect();
+        fds.push(PollFd::new(&self.listener, PollFlags::IN));
         for connection in self.accepted.values().chain(self.peers.values()) {
             let mut ready = PollFlags::IN;
             if !connection.unsent.is_empty() {
@@ -114,7 +129,6 @@ impl Server {
             }
             fds.push(PollFd::new(&connection.stream, ready));
         }
-        fds.extend(workers.poll_fds());
         match event::poll(&mut fds, Some(&left)) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err).into()),

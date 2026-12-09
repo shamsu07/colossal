@@ -48,9 +48,6 @@ pub enum Error {
     #[error("node {0} is not a member of its group")]
     NotMember(u64),
 
-    #[error("the gateway has no endpoint {0:?}")]
-    NoEndpoint(String),
-
     #[error("corrupt {0}")]
     Corrupt(String),
 
@@ -63,7 +60,7 @@ pub enum Error {
     #[error(transparent)]
     Raft(#[from] raft::Error),
 
-    /// The call may still have run.
-    #[error(transparent)]
-    Http(#[from] ureq::Error),
+    /// An external call failed, for the reason its gateway gives. It may still have run.
+    #[error("the call failed: {0}")]
+    CallFailed(String),
 }

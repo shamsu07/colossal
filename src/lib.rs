@@ -1,7 +1,7 @@
 //! Colossal hosts many untrusted, stateful Wasm agents on a small replicated group of nodes.
 //!
 //! Each agent handles one event at a time. The steps from an event to its end form an invocation,
-//! which may wait on external calls; the caller makes them, for example through a [`Gateway`], and
+//! which may wait on external calls; the caller makes them, for example through [`Gateways`], and
 //! feeds the results back with [`Runtime::resume`].
 //!
 //! Every event and step is recorded in a journal that Raft replicates. The leader hands agents'
@@ -11,16 +11,16 @@
 //!
 //! Agents' code runs in locked-down worker processes, up to one per core for each tenant, which
 //! hold nothing of the node's: not the journal, the network or credentials. A worker replays an
-//! invocation's earlier steps on a fresh instance before running the next one.
+//! invocation's earlier steps on a fresh instance before running the next one. External calls go
+//! out from a gateway process per tenant, which holds that tenant's credentials and nothing else.
 //!
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
 //! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.
 //!
 //! A [`Runtime`] leaves workers and the network to its caller, which runs steps in [`Workers`],
 //! ticks the clock, may designate leaders, and carries messages between nodes and mail between
-//! partitions. A [`Node`] is such a caller: a
-//! process that holds a replica of every partition and talks to other nodes, and to [`Client`]s,
-//! over TCP.
+//! partitions. A [`Node`] is such a caller: a process that holds a replica of every partition and
+//! talks to other nodes, and to [`Client`]s, over TCP.
 
 mod agent;
 mod child;
@@ -38,7 +38,7 @@ mod worker;
 
 pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, State, Template, TenantId};
 pub use error::{Error, Result};
-pub use gateway::Gateway;
+pub use gateway::{Gateways, serve_gateway};
 pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;

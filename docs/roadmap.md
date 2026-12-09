@@ -37,8 +37,9 @@ Later review items (channel retirement, attestation base, archive retention, key
 results) are picked up when the code they apply to exists. Stage 8 settled the Raft barrier after
 election (review 2.2): a new leader serves only once it has committed an entry of its own term.
 Channel retirement waits for splits and merges: until then a receiver keeps each sender's place for
-good, so a stale copy can never become a second event. Signed results wait until the gateway runs
-apart from the node that trusts its answers; stage 9 kept the gateway and its keys in the node.
+good, so a stale copy can never become a second event. Stage 9 kept the gateway and its keys in the
+node, and step 3 of stage 10 moved them into a process per tenant; the node still trusts what a
+gateway answers, so signed results wait for commit certificates (L5-D1).
 
 Stage 10 comes in steps, each with a test of its own:
 
@@ -73,11 +74,9 @@ same way.
 Gaps remain. Peers and clients aren't authenticated, so a cluster belongs on a private network, and
 request ids aren't yet scoped to a principal. The partition remembers a count of inputs rather than
 a time, until entries carry the leader's clock (L3-D5). A grant isn't deduplicated, so one sent
-again may mint a second handle to the same agent. An external call holds up the node's loop, so a
-call slower than a second can move the lead; step 3 makes calls beside the loop.
-`colossal node` can't yet be given the gateway's endpoints. And every replica ticks, even in an idle
-group; quiescence (L3-D1), as CockroachDB quiesces ranges and TiKV hibernates regions, waits until a
-node holds thousands of partitions.
+again may mint a second handle to the same agent. `colossal node` can't yet be given its tenants'
+endpoints. And every replica ticks, even in an idle group; quiescence (L3-D1), as CockroachDB
+quiesces ranges and TiKV hibernates regions, waits until a node holds thousands of partitions.
 
 Step 3 starts by taking agents' code out of the partition's path. On the leader, a partition hands
 each agent's next step out as a job and journals the worker's answer when it comes back, one step
@@ -93,6 +92,16 @@ at a time, and the rest of its steps wait in the order they came. A worker that 
 fails its step at its deadline and holds up no other. Starting a worker still waits the 11 ms it
 takes to lock itself down, idle workers are never stopped, and nothing yet bounds the workers all
 tenants have together; admission limits come in step 4.
+
+External calls leave the node too, as L5-D8 asks. Each tenant's calls go to a gateway process of
+its own, which takes the tenant's endpoints and credentials over its stdin and holds nothing else of
+the node's, so the process that holds the journal never parses a response. The node polls gateways
+as it polls workers. A gateway makes up to 256 calls at once, each on a thread, since a call mostly
+waits on the network and `ureq` blocks, as libuv and Tokio run blocking work on a pool of threads.
+It answers each call by id as it returns, so a slow call holds up no other. A gateway that stops
+answering is given up on once a call has had its 30 seconds, and its calls fail. A failed call
+stays pending until a new leader makes it again, and gateways aren't yet locked down as workers
+are.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and

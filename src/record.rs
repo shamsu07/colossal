@@ -319,6 +319,10 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
+    pub(crate) fn u128(&mut self) -> Result<u128> {
+        Ok(u128::from_le_bytes(self.array()?))
+    }
+
     pub(crate) fn bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.u64()?;
         let len = usize::try_from(len).map_err(|_| corrupt("oversized field"))?;
