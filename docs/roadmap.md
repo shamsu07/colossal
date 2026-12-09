@@ -46,7 +46,7 @@ Stage 10 comes in steps, each with a test of its own:
    journal of its own. A message for another partition is journaled where it was sent, leaves once
    that commits, and is acknowledged once it commits where it arrives. Done.
 2. **A network.** A node process per machine holds its replicas of every partition and carries
-   Raft messages and mail over TCP, sending again what goes unacknowledged.
+   Raft messages and mail over TCP, sending again what goes unacknowledged. Done.
 3. **Steps side by side.** A node runs its partitions on every core, with a worker per core and
    trust domain (L1-D7).
 4. **Admission limits.** Per-tenant budgets, and shedding new input first under overload (L6-D5).
@@ -56,17 +56,28 @@ Stage 10 comes in steps, each with a test of its own:
 7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
 
 Step 1 fixes the partitions when the nodes start; splits and merges (L3-D8) wait until a partition
-needs one. Mail leaves when it commits and again when a new leader serves; until the network sends
-unacknowledged mail again, mail lost in flight waits for the sender's next leader. Partitions don't
-yet carry the tenant in their key, as L3 asks; that comes with per-tenant keys.
+needs one. Mail leaves when it commits, again when a new leader serves, and again every second until
+it is acknowledged. Partitions don't yet carry the tenant in their key, as L3 asks; that comes with
+per-tenant keys.
+
+Step 2 runs a node as `colossal node`, on one thread: it waits on its sockets, hands what arrives to
+its partitions, and sends what they produce. Every node holds a replica of every partition. With no
+controller yet (L3-D2), nodes pick leaders themselves: a follower that has neither heard from its
+leader nor voted for a second campaigns, the next node in line first. A client hears that its input
+was taken once it has committed. If the node it asked fails first, the client hears that the
+outcome is unknown, because nothing removes duplicates until ingress does (L4-D6). Three gaps
+remain. Peers aren't authenticated, so a cluster belongs on a private network. A step or an external
+call holds up the node's loop, so a step slower than a second moves the lead; step 3 runs steps
+beside the loop. And `colossal node` can't yet be given the gateway's endpoints.
 
 Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv/raft-rs), the
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its
 messages. The caller also ticks the leader's clock and decides when a node campaigns, as the
-design's controller would; a network between machines comes with stage 10. Until then, two
-simplifications stand. The whole log stays in memory and is applied again after a restart, with no
-snapshots. And the sender of an event isn't told when it commits, so an event sent to a leader that
-dies first can be lost.
+design's controller would; a network between machines came with stage 10. Stage 8 left two
+simplifications. The whole log stays in memory and is applied again after a restart, with no
+snapshots, until step 5 of stage 10. And the sender of an event wasn't told when it committed, so an
+event sent to a leader that died first could be lost; step 2 of stage 10 added receipts, which tell
+the caller once its input has committed.
 
 Stage 9 sends a worker one step at a time, with the agent's state and the invocation's steps so far,
 and takes the answer only as the reply to that step. Everything in it is checked as untrusted input,

@@ -46,6 +46,17 @@ impl Replica {
         })
     }
 
+    pub(crate) fn leader(&self) -> Option<u64> {
+        let leader = self.node.raft.leader_id;
+        (leader != raft::INVALID_ID).then_some(leader)
+    }
+
+    /// The node this one voted for in the current term.
+    pub(crate) fn vote(&self) -> Option<u64> {
+        let vote = self.node.raft.vote;
+        (vote != raft::INVALID_ID).then_some(vote)
+    }
+
     pub(crate) fn is_leader(&self) -> bool {
         self.node.raft.state == StateRole::Leader
     }

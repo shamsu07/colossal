@@ -16,13 +16,16 @@
 //! Agents are spread over [`Partition`]s, each held by a Raft group of its own. A message for an
 //! agent in another partition leaves its sender's partition as [`Mail`] once it commits there.
 //!
-//! The caller is the controller: it decides who campaigns, ticks the clock, and carries messages
-//! between nodes and mail between partitions.
+//! A [`Runtime`] leaves the network to its caller, which decides who campaigns, ticks the clock,
+//! and carries messages between nodes and mail between partitions. A [`Node`] is such a caller: a
+//! process that holds a replica of every partition and talks to other nodes, and to [`Client`]s,
+//! over TCP.
 
 mod agent;
 mod error;
 mod gateway;
 mod journal;
+mod node;
 mod partition;
 mod record;
 mod replica;
@@ -34,7 +37,8 @@ mod worker;
 pub use agent::{AgentId, Call, CallId, Handle, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
+pub use node::{Client, Cluster, Node};
 pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
-pub use runtime::Runtime;
+pub use runtime::{Receipt, Runtime};
 pub use worker::{lock_down, serve_worker};

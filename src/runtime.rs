@@ -37,6 +37,7 @@ pub struct Runtime {
     waiting: Vec<(u64, Release)>,
     released: Vec<Call>,
     mail: Vec<Mail>,
+    receipts: Vec<Receipt>,
     /// Set while a change may write the journal, and left set if it fails.
     stopped: bool,
 }
@@ -68,6 +69,7 @@ impl Runtime {
             waiting: Vec::new(),
             released: Vec::new(),
             mail: Vec::new(),
+            receipts: Vec::new(),
             stopped: false,
         })
     }
@@ -128,6 +130,16 @@ impl Runtime {
     /// [`Error::NotServing`].
     pub fn is_serving(&self) -> bool {
         self.serving
+    }
+
+    /// The node that leads this partition's group, as far as this node knows.
+    pub fn leader(&self) -> Option<u64> {
+        self.replica.leader()
+    }
+
+    /// Whether this node knows `node` as the leader, or voted for it, in the current term.
+    pub(crate) fn backs(&self, node: u64) -> bool {
+        self.leader() == Some(node) || self.replica.vote() == Some(node)
     }
 
     /// Queues `event` for agent `id`, which may be added later.
@@ -197,6 +209,29 @@ impl Runtime {
     /// and again whenever a new leader of this partition starts to serve, until it is acknowledged.
     pub fn take_mail(&mut self) -> Vec<Mail> {
         mem::take(&mut self.mail)
+    }
+
+    /// Asks for `token` back from [`Runtime::take_receipts`] once the input this node has taken so
+    /// far has committed, so the caller can tell its clients.
+    pub fn receipt(&mut self, token: u64) {
+        if !self.serving {
+            self.receipts.push(Receipt::Unknown(token));
+        } else if self.batch.is_empty() {
+            self.waiting.push((self.applied, Release::Receipt(token)));
+        } else {
+            self.unproposed.push(Release::Receipt(token));
+        }
+    }
+
+    pub fn take_receipts(&mut self) -> Vec<Receipt> {
+        mem::take(&mut self.receipts)
+    }
+
+    /// On the serving leader, sends every unacknowledged message again, for any lost on the way.
+    pub fn resend(&mut self) {
+        if self.serving {
+            self.mail.extend(self.channels.unacked().cloned());
+        }
     }
 
     /// Lets agent `holder` message agent `target`, through the returned handle. Either agent may be
@@ -339,13 +374,14 @@ impl Runtime {
             self.serving = true;
             self.released
                 .extend(self.agents.values().filter_map(Agent::pending_call));
-            self.mail.extend(self.channels.resend());
+            self.mail.extend(self.channels.lead());
             self.ready.extend(self.agents.keys());
         }
         let commit = self.replica.commit_index();
         for (_, release) in self.waiting.extract_if(.., |(index, _)| *index <= commit) {
             match release {
                 Release::Call(call) => self.released.push(call),
+                Release::Receipt(token) => self.receipts.push(Receipt::Committed(token)),
                 Release::Mail(mail) => {
                     match mail {
                         Mail::Ack { to, through, .. } => self.channels.acked(to, through),
@@ -367,9 +403,14 @@ impl Runtime {
         self.applied = 0;
         self.serving = false;
         self.batch = Batch::default();
-        self.unproposed.clear();
+        let held = self.unproposed.drain(..);
+        let held = held.chain(self.waiting.drain(..).map(|(_, release)| release));
+        self.receipts
+            .extend(held.filter_map(|release| match release {
+                Release::Receipt(token) => Some(Receipt::Unknown(token)),
+                Release::Call(_) | Release::Mail(_) => None,
+            }));
         self.ready.clear();
-        self.waiting.clear();
         self.released.clear();
         self.mail.clear();
     }
@@ -419,6 +460,15 @@ impl Runtime {
 enum Release {
     Call(Call),
     Mail(Mail),
+    Receipt(u64),
+}
+
+/// What became of the input a node had taken when its caller asked for a receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receipt {
+    Committed(u64),
+    /// The node lost the lead first, so the input may yet commit under another leader, or never.
+    Unknown(u64),
 }
 
 impl fmt::Debug for Runtime {

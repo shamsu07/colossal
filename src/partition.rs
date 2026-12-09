@@ -35,6 +35,13 @@ impl Partition {
         }
     }
 
+    /// Every partition of depth `depth`.
+    pub fn all(depth: u8) -> impl Iterator<Item = Self> {
+        let shift = 64_u32.saturating_sub(depth.into());
+        let last = u64::MAX.checked_shr(shift).unwrap_or(0);
+        (0..=last).map(move |prefix| Self { depth, prefix })
+    }
+
     pub fn holds(self, agent: AgentId) -> bool {
         Self::of(agent, self.depth) == self
     }
@@ -185,9 +192,16 @@ impl Channels {
         inbox.acked = inbox.acked.max(through);
     }
 
+    pub(crate) fn unacked(&self) -> impl Iterator<Item = &Mail> {
+        self.sent
+            .values()
+            .flat_map(|outbox| &outbox.unacked)
+            .map(|(_, mail)| mail)
+    }
+
     /// What a new leader sends: every unacknowledged message again, and an acknowledgement of
     /// everything taken, which has all committed by the time a leader serves.
-    pub(crate) fn resend(&mut self) -> Vec<Mail> {
+    pub(crate) fn lead(&mut self) -> Vec<Mail> {
         let here = self.here;
         let acks = self.taken.iter_mut().map(|(&from, inbox)| {
             inbox.acked = inbox.last;
@@ -197,8 +211,9 @@ impl Channels {
                 through: inbox.last,
             }
         });
-        let unacked = self.sent.values().flat_map(|outbox| &outbox.unacked);
-        acks.chain(unacked.map(|(_, mail)| mail.clone())).collect()
+        let mut mail: Vec<Mail> = acks.collect();
+        mail.extend(self.unacked().cloned());
+        mail
     }
 }
 
@@ -213,6 +228,7 @@ mod tests {
             let partition = Partition::of(AgentId(id), 2);
             assert!(partition.holds(AgentId(id)));
             assert!(Partition::ALL.holds(AgentId(id)));
+            assert!(Partition::all(2).any(|each| each == partition));
             agents[usize::try_from(partition.prefix).unwrap()] += 1;
         }
         assert!(
@@ -249,6 +265,6 @@ mod tests {
         assert!(channels.is_new_ack(to, 1));
         channels.retire(to, 1);
         assert!(!channels.is_new_ack(to, 1), "retired already");
-        assert_eq!(channels.resend(), [second]);
+        assert_eq!(channels.lead(), [second]);
     }
 }

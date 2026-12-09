@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 
 use crate::agent::{Job, Output, State, Status, Template, TenantId};
-use crate::record::{self, Reader, put_bytes};
+use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
 use crate::{Error, Result};
 
 #[cfg(test)]
@@ -287,29 +287,6 @@ fn input<'a>(event: &'a [u8], result: Option<&'a [u8]>) -> Input<'a> {
         Some(result) => Input::Result(result),
         None => Input::Event(event),
     }
-}
-
-/// In one write, so the reader wakes once.
-fn write_frame(output: &mut impl Write, frame: &[u8]) -> io::Result<()> {
-    let mut framed = Vec::with_capacity(8 + frame.len());
-    put_bytes(&mut framed, frame);
-    output.write_all(&framed)?;
-    output.flush()
-}
-
-fn read_frame(input: &mut impl Read, max: u64) -> io::Result<Vec<u8>> {
-    let mut len = [0; 8];
-    input.read_exact(&mut len)?;
-    let len = u64::from_le_bytes(len);
-    if len > max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a frame of {len} bytes"),
-        ));
-    }
-    let mut frame = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-    input.read_exact(&mut frame)?;
-    Ok(frame)
 }
 
 #[cfg(test)]

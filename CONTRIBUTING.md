@@ -22,21 +22,23 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 
 | Module | Owns |
 |---|---|
+| `node` | A node process: TCP between nodes and to clients, picking leaders, carrying mail. |
 | `runtime` | A node's replica of one partition: applies committed entries, runs agents on the leader, releases calls and mail. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: starting one per tenant, the protocol, and locking a worker down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
-| `record` | The encoding of what a log entry holds: events, steps and mail. |
+| `record` | The encoding of what a log entry holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
 | `journal` | The Raft log and hard state on disk. Knows nothing of agents. |
 | `gateway` | External HTTP calls and their credentials. |
 | `error` | `Error` and `Result`. |
 
-Dependencies point one way: `runtime` uses `agent`, `partition`, `record`, `replica` and `worker`;
-`worker` uses `agent` and `record`; `record` and `partition` use `agent`; `replica` uses `journal`.
-A lower module never reaches up. `agent` does not know the journal exists, and `journal` does not
-know what an entry holds. If a change needs an arrow pointing up, discuss the design first.
+Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record` and `runtime`;
+`runtime` uses `agent`, `partition`, `record`, `replica` and `worker`; `worker` uses `agent` and
+`record`; `record` and `partition` use `agent`; `replica` uses `journal`. A lower module never
+reaches up. `agent` does not know the journal exists, and `journal` does not know what an entry
+holds. If a change needs an arrow pointing up, discuss the design first.
 
 ### Principles
 

@@ -1,0 +1,168 @@
+//! What nodes and clients send each other, one frame each: a kind byte, then its body.
+
+use prost::Message as _;
+use raft::eraftpb::Message;
+
+use crate::agent::{AgentId, Handle, State};
+use crate::partition::{Mail, Partition};
+use crate::record::{Reader, put_bytes, put_partition};
+use crate::{Error, Result};
+
+/// From a peer, which expects no reply, or from a client, which does.
+#[derive(Debug)]
+pub(super) enum Request {
+    /// For this node's replica of a partition.
+    Raft(Partition, Box<Message>),
+    Mail(Mail),
+    Send(AgentId, Vec<u8>),
+    Grant {
+        holder: AgentId,
+        target: AgentId,
+    },
+    State(AgentId),
+}
+
+#[derive(Debug)]
+pub(super) enum Reply {
+    Done,
+    Granted(Handle),
+    State(State),
+    /// Ask the leader, if this node knows it.
+    NotLeader(Option<u64>),
+    Failed(String),
+    /// The node lost the lead before the input committed.
+    Unknown,
+}
+
+impl Request {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Self::Raft(partition, message) => {
+                out.push(0);
+                put_partition(&mut out, *partition);
+                out.extend(message.encode_to_vec());
+            }
+            Self::Mail(Mail::Message {
+                from,
+                to,
+                seq,
+                agent,
+                event,
+            }) => {
+                out.push(1);
+                put_partition(&mut out, *from);
+                put_partition(&mut out, *to);
+                out.extend(seq.to_le_bytes());
+                out.extend(agent.0.to_le_bytes());
+                put_bytes(&mut out, event);
+            }
+            Self::Mail(Mail::Ack { from, to, through }) => {
+                out.push(2);
+                put_partition(&mut out, *from);
+                put_partition(&mut out, *to);
+                out.extend(through.to_le_bytes());
+            }
+            Self::Send(agent, event) => {
+                out.push(3);
+                out.extend(agent.0.to_le_bytes());
+                put_bytes(&mut out, event);
+            }
+            Self::Grant { holder, target } => {
+                out.push(4);
+                out.extend(holder.0.to_le_bytes());
+                out.extend(target.0.to_le_bytes());
+            }
+            Self::State(agent) => {
+                out.push(5);
+                out.extend(agent.0.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    pub(super) fn decode(frame: &[u8]) -> Result<Self> {
+        let mut frame = Reader(frame);
+        Ok(match frame.byte()? {
+            0 => Self::Raft(
+                frame.partition()?,
+                Box::new(Message::decode(frame.0).map_err(|_| corrupt("raft message"))?),
+            ),
+            1 => Self::Mail(Mail::Message {
+                from: frame.partition()?,
+                to: frame.partition()?,
+                seq: frame.u64()?,
+                agent: AgentId(frame.u64()?),
+                event: frame.bytes()?.to_vec(),
+            }),
+            2 => Self::Mail(Mail::Ack {
+                from: frame.partition()?,
+                to: frame.partition()?,
+                through: frame.u64()?,
+            }),
+            3 => Self::Send(AgentId(frame.u64()?), frame.bytes()?.to_vec()),
+            4 => Self::Grant {
+                holder: AgentId(frame.u64()?),
+                target: AgentId(frame.u64()?),
+            },
+            5 => Self::State(AgentId(frame.u64()?)),
+            _ => return Err(corrupt("request kind")),
+        })
+    }
+}
+
+impl Reply {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Self::Done => out.push(0),
+            Self::Granted(handle) => {
+                out.push(1);
+                out.extend(handle.0.to_le_bytes());
+            }
+            Self::State(state) => {
+                out.push(2);
+                for (key, value) in state {
+                    put_bytes(&mut out, key.as_bytes());
+                    put_bytes(&mut out, value.as_bytes());
+                }
+            }
+            Self::NotLeader(leader) => {
+                out.push(3);
+                out.extend(leader.unwrap_or(raft::INVALID_ID).to_le_bytes());
+            }
+            Self::Failed(message) => {
+                out.push(4);
+                out.extend(message.as_bytes());
+            }
+            Self::Unknown => out.push(5),
+        }
+        out
+    }
+
+    pub(super) fn decode(frame: &[u8]) -> Result<Self> {
+        let mut frame = Reader(frame);
+        Ok(match frame.byte()? {
+            0 => Self::Done,
+            1 => Self::Granted(Handle(frame.u64()?)),
+            2 => {
+                let mut state = State::new();
+                while !frame.0.is_empty() {
+                    state.insert(frame.string()?, frame.string()?);
+                }
+                Self::State(state)
+            }
+            3 => {
+                let leader = frame.u64()?;
+                Self::NotLeader((leader != raft::INVALID_ID).then_some(leader))
+            }
+            4 => Self::Failed(String::from_utf8_lossy(frame.0).into_owned()),
+            5 => Self::Unknown,
+            _ => return Err(corrupt("reply kind")),
+        })
+    }
+}
+
+fn corrupt(what: &str) -> Error {
+    Error::Corrupt(format!("frame: {what}"))
+}

@@ -3,7 +3,9 @@
 //!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
-//! same encoding.
+//! same encoding, and processes frame what they send each other as a byte string.
+
+use std::io::{self, Read, Write};
 
 use crate::agent::{AgentId, Handle, Output, Status, Step};
 use crate::partition::Partition;
@@ -126,7 +128,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
     Ok(records)
 }
 
-fn put_partition(out: &mut Vec<u8>, partition: Partition) {
+pub(crate) fn put_partition(out: &mut Vec<u8>, partition: Partition) {
     out.push(partition.depth);
     out.extend(partition.prefix.to_le_bytes());
 }
@@ -228,6 +230,29 @@ pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend(bytes);
 }
 
+/// In one write, so the reader wakes once.
+pub(crate) fn write_frame(output: &mut impl Write, frame: &[u8]) -> io::Result<()> {
+    let mut framed = Vec::with_capacity(8 + frame.len());
+    put_bytes(&mut framed, frame);
+    output.write_all(&framed)?;
+    output.flush()
+}
+
+pub(crate) fn read_frame(input: &mut impl Read, max: u64) -> io::Result<Vec<u8>> {
+    let mut len = [0; 8];
+    input.read_exact(&mut len)?;
+    let len = u64::from_le_bytes(len);
+    if len > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a frame of {len} bytes"),
+        ));
+    }
+    let mut frame = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+    input.read_exact(&mut frame)?;
+    Ok(frame)
+}
+
 fn corrupt(what: &str) -> Error {
     Error::Corrupt(format!("record: {what}"))
 }
@@ -265,7 +290,7 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn partition(&mut self) -> Result<Partition> {
+    pub(crate) fn partition(&mut self) -> Result<Partition> {
         Ok(Partition {
             depth: self.byte()?,
             prefix: self.u64()?,

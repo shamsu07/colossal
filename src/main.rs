@@ -1,15 +1,48 @@
-//! Demo: ten thousand counter agents, two increments each, with a crash while they wait on calls.
+//! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journals
+//! in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is `ID:TENANT:WASM`.
+//! Every node must be given the same cluster and agents.
+//!
+//! With no arguments, a demo: ten thousand counter agents, two increments each, with a crash while
+//! they wait on calls.
+//!
 //! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
+use std::path::Path;
+use std::str::FromStr;
 use std::time::Instant;
-use std::{env, fs, io};
+use std::{env, fs, io, process};
 
-use colossal::{AgentId, Partition, Result, Runtime, Template, TenantId};
+use colossal::{AgentId, Cluster, Gateway, Node, Partition, Result, Runtime, Template, TenantId};
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
+const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM...]";
 
 fn main() -> Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => demo(),
+        [command, dir, id, depth, nodes, agents @ ..] if command == "node" => {
+            let id = parse(id);
+            let cluster = Cluster {
+                nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
+                depth: parse(depth),
+            };
+            let worker = env::current_exe()?.with_file_name("colossal-worker");
+            let mut node = Node::open(Path::new(dir), id, cluster, &worker, Gateway::default())?;
+            for agent in agents {
+                let (agent, rest): (u64, String) = pair(agent, ':');
+                let (tenant, wasm): (u64, String) = pair(&rest, ':');
+                let template = Template::new(&fs::read(wasm)?);
+                node.add(AgentId(agent), TenantId(tenant), &template)?;
+            }
+            node.serve()
+        }
+        _ => usage(),
+    }
+}
+
+fn demo() -> Result<()> {
     let dir = env::temp_dir().join("colossal-demo");
     if let Err(err) = fs::remove_dir_all(&dir)
         && err.kind() != io::ErrorKind::NotFound
@@ -78,4 +111,18 @@ fn external_call(request: &[u8]) -> Vec<u8> {
         b"amount" => b"1".to_vec(),
         other => panic!("unexpected request: {:?}", String::from_utf8_lossy(other)),
     }
+}
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
+    process::exit(2)
+}
+
+fn parse<T: FromStr>(text: &str) -> T {
+    text.parse().unwrap_or_else(|_| usage())
+}
+
+fn pair<A: FromStr, B: FromStr>(text: &str, separator: char) -> (A, B) {
+    let (a, b) = text.split_once(separator).unwrap_or_else(|| usage());
+    (parse(a), parse(b))
 }

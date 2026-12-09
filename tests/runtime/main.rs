@@ -2,6 +2,7 @@
 
 mod gateway;
 mod isolation;
+mod network;
 mod partitions;
 
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use colossal::{
-    AgentId, Call, Error, Handle, Mail, Message, Partition, Runtime, Template, TenantId,
+    AgentId, Call, Error, Handle, Mail, Message, Partition, Receipt, Runtime, Template, TenantId,
 };
 
 /// Built by `build.rs`.
@@ -335,6 +336,36 @@ fn killing_the_leader_mid_invocation_loses_nothing() {
     for id in 1..=3 {
         assert_eq!(count(cluster.node(id), AgentId(1)), Some("1"), "node {id}");
     }
+}
+
+#[test]
+fn a_receipt_waits_for_commit_and_is_unknown_once_the_lead_is_lost() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+
+    cluster.node(1).send(AgentId(2), b"kept").unwrap();
+    cluster.node(1).receipt(1);
+    cluster.node(1).run().unwrap();
+    assert_eq!(cluster.node(1).take_receipts(), []);
+    cluster.settle(all);
+    cluster.node(1).receipt(2);
+    cluster.node(1).tick().unwrap();
+    let committed = [Receipt::Committed(1), Receipt::Committed(2)];
+    assert_eq!(cluster.node(1).take_receipts(), committed);
+
+    // Cut off, node 1 takes input that never commits, and node 2 takes over.
+    let apart = |from, to| from != 1 && to != 1;
+    cluster.node(1).send(AgentId(2), b"lost").unwrap();
+    cluster.node(1).receipt(3);
+    cluster.node(1).run().unwrap();
+    cluster.node(2).campaign().unwrap();
+    cluster.settle(apart);
+    cluster.node(2).tick().unwrap();
+    cluster.settle(all);
+    assert_eq!(cluster.node(1).take_receipts(), [Receipt::Unknown(3)]);
+    cluster.node(1).receipt(4);
+    assert_eq!(cluster.node(1).take_receipts(), [Receipt::Unknown(4)]);
 }
 
 #[test]

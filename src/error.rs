@@ -22,6 +22,15 @@ pub enum Error {
     #[error("no agent {0}")]
     NoAgent(AgentId),
 
+    /// The request reached the cluster but no answer came back, so it may or may not take effect.
+    /// Nothing removes duplicates yet (L4-D6), so look before sending it again.
+    #[error("the request may or may not have taken effect")]
+    OutcomeUnknown,
+
+    /// A node refused a client's request, and says why.
+    #[error("the cluster refused: {0}")]
+    Refused(String),
+
     /// Send it to the partition it names, or that holds its agent, instead.
     #[error("for another partition")]
     WrongPartition,
