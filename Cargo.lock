@@ -179,6 +179,7 @@ dependencies = [
  "prost",
  "raft",
  "rand_chacha 0.10.0",
+ "rustix 1.1.6",
  "seccompiler",
  "slog",
  "tempfile",

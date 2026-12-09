@@ -1,10 +1,11 @@
 //! Locking a worker down, so that an agent that breaks out of Wasm gets no more than the worker
 //! holds: its pipes to the node and its own memory.
 //!
-//! On Linux, Landlock denies every file access and seccomp denies creating sockets and `io_uring`
-//! rings, whose operations would get past seccomp. On macOS, the worker starts itself again under
-//! `sandbox-exec`, with a profile that denies all but starting the worker. A worker that can't lock
-//! down doesn't run.
+//! On Linux, Landlock denies every file access, and tracing any process outside the sandbox.
+//! Seccomp denies creating sockets and `io_uring` rings, whose operations would get past seccomp,
+//! and acting on another process: signalling it, or changing its limits or scheduling. On macOS,
+//! the worker starts itself again under `sandbox-exec`, with a profile that denies all but starting
+//! the worker. A worker that can't lock down doesn't run.
 
 use crate::Result;
 
@@ -17,7 +18,10 @@ pub fn lock_down() -> Result<()> {
     use landlock::{
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreated,
     };
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule,
+    };
 
     // Handling every right and granting none denies all access to files not already open. ABI 3
     // is the first to cover truncation.
@@ -28,9 +32,31 @@ pub fn lock_down() -> Result<()> {
         .and_then(RulesetCreated::restrict_self)
         .map_err(io::Error::other)?;
 
-    let denied = [libc::SYS_socket, libc::SYS_io_uring_setup].map(|call| (call, Vec::new()));
+    let mut denied: BTreeMap<_, _> = [
+        libc::SYS_socket,
+        libc::SYS_io_uring_setup,
+        libc::SYS_kill,
+        libc::SYS_tkill,
+        libc::SYS_tgkill,
+        libc::SYS_rt_sigqueueinfo,
+        libc::SYS_rt_tgsigqueueinfo,
+        libc::SYS_pidfd_open,
+        libc::SYS_setpriority,
+        libc::SYS_ioprio_set,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setscheduler,
+    ]
+    .map(|call| (call, Vec::new()))
+    .into();
+    // The C library reads the worker's own limits as those of process 0.
+    let another = SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, 0)
+        .and_then(|another| SeccompRule::new(vec![another]))
+        .map_err(io::Error::other)?;
+    denied.insert(libc::SYS_prlimit64, vec![another]);
     let filter = SeccompFilter::new(
-        BTreeMap::from(denied),
+        denied,
         SeccompAction::Allow,
         SeccompAction::Errno(libc::EPERM.unsigned_abs()),
         env::consts::ARCH.try_into().map_err(io::Error::other)?,

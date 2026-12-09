@@ -30,7 +30,7 @@ These shape what an agent sees, so each one lands in the stage that first needs 
 | 6 | **Real external calls.** A gateway makes HTTP calls on the agent's behalf and holds the credentials. Calls carry stable ids, so a retry after a crash isn't charged twice. | Done. |
 | 7 | **Measure the cost** of agents written in Rust and in Go: startup, replay and memory per agent. | Done. The numbers are in [measurements.md](measurements.md). |
 | 8 | **Replicate the journal** across three nodes with Raft, and fail over. | Done, with TiKV's raft-rs. Killing the leader mid-invocation loses nothing, and the new leader releases the waiting call again under the same id rather than making a new one. |
-| 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | Done. Agents run in a worker process per tenant, locked down with Landlock and seccomp on Linux and the system sandbox on macOS. A drill run inside a worker can neither open the journal nor reach the network, and a step that sends through a handle its agent doesn't hold fails. |
+| 9 | **Isolation.** Untrusted agents run in separate processes per tenant; the trusted part holds the journal and keys. Agents reach each other only through capabilities, not by id. | Done. Agents run in a worker process per tenant, locked down with Landlock and seccomp on Linux and the system sandbox on macOS. A drill run inside a worker can't open the journal, reach the network or signal the node, and a step that sends through a handle its agent doesn't hold fails. |
 | 10 | **Scale-out and operations.** Partitions across nodes, memory tiers, admission limits, replay-based debugging. | A multi-node load test on named hardware. |
 
 Later review items (channel retirement, attestation base, archive retention, key scoping, signed
@@ -49,16 +49,15 @@ simplifications stand. The whole log stays in memory and is applied again after 
 snapshots. And the sender of an event isn't told when it commits, so an event sent to a leader that
 dies first can be lost.
 
-Stage 9 sends a worker one step at a time, with the agent's state and the invocation's steps so
-far, and takes the answer only as the reply to that step. Everything in it is checked as untrusted
-input, and a worker that dies or answers nonsense fails the step, as a trap would. Four gaps
-remain. A worker that stops reading or answering stalls the node; the design's broker rings, with
-timeouts, come with stage 10. On Linux, a worker can still signal other processes of its user, so
-a compromised one could kill the node or another tenant's worker; Landlock's signal scoping
-(Linux 6.12) or a user per tenant closes that. There is one worker per tenant rather than per core
-and trust domain, with none of the cache flushes between domains that L1-D7 asks for. And macOS's
-sandbox comes from `sandbox-exec`, which Apple deprecates but still ships; production targets
-Linux.
+Stage 9 sends a worker one step at a time, with the agent's state and the invocation's steps so far,
+and takes the answer only as the reply to that step. Everything in it is checked as untrusted input,
+and a worker that dies or answers nonsense fails the step, as a trap would. A worker can't act on
+other processes either: seccomp denies it signals, and changes to their limits and scheduling, and
+Landlock denies tracing them. Three gaps remain. A worker that stops reading or answering stalls the
+node; the design's broker rings, with timeouts, come with stage 10. There is one worker per tenant
+rather than per core and trust domain, with none of the cache flushes between domains that L1-D7
+asks for. And macOS's sandbox comes from `sandbox-exec`, which Apple deprecates but still ships;
+production targets Linux.
 
 The journal file stays our own: one Raft group needs little from it. When stage 10 puts many
 groups on one machine, they should share one write-ahead log, and TiKV's raft-engine, which is
