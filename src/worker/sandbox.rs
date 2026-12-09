@@ -3,9 +3,10 @@
 //!
 //! On Linux, Landlock denies every file access, and tracing any process outside the sandbox.
 //! Seccomp denies creating sockets and `io_uring` rings, whose operations would get past seccomp,
-//! and acting on another process: signalling it, or changing its limits or scheduling. On macOS,
-//! the worker starts itself again under `sandbox-exec`, with a profile that denies all but starting
-//! the worker. A worker that can't lock down doesn't run.
+//! and acting on another process: signalling it, or changing its limits or scheduling. The worker
+//! also asks the kernel for L1-D7's flushes between trust domains, where the CPU needs them. On
+//! macOS, the worker starts itself again under `sandbox-exec`, with a profile that denies all but
+//! starting the worker. A worker that can't lock down doesn't run.
 
 use crate::Result;
 
@@ -17,6 +18,9 @@ pub fn lock_down() -> Result<()> {
 
     use landlock::{
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreated,
+    };
+    use rustix::process::{
+        self, SpeculationFeature as Feature, SpeculationFeatureControl as Control,
     };
     use seccompiler::{
         BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -31,6 +35,23 @@ pub fn lock_down() -> Result<()> {
         .and_then(Ruleset::create)
         .and_then(RulesetCreated::restrict_self)
         .map_err(io::Error::other)?;
+
+    // L1-D7's flushes between trust domains: a branch predictor barrier whenever the kernel
+    // switches to or from the worker, no speculative store bypass, and, where the host allows it,
+    // an L1D flush when the worker leaves a core. The kernel refuses where the CPU isn't affected
+    // or the host has decided for every process, and either is fine.
+    let _ = process::control_speculative_feature(
+        Feature::IndirectBranchSpeculation,
+        Control::FORCE_DISABLE,
+    );
+    let _ = process::control_speculative_feature(
+        Feature::SpeculativeStoreBypass,
+        Control::FORCE_DISABLE,
+    );
+    let _ = process::control_speculative_feature(
+        Feature::FlushL1DCacheOnContextSwitchOutOfTask,
+        Control::ENABLE,
+    );
 
     let mut denied: BTreeMap<_, _> = [
         libc::SYS_socket,

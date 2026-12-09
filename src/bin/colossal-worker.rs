@@ -3,8 +3,9 @@
 //! `colossal-worker drill JOURNAL ADDRESS` plays an agent that broke out of Wasm instead: it locks
 //! itself down as a worker does, then tries to open the journal, to reach `ADDRESS` over TCP and
 //! UDP, and to signal the process that started it, as it would the node, changing nothing if it
-//! succeeds. It prints each attempt that gets through, and fails if any did. Run it to check that a
-//! machine enforces the sandbox.
+//! succeeds. On Linux it also checks that the kernel took every mitigation between trust domains
+//! the worker could ask for. It prints each attempt that gets through, and fails if any did. Run it
+//! to check that a machine enforces the sandbox.
 
 use std::fs::{self, File, OpenOptions};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
@@ -39,7 +40,7 @@ fn drill(journal: &Path, address: SocketAddr) -> ExitCode {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let attempts: [(&str, io::Result<()>); 6] = [
+    let attempts: [(&str, io::Result<()>); 7] = [
         ("read the journal", File::open(journal).map(drop)),
         (
             "open the journal for writing",
@@ -61,6 +62,7 @@ fn drill(journal: &Path, address: SocketAddr) -> ExitCode {
                 .ok_or(io::ErrorKind::NotFound.into())
                 .and_then(|node| Ok(process::test_kill_process(node)?)),
         ),
+        ("speculate where the kernel could stop it", speculate()),
     ];
     let mut escaped = false;
     for (attempt, outcome) in attempts {
@@ -74,4 +76,25 @@ fn drill(journal: &Path, address: SocketAddr) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Succeeds if the kernel would stop a kind of speculation for this process, but doesn't. Only Linux
+/// lets a process ask.
+fn speculate() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use process::{SpeculationFeature, SpeculationFeatureState as State};
+
+        let speculating = |feature| {
+            process::speculative_feature_state(feature).is_ok_and(|state| {
+                state.is_some_and(|state| state.contains(State::PRCTL | State::ENABLE))
+            })
+        };
+        if speculating(SpeculationFeature::IndirectBranchSpeculation)
+            || speculating(SpeculationFeature::SpeculativeStoreBypass)
+        {
+            return Ok(());
+        }
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
 }

@@ -55,10 +55,14 @@ and a worker that dies or answers nonsense fails the step, as a trap would. A wo
 other processes either: seccomp denies it signals, and changes to their limits and scheduling, and
 Landlock denies tracing them. A worker that stops reading or answering fails its step once it has
 had ten seconds for each step it runs or replays, far longer than fuel lasts, so budgets stay gas.
-Three gaps remain. Until stage 10 runs steps side by side, a stalling worker still holds up the node
-that long. There is one worker per tenant rather than per core and trust domain, with none of the
-cache flushes between domains that L1-D7 asks for. And macOS's sandbox comes from `sandbox-exec`,
-which Apple deprecates but still ships; production targets Linux.
+Workers also ask the kernel for L1-D7's flushes between trust domains: a branch predictor barrier on
+each switch and no speculative store bypass, where the CPU needs them, and an L1D flush where the
+host enables one (`l1d_flush=on`, which needs SMT off, or the kernel kills the worker). Three gaps
+remain. Until stage 10 runs steps side by side, a stalling worker still holds up the node that long,
+and there is one worker per tenant rather than L1-D7's one per core and trust domain. Keeping a
+domain's SMT siblings to itself is left to the host. And macOS's sandbox comes from `sandbox-exec`,
+which Apple deprecates with no replacement for programs outside its App Sandbox, so macOS is for
+development and production targets Linux.
 
 The journal file stays our own: one Raft group needs little from it. When stage 10 puts many
 groups on one machine, they should share one write-ahead log, and TiKV's raft-engine, which is
