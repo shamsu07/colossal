@@ -40,5 +40,6 @@ pub use gateway::Gateway;
 pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
+pub use record::RequestId;
 pub use runtime::{Receipt, Runtime};
 pub use worker::{lock_down, serve_worker};

@@ -5,7 +5,7 @@ use raft::eraftpb::Message;
 
 use crate::agent::{AgentId, Handle, State};
 use crate::partition::{Mail, Partition};
-use crate::record::{Reader, put_bytes, put_partition};
+use crate::record::{Reader, RequestId, put_bytes, put_partition};
 use crate::{Error, Result};
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -15,7 +15,11 @@ pub enum Request {
     Raft(Partition, Box<Message>),
     Mail(Mail),
     /// See [`Client::send`](super::Client::send).
-    Send(AgentId, Vec<u8>),
+    Send {
+        request: RequestId,
+        agent: AgentId,
+        event: Vec<u8>,
+    },
     /// See [`Client::grant`](super::Client::grant).
     Grant {
         holder: AgentId,
@@ -33,7 +37,7 @@ pub enum Reply {
     /// Ask the leader, if this node knows it.
     NotLeader(Option<u64>),
     Failed(String),
-    /// The node lost the lead before the input committed.
+    /// The node lost the lead before the input committed. Send it again, under the same request id.
     Unknown,
 }
 
@@ -66,8 +70,13 @@ impl Request {
                 put_partition(&mut out, *to);
                 out.extend(through.to_le_bytes());
             }
-            Self::Send(agent, event) => {
+            Self::Send {
+                request,
+                agent,
+                event,
+            } => {
                 out.push(3);
+                out.extend(request.0.to_le_bytes());
                 out.extend(agent.0.to_le_bytes());
                 put_bytes(&mut out, event);
             }
@@ -103,7 +112,11 @@ impl Request {
                 to: frame.partition()?,
                 through: frame.u64()?,
             }),
-            3 => Self::Send(AgentId(frame.u64()?), frame.bytes()?.to_vec()),
+            3 => Self::Send {
+                request: RequestId(u128::from_le_bytes(frame.array()?)),
+                agent: AgentId(frame.u64()?),
+                event: frame.bytes()?.to_vec(),
+            },
             4 => Self::Grant {
                 holder: AgentId(frame.u64()?),
                 target: AgentId(frame.u64()?),

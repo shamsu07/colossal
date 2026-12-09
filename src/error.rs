@@ -3,6 +3,7 @@
 use std::io;
 
 use crate::agent::{AgentId, CallId};
+use crate::record::RequestId;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -23,9 +24,14 @@ pub enum Error {
     NoAgent(AgentId),
 
     /// The request reached the cluster but no answer came back, so it may or may not take effect.
-    /// Nothing removes duplicates yet (L4-D6), so look before sending it again.
+    /// [`Client::send`](crate::Client::send) has already sent it again under the same request id
+    /// until it gave up, so look before sending it again.
     #[error("the request may or may not have taken effect")]
     OutcomeUnknown,
+
+    /// The request id was taken before with another event. Send this one under a new id.
+    #[error("request {0} was taken before with another event")]
+    RequestReused(RequestId),
 
     /// A node refused a client's request, and says why.
     #[error("the cluster refused: {0}")]

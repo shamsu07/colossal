@@ -12,7 +12,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use colossal::{
-    AgentId, Call, Error, Handle, Mail, Message, Partition, Receipt, Runtime, Template, TenantId,
+    AgentId, Call, Error, Handle, Mail, Message, Partition, Receipt, RequestId, Runtime, Template,
+    TenantId,
 };
 
 /// Built by `build.rs`.
@@ -181,6 +182,31 @@ fn increments_queue_behind_the_open_invocation() {
         runtime.resume(&second, b"1").is_err(),
         "nothing waits for a result"
     );
+}
+
+#[test]
+fn input_sent_again_under_its_request_id_is_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let tallied = |runtime: &Runtime| runtime.state(AgentId(1)).unwrap()["tally"].clone();
+    let mut runtime = open(&path, &[&tally()]);
+    let (first, second) = (RequestId(1), RequestId(2));
+    runtime.send_once(first, AgentId(1), b"one").unwrap();
+    runtime.send_once(first, AgentId(1), b"one").unwrap();
+    runtime.run().unwrap();
+    runtime.send_once(first, AgentId(1), b"one").unwrap();
+    runtime.send_once(second, AgentId(1), b"two").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(tallied(&runtime), "xx");
+
+    let mut runtime = open(&path, &[&tally()]);
+    runtime.send_once(second, AgentId(1), b"two").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(tallied(&runtime), "xx", "remembered across a restart");
+    assert!(matches!(
+        runtime.send_once(second, AgentId(1), b"other"),
+        Err(Error::RequestReused(RequestId(2)))
+    ));
 }
 
 #[test]
@@ -390,6 +416,38 @@ fn a_receipt_waits_for_commit_and_is_unknown_once_the_lead_is_lost() {
     assert_eq!(cluster.node(1).take_receipts(), [Receipt::Unknown(3)]);
     cluster.node(1).receipt(4);
     assert_eq!(cluster.node(1).take_receipts(), [Receipt::Unknown(4)]);
+}
+
+#[test]
+fn a_leader_deposed_and_reelected_still_runs_the_input_it_took() {
+    let mut cluster = Cluster::new();
+    cluster.node(1).campaign().unwrap();
+    cluster.settle(all);
+    cluster
+        .node(1)
+        .send_once(RequestId(1), AgentId(1), b"increment")
+        .unwrap();
+    cluster
+        .node(1)
+        .send_once(RequestId(2), AgentId(1), b"increment")
+        .unwrap();
+    cluster.node(1).run().unwrap();
+    cluster.settle(all);
+
+    // Losing the lead, node 1 applies its log again from the start.
+    cluster.node(2).campaign().unwrap();
+    cluster.settle(all);
+    cluster.node(1).campaign().unwrap();
+    for _ in 0..5 {
+        cluster.settle(all);
+        for call in cluster.node(1).run().unwrap() {
+            cluster.node(1).resume(&call, b"1").unwrap();
+        }
+    }
+    cluster.settle(all);
+    for id in 1..=3 {
+        assert_eq!(count(cluster.node(id), AgentId(1)), Some("2"), "node {id}");
+    }
 }
 
 #[test]

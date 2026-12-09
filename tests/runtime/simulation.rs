@@ -1,8 +1,8 @@
 //! Three nodes on a simulated network, in the manner of the simulators that test `FoundationDB` and
-//! `TigerBeetle`. A seed drives every choice the test makes: how often messages are lost, repeated and delayed, which
-//! nodes are cut off, crash and restart, and when clients send. Safety is checked after every
-//! tick. Then the faults stop, and the cluster must finish its work in bounded time, with every
-//! node agreeing.
+//! `TigerBeetle`. A seed drives every choice the test makes: how often messages are lost, repeated
+//! and delayed, which nodes are cut off, crash and restart, and when clients send and give up
+//! waiting. Safety is checked after every tick. Then the faults stop, and the cluster must finish
+//! its work in bounded time, with every node agreeing and every event taken exactly once.
 //!
 //! `COLOSSAL_SEEDS=n` runs seeds 0 to n - 1 instead of a few, and `COLOSSAL_SEED=s` runs seed s.
 
@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::net::{Ipv4Addr, SocketAddr};
 
-use colossal::{Cluster, Node, Reply, Request};
+use colossal::{Cluster, Node, Reply, Request, RequestId};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
@@ -18,14 +18,14 @@ use super::*;
 
 const NODES: [u64; 3] = [1, 2, 3];
 /// Events each client sends, one at a time.
-const EVENTS: u32 = 12;
+const EVENTS: u64 = 12;
 /// Ticks of faults.
 const STORM: u64 = 1_500;
 /// Ticks the cluster has to finish once the faults stop.
 const SETTLE: u64 = 3_000;
 
 #[test]
-fn faults_lose_no_acknowledged_event_and_repeat_none() {
+fn faults_neither_lose_nor_repeat_an_event() {
     let seeds = match (env::var("COLOSSAL_SEED"), env::var("COLOSSAL_SEEDS")) {
         (Ok(seed), _) => seed.parse().unwrap()..seed.parse::<u64>().unwrap() + 1,
         (_, Ok(seeds)) => 0..seeds.parse().unwrap(),
@@ -49,6 +49,8 @@ struct Faults {
     /// Per thousand ticks.
     crashes: u64,
     cuts: u64,
+    /// A waiting client sending again, per thousand ticks.
+    impatience: u64,
 }
 
 struct Simulation {
@@ -79,17 +81,17 @@ struct Flight {
     request: Request,
 }
 
-/// Sends `EVENTS` events, one at a time, through a relay to a tally in the other partition.
+/// Sends `EVENTS` events, one at a time, through a relay to a tally in the other partition. It sends
+/// each again, under the same request id, until a leader says it has committed.
 struct Client {
     relay: AgentId,
     tally: AgentId,
     handle: Handle,
     node: u64,
-    left: u32,
+    request: RequestId,
     /// The connection and node of the request awaiting a reply.
     waiting: Option<(u64, u64)>,
     done: u64,
-    unknown: u64,
 }
 
 impl Simulation {
@@ -101,6 +103,7 @@ impl Simulation {
             delay: 1 + random.next_u64() % 10,
             crashes: random.next_u64() % 20,
             cuts: random.next_u64() % 20,
+            impatience: random.next_u64() % 20,
         };
         eprintln!("{faults:?}");
         let address = |id: u64| SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(id).unwrap()));
@@ -153,15 +156,15 @@ impl Simulation {
             }) else {
                 panic!("no grant");
             };
+            let request = simulation.fresh();
             simulation.clients.push(Client {
                 relay,
                 tally,
                 handle,
                 node: NODES[0],
-                left: EVENTS,
+                request,
                 waiting: None,
                 done: 0,
-                unknown: 0,
             });
         }
         simulation
@@ -191,19 +194,10 @@ impl Simulation {
             );
             self.tick();
         }
-        let terms = self.leaders.len();
+        eprintln!("{} terms led", self.leaders.len());
         for client in &self.clients {
             let tally = self.tally(NODES[0], client.tally);
-            eprintln!(
-                "{tally} counted: {} acknowledged, {} unknown; {terms} terms led",
-                client.done, client.unknown
-            );
-            assert!(
-                tally <= client.done + client.unknown,
-                "{tally} events counted, from {} acknowledged and {} unknown",
-                client.done,
-                client.unknown
-            );
+            assert_eq!(tally, EVENTS, "events counted, of {EVENTS} sent");
         }
     }
 
@@ -261,8 +255,6 @@ impl Simulation {
             for client in &mut self.clients {
                 if client.waiting.is_some_and(|(_, node)| node == id) {
                     client.waiting = None;
-                    client.left -= 1;
-                    client.unknown += 1;
                 }
             }
         } else if self.nodes[&id].is_none() && self.pick(50) == 0 {
@@ -275,15 +267,23 @@ impl Simulation {
         }
     }
 
-    /// Sends a client's next request, unless it is waiting on one.
+    /// Sends a client's request, unless it is waiting on an answer and patient.
     fn send(&mut self, index: usize) {
+        let impatient = !self.calm && self.pick(1_000) < self.faults.impatience;
+        if impatient {
+            self.clients[index].node = NODES[usize::try_from(self.pick(3)).unwrap()];
+        }
         let client = &self.clients[index];
-        if client.waiting.is_some() || client.left == 0 {
+        if client.done == EVENTS || client.waiting.is_some() && !impatient {
             return;
         }
         let (node, request) = (
             client.node,
-            Request::Send(client.relay, forward(client.handle, b"one")),
+            Request::Send {
+                request: client.request,
+                agent: client.relay,
+                event: forward(client.handle, b"one"),
+            },
         );
         self.connections += 1;
         let connection = self.connections;
@@ -333,7 +333,7 @@ impl Simulation {
     }
 
     fn reply(&mut self, connection: u64, reply: Reply) {
-        let Some(client) = self.clients.iter_mut().find(|client| {
+        let Some(index) = self.clients.iter().position(|client| {
             client
                 .waiting
                 .is_some_and(|(waiting, _)| waiting == connection)
@@ -341,20 +341,16 @@ impl Simulation {
             self.answers.insert(connection, reply);
             return;
         };
-        client.waiting = None;
+        self.clients[index].waiting = None;
         match reply {
             Reply::Done => {
-                client.left -= 1;
-                client.done += 1;
+                self.clients[index].done += 1;
+                self.clients[index].request = self.fresh();
             }
-            Reply::Unknown => {
-                client.left -= 1;
-                client.unknown += 1;
+            Reply::Unknown | Reply::NotLeader(None) => {
+                self.clients[index].node = NODES[usize::try_from(self.pick(3)).unwrap()];
             }
-            Reply::NotLeader(Some(leader)) => client.node = leader,
-            Reply::NotLeader(None) => {
-                client.node = NODES[usize::try_from(self.random.next_u64() % 3).unwrap()];
-            }
+            Reply::NotLeader(Some(leader)) => self.clients[index].node = leader,
             reply @ (Reply::Granted(_) | Reply::State(_) | Reply::Failed(_)) => {
                 panic!("unexpected {reply:?}")
             }
@@ -405,10 +401,10 @@ impl Simulation {
         }
     }
 
-    /// Every client is answered, and every node agrees on every agent, with each tally counting
-    /// at least the events acknowledged to its client.
+    /// Every client has heard that all its events committed, every node agrees on every agent, and
+    /// each tally has counted them all.
     fn is_finished(&mut self) -> bool {
-        if self.clients.iter().any(|client| client.left > 0) {
+        if self.clients.iter().any(|client| client.done < EVENTS) {
             return false;
         }
         let agents: Vec<AgentId> = self.agents.iter().map(|(agent, _)| *agent).collect();
@@ -423,7 +419,7 @@ impl Simulation {
         }
         self.clients
             .iter()
-            .all(|client| self.tally(NODES[0], client.tally) >= client.done)
+            .all(|client| self.tally(NODES[0], client.tally) >= EVENTS)
     }
 
     fn report(&self) -> String {
@@ -434,8 +430,8 @@ impl Simulation {
                 .map(|&id| self.tally(id, client.tally))
                 .collect();
             report.push(format!(
-                "{} left, {} acknowledged, {} unknown, tallies {tallies:?}",
-                client.left, client.done, client.unknown
+                "{} of {EVENTS} acknowledged, tallies {tallies:?}",
+                client.done
             ));
         }
         report.join("; ")
@@ -448,6 +444,11 @@ impl Simulation {
             .and_then(|state| state.get("tally"))
             .map_or(0, String::len);
         u64::try_from(tally).unwrap()
+    }
+
+    fn fresh(&mut self) -> RequestId {
+        let [high, low] = [self.random.next_u64(), self.random.next_u64()].map(u128::from);
+        RequestId(high << 64 | low)
     }
 
     fn node(&mut self, id: u64) -> Option<&mut Node> {

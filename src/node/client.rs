@@ -8,7 +8,7 @@ use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
 use super::wire::{Reply, Request};
 use crate::agent::{AgentId, Handle, State};
 use crate::partition::Partition;
-use crate::record::{read_frame, write_frame};
+use crate::record::{RequestId, read_frame, write_frame};
 use crate::{Error, Result};
 
 /// How long a client looks for a partition's leader, in tries a pause apart, before it gives up.
@@ -18,8 +18,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sends requests to the leaders of a [`Cluster`]'s partitions, finding them as it goes.
 ///
-/// A request that reached a node which then failed to answer fails with
-/// [`Error::OutcomeUnknown`], unless it only reads, which is safe to ask again elsewhere.
+/// A request that reached a node which then failed to answer is asked again elsewhere if that is
+/// safe: a read, or a send, which carries a request id. Otherwise it fails with
+/// [`Error::OutcomeUnknown`].
 #[derive(Debug)]
 pub struct Client {
     cluster: Cluster,
@@ -34,10 +35,16 @@ impl Client {
         }
     }
 
-    /// Queues `event` for agent `id` (see [`Runtime::send`](crate::Runtime::send)), returning once
-    /// it has committed.
+    /// Queues `event` for agent `id` once (see [`Runtime::send_once`](crate::Runtime::send_once)),
+    /// returning once it has committed. It sends it again under the same request id until a
+    /// leader says so, as AWS's clients retry with a client token.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
-        match self.request(id, &Request::Send(id, event.to_vec()))? {
+        let request = Request::Send {
+            request: RequestId::random()?,
+            agent: id,
+            event: event.to_vec(),
+        };
+        match self.request(id, &request)? {
             Reply::Done => Ok(()),
             reply => Err(unexpected(&reply)),
         }
@@ -65,7 +72,8 @@ impl Client {
         self.leaders.get(&partition).copied()
     }
 
-    /// Fails with [`Error::NotServing`] if no leader answers in time.
+    /// Fails with [`Error::NotServing`] if no leader answers in time, or [`Error::OutcomeUnknown`]
+    /// if one may have taken a send without saying so.
     fn request(&mut self, agent: AgentId, request: &Request) -> Result<Reply> {
         let partition = Partition::of(agent, self.cluster.depth);
         let nodes: Vec<u64> = self.cluster.nodes.keys().copied().collect();
@@ -77,6 +85,8 @@ impl Client {
             nodes[(at + 1) % nodes.len()]
         };
         let reads = matches!(request, Request::State(_));
+        let sends = matches!(request, Request::Send { .. });
+        let mut unsure = false;
         let frame = request.encode();
         let mut node = self.leader(agent).unwrap_or(first);
         for _ in 0..TRIES {
@@ -97,16 +107,28 @@ impl Client {
                     thread::sleep(PAUSE);
                 }
                 Ok(Reply::Failed(message)) => return Err(Error::Refused(message)),
+                Ok(Reply::Unknown) if sends => {
+                    unsure = true;
+                    node = next(node);
+                    thread::sleep(PAUSE);
+                }
                 Ok(Reply::Unknown) => return Err(Error::OutcomeUnknown),
                 Ok(reply) => {
                     self.leaders.insert(partition, node);
                     return Ok(reply);
                 }
-                Err(_) if reads => node = next(node),
+                Err(_) if reads || sends => {
+                    unsure |= sends;
+                    node = next(node);
+                }
                 Err(_) => return Err(Error::OutcomeUnknown),
             }
         }
-        Err(Error::NotServing)
+        Err(if unsure {
+            Error::OutcomeUnknown
+        } else {
+            Error::NotServing
+        })
     }
 }
 

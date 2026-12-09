@@ -1,7 +1,7 @@
 //! One node's share of a partition: its replica of the partition's journal, and the agents applied
 //! from it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, io, mem};
 
@@ -9,7 +9,7 @@ use raft::eraftpb::Message;
 
 use crate::agent::{Agent, AgentId, Call, Handle, State, Template, TenantId};
 use crate::partition::{Admission, Channels, Mail, Partition};
-use crate::record::{self, AgentRecord, Batch, Record};
+use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
 use crate::worker::Workers;
 use crate::{Error, Result};
@@ -24,6 +24,7 @@ pub struct Runtime {
     /// Records for agents not added yet.
     parked: HashMap<AgentId, Vec<AgentRecord>>,
     channels: Channels,
+    requests: Requests,
     /// The last entry the agents reflect. On the serving leader it may not be committed yet.
     applied: u64,
     serving: bool,
@@ -61,6 +62,7 @@ impl Runtime {
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
+            requests: Requests::default(),
             applied: 0,
             serving: false,
             batch: Batch::default(),
@@ -151,6 +153,33 @@ impl Runtime {
         }
         self.queue(id, event.to_vec());
         Ok(())
+    }
+
+    /// Queues `event` for agent `id` unless an input with the same `request` was taken recently,
+    /// so a client can send it again until it hears that it committed. The partition remembers its
+    /// last 100,000 inputs. Reusing `request` for another event fails with
+    /// [`Error::RequestReused`].
+    pub fn send_once(&mut self, request: RequestId, id: AgentId, event: &[u8]) -> Result<()> {
+        self.check_serving()?;
+        if !self.partition.holds(id) {
+            return Err(Error::WrongPartition);
+        }
+        match self.requests.digest(request) {
+            Some(digest) if digest != digest_of(id, event) => Err(Error::RequestReused(request)),
+            Some(_) => Ok(()),
+            None => {
+                self.batch.append_input(request, id, event);
+                if self.agents.contains_key(&id) {
+                    self.ready.insert(id);
+                }
+                self.apply(Record::Input {
+                    request,
+                    agent: id,
+                    event: event.to_vec(),
+                });
+                Ok(())
+            }
+        }
     }
 
     /// Takes mail from another partition. A message becomes an event for its agent, unless it was
@@ -401,6 +430,7 @@ impl Runtime {
         }
         self.parked.clear();
         self.channels = Channels::new(self.partition);
+        self.requests = Requests::default();
         self.applied = 0;
         self.serving = false;
         self.batch = Batch::default();
@@ -446,6 +476,17 @@ impl Runtime {
                 self.apply_to(agent, AgentRecord::Event(event));
             }
             Record::Acked { to, through } => self.channels.retire(to, through),
+            Record::Input {
+                request,
+                agent,
+                event,
+            } => {
+                // The state machine takes each id once, as in the Raft dissertation (6.3). The
+                // leader checks first only to keep duplicates out of the log and refuse reuse.
+                if self.requests.take(request, digest_of(agent, &event)) {
+                    self.apply_to(agent, AgentRecord::Event(event));
+                }
+            }
         }
     }
 
@@ -455,6 +496,46 @@ impl Runtime {
             None => self.parked.entry(id).or_default().push(record),
         }
     }
+}
+
+/// How many inputs a partition remembers. SQS remembers its for five minutes instead, which needs
+/// entries to carry the leader's clock (L3-D5).
+const WINDOW: usize = 100_000;
+
+/// The partition's last `WINDOW` inputs, by request id, with a checksum of what each carried to
+/// catch an id reused for another event. Every replica forgets them in the same order.
+#[derive(Default)]
+struct Requests {
+    digests: HashMap<RequestId, u32>,
+    order: VecDeque<RequestId>,
+}
+
+impl Requests {
+    fn digest(&self, request: RequestId) -> Option<u32> {
+        self.digests.get(&request).copied()
+    }
+
+    /// Whether `request` is new, in which case it is remembered.
+    fn take(&mut self, request: RequestId, digest: u32) -> bool {
+        if self.digests.contains_key(&request) {
+            return false;
+        }
+        if self.order.len() == WINDOW
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.digests.remove(&oldest);
+        }
+        self.digests.insert(request, digest);
+        self.order.push_back(request);
+        true
+    }
+}
+
+fn digest_of(agent: AgentId, event: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&agent.0.to_le_bytes());
+    hasher.update(event);
+    hasher.finalize()
 }
 
 /// What a committed entry lets go.
@@ -488,5 +569,21 @@ fn apply(agent: &mut Agent, record: AgentRecord) {
         AgentRecord::Event(event) => agent.queue(event),
         AgentRecord::Step(step) => agent.settle(step),
         AgentRecord::Grant { handle, target } => agent.grant(handle, target),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_forget_the_oldest_beyond_the_window() {
+        let mut requests = Requests::default();
+        for id in 0..=u128::try_from(WINDOW).unwrap() {
+            assert!(requests.take(RequestId(id), 7));
+        }
+        assert!(!requests.take(RequestId(1), 7));
+        assert_eq!(requests.digest(RequestId(0)), None);
+        assert!(requests.take(RequestId(0), 7));
     }
 }

@@ -64,22 +64,30 @@ Step 2 runs a node as `colossal node`, on one thread: it waits on its sockets, h
 its partitions, and sends what they produce. Every node holds a replica of every partition. Each
 partition's group elects its own leader with raft-rs's pre-vote and check-quorum, set as etcd and
 TiKV set them: a tick every 100 ms, a heartbeat every tick, and an election after one to two seconds
-without one (L3-D1). A client hears that its input was taken once it has committed. If the node it
-asked fails first, the client hears that the outcome is unknown, because nothing removes duplicates
-until ingress does (L4-D6). Four gaps remain. Peers aren't authenticated, so a cluster belongs on a
-private network. A step or an external call holds up the node's loop, so a step slower than a second
-can move the lead; step 3 runs steps beside the loop. `colossal node` can't yet be given the
-gateway's endpoints. And every replica ticks, even in an idle group; quiescence (L3-D1), as
-CockroachDB quiesces ranges and TiKV hibernates regions, waits until a node holds thousands of
-partitions.
+without one (L3-D1). A client hears that its input was taken once it has committed. Each input
+carries a random 128-bit request id, and each partition remembers the last 100,000 it took, so a
+client that hears nothing, or hears that the node lost the lead first, sends the input again under
+the same id and it is taken once (L4-D6). SQS's FIFO queues and DynamoDB's client tokens work the
+same way.
+
+Gaps remain. Peers and clients aren't authenticated, so a cluster belongs on a private network, and
+request ids aren't yet scoped to a principal. The partition remembers a count of inputs rather than
+a time, until entries carry the leader's clock (L3-D5). A grant isn't deduplicated, so one sent
+again may mint a second handle to the same agent. A step or an external call holds up the node's
+loop, so a step slower than a second can move the lead; step 3 runs steps beside the loop.
+`colossal node` can't yet be given the gateway's endpoints. And every replica ticks, even in an idle
+group; quiescence (L3-D1), as CockroachDB quiesces ranges and TiKV hibernates regions, waits until a
+node holds thousands of partitions.
 
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
-delayed and how often nodes crash or are cut off, and then every choice along the way. The test
-checks after every tick that no two nodes lead a partition in the same term. Election timeouts come
-from a generator seeded with the node's id, not raft-rs's unseeded one, so a seed replays exactly.
-Once the faults stop, every client must be answered, every node must agree on every agent, and each
-count must include every event acknowledged to its client and nothing sent twice.
+delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every
+choice along the way. The test checks after every tick that no two nodes lead a partition in the
+same term. Election timeouts come from a generator seeded with the node's id, not raft-rs's unseeded
+one, so a seed replays exactly. Clients send each event again under its request id until a leader
+acknowledges it, sometimes while an earlier copy is still on its way. Once the faults stop, every
+client must hear that all its events committed, every node must agree on every agent, and every
+event must be counted exactly once.
 
 Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv/raft-rs), the
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its

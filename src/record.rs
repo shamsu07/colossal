@@ -1,10 +1,11 @@
-//! The contents of a log entry: events queued for agents, steps they ran, capabilities granted to
-//! them, and the partition's traffic with other partitions.
+//! The contents of a log entry: events queued for agents, input from outside, steps agents ran,
+//! capabilities granted to them, and the partition's traffic with other partitions.
 //!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
 //! same encoding, and processes frame what they send each other as a byte string.
 
+use std::fmt;
 use std::io::{self, Read, Write};
 
 use crate::agent::{AgentId, Handle, Output, Status, Step};
@@ -24,6 +25,32 @@ pub(crate) enum Record {
     },
     /// Partition `to` has taken this one's messages through the `through`th.
     Acked { to: Partition, through: u64 },
+    /// An event from outside the cluster for `agent`, taken only if no recent input had the same
+    /// `request`.
+    Input {
+        request: RequestId,
+        agent: AgentId,
+        event: Vec<u8>,
+    },
+}
+
+/// Names one input from outside the cluster, so that sending it again takes it once (L4-D6).
+/// Random, so clients need not coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestId(pub u128);
+
+impl RequestId {
+    pub fn random() -> Result<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        Ok(Self(u128::from_le_bytes(bytes)))
+    }
+}
+
+impl fmt::Display for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +109,14 @@ impl Batch {
         put_bytes(&mut self.0, &record);
     }
 
+    pub(crate) fn append_input(&mut self, request: RequestId, agent: AgentId, event: &[u8]) {
+        let mut record = vec![5];
+        record.extend(request.0.to_le_bytes());
+        record.extend(agent.0.to_le_bytes());
+        put_bytes(&mut record, event);
+        put_bytes(&mut self.0, &record);
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -121,6 +156,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
             4 => Record::Acked {
                 to: record.partition()?,
                 through: record.u64()?,
+            },
+            5 => Record::Input {
+                request: RequestId(u128::from_le_bytes(record.array()?)),
+                agent: AgentId(record.u64()?),
+                event: record.bytes()?.to_vec(),
             },
             _ => return Err(corrupt("unknown record kind")),
         });
@@ -353,6 +393,11 @@ mod tests {
                 to: elsewhere,
                 through: 5,
             },
+            Record::Input {
+                request: RequestId(u128::MAX - 1),
+                agent: AgentId(1),
+                event: b"increment".to_vec(),
+            },
         ]
     }
 
@@ -374,6 +419,11 @@ mod tests {
                     event,
                 } => batch.append_received(*from, *seq, *agent, event),
                 Record::Acked { to, through } => batch.append_acked(*to, *through),
+                Record::Input {
+                    request,
+                    agent,
+                    event,
+                } => batch.append_input(*request, *agent, event),
             }
         }
         batch.into_bytes()

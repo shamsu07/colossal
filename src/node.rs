@@ -107,8 +107,12 @@ impl Node {
                 }
             }
             Request::Mail(mail) => self.deliver(mail),
-            Request::Send(agent, event) => {
-                let taken = self.runtime(agent).send(agent, &event);
+            Request::Send {
+                request,
+                agent,
+                event,
+            } => {
+                let taken = self.runtime(agent).send_once(request, agent, &event);
                 self.reply_once_committed(connection, agent, taken.map(|()| Reply::Done));
             }
             Request::Grant { holder, target } => {
