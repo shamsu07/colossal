@@ -134,7 +134,8 @@ Write for a reader who knows Rust and has the design open.
   `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
 - For `journal`, `replica`, `runtime`, `agent`, `worker` and `node`, break the code on purpose once
   and check that a test catches it.
-- `cargo test --release cost -- --ignored --nocapture` measures cost. Update
+- `cargo test --release cost -- --ignored --nocapture` measures cost, and
+  `cargo test --release load -- --ignored --nocapture` runs the load test. Update
   `docs/measurements.md` when the numbers move.
 
 ## Dependencies

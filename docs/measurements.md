@@ -4,6 +4,7 @@ What an agent costs today, measured with the same counter written twice: in Rust
 ([agents/counter](../agents/counter)) and in Go ([agents/counter-go](../agents/counter-go)). For
 each increment, a counter reads its count, makes one external call, and writes the sum. Go is the
 first language with its own runtime we run; Python comes later (see the [roadmap](roadmap.md)).
+The [last section](#three-nodes-under-load) puts a cluster of three nodes under load.
 
 To run the measurement again (it needs Go 1.24 or later):
 
@@ -107,3 +108,56 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    250–263 µs in Go, beside the numbers above. On macOS, Rust syncs with `F_FULLFSYNC`, which
    flushes the drive's own cache. A journal cut into segments, as etcd's is, would trim by moving
    whole segments into the archive, with no copy and no sync of its own.
+
+## Three nodes under load
+
+The load test runs a cluster of three `colossal node` processes, each with a replica of every
+partition, on the machine above. They hold 1,000 agents of one tenant, and each agent keeps the
+last event it was sent, in one step. Clients each send one event at a time, as YCSB's clients do,
+to their share of the agents in turn, for five seconds, and time how long each event takes to
+commit. Then they check that every event's step ran. The test runs once with one partition and
+once with eight.
+
+```sh
+cargo test --release load -- --ignored --nocapture
+```
+
+The code is in [tests/runtime/network.rs](../tests/runtime/network.rs). The ranges show the spread
+across three runs.
+
+| Clients | One partition: events/s | p50 / p99 | Eight partitions: events/s | p50 / p99 |
+|---|---|---|---|---|
+| 1 | 56–57 | 18.0 ms / 21–22 ms | 56–57 | 18.0 ms / 21–22 ms |
+| 4 | 133–150 | 24–27 ms / 51–95 ms | 64–65 | 60–61 ms / 87–93 ms |
+| 16 | 445–462 | 31–33 ms / 89–115 ms | 86–115 | 136–190 ms / 201–265 ms |
+| 64 | 1,598–1,685 | 34–36 ms / 90–112 ms | 288–304 | 206–220 ms / 266–328 ms |
+
+A sync here is `F_FULLFSYNC`, which Rust uses on macOS because it also flushes the drive's cache.
+One takes 3.0 ms at the median and 4.1 ms at p99, and three processes syncing at once wait 8.8 ms
+each: the drive flushes about 330 times a second, one flush at a time. A plain `fsync`, which
+leaves the data in the drive's cache, takes 0.03 ms.
+
+G3.2 asks for commits of at most 100 µs at p50 and 250 µs at p99 on bare metal, and 1.5 ms and
+4 ms in the cloud, at light and at heavy load. Here they take 18 ms and 21–22 ms with one client,
+and 34–36 ms and 90–112 ms with 64 clients on one partition.
+
+### What the load test tells us
+
+1. **A commit waits on the drive.** With one client, an event takes about six flushes: all three
+   nodes sync the event, and then all three sync its step, on one drive that flushes one at a
+   time. On three machines each node flushes its own drive, so a commit should wait for about one
+   flush. G3.2's bare-metal bound assumes drives that keep their cache through a power cut, where
+   a sync takes tens of microseconds.
+2. **Clients share syncs.** A sync covers everything appended since the last one, so 64 clients
+   on one partition commit about 30 times as many events as one client, each waiting only about
+   twice as long.
+3. **Partitions don't.** A node syncs each partition's journal on its own, one after another, so
+   with 64 clients eight partitions commit under a fifth of what one partition does, and each
+   commit waits six times as long. One write-ahead log for all of a node's partitions, as TiKV's
+   raft-engine keeps, would take one sync for all of them.
+4. **Reads wait behind syncs.** A node answers a read in about 40 µs when it is idle. Under load,
+   a read waits for whatever the node's loop is syncing, which took up to about 50 ms.
+5. **Clients need lasting connections.** The client used to open a connection for each request.
+   A closed connection holds its port for 30 seconds on macOS, which has 16,384 ports for them, so
+   at 1,600 requests a second the ports would run out in about ten seconds. The client now keeps a
+   connection to each node.

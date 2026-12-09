@@ -21,7 +21,8 @@ struct Nodes {
 }
 
 impl Nodes {
-    fn start(agents: &[(AgentId, &[u8])]) -> Self {
+    /// Starts a cluster whose partitions have depth `depth`.
+    fn start(depth: u8, agents: &[(AgentId, &[u8])]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         // Ports the system chose a moment ago, which nothing else on localhost should take first.
         let listeners: Vec<_> = (0..3)
@@ -32,7 +33,7 @@ impl Nodes {
             nodes: nodes
                 .map(|(id, listener)| (id, listener.local_addr().unwrap()))
                 .collect(),
-            depth: 1,
+            depth,
         };
         drop(listeners);
         let addresses: Vec<String> = cluster
@@ -40,11 +41,23 @@ impl Nodes {
             .iter()
             .map(|(id, address)| format!("{id}={address}"))
             .collect();
-        let mut args = vec!["1".into(), addresses.join(",")];
-        for (agent, wasm) in agents {
-            let path = dir.path().join(format!("{}.wasm", agent.0));
-            fs::write(&path, wasm).unwrap();
-            args.push(format!("{}:{}:{}", agent.0, TENANT.0, path.display()));
+        let mut args = vec![depth.to_string(), addresses.join(",")];
+        // A file for each program, so the agents that run one share its template.
+        let mut programs: Vec<&[u8]> = Vec::new();
+        let path = |program: usize| dir.path().join(format!("{program}.wasm"));
+        for &(agent, wasm) in agents {
+            let program = programs.iter().position(|&each| each == wasm);
+            let program = program.unwrap_or_else(|| {
+                fs::write(path(programs.len()), wasm).unwrap();
+                programs.push(wasm);
+                programs.len() - 1
+            });
+            args.push(format!(
+                "{}:{}:{}",
+                agent.0,
+                TENANT.0,
+                path(program).display()
+            ));
         }
         let mut nodes = Self {
             dir,
@@ -109,7 +122,7 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
         .map(AgentId)
         .find(|&id| !Partition::of(relay, 1).holds(id))
         .unwrap();
-    let mut nodes = Nodes::start(&[(relay, &super::relay()), (counter, &super::tally())]);
+    let mut nodes = Nodes::start(1, &[(relay, &super::relay()), (counter, &super::tally())]);
     let mut client = Client::new(nodes.cluster.clone());
     let handle = client.grant(relay, counter).unwrap();
     let send = |client: &mut Client| {
@@ -137,7 +150,7 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
 
 #[test]
 fn a_client_hears_that_its_tenant_has_too_much_waiting() {
-    let nodes = Nodes::start(&[(AgentId(1), COUNTER)]);
+    let nodes = Nodes::start(1, &[(AgentId(1), COUNTER)]);
     let mut client = Client::new(nodes.cluster.clone());
     // No gateway holds the endpoint agent 1 calls, so it waits and what is sent to it queues.
     let event = vec![0; 1 << 20];
@@ -146,4 +159,113 @@ fn a_client_hears_that_its_tenant_has_too_much_waiting() {
         .count();
     assert_eq!(taken, 16);
     assert!(matches!(client.send(AgentId(1), &event), Err(Error::Busy)));
+}
+
+/// An agent that keeps the last event it was sent at `last`, in one step.
+fn last() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "last")
+            (global $len (mut i32) (i32.const 0))
+            (func (export "agent_buffer") (param $len i32) (result i32)
+                (global.set $len (local.get $len))
+                (i32.const 16))
+            (func (export "agent_step") (result i32)
+                (call $put (i32.const 0) (i32.const 4) (i32.const 17)
+                    (i32.sub (global.get $len) (i32.const 1)))
+                (i32.const 1)))"#,
+    )
+    .unwrap()
+}
+
+const LOAD_AGENTS: u64 = 1_000;
+const LOAD_TIME: Duration = Duration::from_secs(5);
+
+/// The load test in `docs/measurements.md`: clients send events to the agents of three node
+/// processes on this machine, each client one event at a time, as fast as they commit, and then
+/// check that every event's step ran. It runs once with one partition and once with eight. Slow,
+/// so it runs only when asked:
+///
+/// ```text
+/// cargo test --release load -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement: run it with --release --ignored --nocapture"]
+fn load() {
+    let wasm = last();
+    let agents: Vec<_> = (1..=LOAD_AGENTS)
+        .map(|id| (AgentId(id), wasm.as_slice()))
+        .collect();
+    for depth in [0, 3] {
+        println!("partitions: {}", 1 << depth);
+        let nodes = Nodes::start(depth, &agents);
+        let mut client = Client::new(nodes.cluster.clone());
+        // Elects every partition's leader, as 64 agents almost surely span all eight.
+        for id in 1..=64 {
+            client.send(AgentId(id), b"0").unwrap();
+        }
+        for clients in [1, 4, 16, 64] {
+            load_with(&nodes.cluster, &mut client, clients);
+        }
+    }
+}
+
+/// Has `clients` clients send events for `LOAD_TIME`, then waits with `client` until each agent
+/// has run the last event it was sent.
+fn load_with(cluster: &Cluster, client: &mut Client, clients: u64) {
+    let started = Instant::now();
+    let sent: Vec<_> = thread::scope(|scope| {
+        let senders: Vec<_> = (0..clients)
+            .map(|sender| scope.spawn(move || send_for(cluster.clone(), sender, clients)))
+            .collect();
+        senders
+            .into_iter()
+            .map(|sender| sender.join().unwrap())
+            .collect()
+    });
+    let elapsed = started.elapsed();
+    for (agent, event) in sent.iter().flat_map(|(_, last)| last) {
+        while client.state(*agent).unwrap().get("last") != Some(event) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let mut latencies: Vec<Duration> = sent.into_iter().flat_map(|(each, _)| each).collect();
+    latencies.sort_unstable();
+    let count = latencies.len();
+    println!(
+        "  clients {clients:>2}: {count} events committed, {:.0}/s, p50 {:.1?}, p99 {:.1?}",
+        f64::from(u32::try_from(count).unwrap()) / elapsed.as_secs_f64(),
+        latencies[count / 2],
+        latencies[count * 99 / 100],
+    );
+}
+
+/// Sends events for `LOAD_TIME` to the agents whose ids are `sender` modulo `senders`, in turn.
+/// Returns how long each took to commit, and the last event each agent was sent.
+fn send_for(
+    cluster: Cluster,
+    sender: u64,
+    senders: u64,
+) -> (Vec<Duration>, Vec<(AgentId, String)>) {
+    let mut client = Client::new(cluster);
+    let agents: Vec<_> = (1..=LOAD_AGENTS)
+        .filter(|id| id % senders == sender)
+        .map(AgentId)
+        .collect();
+    let mut latencies = Vec::new();
+    let mut last = BTreeMap::new();
+    let deadline = Instant::now() + LOAD_TIME;
+    for (n, &agent) in (0..).zip(agents.iter().cycle()) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let event = format!("{sender}.{n}");
+        let started = Instant::now();
+        client.send(agent, event.as_bytes()).unwrap();
+        latencies.push(started.elapsed());
+        last.insert(agent, event);
+    }
+    (latencies, last.into_iter().collect())
 }

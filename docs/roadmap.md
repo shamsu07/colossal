@@ -57,6 +57,7 @@ Stage 10 comes in steps, each with a test of its own:
 6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
    Done for now: what it leaves is under [left for later](#left-for-later).
 7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
+   In progress: it runs three nodes on one machine until there are three to run them on.
 
 Step 1 fixes the partitions when the nodes start; splits and merges (L3-D8) wait until a partition
 needs one. Mail leaves when it commits, again when a new leader serves, and again every second until
@@ -207,6 +208,17 @@ sent, not as of the snapshot's last entry; another node's journal replays what f
 archive keeps every entry, with no retention class yet, and its sync costs about 8 µs an
 invocation in the cost measurement ([finding 8](measurements.md#what-this-tells-us)).
 
+Step 7 puts the cluster under load. Three `colossal node` processes on one machine hold 1,000
+agents, and clients each send one event at a time and time its commit, as YCSB's clients do, then
+check that every event's step ran. It runs with one partition and with eight. The client now keeps
+a connection to each node, as HTTP keeps connections alive; one for each request would use up the
+machine's ports in about ten seconds at these rates. And `colossal node` gives agents that run the same
+file one template, so a worker compiles it once. What the test found is in
+[measurements](measurements.md#three-nodes-under-load): a commit waits on the drive, and a node
+syncs each partition's journal on its own, so eight partitions commit a fifth as much as one. One
+write-ahead log for all of a node's partitions, as TiKV's raft-engine keeps, is the change that
+follows from it.
+
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every
@@ -262,7 +274,8 @@ What the steps so far left undone, gathered in one place. Each waits until a rea
   deadline. Keeping a trust domain's SMT siblings to itself is left to the host.
 - **Operations.** `colossal node` can't be given its tenants' endpoints. Idle groups still tick,
   until quiescence (L3-D1). Many groups on one machine should share one write-ahead log, as
-  TiKV's raft-engine does.
+  TiKV's raft-engine does: the load test measured what syncing each on its own costs. A read waits
+  behind whatever the node's loop is syncing.
 - **Security.** Peers and clients aren't authenticated, so a cluster belongs on a private network.
   Request ids aren't scoped to a principal, and partitions don't carry the tenant in their key
   (L3).
