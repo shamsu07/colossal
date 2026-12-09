@@ -14,19 +14,19 @@
 //! doesn't decode fails the step it was running, as a trap would, and is replaced. An answer that
 //! decodes is checked like any step (see `agent`).
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
-use std::{fmt, iter, mem, thread};
+use std::{fmt, mem, thread};
 
-use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
 use crate::agent::{Answer, Job, Output, State, Status, Template, TenantId};
+use crate::child::Child;
 use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
 use crate::{Error, Result};
 
@@ -65,15 +65,9 @@ pub struct Workers {
 }
 
 struct Worker {
-    process: Child,
-    requests: ChildStdin,
-    answers: ChildStdout,
+    child: Child,
     /// What the worker has been sent, in order.
     templates: Vec<Template>,
-    /// Requests the worker hasn't taken yet.
-    unsent: Vec<u8>,
-    /// The start of an answer.
-    received: Vec<u8>,
     /// The step it runs, which fails unless it answers by the deadline.
     out: Option<(Answer, Instant)>,
 }
@@ -116,7 +110,7 @@ impl Workers {
 
     /// The pipes to poll for the steps out to move along.
     pub(crate) fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
-        self.busy().flat_map(Worker::poll_fds)
+        self.busy().flat_map(|worker| worker.child.poll_fds())
     }
 
     /// When the next step out runs out of time.
@@ -212,32 +206,11 @@ impl fmt::Debug for Workers {
 
 impl Worker {
     fn start(program: &Path) -> Result<Self> {
-        let mut process = Command::new(program)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut worker = Self {
-            requests: process.stdin.take().expect("stdin is piped"),
-            answers: process.stdout.take().expect("stdout is piped"),
-            process,
+        Ok(Self {
+            child: Child::start(&mut Command::new(program))?,
             templates: Vec::new(),
-            unsent: Vec::new(),
-            received: Vec::new(),
             out: None,
-        };
-        // A worker announces itself with an empty answer once it is locked down. Until it reads a
-        // request it runs only our code, so it needs no deadline yet.
-        if read_frame(&mut worker.answers, 0).is_err() {
-            return Err(Error::Io(io::Error::other(format!(
-                "worker {} did not start; its stderr says why",
-                program.display()
-            ))));
-        }
-        rustix::io::ioctl_fionbio(&worker.requests, true)
-            .and_then(|()| rustix::io::ioctl_fionbio(&worker.answers, true))
-            .map_err(io::Error::from)?;
-        Ok(worker)
+        })
     }
 
     /// Queues `job` for the worker, to be answered by `deadline`.
@@ -251,68 +224,22 @@ impl Worker {
         } else {
             let mut load = vec![LOAD];
             put_bytes(&mut load, job.template.wasm());
-            put_bytes(&mut self.unsent, &load);
+            self.child.send(&load);
             self.templates.push(job.template.clone());
             self.templates.len() - 1
         };
-        put_bytes(&mut self.unsent, &encode_run(template, job));
+        self.child.send(&encode_run(template, job));
         self.out = Some((job.answer(Status::Failed, Vec::new()), deadline));
     }
 
-    fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
-        let writing = !self.unsent.is_empty();
-        let requests = writing.then(|| PollFd::new(&self.requests, PollFlags::OUT));
-        iter::once(PollFd::new(&self.answers, PollFlags::IN)).chain(requests)
-    }
-
-    /// Writes what the worker takes now and reads what it has said. The step's outcome once the
-    /// worker has answered; an error if it broke the protocol or went away.
+    /// The step's outcome once the worker has answered; an error if it broke the protocol or went
+    /// away.
     fn exchange(&mut self) -> Result<Option<(Status, Vec<Output>)>> {
-        while !self.unsent.is_empty() {
-            match self.requests.write(&self.unsent) {
-                Ok(written) => {
-                    self.unsent.drain(..written);
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err.into()),
-            }
+        match self.child.exchange(MAX_ANSWER)?.as_slice() {
+            [] => Ok(None),
+            [answer] => record::decode_outcome(Reader(answer)).map(Some),
+            [_, _, ..] => Err(Error::Corrupt("worker: answered twice".into())),
         }
-        let mut buffer = [0; 16 << 10];
-        loop {
-            match self.answers.read(&mut buffer) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
-                Ok(read) => self.received.extend(&buffer[..read]),
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err.into()),
-            }
-            if self.received.len() > 8 + MAX_ANSWER {
-                return Err(Error::Corrupt("worker: answer too large".into()));
-            }
-        }
-        let Some((len, answer)) = self.received.split_first_chunk() else {
-            return Ok(None);
-        };
-        let len = usize::try_from(u64::from_le_bytes(*len))
-            .ok()
-            .filter(|len| *len <= MAX_ANSWER)
-            .ok_or_else(|| Error::Corrupt("worker: answer too large".into()))?;
-        let outcome = match answer.len().cmp(&len) {
-            Ordering::Less => return Ok(None),
-            Ordering::Equal => record::decode_outcome(Reader(answer))?,
-            Ordering::Greater => return Err(Error::Corrupt("worker: answered twice".into())),
-        };
-        self.received.clear();
-        Ok(Some(outcome))
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        // Already gone if it died; nothing more to do either way.
-        let _ = self.process.kill();
-        let _ = self.process.wait();
     }
 }
 

@@ -23,6 +23,7 @@
 //! over TCP.
 
 mod agent;
+mod child;
 mod error;
 mod gateway;
 mod journal;

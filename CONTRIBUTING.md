@@ -27,6 +27,7 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `runtime` | A node's replica of one partition: applies committed entries, hands agents' steps out on the leader and journals the answers, releases calls and mail. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: starting up to one per core for each tenant, the protocol, and locking a worker down. |
+| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
 | `record` | The encoding of what a log entry holds (events, steps and mail), and of frames between processes. |
@@ -37,9 +38,10 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 
 Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record`, `runtime` and
 `worker`; `runtime` uses `agent`, `partition`, `record`, `replica` and `worker`; `worker` uses
-`agent` and `record`; `record` and `partition` use `agent`; `replica` uses `journal`. A lower
-module never reaches up. `agent` does not know the journal exists, and `journal` does not know what
-an entry holds. If a change needs an arrow pointing up, discuss the design first.
+`agent`, `child` and `record`; `child` uses `record`; `record` and `partition` use `agent`;
+`replica` uses `journal`. A lower module never reaches up. `agent` does not know the journal
+exists, and `journal` does not know what an entry holds. If a change needs an arrow pointing up,
+discuss the design first.
 
 ### Principles
 
