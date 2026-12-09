@@ -4,8 +4,9 @@ Colossal is a runtime for running very many untrusted, stateful AI agents on few
 strict consistency and zero ambient trust.
 
 Each agent is a WebAssembly module that runs in short, deterministic steps. An agent's durable
-state is explicit key-value data. An agent's in-memory instance is only a cache: it can be evicted
-at any time and rebuilt by replaying its journaled steps.
+state is explicit key-value data. Its code runs in a locked-down worker process, one per tenant,
+that can reach neither the journal nor the network. Workers keep no instances: each step starts a
+fresh one and replays the journaled steps before it.
 
 > **Status:** early prototype. The full design is in
 > [docs/design/architecture.md](docs/design/architecture.md). The code is built toward it in small,
@@ -17,18 +18,20 @@ Building needs `protoc`, the Protocol Buffers compiler, for the Raft library's m
 `brew install protobuf` on macOS, or `apt install protobuf-compiler` on Debian and Ubuntu.
 
 ```sh
+cargo build
 cargo run
 ```
 
-This runs ten thousand `counter` agents. For each increment, a counter reads its count, asks a
+The build includes `colossal-worker`, the program agents run in. The demo runs ten thousand
+`counter` agents. For each increment, a counter reads its count, asks a
 simulated external service how much to add, and writes the sum. Each agent gets two increments:
 
 1. Every agent starts its first increment and waits on its call. The second increment queues
    behind it, because an agent runs one invocation at a time.
 2. The process crashes while they all wait. Only the journal file is left.
 3. A restart reads the journal and releases the pending calls again.
-4. Each answer reaches an agent whose instance was evicted, so it is rebuilt by replay. That
-   finishes the first increment and starts the second.
+4. Each answer goes to the agent's worker, which rebuilds the instance by replay. That finishes
+   the first increment and starts the second.
 5. Every agent ends with a count of 2.
 
 ## Contributing

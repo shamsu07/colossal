@@ -1,13 +1,15 @@
 //! An agent: its state, its capabilities, its queue of events, and the invocation it has open.
 //!
-//! An invocation is the steps that handle one event. The live Wasm instance is only a cache: once
-//! evicted, it is rebuilt by replaying the open invocation's steps, so a step must replay exactly.
-//! It records the time and random seed it saw, and runs on a fixed fuel budget.
+//! An invocation is the steps that handle one event. The agent never runs its own code: it hands
+//! each step to a worker as a [`Job`], which replays the invocation's earlier steps on a fresh
+//! instance and then runs the new one. So a step must replay exactly: it records the time and
+//! random seed it saw, and runs on a fixed fuel budget.
 //!
-//! An agent reaches another only through a capability it was granted (L4). It names one by handle,
-//! and a step that uses a handle the agent does not hold fails.
+//! Nothing a worker returns is trusted: a step that breaks the rules fails. One of them is that an
+//! agent reaches another only through a capability it was granted (L4), which it names by handle.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
@@ -16,15 +18,17 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 
 use crate::{Error, Result};
 
-#[cfg(test)]
-mod cost;
-mod guest;
-
-pub use guest::Template;
-use guest::{Input, Live};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AgentId(pub u64);
+
+/// Whoever wrote an agent's code. Each tenant's agents run in a worker process of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TenantId(pub u64);
+
+/// An agent's Wasm code. Only workers compile it, so the node never handles it as code. Clones
+/// share it.
+#[derive(Clone)]
+pub struct Template(Arc<[u8]>);
 
 /// Random, and the same each time the call is released, so a server can deduplicate on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,8 +83,25 @@ pub(crate) struct Step {
     pub(crate) outputs: Vec<Output>,
 }
 
+/// What a worker needs to run an agent's next step.
+#[derive(Debug)]
+pub(crate) struct Job<'a> {
+    pub(crate) template: &'a Template,
+    /// As of the start of the invocation.
+    pub(crate) state: &'a State,
+    /// The event the invocation handles.
+    pub(crate) event: &'a [u8],
+    /// The invocation's steps so far, which the worker runs again first.
+    pub(crate) replay: &'a [Step],
+    /// The input of the new step: `None` for the event.
+    pub(crate) result: Option<&'a [u8]>,
+    pub(crate) time: i64,
+    pub(crate) seed: [u8; 32],
+}
+
 pub(crate) struct Agent {
     id: AgentId,
+    tenant: TenantId,
     template: Template,
     state: State,
     capabilities: BTreeMap<Handle, AgentId>,
@@ -89,7 +110,6 @@ pub(crate) struct Agent {
     in_flight: Vec<Step>,
     /// Delivered, but not yet run.
     result: Option<Vec<u8>>,
-    live: Option<Live>,
 }
 
 impl fmt::Display for AgentId {
@@ -110,6 +130,27 @@ impl fmt::Display for Handle {
     }
 }
 
+impl Template {
+    pub fn new(wasm: &[u8]) -> Self {
+        Self(wasm.into())
+    }
+
+    pub(crate) fn wasm(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Whether both are clones of one template.
+    pub(crate) fn is(&self, other: &Template) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for Template {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Template").finish_non_exhaustive()
+    }
+}
+
 impl Step {
     pub(crate) fn messages(&self) -> impl Iterator<Item = (Handle, &[u8])> {
         self.outputs.iter().filter_map(|output| match output {
@@ -120,17 +161,21 @@ impl Step {
 }
 
 impl Agent {
-    pub(crate) fn new(id: AgentId, template: Template) -> Self {
+    pub(crate) fn new(id: AgentId, tenant: TenantId, template: Template) -> Self {
         Self {
             id,
+            tenant,
             template,
             state: State::new(),
             capabilities: BTreeMap::new(),
             inbox: VecDeque::new(),
             in_flight: Vec::new(),
             result: None,
-            live: None,
         }
+    }
+
+    pub(crate) fn tenant(&self) -> TenantId {
+        self.tenant
     }
 
     pub(crate) fn queue(&mut self, event: Vec<u8>) {
@@ -167,7 +212,7 @@ impl Agent {
     }
 
     pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.id, self.template.clone());
+        *self = Self::new(self.id, self.tenant, self.template.clone());
     }
 
     pub(crate) fn deliver(&mut self, id: CallId, result: &[u8]) -> Result<()> {
@@ -181,12 +226,15 @@ impl Agent {
         Ok(())
     }
 
-    /// Runs steps while the agent has input, passing each to `journal` before applying it.
-    /// Returns the call the agent is left waiting on, if any.
+    /// Runs steps through `run` while the agent has input, passing each to `journal` before
+    /// applying it. Returns the call the agent is left waiting on, if any.
     ///
-    /// A trap fails the invocation and is not an error. An error is the host's fault, and its step
-    /// is not journaled.
-    pub(crate) fn advance(&mut self, mut journal: impl FnMut(&Step)) -> Result<Option<Call>> {
+    /// An error from `run` is the host's fault, and its step is not journaled.
+    pub(crate) fn advance(
+        &mut self,
+        mut run: impl FnMut(&Job<'_>) -> Result<(Status, Vec<Output>)>,
+        mut journal: impl FnMut(&Step),
+    ) -> Result<Option<Call>> {
         let mut stepped = false;
         loop {
             let result = match self.result.take() {
@@ -194,15 +242,11 @@ impl Agent {
                 None if self.in_flight.is_empty() && !self.inbox.is_empty() => None,
                 None => return Ok(self.pending_call().filter(|_| stepped)),
             };
-            let step = self.step(result)?;
+            let step = self.step(result, &mut run)?;
             journal(&step);
             self.settle(step);
             stepped = true;
         }
-    }
-
-    pub(crate) fn evict(&mut self) {
-        self.live = None;
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -222,24 +266,30 @@ impl Agent {
         })
     }
 
-    fn step(&mut self, result: Option<Vec<u8>>) -> Result<Step> {
-        let mut live = match self.live.take() {
-            Some(live) => live,
-            None => self.rebuild()?,
-        };
+    fn step(
+        &self,
+        result: Option<Vec<u8>>,
+        run: &mut impl FnMut(&Job<'_>) -> Result<(Status, Vec<Output>)>,
+    ) -> Result<Step> {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let (status, outputs) = match live.run(self.input(result.as_deref()), time, seed) {
-            Ok((status, outputs)) if self.holds_every_handle(&outputs) => (status, outputs),
+        let job = Job {
+            template: &self.template,
+            state: &self.state,
+            event: self.inbox.front().expect("an invocation has its event"),
+            replay: &self.in_flight,
+            result: result.as_deref(),
+            time,
+            seed,
+        };
+        let (status, outputs) = match run(&job)? {
+            (status, outputs) if self.accepts(status, &outputs) => (status, outputs),
             _ => (Status::Failed, Vec::new()),
         };
-        if status == Status::Waiting {
-            self.live = Some(live);
-        }
         Ok(Step {
             result,
             time,
@@ -249,29 +299,21 @@ impl Agent {
         })
     }
 
-    fn rebuild(&self) -> Result<Live> {
-        let mut live = Live::new(&self.template, &self.state)?;
-        for step in &self.in_flight {
-            let (status, outputs) =
-                live.run(self.input(step.result.as_deref()), step.time, step.seed)?;
-            if status != step.status || outputs != step.outputs {
-                return Err(Error::Diverged(self.id));
+    /// Whether a step keeps the rules: a waiting step makes exactly one call and a finished one
+    /// none, and messages go only through handles the agent holds.
+    fn accepts(&self, status: Status, outputs: &[Output]) -> bool {
+        let mut calls = 0;
+        for output in outputs {
+            match output {
+                Output::Call(_) => calls += 1,
+                Output::Send { to, .. } if !self.capabilities.contains_key(to) => return false,
+                Output::Put { .. } | Output::Send { .. } => {}
             }
         }
-        Ok(live)
-    }
-
-    fn holds_every_handle(&self, outputs: &[Output]) -> bool {
-        outputs.iter().all(|output| match output {
-            Output::Send { to, .. } => self.capabilities.contains_key(to),
-            Output::Put { .. } | Output::Call(_) => true,
-        })
-    }
-
-    fn input<'a>(&'a self, result: Option<&'a [u8]>) -> Input<'a> {
-        match result {
-            Some(result) => Input::Result(result),
-            None => Input::Event(self.inbox.front().expect("an invocation has its event")),
+        match status {
+            Status::Waiting => calls == 1,
+            Status::Done => calls == 0,
+            Status::Failed => false,
         }
     }
 }
@@ -289,21 +331,58 @@ fn call_id(seed: [u8; 32]) -> CallId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::COUNTER;
+
+    fn agent() -> Agent {
+        let mut agent = Agent::new(AgentId(1), TenantId(1), Template::new(b""));
+        agent.grant(Handle(7), AgentId(2));
+        agent.queue(b"go".to_vec());
+        agent
+    }
 
     #[test]
-    fn replay_that_diverges_from_the_journal_is_an_error() {
-        let id = AgentId(1);
-        let mut agent = Agent::new(id, Template::new(COUNTER).unwrap());
-        agent.queue(b"increment".to_vec());
-        agent.advance(|_| ()).unwrap();
+    fn a_step_that_breaks_the_rules_fails() {
+        let call = || Output::Call(b"amount".to_vec());
+        let send = |to| Output::Send {
+            to: Handle(to),
+            message: b"hi".to_vec(),
+        };
+        let cases = [
+            (Status::Waiting, vec![call()], Status::Waiting),
+            (Status::Done, vec![send(7)], Status::Done),
+            (Status::Done, vec![send(8)], Status::Failed),
+            (Status::Waiting, vec![], Status::Failed),
+            (Status::Waiting, vec![call(), call()], Status::Failed),
+            (Status::Done, vec![call()], Status::Failed),
+        ];
+        for (status, outputs, journaled) in cases {
+            let case = format!("{status:?} {outputs:?}");
+            let mut outputs = Some(outputs);
+            let mut steps = Vec::new();
+            agent()
+                .advance(
+                    |_| Ok((status, outputs.take().unwrap())),
+                    |step| steps.push(step.status),
+                )
+                .unwrap();
+            assert_eq!(steps, [journaled], "{case}");
+        }
+    }
 
-        agent.evict();
-        agent.in_flight[0].outputs = vec![Output::Call(b"something else".to_vec())];
+    #[test]
+    fn a_resumed_step_replays_the_invocation_so_far() {
+        let mut agent = agent();
+        let calls_out = |_: &Job<'_>| Ok((Status::Waiting, vec![Output::Call(b"amount".to_vec())]));
+        agent.advance(calls_out, |_| ()).unwrap();
         let call = agent.pending_call().unwrap();
         agent.deliver(call.id, b"1").unwrap();
 
-        let result = agent.advance(|_| ());
-        assert!(matches!(result, Err(Error::Diverged(agent)) if agent == id));
+        let resume = |job: &Job<'_>| {
+            assert_eq!(job.event, b"go");
+            assert_eq!(job.replay.len(), 1);
+            assert_eq!(job.result, Some(&b"1"[..]));
+            Ok((Status::Done, Vec::new()))
+        };
+        agent.advance(resume, |_| ()).unwrap();
+        assert!(agent.pending_call().is_none());
     }
 }

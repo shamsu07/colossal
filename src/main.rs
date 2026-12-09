@@ -1,9 +1,10 @@
 //! Demo: ten thousand counter agents, two increments each, with a crash while they wait on calls.
+//! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
 use std::time::Instant;
 use std::{env, fs, io};
 
-use colossal::{AgentId, Result, Runtime, Template};
+use colossal::{AgentId, Result, Runtime, Template, TenantId};
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
@@ -16,12 +17,13 @@ fn main() -> Result<()> {
         return Err(err.into());
     }
     fs::create_dir(&dir)?;
-    let template = Template::new(COUNTER)?;
+    let worker = env::current_exe()?.with_file_name("colossal-worker");
+    let template = Template::new(COUNTER);
     let open = || -> Result<Runtime> {
-        let mut runtime = Runtime::open(&dir.join("journal"), 1, &[1])?;
+        let mut runtime = Runtime::open(&dir.join("journal"), 1, &[1], &worker)?;
         runtime.campaign()?;
         for id in 0..AGENTS {
-            runtime.add(AgentId(id), &template)?;
+            runtime.add(AgentId(id), TenantId(1), &template)?;
         }
         Ok(runtime)
     };

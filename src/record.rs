@@ -2,7 +2,8 @@
 //! to them.
 //!
 //! An entry is a sequence of length-prefixed records: agent id, kind byte, then the record's body.
-//! Integers are little-endian; byte strings carry a `u64` length.
+//! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
+//! same encoding.
 
 use crate::agent::{AgentId, Handle, Output, Status, Step};
 use crate::{Error, Result};
@@ -70,22 +71,32 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(AgentId, Record)>> {
     Ok(records)
 }
 
-fn encode_step(out: &mut Vec<u8>, step: &Step) {
-    match &step.result {
+pub(crate) fn encode_step(out: &mut Vec<u8>, step: &Step) {
+    encode_inputs(out, step.result.as_deref(), step.time, step.seed);
+    encode_outcome(out, step.status, &step.outputs);
+}
+
+/// What a step saw: the call result it resumed with, if any, the time and its seed.
+pub(crate) fn encode_inputs(out: &mut Vec<u8>, result: Option<&[u8]>, time: i64, seed: [u8; 32]) {
+    match result {
         None => out.push(0),
         Some(result) => {
             out.push(1);
             put_bytes(out, result);
         }
     }
-    out.extend(step.time.to_le_bytes());
-    out.extend(step.seed);
-    out.push(match step.status {
+    out.extend(time.to_le_bytes());
+    out.extend(seed);
+}
+
+/// A step's status and outputs, which take the rest of the record.
+pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Output]) {
+    out.push(match status {
         Status::Waiting => 0,
         Status::Done => 1,
         Status::Failed => 2,
     });
-    for output in &step.outputs {
+    for output in outputs {
         match output {
             Output::Put { key, value } => {
                 out.push(0);
@@ -105,35 +116,9 @@ fn encode_step(out: &mut Vec<u8>, step: &Step) {
     }
 }
 
-fn decode_step(mut step: Reader<'_>) -> Result<Step> {
-    let result = match step.byte()? {
-        0 => None,
-        1 => Some(step.bytes()?.to_vec()),
-        _ => return Err(corrupt("unknown step input")),
-    };
-    let time = i64::from_le_bytes(step.array()?);
-    let seed = step.array()?;
-    let status = match step.byte()? {
-        0 => Status::Waiting,
-        1 => Status::Done,
-        2 => Status::Failed,
-        _ => return Err(corrupt("unknown step status")),
-    };
-    let mut outputs = Vec::new();
-    while !step.0.is_empty() {
-        outputs.push(match step.byte()? {
-            0 => Output::Put {
-                key: step.string()?,
-                value: step.string()?,
-            },
-            1 => Output::Call(step.bytes()?.to_vec()),
-            2 => Output::Send {
-                to: Handle(step.u64()?),
-                message: step.bytes()?.to_vec(),
-            },
-            _ => return Err(corrupt("unknown output kind")),
-        });
-    }
+pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
+    let (result, time, seed) = decode_inputs(&mut step)?;
+    let (status, outputs) = decode_outcome(step)?;
     Ok(Step {
         result,
         time,
@@ -143,20 +128,55 @@ fn decode_step(mut step: Reader<'_>) -> Result<Step> {
     })
 }
 
-fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Vec<u8>>, i64, [u8; 32])> {
+    let result = match step.byte()? {
+        0 => None,
+        1 => Some(step.bytes()?.to_vec()),
+        _ => return Err(corrupt("unknown step input")),
+    };
+    let time = i64::from_le_bytes(step.array()?);
+    Ok((result, time, step.array()?))
+}
+
+pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
+    let status = match outcome.byte()? {
+        0 => Status::Waiting,
+        1 => Status::Done,
+        2 => Status::Failed,
+        _ => return Err(corrupt("unknown step status")),
+    };
+    let mut outputs = Vec::new();
+    while !outcome.0.is_empty() {
+        outputs.push(match outcome.byte()? {
+            0 => Output::Put {
+                key: outcome.string()?,
+                value: outcome.string()?,
+            },
+            1 => Output::Call(outcome.bytes()?.to_vec()),
+            2 => Output::Send {
+                to: Handle(outcome.u64()?),
+                message: outcome.bytes()?.to_vec(),
+            },
+            _ => return Err(corrupt("unknown output kind")),
+        });
+    }
+    Ok((status, outputs))
+}
+
+pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend((bytes.len() as u64).to_le_bytes());
     out.extend(bytes);
 }
 
 fn corrupt(what: &str) -> Error {
-    Error::Corrupt(what.into())
+    Error::Corrupt(format!("record: {what}"))
 }
 
 /// Reads fields off the front of a record. Running out of bytes is corruption.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (head, tail) = self
             .0
             .split_first_chunk()
@@ -165,16 +185,16 @@ impl<'a> Reader<'a> {
         Ok(*head)
     }
 
-    fn byte(&mut self) -> Result<u8> {
+    pub(crate) fn byte(&mut self) -> Result<u8> {
         let [byte] = self.array()?;
         Ok(byte)
     }
 
-    fn u64(&mut self) -> Result<u64> {
+    pub(crate) fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
-    fn bytes(&mut self) -> Result<&'a [u8]> {
+    pub(crate) fn bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.u64()?;
         let len = usize::try_from(len).map_err(|_| corrupt("oversized field"))?;
         let (head, tail) = self
@@ -185,7 +205,7 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn string(&mut self) -> Result<String> {
+    pub(crate) fn string(&mut self) -> Result<String> {
         String::from_utf8(self.bytes()?.to_vec())
             .map_err(|_| corrupt("a key or value is not UTF-8"))
     }

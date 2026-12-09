@@ -41,10 +41,11 @@ impl Journal {
         let mut ends = Vec::new();
         let mut rest = bytes.as_slice();
         while let Some(frame) = next_frame(&mut rest) {
-            let entry = Entry::decode(frame).map_err(|err| Error::Corrupt(err.to_string()))?;
+            let entry =
+                Entry::decode(frame).map_err(|err| Error::Corrupt(format!("journal: {err}")))?;
             if entry.index != entries.len() as u64 + 1 {
                 return Err(Error::Corrupt(format!(
-                    "entry {} out of place",
+                    "journal: entry {} out of place",
                     entry.index
                 )));
             }

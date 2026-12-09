@@ -4,12 +4,15 @@
 //! cargo test --release cost -- --ignored --nocapture
 //! ```
 
-use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use super::*;
-use crate::testing::{COUNTER, lone_node};
+use crate::agent::AgentId;
+use crate::testing::COUNTER;
+use crate::{Runtime, TenantId};
 
 const RUNS: usize = 1_000;
 
@@ -25,7 +28,7 @@ fn cost() {
 
 fn measure(name: &str, wasm: &[u8]) {
     let started = Instant::now();
-    let template = Template::new(wasm).unwrap();
+    let compiled = Compiled::new(wasm).unwrap();
     println!(
         "{name} counter: {} KiB of Wasm, compiled in {:.0?}",
         wasm.len() / 1024,
@@ -41,13 +44,13 @@ fn measure(name: &str, wasm: &[u8]) {
     }];
     let (mut instance, mut first, mut warm, mut rebuild) = (vec![], vec![], vec![], vec![]);
     for _ in 0..RUNS {
-        let mut live = time(&mut instance, || Live::new(&template, &state).unwrap());
+        let mut live = time(&mut instance, || Live::new(&compiled, &state).unwrap());
         time(&mut first, || live.run(event, 0, [0; 32]).unwrap());
         let (_, outputs) = time(&mut warm, || live.run(result, 0, [0; 32]).unwrap());
         assert_eq!(outputs, committed);
 
         let mut rebuilt = time(&mut rebuild, || {
-            let mut live = Live::new(&template, &state).unwrap();
+            let mut live = Live::new(&compiled, &state).unwrap();
             live.run(event, 0, [0; 32]).unwrap();
             live
         });
@@ -57,12 +60,12 @@ fn measure(name: &str, wasm: &[u8]) {
     println!("  fresh instance          {}", summary(instance));
     println!("  first step              {}", summary(first));
     println!("  second step, warm       {}", summary(warm));
-    println!("  rebuild after eviction  {}", summary(rebuild));
+    println!("  rebuild by replay       {}", summary(rebuild));
 
     let before = rss_kib();
     let mut waiting: Vec<Live> = (0..RUNS)
         .map(|_| {
-            let mut live = Live::new(&template, &state).unwrap();
+            let mut live = Live::new(&compiled, &state).unwrap();
             live.run(event, 0, [0; 32]).unwrap();
             live
         })
@@ -75,21 +78,18 @@ fn measure(name: &str, wasm: &[u8]) {
         memory.data_size(&live.store) / 1024
     );
 
-    // Through the runtime: eviction, replay, and one journal sync per run.
+    // Through the runtime: a round trip to the worker per step, replay, and one journal sync per
+    // run. Agent 0 starts the worker and has it compile the template, which is not timed.
     let dir = tempfile::tempdir().unwrap();
     let mut runtime = lone_node(&dir.path().join("journal"));
-    let agents = (0..RUNS as u64).map(AgentId);
-    for id in agents.clone() {
-        runtime.add(id, &template).unwrap();
+    let template = Template::new(wasm);
+    for id in (0..=RUNS as u64).map(AgentId) {
+        runtime.add(id, TenantId(1), &template).unwrap();
     }
+    increment(&mut runtime, [AgentId(0)]);
+    let agents = (1..=RUNS as u64).map(AgentId);
     let started = Instant::now();
-    for id in agents.clone() {
-        runtime.send(id, b"increment").unwrap();
-    }
-    for call in runtime.run().unwrap() {
-        runtime.resume(&call, b"1").unwrap();
-    }
-    runtime.run().unwrap();
+    increment(&mut runtime, agents.clone());
     let elapsed = started.elapsed();
     assert!(
         agents
@@ -97,19 +97,29 @@ fn measure(name: &str, wasm: &[u8]) {
             .all(|id| runtime.state(id).unwrap()["count"] == "1")
     );
     println!(
-        "  invocation, end to end  {:.1?} each, with eviction and replay",
+        "  invocation, end to end  {:.1?} each, in a worker",
         elapsed / u32::try_from(RUNS).unwrap()
     );
+}
+
+fn increment(runtime: &mut Runtime, agents: impl IntoIterator<Item = AgentId>) {
+    for id in agents {
+        runtime.send(id, b"increment").unwrap();
+    }
+    for call in runtime.run().unwrap() {
+        runtime.resume(&call, b"1").unwrap();
+    }
+    runtime.run().unwrap();
 }
 
 fn idle_agents() {
     const AGENTS: u64 = 100_000;
     let dir = tempfile::tempdir().unwrap();
-    let template = Template::new(COUNTER).unwrap();
+    let template = Template::new(COUNTER);
     let mut runtime = lone_node(&dir.path().join("journal"));
     let before = rss_kib();
     for id in (0..AGENTS).map(AgentId) {
-        runtime.add(id, &template).unwrap();
+        runtime.add(id, TenantId(1), &template).unwrap();
     }
     println!(
         "idle agent: {} bytes resident each",
@@ -122,18 +132,32 @@ fn journal_bytes() {
     let path = dir.path().join("journal");
     let mut runtime = lone_node(&path);
     runtime
-        .add(AgentId(1), &Template::new(COUNTER).unwrap())
+        .add(AgentId(1), TenantId(1), &Template::new(COUNTER))
         .unwrap();
     let before = fs::metadata(&path).unwrap().len();
-    runtime.send(AgentId(1), b"increment").unwrap();
-    for call in runtime.run().unwrap() {
-        runtime.resume(&call, b"1").unwrap();
-    }
-    runtime.run().unwrap();
+    increment(&mut runtime, [AgentId(1)]);
     println!(
         "journal: {} bytes for one invocation, in two entries",
         fs::metadata(&path).unwrap().len() - before
     );
+}
+
+/// A one-node group, already leading.
+fn lone_node(path: &Path) -> Runtime {
+    let mut runtime = Runtime::open(path, 1, &[1], &worker()).unwrap();
+    runtime.campaign().unwrap();
+    runtime
+}
+
+/// `cargo test` builds the worker in the directory above the one that holds this test.
+fn worker() -> PathBuf {
+    let tests = env::current_exe().unwrap();
+    let worker = tests.parent().unwrap().with_file_name("colossal-worker");
+    assert!(
+        worker.exists(),
+        "run the whole `cargo test`, which builds the worker"
+    );
+    worker
 }
 
 /// Needs Go 1.24 or later.

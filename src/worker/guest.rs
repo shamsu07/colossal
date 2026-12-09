@@ -1,11 +1,12 @@
 //! The guest ABI: compiling an agent's Wasm, running a step, and the `rt` host functions.
 //!
 //! A guest exports `memory`, `agent_buffer(len) -> ptr` and `agent_step() -> status`, where 0 means
-//! waiting on a call and 1 done. Each input is a tag byte (0 event, 1 call result) and a payload.
+//! waiting on the one call the step made and 1 done. Each input is a tag byte (0 event, 1 call result) and a payload.
 //!
-//! Errors here are `wasmtime::Error`, which host functions must return.
+//! Only a worker runs this code. Errors here are `wasmtime::Error`, which host functions must
+//! return.
 
-use std::{fmt, mem};
+use std::mem;
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -14,16 +15,15 @@ use wasmtime::{
     bail, format_err,
 };
 
-use super::{Handle, Output, State, Status};
+use crate::agent::{Handle, Output, State, Status};
 
 mod wasi;
 
 /// About a tenth of a second of work. Fuel is deterministic, so replay traps where the run did.
 const STEP_FUEL: u64 = 100_000_000;
 
-/// An agent's code, compiled once and shared by every agent that runs it.
-#[derive(Clone)]
-pub struct Template(InstancePre<Context>);
+/// A template, compiled once and shared by every agent that runs it.
+pub(super) struct Compiled(InstancePre<Context>);
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Input<'a> {
@@ -46,8 +46,8 @@ pub(super) struct Context {
     clock_reads: i64,
 }
 
-impl Template {
-    pub fn new(wasm: &[u8]) -> crate::Result<Self> {
+impl Compiled {
+    pub(super) fn new(wasm: &[u8]) -> Result<Self> {
         let engine = Engine::new(Config::new().consume_fuel(true))?;
         let module = Module::new(&engine, wasm)?;
         let mut linker = Linker::new(&engine);
@@ -62,14 +62,8 @@ impl Template {
     }
 }
 
-impl fmt::Debug for Template {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Template").finish_non_exhaustive()
-    }
-}
-
 impl Live {
-    pub(super) fn new(template: &Template, state: &State) -> Result<Self> {
+    pub(super) fn new(compiled: &Compiled, state: &State) -> Result<Self> {
         let context = Context {
             state: state.clone(),
             outputs: Vec::new(),
@@ -77,11 +71,11 @@ impl Live {
             random: ChaCha20Rng::from_seed([0; 32]),
             clock_reads: 0,
         };
-        let mut store = Store::new(template.0.module().engine(), context);
+        let mut store = Store::new(compiled.0.module().engine(), context);
         // Start-up, including `_initialize` in WASI reactors such as Go's, gets one step's fuel
         // and sees time 0 and a zero seed, so it too replays exactly.
         store.set_fuel(STEP_FUEL)?;
-        let instance = template.0.instantiate(&mut store)?;
+        let instance = compiled.0.instantiate(&mut store)?;
         if let Some(initialize) = instance.get_func(&mut store, "_initialize") {
             initialize.typed::<(), ()>(&store)?.call(&mut store, ())?;
         }
@@ -117,18 +111,12 @@ impl Live {
         };
         let ptr = buffer.call(&mut *store, u32::try_from(input.len())?)?;
         memory.write(&mut *store, usize::try_from(ptr)?, &input)?;
-        let code = step.call(&mut *store, ())?;
-        let outputs = mem::take(&mut store.data_mut().outputs);
-        let calls = outputs
-            .iter()
-            .filter(|output| matches!(output, Output::Call(_)))
-            .count();
-        let status = match (code, calls) {
-            (0, 1) => Status::Waiting,
-            (1, 0) => Status::Done,
-            _ => bail!("the agent returned status {code} after {calls} calls"),
+        let status = match step.call(&mut *store, ())? {
+            0 => Status::Waiting,
+            1 => Status::Done,
+            code => bail!("the agent returned status {code}"),
         };
-        Ok((status, outputs))
+        Ok((status, mem::take(&mut store.data_mut().outputs)))
     }
 }
 

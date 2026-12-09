@@ -23,24 +23,27 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | Module | Owns |
 |---|---|
 | `runtime` | A node: applies committed entries, runs agents on the leader, releases calls. |
-| `agent` | One agent's queue, open invocation and replay. No I/O. |
-| `agent::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
+| `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
+| `worker` | Worker processes: starting one per tenant, the protocol, and locking a worker down. |
+| `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `record` | The encoding of what a log entry holds: events and steps. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
 | `journal` | The Raft log and hard state on disk. Knows nothing of agents. |
 | `gateway` | External HTTP calls and their credentials. |
 | `error` | `Error` and `Result`. |
 
-Dependencies point one way: `runtime` uses `agent`, `record` and `replica`; `replica` uses
-`journal`. A lower module never reaches up. `agent` does not know the journal exists, and
-`journal` does not know what an entry holds. If a change needs an arrow pointing up, discuss the
-design first.
+Dependencies point one way: `runtime` uses `agent`, `record`, `replica` and `worker`; `worker`
+uses `agent` and `record`; `replica` uses `journal`. A lower module never reaches up. `agent` does
+not know the journal exists, and `journal` does not know what an entry holds. If a change needs an
+arrow pointing up, discuss the design first.
 
 ### Principles
 
 - **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`,
-  the network to `gateway`, and time, transport and elections to the caller. The logic in between
-  is tested without mocks.
+  the network to `gateway`, worker processes to `worker`, and time, transport and elections to the
+  caller. The logic in between is tested without mocks.
+- **Agents' code runs only in locked-down workers,** and the node checks everything a worker
+  returns. A worker that breaks fails the step it ran, never the node.
 - **Nodes agree by applying committed records,** and by no other path.
 - **Fail-stop over guessing.** When a write may have half happened, stop and require a reopen.
 - **A small public surface.** The API is what `lib.rs` re-exports. Everything else is `pub(crate)`,
@@ -87,9 +90,9 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
   globs, except `use super::*` in tests.
 - **Errors:**
   - Library code returns `crate::Result`. `Error` has a variant for each thing a caller would do
-    differently. Failures the caller can only report carry their source (`Io`, `Raft`, `Wasm`,
+    differently. Failures the caller can only report carry their source (`Io`, `Raft`,
     `Http`).
-  - `wasmtime::Result` appears only in `agent::guest`, where wasmtime requires it.
+  - `wasmtime::Result` appears only in `worker::guest`, where wasmtime requires it.
   - Messages are lowercase, with no trailing period, and name the thing: `no agent 7`.
   - `unwrap`, `expect` and `assert!` are for broken invariants only, never for input, I/O or peer
     messages. An `expect` states the invariant. Tests and `main` may unwrap.
@@ -111,9 +114,11 @@ Write for a reader who knows Rust and has the design open.
 
 - A behaviour change comes with a test that fails without it.
 - Unit tests sit beside the code in `mod tests`. Shared helpers live in `src/testing.rs`.
+- Tests that run agents need the worker program, which only integration tests can find, so they
+  live in `tests/runtime`.
 - Tests are deterministic: seeded randomness, no sleeps, no network beyond localhost.
-- For `journal`, `replica` and `runtime`, break the code on purpose once and check that a test
-  catches it.
+- For `journal`, `replica`, `runtime`, `agent` and `worker`, break the code on purpose once and
+  check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost. Update
   `docs/measurements.md` when the numbers move.
 

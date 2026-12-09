@@ -7,7 +7,11 @@
 //! Every event and step is recorded in a journal that Raft replicates. The leader runs agents in
 //! batches, proposing each batch as one log entry, and releases a batch's calls only once the
 //! entry commits. Followers apply committed entries without running any code, so any up-to-date
-//! node can take over. An agent's live instance is a cache, rebuilt by replay after eviction.
+//! node can take over.
+//!
+//! Agents' code runs in locked-down worker processes, one per tenant, which hold nothing of the
+//! node's: not the journal, the network or credentials. A worker replays an invocation's earlier
+//! steps on a fresh instance before running the next one.
 //!
 //! The caller is the controller: it decides who campaigns, ticks the clock, and carries messages
 //! between nodes.
@@ -21,9 +25,11 @@ mod replica;
 mod runtime;
 #[cfg(test)]
 mod testing;
+mod worker;
 
-pub use agent::{AgentId, Call, CallId, Handle, State, Template};
+pub use agent::{AgentId, Call, CallId, Handle, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
 pub use raft::eraftpb::Message;
 pub use runtime::Runtime;
+pub use worker::{lock_down, serve_worker};

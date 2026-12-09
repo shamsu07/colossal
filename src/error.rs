@@ -32,11 +32,7 @@ pub enum Error {
     #[error("the gateway has no endpoint {0:?}")]
     NoEndpoint(String),
 
-    /// The agent's code is not deterministic, or has changed.
-    #[error("agent {0}: replay diverged from the journal")]
-    Diverged(AgentId),
-
-    #[error("corrupt journal: {0}")]
+    #[error("corrupt {0}")]
     Corrupt(String),
 
     #[error("{0} are not supported yet")]
@@ -48,17 +44,7 @@ pub enum Error {
     #[error(transparent)]
     Raft(#[from] raft::Error),
 
-    /// From compiling an agent, or a host fault while running it. Traps are not errors.
-    #[error(transparent)]
-    Wasm(Box<dyn std::error::Error + Send + Sync>),
-
     /// The call may still have run.
     #[error(transparent)]
     Http(#[from] ureq::Error),
-}
-
-impl From<wasmtime::Error> for Error {
-    fn from(error: wasmtime::Error) -> Self {
-        Self::Wasm(error.into_boxed_dyn_error())
-    }
 }
