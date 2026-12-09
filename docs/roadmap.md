@@ -70,6 +70,13 @@ remain. Peers aren't authenticated, so a cluster belongs on a private network. A
 call holds up the node's loop, so a step slower than a second moves the lead; step 3 runs steps
 beside the loop. And `colossal node` can't yet be given the gateway's endpoints.
 
+A node does no I/O itself, so tests can also run three of them on a simulated network, as
+FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
+delayed and how often nodes crash or are cut off, and then every choice along the way. The test
+checks after every tick that no two nodes lead a partition in the same term. Once the faults stop,
+every client must be answered, every node must agree on every agent, and each count must include
+every event acknowledged to its client and nothing sent twice.
+
 Stage 8 runs the nodes in one process. Raft is [raft-rs](https://github.com/tikv/raft-rs), the
 library TiKV runs on; it does no I/O, so our journal stores its log and the caller carries its
 messages. The caller also ticks the leader's clock and decides when a node campaigns, as the

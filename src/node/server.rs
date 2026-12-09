@@ -1,0 +1,251 @@
+//! Serves a [`Node`] over TCP, on one thread. It waits on its sockets until the next tick, hands
+//! the node what arrives, makes its agents' calls, and sends what it produces, framed as in
+//! `record`. Peers aren't authenticated yet, so a node trusts whoever connects: run a cluster on a
+//! private network.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
+
+use super::Node;
+use super::wire::Request;
+use crate::gateway::Gateway;
+use crate::record::put_bytes;
+use crate::{Error, Result};
+
+const TICK: Duration = Duration::from_millis(20);
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long to wait before connecting again to a peer that refused.
+const RECONNECT: Duration = Duration::from_secs(1);
+/// Bounds what a peer or client can make a node allocate.
+pub(super) const MAX_FRAME: u64 = 64 << 20;
+/// A connection with more than this waiting to be sent is given up on.
+const MAX_UNSENT: usize = 64 << 20;
+
+impl Node {
+    /// Listens at this node's address and serves until a partition fails, which stops the node
+    /// (see [`Error::Stopped`]). Agents' calls go to `gateway`, and each holds up the node until it
+    /// returns.
+    pub fn serve(&mut self, gateway: &Gateway) -> Result<()> {
+        let mut server = Server::bind(self.id, &self.cluster.nodes)?;
+        let mut next = Instant::now() + TICK;
+        loop {
+            server.wait(self, next)?;
+            if Instant::now() >= next {
+                next += TICK;
+                self.tick()?;
+            }
+            for call in self.run()? {
+                match gateway.call(&call) {
+                    Ok(result) => self.resume(&call, &result)?,
+                    // The call stays pending: a new leader makes it again.
+                    Err(err) => eprintln!(
+                        "node {}: a call of agent {} failed: {err}",
+                        self.id, call.agent
+                    ),
+                }
+            }
+            server.send(self);
+        }
+    }
+}
+
+struct Server {
+    nodes: BTreeMap<u64, SocketAddr>,
+    listener: TcpListener,
+    /// Connections from peers and clients, by a number of our own.
+    accepted: BTreeMap<u64, Connection>,
+    connections: u64,
+    /// Connections to peers, opened when there is something to send.
+    peers: BTreeMap<u64, Connection>,
+    refused: BTreeMap<u64, Instant>,
+}
+
+struct Connection {
+    stream: TcpStream,
+    received: Vec<u8>,
+    unsent: Vec<u8>,
+}
+
+impl Server {
+    fn bind(id: u64, nodes: &BTreeMap<u64, SocketAddr>) -> Result<Self> {
+        let address = nodes.get(&id).ok_or(Error::NotMember(id))?;
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            nodes: nodes.clone(),
+            listener,
+            accepted: BTreeMap::new(),
+            connections: 0,
+            peers: BTreeMap::new(),
+            refused: BTreeMap::new(),
+        })
+    }
+
+    /// Waits until something arrives or `deadline` passes, then hands `node` what has arrived.
+    fn wait(&mut self, node: &mut Node, deadline: Instant) -> Result<()> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).map_err(io::Error::other)?;
+        let mut sockets = vec![PollFd::new(&self.listener, PollFlags::IN)];
+        for connection in self.accepted.values().chain(self.peers.values()) {
+            let mut ready = PollFlags::IN;
+            if !connection.unsent.is_empty() {
+                ready |= PollFlags::OUT;
+            }
+            sockets.push(PollFd::new(&connection.stream, ready));
+        }
+        match event::poll(&mut sockets, Some(&left)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err).into()),
+        }
+        drop(sockets);
+
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if let Ok(connection) = Connection::new(stream) {
+                        self.connections += 1;
+                        self.accepted.insert(self.connections, connection);
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                // Out of descriptors, say: the peer will try again.
+                Err(_) => break,
+            }
+        }
+        let ids: Vec<u64> = self.accepted.keys().copied().collect();
+        for id in ids {
+            let connection = self.accepted.get_mut(&id).expect("listed above");
+            let mut open = connection.receive();
+            for frame in connection.frames() {
+                let request = frame.and_then(|frame| Request::decode(&frame).ok());
+                let Some(request) = request else {
+                    open = false;
+                    break;
+                };
+                node.receive(id, request)?;
+            }
+            if !open {
+                self.accepted.remove(&id);
+            }
+        }
+        // Peers never answer on our connections, so reading only tells when one closes.
+        self.peers.retain(|_, connection| {
+            let open = connection.receive();
+            connection.received.clear();
+            open
+        });
+        Ok(())
+    }
+
+    /// Sends what `node` has produced, and as much as the network takes now.
+    fn send(&mut self, node: &mut Node) {
+        for (peer, request) in node.take_messages() {
+            self.send_to(peer, &request);
+        }
+        for (connection, reply) in node.take_replies() {
+            if let Some(connection) = self.accepted.get_mut(&connection) {
+                connection.send(&reply.encode());
+            }
+        }
+        self.accepted.retain(|_, connection| connection.flush());
+        self.peers.retain(|_, connection| connection.flush());
+    }
+
+    /// Drops `request` if the peer can't be reached; Raft and resent mail make up for it.
+    fn send_to(&mut self, peer: u64, request: &Request) {
+        if !self.peers.contains_key(&peer) {
+            if self
+                .refused
+                .get(&peer)
+                .is_some_and(|at| at.elapsed() < RECONNECT)
+            {
+                return;
+            }
+            let Some(address) = self.nodes.get(&peer) else {
+                return;
+            };
+            let connected =
+                TcpStream::connect_timeout(address, CONNECT_TIMEOUT).and_then(Connection::new);
+            let Ok(connection) = connected else {
+                self.refused.insert(peer, Instant::now());
+                return;
+            };
+            self.peers.insert(peer, connection);
+        }
+        if let Some(connection) = self.peers.get_mut(&peer) {
+            connection.send(&request.encode());
+        }
+    }
+}
+
+impl Connection {
+    fn new(stream: TcpStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        stream.set_nodelay(true)?;
+        Ok(Self {
+            stream,
+            received: Vec::new(),
+            unsent: Vec::new(),
+        })
+    }
+
+    /// Reads what has arrived. False once the other end has closed or the connection broke.
+    fn receive(&mut self) -> bool {
+        let mut buffer = [0; 16 << 10];
+        loop {
+            match self.stream.read(&mut buffer) {
+                Ok(0) => return false,
+                Ok(read) => self.received.extend(&buffer[..read]),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// The whole frames received so far. `None` for a frame too large to take, which ends the
+    /// connection.
+    fn frames(&mut self) -> Vec<Option<Vec<u8>>> {
+        let mut frames = Vec::new();
+        let mut at = 0;
+        while let Some(len) = self.received[at..].first_chunk() {
+            let len = u64::from_le_bytes(*len);
+            let Some(len) = usize::try_from(len).ok().filter(|_| len <= MAX_FRAME) else {
+                frames.push(None);
+                break;
+            };
+            let Some(frame) = self.received.get(at + 8..at + 8 + len) else {
+                break;
+            };
+            frames.push(Some(frame.to_vec()));
+            at += 8 + len;
+        }
+        self.received.drain(..at);
+        frames
+    }
+
+    fn send(&mut self, frame: &[u8]) {
+        put_bytes(&mut self.unsent, frame);
+    }
+
+    /// Writes what the network takes now. False if the connection broke, or too much waits.
+    fn flush(&mut self) -> bool {
+        while !self.unsent.is_empty() {
+            match self.stream.write(&self.unsent) {
+                Ok(0) => return false,
+                Ok(written) => {
+                    self.unsent.drain(..written);
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        self.unsent.len() <= MAX_UNSENT
+    }
+}

@@ -3,8 +3,9 @@ use std::net::TcpStream;
 use std::thread;
 use std::time::Duration;
 
+use super::Cluster;
+use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
 use super::wire::{Reply, Request};
-use super::{CONNECT_TIMEOUT, Cluster, MAX_FRAME};
 use crate::agent::{AgentId, Handle, State};
 use crate::partition::Partition;
 use crate::record::{read_frame, write_frame};

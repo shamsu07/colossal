@@ -29,14 +29,14 @@ fn main() -> Result<()> {
                 depth: parse(depth),
             };
             let worker = env::current_exe()?.with_file_name("colossal-worker");
-            let mut node = Node::open(Path::new(dir), id, cluster, &worker, Gateway::default())?;
+            let mut node = Node::open(Path::new(dir), id, cluster, &worker)?;
             for agent in agents {
                 let (agent, rest): (u64, String) = pair(agent, ':');
                 let (tenant, wasm): (u64, String) = pair(&rest, ':');
                 let template = Template::new(&fs::read(wasm)?);
                 node.add(AgentId(agent), TenantId(tenant), &template)?;
             }
-            node.serve()
+            node.serve(&Gateway::default())
         }
         _ => usage(),
     }

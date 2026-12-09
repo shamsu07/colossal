@@ -137,6 +137,10 @@ impl Runtime {
         self.replica.leader()
     }
 
+    pub(crate) fn term(&self) -> u64 {
+        self.replica.term()
+    }
+
     /// Whether this node knows `node` as the leader, or voted for it, in the current term.
     pub(crate) fn backs(&self, node: u64) -> bool {
         self.leader() == Some(node) || self.replica.vote() == Some(node)

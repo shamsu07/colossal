@@ -22,7 +22,8 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 
 | Module | Owns |
 |---|---|
-| `node` | A node process: TCP between nodes and to clients, picking leaders, carrying mail. |
+| `node` | A node's replicas of every partition, and what it says to other nodes and to clients. No I/O. |
+| `node::server` | Serving a node over TCP. |
 | `runtime` | A node's replica of one partition: applies committed entries, runs agents on the leader, releases calls and mail. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: starting one per tenant, the protocol, and locking a worker down. |
@@ -58,7 +59,7 @@ holds. If a change needs an arrow pointing up, discuss the design first.
 
 We use:
 
-- Sans-I/O cores the caller drives (`Runtime`, `Replica`).
+- Sans-I/O cores the caller drives (`Runtime`, `Replica`, `Node`).
 - Exhaustive `match` on our own enums, with no `_ =>`, so a new variant shows every place to
   update.
 - Plain structs with public fields when there is no invariant (`Call`); private fields behind
@@ -120,8 +121,12 @@ Write for a reader who knows Rust and has the design open.
 - Tests that run agents need the worker program, which only integration tests can find, so they
   live in `tests/runtime`.
 - Tests are deterministic: seeded randomness, no sleeps, no network beyond localhost.
-- For `journal`, `replica`, `runtime`, `agent` and `worker`, break the code on purpose once and
-  check that a test catches it.
+- `tests/runtime/simulation.rs` runs nodes on a simulated network that loses, repeats and delays
+  messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
+  safety after every tick and liveness once the faults stop. A failure names its seed:
+  `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
+- For `journal`, `replica`, `runtime`, `agent`, `worker` and `node`, break the code on purpose once
+  and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost. Update
   `docs/measurements.md` when the numbers move.
 

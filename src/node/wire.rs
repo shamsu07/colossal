@@ -9,21 +9,24 @@ use crate::record::{Reader, put_bytes, put_partition};
 use crate::{Error, Result};
 
 /// From a peer, which expects no reply, or from a client, which does.
-#[derive(Debug)]
-pub(super) enum Request {
+#[derive(Debug, Clone)]
+pub enum Request {
     /// For this node's replica of a partition.
     Raft(Partition, Box<Message>),
     Mail(Mail),
+    /// See [`Client::send`](super::Client::send).
     Send(AgentId, Vec<u8>),
+    /// See [`Client::grant`](super::Client::grant).
     Grant {
         holder: AgentId,
         target: AgentId,
     },
+    /// See [`Client::state`](super::Client::state).
     State(AgentId),
 }
 
-#[derive(Debug)]
-pub(super) enum Reply {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
     Done,
     Granted(Handle),
     State(State),

@@ -11,29 +11,6 @@ use super::*;
 
 const NODE: &str = env!("CARGO_BIN_EXE_colossal");
 
-/// An agent that counts its events as a run of x's at `tally`.
-fn tally() -> Vec<u8> {
-    wat::parse_str(
-        r#"(module
-            (import "rt" "kv_get" (func $get (param i32 i32 i32 i32) (result i32)))
-            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
-            (memory (export "memory") 1)
-            (data (i32.const 0) "tally")
-            (func (export "agent_buffer") (param i32) (result i32)
-                (i32.const 1024))
-            (func (export "agent_step") (result i32)
-                (local $len i32)
-                (local.set $len (call $get (i32.const 0) (i32.const 5) (i32.const 16) (i32.const 1000)))
-                (if (i32.lt_s (local.get $len) (i32.const 0))
-                    (then (local.set $len (i32.const 0))))
-                (i32.store8 (i32.add (i32.const 16) (local.get $len)) (i32.const 120))
-                (call $put (i32.const 0) (i32.const 5) (i32.const 16)
-                    (i32.add (local.get $len) (i32.const 1)))
-                (i32.const 1)))"#,
-    )
-    .unwrap()
-}
-
 /// Node processes 1 to 3, killed when dropped.
 struct Nodes {
     dir: tempfile::TempDir,
@@ -132,7 +109,7 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
         .map(AgentId)
         .find(|&id| !Partition::of(relay, 1).holds(id))
         .unwrap();
-    let mut nodes = Nodes::start(&[(relay, &super::relay()), (counter, &tally())]);
+    let mut nodes = Nodes::start(&[(relay, &super::relay()), (counter, &super::tally())]);
     let mut client = Client::new(nodes.cluster.clone());
     let handle = client.grant(relay, counter).unwrap();
     let send = |client: &mut Client| {

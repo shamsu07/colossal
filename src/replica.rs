@@ -51,6 +51,10 @@ impl Replica {
         (leader != raft::INVALID_ID).then_some(leader)
     }
 
+    pub(crate) fn term(&self) -> u64 {
+        self.node.raft.term
+    }
+
     /// The node this one voted for in the current term.
     pub(crate) fn vote(&self) -> Option<u64> {
         let vote = self.node.raft.vote;

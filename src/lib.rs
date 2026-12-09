@@ -37,7 +37,7 @@ mod worker;
 pub use agent::{AgentId, Call, CallId, Handle, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::Gateway;
-pub use node::{Client, Cluster, Node};
+pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use runtime::{Receipt, Runtime};
