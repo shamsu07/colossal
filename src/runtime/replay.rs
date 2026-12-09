@@ -1,0 +1,127 @@
+//! Running a partition's history again, offline, to check that each step it journaled reproduces
+//! bit-exactly (L7-D1, G7.2).
+//!
+//! An agent's state at the start of an invocation is a pure function of the log, so a step needs
+//! nothing beyond its agent's code that the history doesn't hold. Replay applies the history from
+//! its first entry, as a follower applies the log, and runs each step again in a worker: from the
+//! same state, event, earlier steps, time and seed, on the same fuel. Its outcome, held to the
+//! same rules, must be the one journaled. A step that differs is reported, not fatal (L7-D1): it
+//! points at an agent that isn't deterministic, an engine that changed, or a fault (L2-D3).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+
+use super::{Requests, apply, digest_of};
+use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
+use crate::journal;
+use crate::record::{self, AgentRecord, Record};
+use crate::worker::Workers;
+use crate::{Error, Result};
+
+/// What replaying a history found.
+#[derive(Debug, Default)]
+pub struct Replay {
+    /// How many entries the history held, from the first.
+    pub entries: u64,
+    /// How many steps ran again.
+    pub steps: u64,
+    /// The steps that ran to another outcome than the one journaled, in the order they were
+    /// journaled.
+    pub diverged: Vec<Divergence>,
+    /// The first entry the history lacks, if it has a gap. Nothing after it ran again.
+    pub gap: Option<u64>,
+}
+
+/// A journaled step that ran again to another outcome.
+#[derive(Debug)]
+pub struct Divergence {
+    pub agent: AgentId,
+    /// The log entry that journaled the step.
+    pub index: u64,
+    journaled: (Status, Vec<Output>),
+    replayed: (Status, Vec<Output>),
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "agent {} in entry {}: journaled {:?}, replayed {:?}",
+            self.agent, self.index, self.journaled, self.replayed
+        )
+    }
+}
+
+/// Runs again, in `workers`, each step of `agents` that the history of the journal at `path`
+/// holds, and reports those that don't reproduce. Each agent comes with its tenant and code, as
+/// [`Runtime::add`](super::Runtime::add) takes them; other agents' steps are left out.
+///
+/// Reads the journal and its archive without writing, so it can replay a stopped node's journal,
+/// or a copy. A node that took a leader's snapshot in place of entries it lacked has a gap in its
+/// history there, and replay stops at it, since the snapshot holds the leader's state as it was
+/// when sent, not as of the snapshot's last entry.
+pub fn replay(
+    path: &Path,
+    agents: &[(AgentId, TenantId, Template)],
+    workers: &mut Workers,
+) -> Result<Replay> {
+    let agents = agents.iter().map(|(id, tenant, template)| {
+        let agent = Agent::new(*id, *tenant, template.clone());
+        (*id, (agent, State::new()))
+    });
+    let mut agents: HashMap<_, _> = agents.collect();
+    let mut requests = Requests::default();
+    // What is queued, which only admission needs.
+    let mut backlog = 0;
+    let mut replay = Replay::default();
+    let gap = journal::history(path, |entry| {
+        for record in record::decode(&entry.data)? {
+            let (id, record) = match record {
+                Record::Agent(id, record) => (id, record),
+                Record::Received { agent, event, .. } => (agent, AgentRecord::Event(event)),
+                Record::Input {
+                    request,
+                    agent,
+                    event,
+                } => {
+                    if !requests.take(request, digest_of(agent, &event)) {
+                        continue;
+                    }
+                    (agent, AgentRecord::Event(Event::Message(event)))
+                }
+                Record::Request { request, digest } => {
+                    requests.take(request, digest);
+                    continue;
+                }
+                Record::Sent { .. }
+                | Record::Refused { .. }
+                | Record::Acked { .. }
+                | Record::Channel(_) => continue,
+            };
+            let Some((agent, state)) = agents.get_mut(&id) else {
+                continue;
+            };
+            if let AgentRecord::Step(step) = &record {
+                replay.steps += 1;
+                let job = agent.redo(step, state.clone()).ok_or_else(|| {
+                    Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
+                })?;
+                let (status, outputs) = agent.judge(workers.run(job)?);
+                if (status, &outputs) != (step.status, &step.outputs) {
+                    replay.diverged.push(Divergence {
+                        agent: id,
+                        index: entry.index,
+                        journaled: (step.status, step.outputs.clone()),
+                        replayed: (status, outputs),
+                    });
+                }
+            }
+            state.extend(apply(agent, record, &mut backlog));
+        }
+        replay.entries += 1;
+        Ok(())
+    })?;
+    replay.gap = gap;
+    Ok(replay)
+}

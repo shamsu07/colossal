@@ -55,6 +55,7 @@ Stage 10 comes in steps, each with a test of its own:
 5. **Memory tiers.** Snapshots, so the log can be trimmed and a restart need not apply all of it,
    and state on disk with memory as its cache (L6-D4). Done.
 6. **Replay-based debugging.** Reproducing any committed step offline from a journal (L7-D1).
+   Done for now: what it leaves is under [left for later](#left-for-later).
 7. **The load test.** Three named machines, with the numbers in [measurements.md](measurements.md).
 
 Step 1 fixes the partitions when the nodes start; splits and merges (L3-D8) wait until a partition
@@ -186,6 +187,26 @@ writes those again on its way. The design picks an LSM tree that keeps values ap
 its own. It writes each value once per put too, but rewrites a page for a small one, and gate G2.4
 will tell whether that costs too much.
 
+Step 6 keeps the log's whole history and runs it again. An agent's state at the start of an
+invocation is a function of the log, which is why reads aren't journaled (L1-D3), so a step needs
+only its agent's code and the log before it to run again. Compacting now first appends the entries
+it trims to an archive beside the journal, and syncs it, as Postgres archives its WAL before
+recycling it, so a node keeps its partition's history from the first entry (L2-D5). The archive is
+cut into segments of 64 MiB, as etcd cuts its log, and each opening of the journal starts a new
+one, so a crash can only leave a segment's tail unfinished, while the log still holds what it
+lacks. `colossal replay` reads a stopped node's journal and archive, applies the history from the
+start as a follower would, and runs each step of the agents it is given again in a worker: from
+the same state, event, earlier steps, time and seed, on the same fuel. It reports each step whose
+outcome, held to the same rules, differs from the journal's, as Temporal's replayer checks a
+workflow's code against its history. Divergence is reported, not fatal (L7-D1). At the end of
+every simulated run, the tests replay each node's journals.
+
+Gaps remain. A node that took a leader's snapshot in place of entries it lacked has a gap in its
+history, and replay stops there, since the snapshot carries the leader's store as it was when
+sent, not as of the snapshot's last entry; another node's journal replays what follows. The
+archive keeps every entry, with no retention class yet, and its sync costs about 8 µs an
+invocation in the cost measurement ([finding 8](measurements.md#what-this-tells-us)).
+
 A node does no I/O itself, so tests can also run three of them on a simulated network, as
 FoundationDB and TigerBeetle test theirs: a seed picks how often messages are lost, repeated and
 delayed, how often nodes crash or are cut off and how often clients give up waiting, and then every
@@ -247,8 +268,16 @@ What the steps so far left undone, gathered in one place. Each waits until a rea
   (L3).
 - **Snapshots.** A snapshot for a follower is read from the store in one go on the node's thread,
   which stalls the node's other partitions meanwhile, and goes as one message, so a partition's
-  state must fit in a 64 MiB frame; TiKV streams its snapshots in chunks. Trimmed entries are gone,
-  until the archive L2-D5 keeps for time travel (L7).
+  state must fit in a 64 MiB frame; TiKV streams its snapshots in chunks.
+- **Replay.** The archive keeps every entry, until retention classes (L2-D5) drop the segments
+  behind a base: a snapshot of the whole state, agents' included. A node that took a leader's
+  snapshot can replay past it only once the snapshot carries the state as of its last entry, which
+  needs the store to keep the index it has applied, as etcd keeps its consistent index in its
+  backend. Compaction copies what it trims into the archive; a journal cut into segments, as
+  etcd's is, would move them there whole instead. Replay has no debug hooks yet, runs on the
+  current engine only, where L7-D1 runs old profiles in microVMs, and asks for no authorization
+  beyond the files (L7-D5). The auditor that samples invocations and replays them (L7-D3) is still
+  to come.
 - **State.** A step reads its agent's whole state, not only the pages it touches (L2-D4). An idle
   agent's queue and capabilities still stay in memory, which L6-D3 would empty. Each partition has
   a store of its own, where TiKV shares one per node. Nothing deletes a key yet; a delete would have

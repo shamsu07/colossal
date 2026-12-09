@@ -31,6 +31,10 @@ use crate::store::Store;
 use crate::worker::Workers;
 use crate::{Error, Result};
 
+mod replay;
+
+pub use replay::{Divergence, Replay, replay};
+
 /// One node of the Raft group that holds a partition: its replica of the journal and the agents
 /// applied from it.
 pub struct Runtime {

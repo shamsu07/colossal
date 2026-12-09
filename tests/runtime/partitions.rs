@@ -222,6 +222,16 @@ fn a_message_refused_once_bounces_back_once() {
     drop(receiver);
     let mail = pair.open(pair.counter, COUNTER).take_mail();
     assert_eq!(without_rooms(mail), [pair.ack(1)]);
+
+    // Each partition's history runs again, the relay's from the bounce that came back to it.
+    let mut workers = Workers::new(Path::new(WORKER));
+    for (agent, wasm, steps) in [(pair.relay, &relay[..], 2), (pair.counter, COUNTER, 3)] {
+        let path = pair.dir.path().join(agent.0.to_string());
+        let agents = [(agent, TENANT, Template::new(wasm))];
+        let replay = replay(&path, &agents, &mut workers).unwrap();
+        let outcome = (replay.steps, replay.diverged.len(), replay.gap);
+        assert_eq!(outcome, (steps, 0, None), "agent {agent}");
+    }
 }
 
 #[test]

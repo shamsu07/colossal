@@ -2,6 +2,10 @@
 //! in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is `ID:TENANT:WASM`.
 //! Every node must be given the same cluster and agents.
 //!
+//! `colossal replay JOURNAL AGENT...` runs each step of the `AGENT`s, given as for `node`, again
+//! from the history of the partition journal at `JOURNAL`, and prints those that ran to another
+//! outcome. Run it on a stopped node's journal, or a copy. It exits with 1 if any step diverged.
+//!
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
 //! With no arguments, a demo: ten thousand counter agents, two increments each, with a crash while
@@ -9,7 +13,7 @@
 //!
 //! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Instant;
 use std::{env, fs, io, process};
@@ -20,8 +24,8 @@ use colossal::{
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
-const USAGE: &str =
-    "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM... | gateway]";
+const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM... \
+    | replay JOURNAL ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -34,18 +38,59 @@ fn main() -> Result<()> {
                 nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
                 depth: parse(depth),
             };
-            let worker = env::current_exe()?.with_file_name("colossal-worker");
             let mut node = Node::open(Path::new(dir), id, cluster)?;
             for agent in agents {
-                let (agent, rest): (u64, String) = pair(agent, ':');
-                let (tenant, wasm): (u64, String) = pair(&rest, ':');
-                let template = Template::new(&fs::read(wasm)?);
-                node.add(AgentId(agent), TenantId(tenant), &template)?;
+                let (agent, tenant, template) = parse_agent(agent)?;
+                node.add(agent, tenant, &template)?;
             }
-            node.serve(&worker, Gateways::new(&env::current_exe()?))
+            node.serve(&worker()?, Gateways::new(&env::current_exe()?))
         }
+        [command, journal, agents @ ..] if command == "replay" => replay(journal, agents),
         _ => usage(),
     }
+}
+
+fn replay(journal: &str, agents: &[String]) -> Result<()> {
+    let agents: Vec<_> = agents
+        .iter()
+        .map(|agent| parse_agent(agent))
+        .collect::<Result<_>>()?;
+    let mut workers = Workers::new(&worker()?);
+    let replay = colossal::replay(Path::new(journal), &agents, &mut workers)?;
+    for divergence in &replay.diverged {
+        println!("{divergence}");
+    }
+    println!(
+        "ran {} steps again from {} entries: {} diverged",
+        replay.steps,
+        replay.entries,
+        replay.diverged.len()
+    );
+    if let Some(gap) = replay.gap {
+        println!(
+            "the history lacks entry {gap}, as it does where the node took a leader's snapshot; \
+             replay another node's journal for what follows"
+        );
+    }
+    if !replay.diverged.is_empty() {
+        process::exit(1);
+    }
+    Ok(())
+}
+
+/// An agent as `ID:TENANT:WASM`.
+fn parse_agent(text: &str) -> Result<(AgentId, TenantId, Template)> {
+    let (agent, rest): (u64, String) = pair(text, ':');
+    let (tenant, wasm): (u64, String) = pair(&rest, ':');
+    Ok((
+        AgentId(agent),
+        TenantId(tenant),
+        Template::new(&fs::read(wasm)?),
+    ))
+}
+
+fn worker() -> Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name("colossal-worker"))
 }
 
 fn demo() -> Result<()> {
@@ -56,7 +101,6 @@ fn demo() -> Result<()> {
         return Err(err.into());
     }
     fs::create_dir(&dir)?;
-    let worker = env::current_exe()?.with_file_name("colossal-worker");
     let template = Template::new(COUNTER);
     let open = || -> Result<Runtime> {
         let mut runtime = Runtime::open(&dir.join("journal"), Partition::ALL, 1, &[1])?;
@@ -68,7 +112,7 @@ fn demo() -> Result<()> {
     };
     let started = Instant::now();
 
-    let mut workers = Workers::new(&worker);
+    let mut workers = Workers::new(&worker()?);
     let mut runtime = open()?;
     for id in (0..AGENTS).map(AgentId) {
         runtime.send(id, b"increment")?;

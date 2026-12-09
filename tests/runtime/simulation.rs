@@ -218,6 +218,24 @@ impl Simulation {
             let tally = self.tally(NODES[0], client.tally);
             assert_eq!(tally, EVENTS, "events counted, of {EVENTS} sent");
         }
+
+        // Every step a node journaled runs again to the same outcome, up to any gap in its history.
+        let agents = self.agents.iter();
+        let agents: Vec<_> = agents
+            .map(|(agent, wasm)| (*agent, TENANT, Template::new(wasm)))
+            .collect();
+        let mut workers = Workers::new(Path::new(WORKER));
+        for id in NODES {
+            for file in fs::read_dir(self.dir.path().join(id.to_string())).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().is_none() {
+                    let replay = replay(&path, &agents, &mut workers).unwrap();
+                    let diverged = replay.diverged.iter().map(ToString::to_string);
+                    let diverged: Vec<_> = diverged.collect();
+                    assert!(diverged.is_empty(), "node {id}: {diverged:#?}");
+                }
+            }
+        }
     }
 
     fn start(&mut self, id: u64) {

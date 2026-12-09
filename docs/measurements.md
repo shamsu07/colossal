@@ -35,7 +35,7 @@ measurement.
 | Rebuild by replay, median / p99 | 8.0–8.6 µs / 13.9–16.8 µs | 92–93 µs / 124–139 µs |
 | Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
 | Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 75–76 µs | 245–258 µs |
+| One invocation, end to end | 83–93 µs | 273–291 µs |
 
 - **Fresh instance:** a new store and instance. For Go this includes `_initialize`, which starts
   the Go runtime.
@@ -51,12 +51,13 @@ measurement.
   step, a journal sync, the result, a rebuild by replay, the second step and another sync. Each
   step is a round trip to the tenant's worker process, and reads its agent's state from the
   partition's store first. The two syncs, and the store write that the second steps' counts go
-  into, are shared by all 1,000 agents. The worker is already running and has compiled the
-  template.
+  into, are shared by all 1,000 agents. The journal outgrows its snapshot twice on the way, so it
+  compacts twice, archiving what it trims each time. The worker is already running and has
+  compiled the template.
 
 Two more numbers don't depend on the language:
 
-- **An idle agent**, one with nothing to run, takes 376–377 bytes. Measured over 100,000 agents.
+- **An idle agent**, one with nothing to run, takes 377–378 bytes. Measured over 100,000 agents.
   Its state is in the store, so it takes no more memory than that, beyond what the store caches.
 - **The journal** takes 236 bytes for one invocation: 127 for the event and the first step, 109
   for the second step. Each is one log entry, which carries its Raft term.
@@ -100,3 +101,9 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
    Reading the state from the store before each step, and writing what the invocation wrote,
    adds 6–7 µs in Rust; Go's spread hides it. An idle agent no longer holds a map for its state,
    which saved 58 bytes even when the map was empty.
+8. **Keeping the log's history costs about 8 µs an invocation here.** Compacting first appends
+   what it trims to the archive and syncs it, and the 1,000 invocations measured compact twice.
+   With the archive's syncs left out, an invocation end to end took 74–82 µs in Rust and
+   250–263 µs in Go, beside the numbers above. On macOS, Rust syncs with `F_FULLFSYNC`, which
+   flushes the drive's own cache. A journal cut into segments, as etcd's is, would trim by moving
+   whole segments into the archive, with no copy and no sync of its own.

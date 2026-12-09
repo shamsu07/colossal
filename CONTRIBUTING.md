@@ -25,6 +25,7 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `node` | A node's replicas of every partition, and what it says to other nodes and to clients. No I/O. |
 | `node::server` | Serving a node over TCP. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
+| `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: running each tenant's steps in its own, sharing the cores fairly between tenants, and the protocol. |
 | `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
@@ -33,16 +34,16 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, persistence and messages. |
-| `journal` | The Raft log, the snapshot it starts from, and the hard state, on disk. Knows nothing of agents. |
+| `journal` | The Raft log, the snapshot it starts from, the archive of what compaction trims, and the hard state, on disk. Knows nothing of agents. |
 | `store` | Agents' state on disk, as far as the log has committed. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
 Dependencies point one way: `node` uses `agent`, `gateway`, `partition`, `record`, `runtime` and
-`worker`; `runtime` uses `agent`, `partition`, `record`, `replica`, `store` and `worker`; `worker`
-and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses `record`; `record` uses
-`agent` and `partition`; `partition` and `store` use `agent`; `replica` uses `journal`. A lower
-module never reaches up.
+`worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store` and
+`worker`; `worker` and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses
+`record`; `record` uses `agent` and `partition`; `partition` and `store` use `agent`; `replica`
+uses `journal`. A lower module never reaches up.
 `agent` does not know the journal exists, and `journal` does not know what an entry holds. If a
 change needs an arrow pointing up, discuss the design first.
 

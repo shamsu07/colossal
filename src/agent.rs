@@ -299,35 +299,37 @@ impl Agent {
         let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let job = Job {
+        let job = self.job(state()?, result.clone(), time, seed);
+        self.out = Some(Box::new(Out { result, time, seed }));
+        Ok(Some(job.expect("an invocation has its event")))
+    }
+
+    /// The job that ran `step`, the agent's next step as journaled, for a worker to run again from
+    /// `state`: what the agent's finished invocations had written. `None` if the agent has no
+    /// invocation open for the step.
+    pub(crate) fn redo(&self, step: &Step, state: State) -> Option<Job> {
+        self.job(state, step.result.clone(), step.time, step.seed)
+    }
+
+    fn job(&self, state: State, result: Option<Vec<u8>>, time: i64, seed: [u8; 32]) -> Option<Job> {
+        Some(Job {
             agent: self.id,
             tenant: self.tenant,
             template: self.template.clone(),
-            state: state()?,
-            event: self
-                .inbox
-                .front()
-                .expect("an invocation has its event")
-                .clone(),
+            state,
+            event: self.inbox.front()?.clone(),
             replay: self.in_flight.clone(),
-            result: result.clone(),
+            result,
             time,
             seed,
-        };
-        self.out = Some(Box::new(Out { result, time, seed }));
-        Ok(Some(job))
+        })
     }
 
-    /// The step to journal and then settle, from a worker's answer to the step out. A step that
-    /// breaks the rules fails. An answer to any other step, such as one started before the node
-    /// last lost the lead, is `None`.
+    /// The step to journal and then settle, from a worker's answer to the step out. An answer to
+    /// any other step, such as one started before the node last lost the lead, is `None`.
     pub(crate) fn finish(&mut self, answer: Answer) -> Option<Step> {
         let out = self.out.take_if(|out| out.seed == answer.seed)?;
-        let (status, outputs) = if self.accepts(answer.status, &answer.outputs) {
-            (answer.status, answer.outputs)
-        } else {
-            (Status::Failed, Vec::new())
-        };
+        let (status, outputs) = self.judge(answer);
         Some(Step {
             result: out.result,
             time: out.time,
@@ -335,6 +337,15 @@ impl Agent {
             status,
             outputs,
         })
+    }
+
+    /// The outcome the journal keeps of `answer`: a step that breaks the rules fails.
+    pub(crate) fn judge(&self, answer: Answer) -> (Status, Vec<Output>) {
+        if self.accepts(answer.status, &answer.outputs) {
+            (answer.status, answer.outputs)
+        } else {
+            (Status::Failed, Vec::new())
+        }
     }
 
     pub(crate) fn tenant(&self) -> TenantId {

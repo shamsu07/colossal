@@ -24,6 +24,9 @@
 //! ticks the clock, may designate leaders, and carries messages between nodes and mail between
 //! partitions. A [`Node`] is such a caller: a process that holds a replica of every partition and
 //! talks to other nodes, and to [`Client`]s, over TCP.
+//!
+//! A journal keeps what compaction trims in an archive, so a partition's whole history stays on
+//! disk. [`replay`] runs it again offline and reports each step that doesn't reproduce.
 
 mod agent;
 mod child;
@@ -48,6 +51,6 @@ pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Letter, Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use record::RequestId;
-pub use runtime::{Receipt, Runtime};
+pub use runtime::{Divergence, Receipt, Replay, Runtime, replay};
 pub use sandbox::{Sandbox, lock_down};
 pub use worker::{Workers, serve_worker};

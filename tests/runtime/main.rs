@@ -5,6 +5,7 @@ mod gateway;
 mod isolation;
 mod network;
 mod partitions;
+mod replay;
 mod simulation;
 
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use colossal::{
     AgentId, Call, Error, Handle, Letter, Mail, Message, Partition, Receipt, RequestId, Runtime,
-    Template, TenantId, Workers,
+    Template, TenantId, Workers, replay,
 };
 
 /// Built by `build.rs`.
@@ -429,10 +430,9 @@ fn trap_fails_the_invocation_and_the_next_one_runs() {
     );
 }
 
-#[test]
-fn replay_gets_the_same_time_and_random_bytes() {
-    // Calls out with 8 random bytes and the time, then waits.
-    let wasm = wat::parse_str(
+/// An agent that calls out with 8 random bytes and the time, and finishes once answered.
+fn stamp() -> Vec<u8> {
+    wat::parse_str(
         r#"(module
             (import "rt" "random" (func $random (param i32 i32)))
             (import "rt" "now" (func $now (result i64)))
@@ -446,7 +446,12 @@ fn replay_gets_the_same_time_and_random_bytes() {
                 (call $call (i32.const 0) (i32.const 16))
                 (i32.const 0)))"#,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn replay_gets_the_same_time_and_random_bytes() {
+    let wasm = stamp();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut runtime = open(&path, &[&wasm]);
@@ -733,6 +738,26 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
         );
         assert_eq!(cluster.node(id).state(AgentId(2)).unwrap()["tally"], "x");
     }
+
+    // Node 1 holds the whole history, and node 3 lacks what the snapshot covered.
+    let agents = [
+        (AgentId(1), TENANT, cluster.templates[0].clone()),
+        (AgentId(2), TENANT, cluster.templates[1].clone()),
+    ];
+    let mut workers = Workers::new(Path::new(WORKER));
+    let mut replay = |id| {
+        replay(
+            &cluster.dir.path().join(format!("node{id}")),
+            &agents,
+            &mut workers,
+        )
+    };
+    let whole = replay(1).unwrap();
+    assert_eq!(
+        (whole.steps, whole.diverged.len(), whole.gap),
+        (67, 0, None)
+    );
+    assert_eq!(replay(3).unwrap().gap, Some(1));
 }
 
 #[test]

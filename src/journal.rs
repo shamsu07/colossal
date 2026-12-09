@@ -1,4 +1,4 @@
-//! A node's Raft log and hard state on disk.
+//! A node's Raft log and hard state on disk, and an archive of the entries compaction trims.
 //!
 //! The log is a file of frames: a CRC-32, a length, and a protobuf body. The first frame is the
 //! `Snapshot` the log starts from, empty until the log is first compacted, and the rest are the
@@ -7,10 +7,17 @@
 //! new file and renames it over the old one, so a crash leaves one or the other whole. The hard
 //! state is a separate file, replaced whole.
 //!
+//! Compacting first appends the entries it trims to the archive, so that the log's whole history
+//! stays on disk for replay (L2-D5, L7-D1). The archive is a directory beside the log of segments:
+//! files of frames, each named by the index of its first entry. A segment is synced before the log
+//! drops what it holds. Each opening starts a new segment, as does a segment that has grown past
+//! 64 MiB, so the only damage a segment can have is a tail its last append didn't finish, whose
+//! entries the log still holds.
+//!
 //! After a failed write, memory may not match the files: reopen before using the journal again.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use prost::Message as _;
@@ -20,6 +27,10 @@ use crate::{Error, Result};
 
 /// Compacting a log smaller than this would cost more in syncs than it saves.
 const MIN_COMPACTION: u64 = 64 << 10;
+
+/// A segment of the archive that has grown past this is followed by a new one, so that a reader
+/// holds one segment at a time. etcd cuts its log into files of 64 MB.
+const SEGMENT: u64 = 64 << 20;
 
 pub(crate) struct Journal {
     path: PathBuf,
@@ -33,64 +44,44 @@ pub(crate) struct Journal {
     ends: Vec<u64>,
     /// The term and vote on disk.
     saved: (u64, u64),
+    /// The directory of the archive's segments.
+    archive: PathBuf,
+    /// The segment trimmed entries go to, and its length, once a compaction since opening has
+    /// started one.
+    segment: Option<(File, u64)>,
 }
 
 impl Journal {
     /// Opens or creates the journal at `path`, returning the snapshot, the entries after it and
     /// the hard state it holds.
     pub(crate) fn open(path: &Path) -> Result<(Self, Snapshot, Vec<Entry>, HardState)> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(err) => return Err(err.into()),
-        };
-        let mut rest = bytes.as_slice();
-        // Without a whole first frame the journal is new, or its first write didn't finish.
-        let first = next_frame(&mut rest);
-        let snapshot = first
-            .map(Snapshot::decode)
-            .transpose()
-            .map_err(|err| Error::Corrupt(format!("journal snapshot: {err}")))?
-            .unwrap_or_default();
-        let start = (bytes.len() - rest.len()) as u64;
-        let covered = snapshot.get_metadata().index;
-        let mut entries = Vec::new();
-        let mut ends = Vec::new();
-        while let Some(frame) = next_frame(&mut rest) {
-            let entry =
-                Entry::decode(frame).map_err(|err| Error::Corrupt(format!("journal: {err}")))?;
-            if entry.index != covered + entries.len() as u64 + 1 {
-                return Err(Error::Corrupt(format!(
-                    "journal: entry {} out of place",
-                    entry.index
-                )));
-            }
-            entries.push(entry);
-            ends.push((bytes.len() - rest.len()) as u64);
-        }
-
+        let Parsed {
+            snapshot,
+            entries,
+            start,
+            ends,
+        } = parse(&read(path)?)?;
         let state_path = path.with_extension("state");
-        let state = match fs::read(&state_path) {
-            Ok(bytes) => HardState::decode(bytes.as_slice())
-                .map_err(|err| Error::Corrupt(format!("hard state: {err}")))?,
-            Err(err) if err.kind() == ErrorKind::NotFound => HardState::default(),
-            Err(err) => return Err(err.into()),
-        };
-        let (file, start) = if first.is_some() {
+        let state = HardState::decode(read(&state_path)?.as_slice())
+            .map_err(|err| Error::Corrupt(format!("hard state: {err}")))?;
+        let (file, start) = if snapshot.is_some() {
             let file = OpenOptions::new().read(true).append(true).open(path)?;
             file.set_len(ends.last().copied().unwrap_or(start))?;
             (file, start)
         } else {
-            replace(path, &snapshot, &[])?
+            replace(path, &Snapshot::default(), &[])?
         };
+        let snapshot = snapshot.unwrap_or_default();
         let journal = Self {
             path: path.to_path_buf(),
             file,
             state_path,
-            snapshot: covered,
+            snapshot: snapshot.get_metadata().index,
             start,
             ends,
             saved: (state.term, state.vote),
+            archive: path.with_extension("archive"),
+            segment: None,
         };
         Ok((journal, snapshot, entries, state))
     }
@@ -125,7 +116,33 @@ impl Journal {
     pub(crate) fn compact(&mut self, snapshot: &Snapshot) -> Result<()> {
         let covered = snapshot.get_metadata().index - self.snapshot;
         let covered = usize::try_from(covered).expect("the log holds what a snapshot covers");
+        self.archive(covered)?;
         self.rewrite(snapshot, covered)
+    }
+
+    /// Durably appends the first `count` entries to the archive.
+    fn archive(&mut self, count: usize) -> Result<()> {
+        let end = self.ends[..count].last().copied().unwrap_or(self.start);
+        let mut frames = vec![0; usize::try_from(end - self.start).map_err(io::Error::other)?];
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.file.seek(SeekFrom::Start(self.start))?;
+        self.file.read_exact(&mut frames)?;
+        if self.segment.as_ref().is_none_or(|(_, len)| *len >= SEGMENT) {
+            fs::create_dir_all(&self.archive)?;
+            sync_dir(&self.archive)?;
+            // A segment of the same name holds only an append the log was never trimmed behind,
+            // or the log would start after it.
+            let path = self.archive.join(format!("{:020}", self.snapshot + 1));
+            self.segment = Some((File::create(&path)?, 0));
+            sync_dir(&path)?;
+        }
+        let (segment, len) = self.segment.as_mut().expect("a segment is open");
+        segment.write_all(&frames)?;
+        segment.sync_data()?;
+        *len += frames.len() as u64;
+        Ok(())
     }
 
     /// Durably replaces the whole log with `snapshot`, which a leader sent in place of entries
@@ -175,6 +192,125 @@ impl Journal {
         sync_dir(&self.state_path)?;
         self.saved = (state.term, state.vote);
         Ok(())
+    }
+}
+
+/// Calls `visit` with each entry the history of the journal at `path` holds, oldest first: those
+/// its archive holds, then those after its snapshot. Writes nothing, so it can read a stopped
+/// node's journal, or a copy. The log may end in entries that never committed.
+///
+/// Returns the first entry missing, if the history has a gap, as it does where the node took a
+/// leader's snapshot in place of entries it lacked. Nothing after a gap is visited.
+pub(crate) fn history(
+    path: &Path,
+    mut visit: impl FnMut(Entry) -> Result<()>,
+) -> Result<Option<u64>> {
+    let mut segments = Vec::new();
+    match fs::read_dir(path.with_extension("archive")) {
+        Ok(dir) => {
+            for segment in dir {
+                segments.push(segment?.path());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    // Their names are zero-padded indexes, so they sort in the order of their entries.
+    segments.sort();
+    let mut next = 1;
+    for segment in segments {
+        let bytes = fs::read(segment)?;
+        let mut rest = bytes.as_slice();
+        while let Some(frame) = next_frame(&mut rest) {
+            let entry = Entry::decode(frame)
+                .map_err(|err| Error::Corrupt(format!("journal archive: {err}")))?;
+            if let Some(gap) = take(entry, &mut next, &mut visit)? {
+                return Ok(Some(gap));
+            }
+        }
+    }
+    let log = parse(&read(path)?)?;
+    if log
+        .snapshot
+        .is_some_and(|snapshot| snapshot.get_metadata().index >= next)
+    {
+        return Ok(Some(next));
+    }
+    for entry in log.entries {
+        if let Some(gap) = take(entry, &mut next, &mut visit)? {
+            return Ok(Some(gap));
+        }
+    }
+    Ok(None)
+}
+
+/// Visits `entry` if it is the `next` the history needs, and skips it if the history has it
+/// already. Returns `next` if `entry` comes after it, leaving a gap.
+fn take(
+    entry: Entry,
+    next: &mut u64,
+    visit: &mut impl FnMut(Entry) -> Result<()>,
+) -> Result<Option<u64>> {
+    if entry.index > *next {
+        return Ok(Some(*next));
+    }
+    if entry.index == *next {
+        *next += 1;
+        visit(entry)?;
+    }
+    Ok(None)
+}
+
+/// A log as its file holds it, up to the first damaged frame.
+struct Parsed {
+    /// `None` without a whole first frame: the journal is new, or its first write didn't finish.
+    snapshot: Option<Snapshot>,
+    /// Those after the snapshot.
+    entries: Vec<Entry>,
+    /// File offset where the snapshot's frame ends and the entries start.
+    start: u64,
+    /// File offset where each entry ends.
+    ends: Vec<u64>,
+}
+
+fn parse(bytes: &[u8]) -> Result<Parsed> {
+    let mut rest = bytes;
+    let snapshot = next_frame(&mut rest)
+        .map(Snapshot::decode)
+        .transpose()
+        .map_err(|err| Error::Corrupt(format!("journal snapshot: {err}")))?;
+    let start = (bytes.len() - rest.len()) as u64;
+    let covered = snapshot
+        .as_ref()
+        .map_or(0, |snapshot| snapshot.get_metadata().index);
+    let mut entries = Vec::new();
+    let mut ends = Vec::new();
+    while let Some(frame) = next_frame(&mut rest) {
+        let entry =
+            Entry::decode(frame).map_err(|err| Error::Corrupt(format!("journal: {err}")))?;
+        if entry.index != covered + entries.len() as u64 + 1 {
+            return Err(Error::Corrupt(format!(
+                "journal: entry {} out of place",
+                entry.index
+            )));
+        }
+        entries.push(entry);
+        ends.push((bytes.len() - rest.len()) as u64);
+    }
+    Ok(Parsed {
+        snapshot,
+        entries,
+        start,
+        ends,
+    })
+}
+
+/// The file at `path`, or nothing if there is none.
+fn read(path: &Path) -> Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -257,6 +393,17 @@ mod tests {
 
     fn entries(path: &Path) -> Vec<Entry> {
         Journal::open(path).unwrap().2
+    }
+
+    /// The indexes of the entries in the journal's history, and where it has a gap.
+    fn indexes(path: &Path) -> (Vec<u64>, Option<u64>) {
+        let mut indexes = Vec::new();
+        let gap = history(path, |entry| {
+            indexes.push(entry.index);
+            Ok(())
+        })
+        .unwrap();
+        (indexes, gap)
     }
 
     #[test]
@@ -343,6 +490,63 @@ mod tests {
         journal.compact(&snapshot(6)).unwrap();
         let (_, kept, entries, _) = Journal::open(&path).unwrap();
         assert_eq!((kept, entries), (snapshot(6), Vec::new()));
+    }
+
+    #[test]
+    fn compacting_archives_what_it_trims() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let (mut journal, _, _, _) = Journal::open(&path).unwrap();
+        let log: Vec<Entry> = (1..=5).map(|index| entry(index, 1)).collect();
+        journal.append(&log).unwrap();
+        journal.compact(&snapshot(2)).unwrap();
+        journal.compact(&snapshot(3)).unwrap();
+        // A full segment is followed by a new one.
+        journal.segment.as_mut().unwrap().1 = SEGMENT;
+        journal.compact(&snapshot(4)).unwrap();
+        let archive = path.with_extension("archive");
+        assert_eq!(fs::read_dir(&archive).unwrap().count(), 2);
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+
+        // A crash leaves half a frame at the end of the segment, and the next opening starts
+        // another.
+        let segment = archive.join(format!("{:020}", 4));
+        OpenOptions::new()
+            .append(true)
+            .open(&segment)
+            .unwrap()
+            .write_all(&[7; 10])
+            .unwrap();
+        let (mut journal, _, _, _) = Journal::open(&path).unwrap();
+        journal.append(&[entry(6, 1)]).unwrap();
+        journal.compact(&snapshot(5)).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5, 6], None));
+    }
+
+    #[test]
+    fn a_history_takes_each_entry_once_and_stops_at_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let (mut journal, _, _, _) = Journal::open(&path).unwrap();
+        let log: Vec<Entry> = (1..=5).map(|index| entry(index, 1)).collect();
+        journal.append(&log).unwrap();
+        // A crash while archiving, before the log was trimmed, leaves part of the last frame.
+        journal.archive(3).unwrap();
+        let segment = path.with_extension("archive").join(format!("{:020}", 1));
+        let file = OpenOptions::new().write(true).open(&segment).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+
+        let (mut journal, _, _, _) = Journal::open(&path).unwrap();
+        journal.compact(&snapshot(4)).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+
+        // A leader's snapshot in place of entries 5 to 9.
+        journal.restore(&snapshot(9)).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
+        journal.append(&[entry(10, 2)]).unwrap();
+        journal.compact(&snapshot(10)).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
     }
 
     #[test]
