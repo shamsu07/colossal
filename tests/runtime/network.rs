@@ -285,64 +285,172 @@ fn a_client_hears_that_its_tenant_has_too_much_waiting() {
     assert!(matches!(client.send(AgentId(1), &event), Err(Error::Busy)));
 }
 
-/// An agent that keeps the last event it was sent at `last`, in one step.
-fn last() -> Vec<u8> {
+/// Count in eight ASCII digits so each step's state stays the same size. Events start with
+/// the expected count. Persist any mismatch, even if later steps restore the count and last
+/// event (for example a dropped event followed by a duplicate).
+fn load_agent() -> Vec<u8> {
     wat::parse_str(
         r#"(module
+            (import "rt" "kv_get" (func $get (param i32 i32 i32 i32) (result i32)))
             (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
             (memory (export "memory") 1)
-            (data (i32.const 0) "last")
+            (data (i32.const 0) "lastcountbad")
+            (data (i32.const 16) "00000000")
             (global $len (mut i32) (i32.const 0))
             (func (export "agent_buffer") (param $len i32) (result i32)
                 (global.set $len (local.get $len))
-                (i32.const 16))
+                (i32.const 32))
             (func (export "agent_step") (result i32)
-                (call $put (i32.const 0) (i32.const 4) (i32.const 17)
+                (local $p i32)
+                (drop (call $get (i32.const 4) (i32.const 5) (i32.const 16) (i32.const 8)))
+                (local.set $p (i32.const 23))
+                (loop $carry
+                    (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 57))
+                        (then
+                            (i32.store8 (local.get $p) (i32.const 48))
+                            (local.set $p (i32.sub (local.get $p) (i32.const 1)))
+                            (br $carry))))
+                (i32.store8 (local.get $p)
+                    (i32.add (i32.load8_u (local.get $p)) (i32.const 1)))
+                (if (i64.ne (i64.load (i32.const 16)) (i64.load (i32.const 33)))
+                    (then (call $put (i32.const 9) (i32.const 3) (i32.const 9) (i32.const 3))))
+                (call $put (i32.const 4) (i32.const 5) (i32.const 16) (i32.const 8))
+                (call $put (i32.const 0) (i32.const 4) (i32.const 33)
                     (i32.sub (global.get $len) (i32.const 1)))
                 (i32.const 1)))"#,
     )
     .unwrap()
 }
 
+fn event(agent: AgentId, sequence: u32) -> String {
+    assert!(sequence < 100_000_000);
+    format!("{sequence:08}/{agent}")
+}
+
+#[test]
+fn the_load_agent_detects_a_missing_step_even_if_a_duplicate_hides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = open(&dir.path().join("journal"), &[&load_agent()]);
+    let id = AgentId(1);
+    for seq in 1..=10 {
+        runtime.send(id, event(id, seq).as_bytes()).unwrap();
+    }
+    runtime.run().unwrap();
+    let state = runtime.state(id).unwrap();
+    assert_eq!(state["count"], "00000010");
+    assert!(!state.contains_key("bad"));
+    for seq in [12, 12, 13] {
+        runtime.send(id, event(id, seq).as_bytes()).unwrap();
+    }
+    runtime.run().unwrap();
+    let state = runtime.state(id).unwrap();
+    assert_eq!(state["count"], "00000013");
+    assert_eq!(state["last"], event(id, 13));
+    assert!(state.contains_key("bad"));
+}
+
 const LOAD_AGENTS: u64 = 1_000;
 const LOAD_TIME: Duration = Duration::from_secs(5);
+type Counts = BTreeMap<AgentId, u32>;
 
-/// The load test in `docs/measurements.md`: clients send events to the agents of three node
-/// processes on this machine, each client one event at a time, as fast as they commit, and then
-/// check that every event's step ran. It runs once with one partition and once with eight. Slow,
-/// so it runs only when asked:
-///
-/// ```text
-/// cargo test --release load -- --ignored --nocapture
-/// ```
+/// `cargo test --release --test runtime network::load -- --ignored --exact --nocapture`
+/// runs both depths on loopback. For separate hosts, set `COLOSSAL_LOAD_EXPORT=1` to only
+/// write target/load.wasm. Install it as agents 1..=1000, tenant 1, on three fresh nodes.
+/// Run the same test with `COLOSSAL_LOAD_NODES=host1:port,host2:port,host3:port` in node id
+/// order and `COLOSSAL_LOAD_DEPTH` matching the cluster (0 or 3). Use a fresh cluster per run.
 #[test]
 #[ignore = "a measurement: run it with --release --ignored --nocapture"]
 fn load() {
-    let wasm = last();
+    use std::env;
+    use std::net::ToSocketAddrs;
+
+    let wasm = load_agent();
+    if env::var("COLOSSAL_LOAD_EXPORT").as_deref() == Ok("1") {
+        fs::create_dir_all("target").unwrap();
+        fs::write("target/load.wasm", wasm).unwrap();
+        return;
+    }
+    if let Ok(hosts) = env::var("COLOSSAL_LOAD_NODES") {
+        let depth = env::var("COLOSSAL_LOAD_DEPTH").unwrap().parse().unwrap();
+        assert!(matches!(depth, 0 | 3));
+        let nodes: BTreeMap<_, _> = (1..)
+            .zip(hosts.split(',').map(|host| {
+                host.trim()
+                    .to_socket_addrs()
+                    .unwrap()
+                    .next()
+                    .expect("node address")
+            }))
+            .collect();
+        assert_eq!(nodes.len(), 3, "expected three host:port pairs");
+        run_load(&Cluster { nodes, depth });
+        return;
+    }
     let agents: Vec<_> = (1..=LOAD_AGENTS)
         .map(|id| (AgentId(id), wasm.as_slice()))
         .collect();
     for depth in [0, 3] {
-        println!("partitions: {}", 1 << depth);
         let nodes = Nodes::start(depth, &agents);
-        let mut client = Client::new(nodes.cluster.clone());
-        // Elects every partition's leader, as 64 agents almost surely span all eight.
-        for id in 1..=64 {
-            client.send(AgentId(id), b"0").unwrap();
-        }
-        for clients in [1, 4, 16, 64] {
-            load_with(&nodes.cluster, &mut client, clients);
-        }
+        run_load(&nodes.cluster);
     }
 }
 
-/// Has `clients` clients send events for `LOAD_TIME`, then waits with `client` until each agent
-/// has run the last event it was sent.
-fn load_with(cluster: &Cluster, client: &mut Client, clients: u64) {
+fn run_load(cluster: &Cluster) {
+    println!(
+        "partitions: {}, nodes: {:?}",
+        1 << cluster.depth,
+        cluster.nodes
+    );
+    let mut expected = Counts::new();
+    let mut client = Client::new(cluster.clone());
+    for id in (1..=64).map(AgentId) {
+        client.send(id, event(id, 1).as_bytes()).unwrap();
+        expected.insert(id, 1);
+    }
+    verify(cluster.clone(), expected.clone());
+    for clients in [1, 4, 16, 64] {
+        load_with(cluster, &mut expected, clients);
+    }
+}
+
+/// Keep a wall-clock deadline even if a read is retrying after a connection failure.
+fn verify(cluster: Cluster, expected: Counts) {
+    let (done, completed) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut client = Client::new(cluster);
+        for (agent, count) in expected {
+            loop {
+                let state = client.state(agent).unwrap();
+                let ran = state.get("count").map_or(0, |n| n.parse::<u32>().unwrap());
+                assert!(
+                    !state.contains_key("bad"),
+                    "sequence mismatch on agent {agent}"
+                );
+                assert!(ran <= count, "agent {agent} ran {ran} of {count}");
+                if ran == count {
+                    assert_eq!(state["last"], event(agent, count), "agent {agent}");
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        done.send(()).unwrap();
+    });
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        completed.recv_timeout(Duration::from_secs(60))
+    {
+        panic!("agent steps failed to drain and verify within 60 seconds");
+    }
+    reader.join().unwrap();
+}
+
+/// Measure input acknowledgements separately from the time through verifying execution.
+fn load_with(cluster: &Cluster, expected: &mut Counts, clients: u64) {
     let started = Instant::now();
     let sent: Vec<_> = thread::scope(|scope| {
+        let prior = &*expected;
         let senders: Vec<_> = (0..clients)
-            .map(|sender| scope.spawn(move || send_for(cluster.clone(), sender, clients)))
+            .map(|sender| scope.spawn(move || send_for(cluster.clone(), sender, clients, prior)))
             .collect();
         senders
             .into_iter()
@@ -350,46 +458,51 @@ fn load_with(cluster: &Cluster, client: &mut Client, clients: u64) {
             .collect()
     });
     let elapsed = started.elapsed();
-    for (agent, event) in sent.iter().flat_map(|(_, last)| last) {
-        while client.state(*agent).unwrap().get("last") != Some(event) {
-            thread::sleep(Duration::from_millis(1));
-        }
+    let mut latencies = Vec::new();
+    for (each, counts) in sent {
+        expected.extend(counts);
+        latencies.extend(each);
     }
-    let mut latencies: Vec<Duration> = sent.into_iter().flat_map(|(each, _)| each).collect();
+    verify(cluster.clone(), expected.clone());
+    let verified = started.elapsed();
     latencies.sort_unstable();
     let count = latencies.len();
     println!(
-        "  clients {clients:>2}: {count} events committed, {:.0}/s, p50 {:.1?}, p99 {:.1?}",
+        "  clients {clients:>2}: {count} input commits in {elapsed:.3?}, {:.0} commits/s, \
+         ack p50 {:.2?}, p99 {:.2?}, {verified:.3?} through verification",
         f64::from(u32::try_from(count).unwrap()) / elapsed.as_secs_f64(),
-        latencies[count / 2],
-        latencies[count * 99 / 100],
+        latencies[count.div_ceil(2) - 1],
+        latencies[(count * 99).div_ceil(100) - 1],
     );
 }
 
-/// Sends events for `LOAD_TIME` to the agents whose ids are `sender` modulo `senders`, in turn.
-/// Returns how long each took to commit, and the last event each agent was sent.
+/// Each sender owns disjoint agents during a batch. Continue their sequences from the
+/// preceding batch, even when the number of senders changes.
 fn send_for(
     cluster: Cluster,
     sender: u64,
     senders: u64,
-) -> (Vec<Duration>, Vec<(AgentId, String)>) {
+    prior: &Counts,
+) -> (Vec<Duration>, Counts) {
     let mut client = Client::new(cluster);
-    let agents: Vec<_> = (1..=LOAD_AGENTS)
+    let agents = (1..=LOAD_AGENTS)
         .filter(|id| id % senders == sender)
-        .map(AgentId)
-        .collect();
+        .map(AgentId);
     let mut latencies = Vec::new();
-    let mut last = BTreeMap::new();
+    let mut counts = Counts::new();
     let deadline = Instant::now() + LOAD_TIME;
-    for (n, &agent) in (0..).zip(agents.iter().cycle()) {
+    for agent in agents.cycle() {
         if Instant::now() >= deadline {
             break;
         }
-        let event = format!("{sender}.{n}");
+        let seq = counts
+            .entry(agent)
+            .or_insert_with(|| prior.get(&agent).copied().unwrap_or(0));
+        *seq += 1;
+        let input = event(agent, *seq);
         let started = Instant::now();
-        client.send(agent, event.as_bytes()).unwrap();
+        client.send(agent, input.as_bytes()).unwrap();
         latencies.push(started.elapsed());
-        last.insert(agent, event);
     }
-    (latencies, last.into_iter().collect())
+    (latencies, counts)
 }
