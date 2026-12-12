@@ -97,6 +97,8 @@ pub(crate) enum AgentRecord {
     Event(Event),
     /// The answer to the sole outstanding call, before its continuation starts.
     Response(Vec<u8>),
+    /// The outcome of the sole outstanding call needs reconciliation.
+    Uncertain,
     Step(Step),
     /// A capability to reach `target`, an agent of `tenant`.
     Grant {
@@ -118,6 +120,12 @@ impl Batch {
         record.extend(agent.0.to_le_bytes());
         record.extend(tenant.0.to_le_bytes());
         record.extend(revision);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_uncertain(&mut self, agent: AgentId) {
+        let mut record = vec![17];
+        record.extend(agent.0.to_le_bytes());
         put_bytes(&mut self.0, &record);
     }
 
@@ -236,6 +244,7 @@ impl Batch {
         match record {
             AgentRecord::Event(event) => self.append_event(agent, event),
             AgentRecord::Response(result) => self.append_response(agent, result),
+            AgentRecord::Uncertain => self.append_uncertain(agent),
             AgentRecord::Step(step) => self.append_step(agent, step),
             AgentRecord::Grant {
                 handle,
@@ -417,6 +426,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 AgentId(record.u64()?),
                 AgentRecord::Response(record.bytes()?.to_vec()),
             ),
+            17 => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
             _ => return Err(corrupt("unknown record kind")),
         });
     }
@@ -815,6 +825,7 @@ mod tests {
                 handle: Some(Handle(17)),
             },
             Record::Binding(AgentId(1), TenantId(2), [4; 32]),
+            Record::Agent(AgentId(1), AgentRecord::Uncertain),
             Record::Agent(AgentId(1), AgentRecord::Response(b"done".to_vec())),
             Record::Channel(ChannelRecord::Outbox {
                 to: elsewhere,

@@ -162,7 +162,7 @@ impl Runtime {
                 runtime.apply_to(id, record);
             }
             if runtime.serving {
-                runtime.released.extend(runtime.agents[&id].pending_call());
+                runtime.released.extend(runtime.agents[&id].releasable());
                 runtime.ready.insert(id);
             }
             runtime.flush()
@@ -202,7 +202,7 @@ impl Runtime {
     /// Only the serving leader takes input and runs agents. Elsewhere they fail with
     /// [`Error::NotServing`].
     pub fn is_serving(&self) -> bool {
-        self.serving
+        !self.stopped && self.serving
     }
 
     /// The node that leads this partition's group, as far as this node knows.
@@ -449,6 +449,44 @@ impl Runtime {
         Ok(handle)
     }
 
+    /// Pauses reissue of a call whose outcome is unknown. Propose the change before relying
+    /// on it. A crash before commitment still requires downstream idempotency.
+    pub fn mark_uncertain(&mut self, call: &Call) -> Result<()> {
+        self.check_serving()?;
+        let agent = self
+            .agents
+            .get_mut(&call.agent)
+            .ok_or(Error::NoAgent(call.agent))?;
+        if agent.pending_call().as_ref() != Some(call) {
+            return Err(Error::NotWaiting {
+                agent: call.agent,
+                call: call.id,
+            });
+        }
+        if !agent.uncertain() {
+            self.batch.append_uncertain(call.agent);
+            agent.mark_uncertain();
+        }
+        Ok(())
+    }
+
+    /// On the leader, inspect the call awaiting reconciliation. After checking the provider
+    /// by call ID, pass its confirmed result to [`Runtime::resume`] and propose it.
+    pub fn uncertain_call(&self, id: AgentId) -> Result<Option<Call>> {
+        self.check_serving()?;
+        let agent = self.agents.get(&id).ok_or(Error::NoAgent(id))?;
+        Ok(if agent.uncertain() {
+            agent.pending_call()
+        } else {
+            None
+        })
+    }
+
+    pub(crate) fn releasable(&self, id: AgentId) -> Option<Call> {
+        self.check_serving().ok()?;
+        self.agents.get(&id)?.releasable()
+    }
+
     /// Stages the result of `call` for the next proposal, independently of its continuation.
     /// A late duplicate fails with [`Error::NotWaiting`].
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
@@ -593,6 +631,9 @@ impl Runtime {
     }
 
     fn check_serving(&self) -> Result<()> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
         if !self.serving {
             return Err(Error::NotServing);
         }
@@ -682,7 +723,7 @@ impl Runtime {
         let backlog = self.backlog.entry(agent.tenant()).or_default();
         let writes = settle(agent, step, backlog);
         self.unproposed
-            .extend(agent.pending_call().map(Release::Call));
+            .extend(agent.releasable().map(Release::Call));
         self.ready.insert(id);
         if !writes.is_empty() {
             let (entries, held) = self.unstored.entry(id).or_default();
@@ -728,7 +769,10 @@ impl Runtime {
     }
 
     fn propose_batch(&mut self) -> Result<()> {
-        self.check_serving()?;
+        // change() holds the fail-stop guard throughout this internal operation.
+        if !self.serving {
+            return Err(Error::NotServing);
+        }
         if !self.batch.is_empty() {
             let index = self
                 .replica
@@ -775,7 +819,7 @@ impl Runtime {
         if !self.serving && self.replica.can_serve() {
             self.serving = true;
             self.released
-                .extend(self.agents.values().filter_map(Agent::pending_call));
+                .extend(self.agents.values().filter_map(Agent::releasable));
             self.mail.extend(self.channels.lead());
             self.ready.extend(self.agents.keys());
         }
@@ -876,6 +920,8 @@ impl Runtime {
             }
             if let Some(result) = agent.response() {
                 batch.append_response(id, result);
+            } else if agent.uncertain() {
+                batch.append_uncertain(id);
             }
         }
         let parked: BTreeMap<_, _> = self.parked.iter().collect();
@@ -1136,6 +1182,7 @@ fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) -> State {
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog),
         AgentRecord::Response(result) => agent.restore_response(result),
+        AgentRecord::Uncertain => agent.mark_uncertain(),
         AgentRecord::Grant {
             handle,
             target,

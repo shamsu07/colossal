@@ -236,6 +236,36 @@ fn an_open_invocation_keeps_its_tenant_and_module_after_compaction() {
 }
 
 #[test]
+fn an_uncertain_call_stays_paused_across_compaction_until_reconciled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let id = AgentId(1);
+    let mut runtime = open(&path, &[COUNTER]);
+    runtime.send(id, b"increment").unwrap();
+    let call = amount_call(&mut runtime, id);
+    let mut wrong = call.clone();
+    wrong.request.push(1);
+    assert!(matches!(
+        runtime.mark_uncertain(&wrong),
+        Err(Error::NotWaiting { .. })
+    ));
+    runtime.mark_uncertain(&call).unwrap();
+    compact(&mut runtime, &path);
+    drop(runtime);
+
+    let mut runtime = open(&path, &[COUNTER]);
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(runtime.uncertain_call(id).unwrap().as_ref(), Some(&call));
+    runtime.resume(&call, b"7").unwrap();
+    runtime.propose().unwrap();
+    drop(runtime);
+    let mut runtime = open(&path, &[COUNTER]);
+    assert!(runtime.uncertain_call(id).unwrap().is_none());
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(count(&runtime, id).as_deref(), Some("7"));
+}
+
+#[test]
 fn a_grant_retry_returns_the_original_handle_after_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");

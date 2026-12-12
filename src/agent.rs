@@ -173,6 +173,8 @@ pub(crate) struct Agent {
     /// The front event is the one the open invocation handles.
     inbox: VecDeque<Event>,
     in_flight: Vec<Step>,
+    /// A gateway could not establish an outcome. Pause automatic reissue until reconciled.
+    uncertain: bool,
     /// Delivered, but not yet run.
     result: Option<Vec<u8>>,
     /// Boxed, so an idle agent pays only a pointer for it.
@@ -249,6 +251,7 @@ impl Agent {
             capabilities: BTreeMap::new(),
             inbox: VecDeque::new(),
             in_flight: Vec::new(),
+            uncertain: false,
             result: None,
             out: None,
         }
@@ -271,6 +274,7 @@ impl Agent {
     /// the event it handled and what it wrote, which is nothing unless it finished.
     pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
         self.result = None;
+        self.uncertain = false;
         let mut writes = State::new();
         match step.status {
             Status::Waiting => {
@@ -302,7 +306,7 @@ impl Agent {
                 call: id,
             });
         }
-        self.result = Some(result.to_vec());
+        self.restore_response(result.to_vec());
         Ok(())
     }
 
@@ -388,6 +392,7 @@ impl Agent {
     }
 
     pub(crate) fn restore_response(&mut self, result: Vec<u8>) {
+        self.uncertain = false;
         self.result = Some(result);
     }
 
@@ -406,6 +411,22 @@ impl Agent {
     /// The steps the open invocation has journaled.
     pub(crate) fn in_flight(&self) -> &[Step] {
         &self.in_flight
+    }
+
+    pub(crate) fn mark_uncertain(&mut self) {
+        self.uncertain = true;
+    }
+
+    pub(crate) fn uncertain(&self) -> bool {
+        self.uncertain
+    }
+
+    pub(crate) fn releasable(&self) -> Option<Call> {
+        if self.uncertain {
+            None
+        } else {
+            self.pending_call()
+        }
     }
 
     pub(crate) fn pending_call(&self) -> Option<Call> {

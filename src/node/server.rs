@@ -3,7 +3,7 @@
 //! sends what it produces, framed as in `record`. Peers aren't authenticated yet, so a node trusts
 //! whoever connects: run a cluster on a private network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -17,7 +17,7 @@ use super::wire::Request;
 use crate::gateway::Gateways;
 use crate::record::put_bytes;
 use crate::worker::Workers;
-use crate::{Error, Result};
+use crate::{AgentId, Call, CallId, Error, Result};
 
 /// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
 const TICK: Duration = Duration::from_millis(100);
@@ -36,6 +36,7 @@ impl Node {
     pub fn serve(&mut self, worker: &Path, mut gateways: Gateways) -> Result<()> {
         let mut server = Server::bind(self.id, &self.cluster.nodes)?;
         let mut workers = Workers::new(worker);
+        let mut dispatch = Dispatch::default();
         let mut next = Instant::now() + TICK;
         loop {
             let deadlines = [workers.deadline(), gateways.deadline()];
@@ -55,26 +56,68 @@ impl Node {
                 self.finish(answer);
             }
             for (call, result) in gateways.take_results() {
-                let resumed = result.and_then(|result| self.resume(&call, &result));
-                // The call stays pending, and a new leader makes it again. A result that comes
-                // after the lead moved, or after another copy of itself, is dropped as well.
-                match resumed {
-                    Ok(()) | Err(Error::NotServing | Error::NotWaiting { .. }) => {}
-                    Err(Error::CallFailed(err)) => eprintln!(
-                        "node {}: a call of agent {} failed: {err}",
-                        self.id, call.agent
-                    ),
+                match result {
+                    Ok(result) => self.resume(&call, &result)?,
+                    Err(Error::CallFailed(reason)) => self.pause_call(&call, &reason)?,
                     Err(err) => return Err(err),
                 }
             }
-            for call in self.propose()? {
-                gateways.start(call)?;
-            }
+            dispatch.enqueue(self.propose()?);
+            dispatch.start(self, &mut gateways)?;
             for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
             }
             server.send(self);
         }
+    }
+
+    fn pause_call(&mut self, call: &Call, reason: &str) -> Result<()> {
+        match self.runtime(call.agent).mark_uncertain(call) {
+            Ok(()) => eprintln!(
+                "node {}: reconcile agent {} call {}: {reason}",
+                self.id, call.agent, call.id
+            ),
+            Err(Error::NotServing | Error::NotWaiting { .. }) => {}
+            Err(err) => return Err(err),
+        }
+        Ok(())
+    }
+}
+
+/// Hold one committed ID per waiting agent. The request bytes stay in the invocation until
+/// the gateway has space. Recheck ownership and ID since a leader may change while queued.
+#[derive(Default)]
+struct Dispatch {
+    queue: VecDeque<AgentId>,
+    ids: BTreeMap<AgentId, CallId>,
+}
+
+impl Dispatch {
+    fn enqueue(&mut self, calls: Vec<Call>) {
+        for call in calls {
+            if self.ids.insert(call.agent, call.id).is_none() {
+                self.queue.push_back(call.agent);
+            }
+        }
+    }
+
+    fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<()> {
+        while gateways.capacity() > 0
+            && let Some(&id) = self.queue.front()
+        {
+            if let Some(call) = node.runtime(id).releasable(id)
+                && call.id == self.ids[&id]
+            {
+                match gateways.start(call) {
+                    Ok(()) => {}
+                    Err(Error::Busy) => break,
+                    Err(err) => return Err(err),
+                }
+            }
+            self.ids.remove(&id);
+            self.queue.pop_front();
+        }
+        Ok(())
     }
 }
 

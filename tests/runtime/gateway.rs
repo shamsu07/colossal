@@ -86,7 +86,7 @@ fn call_made_again_after_a_crash_keeps_its_id() {
     assert_eq!(
         *keys.lock().unwrap(),
         [key.clone(), key],
-        "both sends carry one key, so the server runs the call once"
+        "both HTTP attempts carry the same key for the server to deduplicate"
     );
     let journal = fs::read(&path).unwrap();
     assert!(
@@ -157,4 +157,121 @@ fn a_tenants_gateway_holds_only_its_endpoints() {
         1,
         "only the owner's call went out"
     );
+}
+
+#[test]
+fn duplicate_calls_keep_one_slot_while_queued_and_in_flight() {
+    let (url, keys) = amount_api();
+    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
+    let capacity = gateways.capacity();
+    // Fill all sixteen active slots before pumping the pipes. Call 17 must wait.
+    for id in 1..=17 {
+        let item = call(id, TENANT, b"amount");
+        gateways.start(item.clone()).unwrap();
+        gateways.start(item).unwrap();
+    }
+    assert_eq!(gateways.capacity(), capacity - 17);
+    assert!(matches!(
+        gateways.start(call(17, TENANT, b"other")),
+        Err(Error::CallFailed(_))
+    ));
+    let mut received = Vec::new();
+    while gateways.capacity() < capacity {
+        let answers = gateways.wait().unwrap();
+        assert!(!answers.is_empty());
+        for (made, result) in answers {
+            assert_eq!(result.unwrap(), b"1");
+            received.push(made.id);
+        }
+    }
+    received.sort_unstable();
+    assert_eq!(received, (1..=17).map(CallId).collect::<Vec<_>>());
+    assert_eq!(keys.lock().unwrap().len(), 17);
+}
+
+#[test]
+fn undrained_failures_keep_their_slots_without_starting_a_gateway() {
+    let mut gateways = Gateways::new(Path::new("./no-such-gateway"));
+    let capacity = gateways.capacity();
+    for id in 1..=u64::try_from(capacity).unwrap() {
+        gateways.start(call(id, TENANT, b"missing")).unwrap();
+    }
+    assert_eq!(gateways.capacity(), 0);
+    gateways.start(call(1, TENANT, b"missing")).unwrap();
+    assert!(matches!(
+        gateways.start(call(0, TENANT, b"missing")),
+        Err(Error::Busy)
+    ));
+    let results = gateways.wait().unwrap();
+    assert_eq!(results.len(), capacity);
+    assert!(
+        results
+            .iter()
+            .all(|(_, result)| matches!(result, Err(Error::CallFailed(_))))
+    );
+    assert_eq!(gateways.capacity(), capacity);
+}
+
+#[test]
+fn a_failed_start_releases_the_call_slot_and_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut gateways = Gateways::new(&dir.path().join("missing"));
+    gateways.add_endpoint(TENANT, "amount", "http://localhost/", CREDENTIAL);
+    let capacity = gateways.capacity();
+    for _ in 0..2 {
+        assert!(matches!(
+            gateways.start(call(1, TENANT, b"amount")),
+            Err(Error::Io(_))
+        ));
+        assert_eq!(gateways.capacity(), capacity);
+    }
+}
+
+#[test]
+fn byte_limits_reject_work_before_filling_every_slot() {
+    let mut gateways = Gateways::new(Path::new("./no-such-gateway"));
+    let mut item = call(1, TENANT, b"missing");
+    item.request.resize((8 << 20) + 1, 0);
+    assert!(matches!(
+        gateways.start(item.clone()),
+        Err(Error::CallFailed(_))
+    ));
+    item.request.pop();
+    for id in 1..=8 {
+        item.id = CallId(id);
+        gateways.start(item.clone()).unwrap();
+    }
+    assert!(gateways.capacity() > 0);
+    assert!(matches!(
+        gateways.start(call(9, TENANT, b"missing")),
+        Err(Error::Busy)
+    ));
+    assert_eq!(gateways.wait().unwrap().len(), 8);
+    gateways.start(call(9, TENANT, b"missing")).unwrap();
+}
+
+#[test]
+fn oversized_results_and_redirects_cannot_become_call_successes() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let responder = thread::spawn(move || {
+        let first = server.recv().unwrap();
+        let response = tiny_http::Response::from_string(CREDENTIAL).with_status_code(302);
+        first.respond(response).unwrap();
+        let second = server.recv().unwrap();
+        let response = tiny_http::Response::from_data(vec![1; (8 << 20) + 1]);
+        second.respond(response).unwrap();
+    });
+    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    gateways.add_endpoint(TENANT, "test", &url, CREDENTIAL);
+    assert!(matches!(
+        make(&mut gateways, &call(1, TENANT, b"test")),
+        Err(Error::CallFailed(reason)) if reason == "provider outcome unknown"
+    ));
+    assert!(matches!(
+        make(&mut gateways, &call(2, TENANT, b"test")),
+        Err(Error::CallFailed(reason)) if reason == "provider response exceeds 8 MiB"
+    ));
+    responder.join().unwrap();
 }

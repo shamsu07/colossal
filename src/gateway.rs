@@ -11,10 +11,12 @@
 //! tenant's.
 //!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
-//! goes out as `Idempotency-Key`, so a server that honours it runs a repeated call once.
+//! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
+//! and return the original result for as long as an outstanding call can be recovered.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -29,15 +31,19 @@ use crate::record::{Reader, put_bytes, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
-/// Bounds what a compromised gateway can make the node allocate.
-const MAX_RESULT: usize = 64 << 20;
+/// The runtime must be able to journal any result we accept.
+const MAX_BODY: usize = 8 << 20;
+const MAX_RESULT: usize = 16 + 1 + 8 + MAX_BODY;
 /// How long one call may take, sending included.
 const CALL_TIME: Duration = Duration::from_secs(30);
 /// A gateway answers every call within `CALL_TIME`, made or failed, so one that takes longer has
 /// stopped.
 const ANSWER_TIME: Duration = CALL_TIME.saturating_add(Duration::from_secs(5));
-/// Calls a gateway makes at once, each on a thread. The rest wait in the node.
-const MAX_CALLS: usize = 256;
+/// One thread per active call. A tenant can't occupy all of them.
+const MAX_ACTIVE: usize = 64;
+const PER_TENANT: usize = 16;
+const MAX_PENDING: usize = 256;
+const MAX_PENDING_BYTES: usize = 64 << 20;
 
 /// Makes agents' calls beside the caller's loop, in a gateway process per tenant that holds only
 /// that tenant's endpoints.
@@ -46,10 +52,12 @@ pub struct Gateways {
     /// Each tenant's endpoints, as its gateway is sent them.
     endpoints: HashMap<TenantId, Vec<u8>>,
     running: HashMap<TenantId, Child>,
-    /// Calls sent, by id, and when their gateway must have answered.
-    out: HashMap<CallId, (Call, Instant)>,
-    queued: VecDeque<Call>,
-    results: Vec<(Call, Result<Vec<u8>>)>,
+    /// A call retains its slot and key until its result is collected.
+    pending: HashMap<CallId, Call>,
+    pending_bytes: usize,
+    out: HashMap<CallId, (TenantId, Instant)>,
+    queued: VecDeque<CallId>,
+    results: Vec<(CallId, Result<Vec<u8>>)>,
 }
 
 impl Gateways {
@@ -59,6 +67,8 @@ impl Gateways {
             program: program.to_path_buf(),
             endpoints: HashMap::new(),
             running: HashMap::new(),
+            pending: HashMap::new(),
+            pending_bytes: 0,
             out: HashMap::new(),
             queued: VecDeque::new(),
             results: Vec::new(),
@@ -66,7 +76,9 @@ impl Gateways {
     }
 
     /// Lets `tenant`'s agents call `name`, which the gateway POSTs to `url` with `credential` as a
-    /// bearer token. A gateway already running keeps the endpoints it started with.
+    /// bearer token. It must atomically deduplicate `Idempotency-Key` and return the original
+    /// result throughout the recovery window. Use HTTPS, or loopback HTTP in tests. Register
+    /// all endpoints before starting calls.
     pub fn add_endpoint(&mut self, tenant: TenantId, name: &str, url: &str, credential: &str) {
         let endpoints = self.endpoints.entry(tenant).or_default();
         for field in [name, url, credential] {
@@ -74,18 +86,49 @@ impl Gateways {
         }
     }
 
-    /// Sends `call` to its tenant's gateway, starting one if needed, or queues it while that
-    /// gateway makes as many calls as it may. A call already out isn't sent again. Fails only if a
-    /// gateway doesn't start.
+    /// Remaining call slots, including those that can queue. Even when a slot is available,
+    /// a request that would take all pending requests over 64 MiB gets [`Error::Busy`].
+    pub fn capacity(&self) -> usize {
+        MAX_PENDING - self.pending.len()
+    }
+
+    /// Sends or queues a call once until its result is collected. Busy means this call was
+    /// not admitted. Calling again after collection can send the request again.
     pub fn start(&mut self, call: Call) -> Result<()> {
-        if !self.out.contains_key(&call.id) {
-            self.queued.push_back(call);
+        if let Some(previous) = self.pending.get(&call.id) {
+            if previous != &call {
+                return Err(Error::CallFailed("conflicting call id".into()));
+            }
+            return Ok(());
         }
-        self.dispatch()
+        let bytes = call.request.len();
+        if bytes > MAX_BODY {
+            return Err(Error::CallFailed("request exceeds 8 MiB".into()));
+        }
+        if self.capacity() == 0 || bytes > MAX_PENDING_BYTES - self.pending_bytes {
+            return Err(Error::Busy);
+        }
+        let id = call.id;
+        self.pending_bytes += bytes;
+        if !self.endpoints.contains_key(&call.tenant) {
+            self.results.push((id, Err(Failure::Missing.error())));
+            self.pending.insert(id, call);
+            return Ok(());
+        }
+        self.queued.push_back(id);
+        self.pending.insert(id, call);
+        if let Err(error) = self.dispatch() {
+            // The new call was last in the queue. A startup error leaves it undispatched.
+            self.queued.retain(|queued| *queued != id);
+            self.pending.remove(&id);
+            self.pending_bytes -= bytes;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Waits until a call out returns or its gateway stops answering, and returns the results so
-    /// far. A failed call may still have run, and retrying it is safe because it keeps its id.
+    /// far. A failed call may still have run. Retry only while the provider honors its key.
     pub fn wait(&mut self) -> Result<Vec<(Call, Result<Vec<u8>>)>> {
         while self.results.is_empty()
             && let Some(deadline) = self.deadline()
@@ -104,6 +147,13 @@ impl Gateways {
 
     pub(crate) fn take_results(&mut self) -> Vec<(Call, Result<Vec<u8>>)> {
         mem::take(&mut self.results)
+            .into_iter()
+            .map(|(id, result)| {
+                let call = self.pending.remove(&id).expect("a result owns its slot");
+                self.pending_bytes -= call.request.len();
+                (call, result)
+            })
+            .collect()
     }
 
     /// The pipes to poll for calls to move along, and for gateways that go away.
@@ -125,9 +175,11 @@ impl Gateways {
             let answered = gateway.exchange(MAX_RESULT).and_then(|frames| {
                 for frame in frames {
                     let (id, result) = decode_result(&frame)?;
-                    if let Some((call, _)) = self.out.remove(&id) {
-                        self.results.push((call, result));
+                    if self.out.get(&id).is_none_or(|(owner, _)| owner != tenant) {
+                        return Err(Error::Corrupt("gateway: unexpected call id".into()));
                     }
+                    self.out.remove(&id);
+                    self.results.push((id, result));
                 }
                 Ok(())
             });
@@ -136,43 +188,56 @@ impl Gateways {
             }
         }
         let late = self.out.values().filter(|(_, deadline)| *deadline <= now);
-        broken.extend(late.map(|(call, _)| call.tenant));
+        broken.extend(late.map(|(tenant, _)| *tenant));
+        broken.sort_unstable();
+        broken.dedup();
         for tenant in broken {
             // It may be compromised, so it makes nothing more.
             self.running.remove(&tenant);
-            let failed = self.out.extract_if(|_, (call, _)| call.tenant == tenant);
-            self.results.extend(failed.map(|(_, (call, _))| {
-                (call, Err(Error::CallFailed("the gateway stopped".into())))
-            }));
+            let failed = self.out.extract_if(|_, (owner, _)| *owner == tenant);
+            self.results.extend(
+                failed.map(|(id, _)| (id, Err(Error::CallFailed("the gateway stopped".into())))),
+            );
         }
         self.dispatch()
     }
 
     fn dispatch(&mut self) -> Result<()> {
-        let mut making: HashMap<TenantId, usize> = HashMap::new();
-        for (call, _) in self.out.values() {
-            *making.entry(call.tenant).or_default() += 1;
+        if self.queued.is_empty() || self.out.len() == MAX_ACTIVE {
+            return Ok(());
         }
-        for call in mem::take(&mut self.queued) {
-            let making = making.entry(call.tenant).or_default();
-            if *making == MAX_CALLS {
-                self.queued.push_back(call);
+        let mut active: HashMap<TenantId, usize> = HashMap::new();
+        for (tenant, _) in self.out.values() {
+            *active.entry(*tenant).or_default() += 1;
+        }
+        for _ in 0..self.queued.len() {
+            if self.out.len() == MAX_ACTIVE {
+                break;
+            }
+            let id = self.queued[0];
+            let call = &self.pending[&id];
+            if active.get(&call.tenant) == Some(&PER_TENANT) {
+                self.queued.rotate_left(1);
                 continue;
+            }
+            if self.running.len() == MAX_ACTIVE && !self.running.contains_key(&call.tenant) {
+                self.running.retain(|tenant, _| active.contains_key(tenant));
             }
             let gateway = match self.running.entry(call.tenant) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let mut gateway = Child::start(Command::new(&self.program).arg("gateway"))?;
-                    gateway.send(self.endpoints.get(&call.tenant).map_or(&[], Vec::as_slice));
+                    gateway.send(&self.endpoints[&call.tenant]);
                     entry.insert(gateway)
                 }
             };
-            let mut request = call.id.0.to_le_bytes().to_vec();
+            let mut request = id.0.to_le_bytes().to_vec();
             put_bytes(&mut request, &call.request);
             gateway.send(&request);
-            *making += 1;
+            self.queued.pop_front();
+            *active.entry(call.tenant).or_default() += 1;
             self.out
-                .insert(call.id, (call, Instant::now() + ANSWER_TIME));
+                .insert(id, (call.tenant, Instant::now() + ANSWER_TIME));
         }
         Ok(())
     }
@@ -190,14 +255,44 @@ impl fmt::Debug for Gateways {
     }
 }
 
+/// Only these codes may escape into the node's logs. The HTTP library's error and a provider's
+/// error page may both contain a URL, credentials, or part of an agent's request.
+enum Failure {
+    Missing,
+    Insecure,
+    Provider,
+    Oversized,
+    Unavailable,
+}
+
+impl Failure {
+    fn error(self) -> Error {
+        let reason = match self {
+            Self::Missing => "no configured endpoint",
+            Self::Insecure => "invalid or insecure endpoint",
+            Self::Provider => "provider outcome unknown",
+            Self::Oversized => "provider response exceeds 8 MiB",
+            Self::Unavailable => "gateway thread unavailable",
+        };
+        Error::CallFailed(reason.into())
+    }
+}
+
 fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
     let mut frame = Reader(frame);
     let id = CallId(frame.u128()?);
     let result = match frame.byte()? {
         0 => Ok(frame.bytes()?.to_vec()),
-        1 => Err(Error::CallFailed(frame.string()?)),
+        1 => Err(Failure::Missing.error()),
+        2 => Err(Failure::Insecure.error()),
+        3 => Err(Failure::Provider.error()),
+        4 => Err(Failure::Oversized.error()),
+        5 => Err(Failure::Unavailable.error()),
         _ => return Err(Error::Corrupt("gateway: unknown result".into())),
     };
+    if !frame.0.is_empty() {
+        return Err(Error::Corrupt("gateway: trailing result data".into()));
+    }
     Ok((id, result))
 }
 
@@ -211,7 +306,7 @@ pub fn serve_gateway() -> Result<()> {
     let gateway = Gateway::new(Reader(&read_frame(&mut requests, u64::MAX)?))?;
     thread::scope(|scope| {
         loop {
-            let request = match read_frame(&mut requests, u64::MAX) {
+            let request = match read_frame(&mut requests, 16 + 8 + MAX_BODY as u64) {
                 Ok(request) => request,
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(err) => return Err(err.into()),
@@ -221,25 +316,26 @@ pub fn serve_gateway() -> Result<()> {
             let body = request.bytes()?.to_vec();
             let gateway = &gateway;
             let thread = thread::Builder::new();
-            let made = thread.spawn_scoped(scope, move || answer(id, &gateway.call(id, &body)));
-            if let Err(err) = made {
-                answer(id, &Err(err.into()));
+            let made = thread.spawn_scoped(scope, move || answer(id, gateway.call(id, &body)));
+            if made.is_err() {
+                answer(id, Err(Failure::Unavailable));
             }
         }
     })
 }
 
-fn answer(id: CallId, result: &Result<Vec<u8>>) {
+fn answer(id: CallId, result: Result<Vec<u8>, Failure>) {
     let mut frame = id.0.to_le_bytes().to_vec();
     match result {
         Ok(body) => {
             frame.push(0);
-            put_bytes(&mut frame, body);
+            put_bytes(&mut frame, &body);
         }
-        Err(err) => {
-            frame.push(1);
-            put_bytes(&mut frame, err.to_string().as_bytes());
-        }
+        Err(Failure::Missing) => frame.push(1),
+        Err(Failure::Insecure) => frame.push(2),
+        Err(Failure::Provider) => frame.push(3),
+        Err(Failure::Oversized) => frame.push(4),
+        Err(Failure::Unavailable) => frame.push(5),
     }
     // If the node has gone, nothing waits for the answer.
     let _ = write_frame(&mut io::stdout().lock(), &frame);
@@ -280,22 +376,38 @@ impl Gateway {
     }
 
     /// Returns the response body.
-    fn call(&self, id: CallId, request: &[u8]) -> Result<Vec<u8>> {
+    fn call(&self, id: CallId, request: &[u8]) -> Result<Vec<u8>, Failure> {
         let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
             Some(newline) => (&request[..newline], &request[newline + 1..]),
             None => (request, &[][..]),
         };
-        let endpoint = self.endpoints.get(name).ok_or_else(|| {
-            Error::CallFailed(format!("no endpoint {:?}", String::from_utf8_lossy(name)))
-        })?;
-        let failed = |err: ureq::Error| Error::CallFailed(err.to_string());
+        let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
+        let uri: ureq::http::Uri = endpoint.url.parse().map_err(|_| Failure::Insecure)?;
+        match (uri.scheme_str(), uri.host()) {
+            (Some("https"), Some(_))
+            | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]")) => {}
+            _ => return Err(Failure::Insecure),
+        }
         let mut response = self
             .http
-            .post(&endpoint.url)
+            .post(uri)
             .header("Authorization", format!("Bearer {}", endpoint.credential))
             .header("Idempotency-Key", id.to_string())
             .send(body)
-            .map_err(failed)?;
-        response.body_mut().read_to_vec().map_err(failed)
+            .map_err(|_| Failure::Provider)?;
+        if !response.status().is_success() {
+            return Err(Failure::Provider);
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_BODY as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::Provider)?;
+        if bytes.len() > MAX_BODY {
+            return Err(Failure::Oversized);
+        }
+        Ok(bytes)
     }
 }

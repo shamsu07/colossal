@@ -302,6 +302,13 @@ impl Node {
         }
     }
 
+    /// Inspect a call that needs reconciliation on the serving replica. This diagnostic is
+    /// local. Supply a verified provider result with [`Node::resume`] and propose it.
+    pub fn uncertain_call(&mut self, id: AgentId) -> Result<Option<Call>> {
+        self.check_running()?;
+        self.runtime(id).uncertain_call(id)
+    }
+
     /// Delivers the result of `call`. A late or repeated one is dropped, and if this node has lost
     /// the lead, the new leader makes the call again.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
