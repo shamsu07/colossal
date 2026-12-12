@@ -1,10 +1,9 @@
 # Measurements
 
-What an agent costs today, measured with the same counter written twice: in Rust
-([agents/counter](../agents/counter)) and in Go ([agents/counter-go](../agents/counter-go)). For
-each increment, a counter reads its count, makes one external call, and writes the sum. Go is the
-first language with its own runtime we run; Python comes later (see the [roadmap](roadmap.md)).
-The [last section](#three-nodes-under-load) puts a cluster of three nodes under load.
+For the current kernel, see [shared journal and verified execution](#shared-journal-and-verified-execution).
+The earlier cost study below used the same counter in [Rust](../agents/counter) and
+[Go](../agents/counter-go). Each increment reads the count, makes one external call and
+writes the sum. Those timings predate the shared journal and the current execution profile.
 
 To run the measurement again (it needs Go 1.24 or later):
 
@@ -111,11 +110,14 @@ G1.4 and G1.7 are about Python and wait for a Python agent.
 
 ## Three nodes under load
 
-The load test runs a cluster of three `colossal node` processes, each with a replica of every
+These are historical results from per-partition journals. The command in this section
+reproduces that workload on `ea1b801`. For the current test, use the procedure below.
+
+The original test ran a cluster of three `colossal node` processes, each with a replica of every
 partition, on the machine above. They hold 1,000 agents of one tenant, and each agent keeps the
 last event it was sent, in one step. Clients each send one event at a time, as YCSB's clients do,
 to their share of the agents in turn, for five seconds, and time how long each event takes to
-commit. Then they check that every event's step ran. The test runs once with one partition and
+commit. The original check compared the last value per agent. The test runs once with one partition and
 once with eight.
 
 ```sh
@@ -161,3 +163,106 @@ and 34–36 ms and 90–112 ms with 64 clients on one partition.
    A closed connection holds its port for 30 seconds on macOS, which has 16,384 ports for them, so
    at 1,600 requests a second the ports would run out in about ten seconds. The client now keeps a
    connection to each node.
+
+## Shared journal and verified execution
+
+On 12 December 2026, three local release-mode trials ran on one Mac, with three node
+processes sharing the host, drive and loopback network. The tested revision is `f0a3f07` (tree `09c75e5`).
+Each trial used new directories, 1,000 agents in one tenant and one Wasm module. Each of the
+64 warm-up agents received one input before measurement. Clients issued one request at a
+time for five seconds. All 24 batches passed, covering 66,597 timed inputs.
+
+**At 64 clients the median input rate was 1,888/s with one partition and 1,346/s with eight.**
+Median p99 acknowledgement latency was 60.15 ms and 139.49 ms respectively. At one
+partition the verification phase took another 0.759–1.079 seconds after sending ended.
+With eight partitions it took 0.093–0.096 seconds. These times include client reads and any
+outstanding execution. The higher admission rate did not mean earlier completion.
+
+The [harness](../tests/runtime/network.rs) gives each agent consecutive sequence numbers.
+The guest increments a counter, remembers its last input and records a permanent error if
+a sequence differs from the expected count. A quorum read checks each active agent after
+each batch. The separate [regression test](../tests/runtime/network.rs) substitutes a duplicate
+for a missing event. Counting alone would miss that error.
+
+“Send” ends at the last acknowledgement of an input in the batch. “Verified” runs from
+the same start through the final successful check. Percentiles use nearest ranks across
+individual acknowledgements. The table gives all three trials in run order.
+
+| Trial | Partitions | Clients | Inputs | Send (s) | Inputs/s | p50 (ms) | p99 (ms) | Verified (s) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1 | 301 | 5.014 | 60 | 16.13 | 22.70 | 5.057 |
+| 1 | 1 | 4 | 735 | 5.015 | 147 | 26.94 | 55.21 | 5.101 |
+| 1 | 1 | 16 | 2292 | 5.015 | 457 | 34.97 | 65.85 | 5.112 |
+| 1 | 1 | 64 | 9170 | 5.036 | 1821 | 35.92 | 63.50 | 5.795 |
+| 1 | 8 | 1 | 299 | 5.012 | 60 | 16.81 | 24.03 | 5.061 |
+| 1 | 8 | 4 | 560 | 5.021 | 112 | 35.96 | 60.93 | 5.094 |
+| 1 | 8 | 16 | 1852 | 5.023 | 369 | 40.70 | 103.31 | 5.127 |
+| 1 | 8 | 64 | 6783 | 5.041 | 1346 | 41.01 | 163.46 | 5.134 |
+| 2 | 1 | 1 | 304 | 5.005 | 61 | 15.99 | 24.85 | 5.054 |
+| 2 | 1 | 4 | 704 | 5.024 | 140 | 27.24 | 50.06 | 5.103 |
+| 2 | 1 | 16 | 2103 | 5.039 | 417 | 36.97 | 65.84 | 5.142 |
+| 2 | 1 | 64 | 9570 | 5.061 | 1891 | 31.07 | 60.15 | 6.140 |
+| 2 | 8 | 1 | 297 | 5.011 | 59 | 17.05 | 22.10 | 5.060 |
+| 2 | 8 | 4 | 582 | 5.022 | 116 | 35.83 | 54.17 | 5.103 |
+| 2 | 8 | 16 | 1880 | 5.091 | 369 | 40.03 | 107.13 | 5.189 |
+| 2 | 8 | 64 | 6657 | 5.040 | 1321 | 41.77 | 139.49 | 5.136 |
+| 3 | 1 | 1 | 294 | 5.018 | 59 | 17.90 | 25.98 | 5.064 |
+| 3 | 1 | 4 | 753 | 5.007 | 150 | 26.11 | 47.81 | 5.088 |
+| 3 | 1 | 16 | 2330 | 5.029 | 463 | 33.08 | 63.16 | 5.128 |
+| 3 | 1 | 64 | 9500 | 5.031 | 1888 | 32.95 | 60.07 | 6.001 |
+| 3 | 8 | 1 | 310 | 5.010 | 62 | 15.82 | 19.94 | 5.060 |
+| 3 | 8 | 4 | 584 | 5.023 | 116 | 35.04 | 57.01 | 5.097 |
+| 3 | 8 | 16 | 1869 | 5.081 | 368 | 39.28 | 108.27 | 5.178 |
+| 3 | 8 | 64 | 6868 | 5.037 | 1363 | 41.10 | 127.01 | 5.133 |
+
+This workload does more guest work than the historical test. It also uses quorum reads and
+a different verification pass. The table cannot isolate the effect of the WAL change.
+The numbers are for short, closed-loop bursts without external HTTP or model calls. They do
+not establish sustained throughput, end-to-end workflow rates, production isolation or
+the design's G3.2 latency targets.
+
+Run the local workload from the repository root with the installed toolchain and dependencies.
+
+```sh
+mkdir -p target/load-tmp
+export TMPDIR="$PWD/target/load-tmp"
+cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
+```
+
+### Three-machine procedure
+
+The fixture export and explicit-address mode passed a separate smoke test with three
+loopback processes. The independent-machine gate remains open.
+
+Use three **dedicated, trusted test hosts** with the same build and
+separate storage. The load client writes to agent IDs 1 through 1,000. Use fresh test
+directories for each trial and depth. Keep the ports private. The transport is unauthenticated.
+
+1. On the client, prefix the local test command with `COLOSSAL_LOAD_EXPORT=1` to write
+   `target/load.wasm`. Copy the identical fixture to each node. Build both binaries with
+   `cargo build --release --locked` on each host.
+2. Run the following in Bash on each host. Set `NODE_ID` to 1, 2 or 3 and `DEPTH` to 0
+   or 3 on all hosts for that run. Replace the example IP addresses with the actual
+   addresses, in node ID order. Set `DATA_DIR` to a fresh directory.
+
+```bash
+nodes='1=192.0.2.1:9000,2=192.0.2.2:9000,3=192.0.2.3:9000'
+agents=()
+for id in {1..1000}; do
+  agents+=("$id:1:target/load.wasm")
+done
+target/release/colossal node "$DATA_DIR" "$NODE_ID" "$DEPTH" "$nodes" "${agents[@]}"
+```
+
+3. On the client, set the matching depth and addresses. Run the command once per fresh
+   cluster. The client uses the supplied addresses instead of launching local nodes.
+
+```sh
+COLOSSAL_LOAD_NODES='192.0.2.1:9000,192.0.2.2:9000,192.0.2.3:9000' \
+COLOSSAL_LOAD_DEPTH="$DEPTH" \
+cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
+```
+
+4. Repeat each depth three times. Publish hardware, build revision, placement and raw
+   results for every run. Treat any sequence mismatch, timeout or missed acknowledgement
+   as a failed run.

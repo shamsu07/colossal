@@ -1,18 +1,20 @@
 # Colossal
 
-Colossal is a runtime for running very many untrusted, stateful AI agents on few machines, with
-strict consistency and zero ambient trust.
+Colossal is an experimental runtime for stateful AI agents. It replicates agent work with
+Raft and can resume a waiting agent after a process crash.
 
 Each agent is a WebAssembly module that runs in short, deterministic steps. An agent's durable
-state is explicit key-value data. Its code runs in a locked-down worker process, one per tenant,
-that can reach neither the journal nor the network. Workers keep no instances: each step starts a
-fresh one and replays the journaled steps before it. Agents are spread over partitions, each
-replicated by a Raft group of its own, and a message between partitions becomes exactly one event.
+state is explicit key-value data. Its code runs in a tenant-specific worker process
+that can reach neither the journal nor the network. Each step starts a fresh Wasm instance and
+replays earlier steps in the invocation. Each partition has its own Raft group. A message
+crosses partitions only after the sender commits it.
 A node process holds a replica of every partition and talks to the other nodes over TCP.
 
-> **Status:** early prototype. The full design is in
-> [docs/design/architecture.md](docs/design/architecture.md). The code is built toward it in small,
-> working steps.
+> **Early prototype.** Run on a trusted private network. Peers and clients are unauthenticated.
+> Existing per-partition journals require migration before upgrade. The new binary refuses
+> that layout. See the [roadmap](docs/roadmap.md) for supported recovery and HTTP contracts,
+> the [measurements](docs/measurements.md#shared-journal-and-verified-execution) for local
+> load results and the [design](docs/design/architecture.md) for longer-term goals.
 
 ## Try it
 
@@ -30,7 +32,7 @@ simulated external service how much to add, and writes the sum. Each agent gets 
 
 1. Every agent starts its first increment and waits on its call. The second increment queues
    behind it, because an agent runs one invocation at a time.
-2. The process crashes while they all wait. Only the journal file is left.
+2. The demo drops the runtime while the agents wait, keeping its journal and store.
 3. A restart reads the journal and releases the pending calls again.
 4. Each answer goes to the agent's worker, which rebuilds the instance by replay. That finishes
    the first increment and starts the second.

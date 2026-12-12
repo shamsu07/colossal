@@ -22,7 +22,7 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 
 | Module | Owns |
 |---|---|
-| `node` | A node's replicas of every partition, and what it says to other nodes and to clients. No I/O. |
+| `node` | A node's replicas, shared journal sync, read barriers and replies to peers and clients. |
 | `node::server` | Serving a node over TCP. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
 | `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
@@ -53,7 +53,8 @@ change needs an arrow pointing up, discuss the design first.
   and `store`, the network to `gateway`, worker processes to `worker`, and time, transport and
   elections to the caller. The logic in between is tested without mocks.
 - **Agents' code runs only in locked-down workers,** and the node checks everything a worker
-  returns. A worker that breaks fails the step it ran, never the node.
+  returns. Retry interrupted work once on a fresh worker. Stop on repeated host failure or
+  replay divergence so the accepted event survives.
 - **Nodes agree by applying committed records,** and by no other path.
 - **Fail-stop over guessing.** When a write may have half happened, stop and require a reopen.
 - **A small public surface.** The API is what `lib.rs` re-exports. Everything else is `pub(crate)`,
@@ -127,7 +128,8 @@ Write for a reader who knows Rust and has the design open.
 - Unit tests sit beside the code in `mod tests`. Shared helpers live in `src/testing.rs`.
 - Tests that run agents need the worker program, which only integration tests can find, so they
   live in `tests/runtime`.
-- Tests are deterministic: seeded randomness, no sleeps, no network beyond localhost.
+- Keep tests deterministic and local. Use seeded faults and bounded waits. Only the ignored
+  load benchmark accepts operator-supplied addresses. See the [three-machine procedure](docs/measurements.md#three-machine-procedure).
 - `tests/runtime/simulation.rs` runs nodes on a simulated network that loses, repeats and delays
   messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
   safety after every tick and liveness once the faults stop. A failure names its seed:

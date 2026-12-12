@@ -3,9 +3,9 @@
 //! messages taken or refused, and acknowledgements.
 //!
 //! A snapshot is records too: ones that rebuild a partition's state from nothing, as Redis rewrites
-//! its append-only file as the commands that make its data. Agents' state, the request ids a
-//! partition remembers and its channels have records of their own, found only in snapshots, and
-//! agents' state only in those a leader sends.
+//! its append-only file as the commands that make its data. Snapshots include channel state,
+//! agent revisions, pending results and retry keys. A snapshot sent over the network also
+//! carries the agent values from the store.
 //!
 //! An entry is a sequence of length-prefixed records: a kind byte, then the record's body.
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the

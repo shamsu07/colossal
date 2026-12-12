@@ -25,8 +25,9 @@
 //! partitions. A [`Node`] is such a caller: a process that holds a replica of every partition and
 //! talks to other nodes, and to [`Client`]s, over TCP.
 //!
-//! A journal keeps what compaction trims in an archive, so a partition's whole history stays on
-//! disk. [`replay`] runs it again offline and reports each step that doesn't reproduce.
+//! [`replay`] checks the journal and its archive offline. A replica that installed a peer
+//! snapshot can have a gap. Check the reported gap, committed index and last index before
+//! treating matching steps as evidence for a whole run.
 
 mod agent;
 mod child;
