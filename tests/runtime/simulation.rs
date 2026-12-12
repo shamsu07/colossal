@@ -226,14 +226,12 @@ impl Simulation {
             .collect();
         let mut workers = Workers::new(Path::new(WORKER));
         for id in NODES {
-            for file in fs::read_dir(self.dir.path().join(id.to_string())).unwrap() {
-                let path = file.unwrap().path();
-                if path.extension().is_none() {
-                    let replay = replay(&path, &agents, &mut workers).unwrap();
-                    let diverged = replay.diverged.iter().map(ToString::to_string);
-                    let diverged: Vec<_> = diverged.collect();
-                    assert!(diverged.is_empty(), "node {id}: {diverged:#?}");
-                }
+            let path = self.dir.path().join(id.to_string()).join("journal");
+            for partition in Partition::all(1) {
+                let replay = replay(&path, partition, &agents, &mut workers).unwrap();
+                let diverged = replay.diverged.iter().map(ToString::to_string);
+                let diverged: Vec<_> = diverged.collect();
+                assert!(diverged.is_empty(), "node {id}: {diverged:#?}");
             }
         }
     }

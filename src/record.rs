@@ -299,6 +299,18 @@ impl Batch {
     }
 }
 
+/// Store records are appended only for transmission. A received snapshot already carries
+/// this suffix, so forwarding it must not append another copy.
+pub(crate) fn has_store(bytes: &[u8]) -> Result<bool> {
+    let mut entry = Reader(bytes);
+    while !entry.0.is_empty() {
+        if Reader(entry.bytes()?).byte()? == 8 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
     let mut entry = Reader(bytes);
     let mut records = Vec::new();

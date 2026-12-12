@@ -1,10 +1,11 @@
-//! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journals
-//! in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is `ID:TENANT:WASM`.
-//! Every node must be given the same cluster and agents.
+//! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journal
+//! and stores in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is
+//! `ID:TENANT:WASM`. Every node must be given the same cluster and agents.
 //!
-//! `colossal replay JOURNAL AGENT...` runs each step of the `AGENT`s, given as for `node`, again
-//! from the history of the partition journal at `JOURNAL`, and prints those that ran to another
-//! outcome. Run it on a stopped node's journal, or a copy. It exits with 1 if any step diverged.
+//! `colossal replay JOURNAL DEPTH AGENT...` runs each step of the `AGENT`s, given as for `node`,
+//! again from the history of their partitions, of depth `DEPTH`, in the journal at `JOURNAL`, and
+//! prints those that ran to another outcome. A node's journal is `DIR/journal`. Run it on a
+//! stopped node's journal, or a copy. It exits with 1 if any step diverged.
 //!
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
@@ -13,8 +14,8 @@
 //!
 //! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Instant;
@@ -27,7 +28,7 @@ use colossal::{
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM... \
-    | replay JOURNAL ID:TENANT:WASM... | gateway]";
+    | replay JOURNAL DEPTH ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -48,35 +49,55 @@ fn main() -> Result<()> {
             }
             node.serve(&worker()?, Gateways::new(&env::current_exe()?))
         }
-        [command, journal, agents @ ..] if command == "replay" => replay(journal, agents),
+        [command, journal, depth, agents @ ..] if command == "replay" => {
+            replay(journal, parse(depth), agents)
+        }
         _ => usage(),
     }
 }
 
-fn replay(journal: &str, agents: &[String]) -> Result<()> {
+fn replay(journal: &str, depth: u8, agents: &[String]) -> Result<()> {
+    if agents.is_empty() {
+        usage();
+    }
     let mut templates = HashMap::new();
-    let agents: Vec<_> = agents
-        .iter()
-        .map(|agent| parse_agent(agent, &mut templates))
-        .collect::<Result<_>>()?;
+    let mut partitions: BTreeMap<Partition, Vec<_>> = BTreeMap::new();
+    for agent in agents {
+        let agent = parse_agent(agent, &mut templates)?;
+        let partition = Partition::of(agent.0, depth);
+        partitions.entry(partition).or_default().push(agent);
+    }
     let mut workers = Workers::new(&worker()?);
-    let replay = colossal::replay(Path::new(journal), &agents, &mut workers)?;
-    for divergence in &replay.diverged {
-        println!("{divergence}");
-    }
-    println!(
-        "ran {} steps again from {} entries: {} diverged",
-        replay.steps,
-        replay.entries,
-        replay.diverged.len()
-    );
-    if let Some(gap) = replay.gap {
+    let mut diverged = false;
+    for (partition, agents) in partitions {
+        let replay = colossal::replay(Path::new(journal), partition, &agents, &mut workers)?;
+        for divergence in &replay.diverged {
+            println!("{divergence}");
+        }
         println!(
-            "the history lacks entry {gap}, as it does where the node took a leader's snapshot; \
-             replay another node's journal for what follows"
+            "{partition:?}: ran {} steps again from {} entries: {} diverged",
+            replay.steps,
+            replay.entries,
+            replay.diverged.len()
         );
+        if let Some(gap) = replay.gap {
+            println!(
+                "the history lacks entry {gap}, as it does where the node took a leader's \
+                 snapshot; replay another node's journal for what follows"
+            );
+        }
+        if replay.last > replay.committed {
+            println!(
+                "commit confirmed through {}, tail through {} unverified",
+                replay.committed, replay.last
+            );
+        }
+        diverged |= !replay.diverged.is_empty()
+            || replay.gap.is_some()
+            || replay.last > replay.committed
+            || replay.steps == 0;
     }
-    if !replay.diverged.is_empty() {
+    if diverged {
         process::exit(1);
     }
     Ok(())

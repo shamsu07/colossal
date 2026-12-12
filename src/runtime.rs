@@ -8,7 +8,7 @@
 //!
 //! The leader applies what it journals before it commits, so its state is that of the log only
 //! while nothing is left unproposed: it snapshots only then, and saves the snapshot only once the
-//! entries it covers have committed.
+//! entries it covers have committed and are durable here.
 //!
 //! Agents' state lives in the partition's store, which holds only what has committed: the leader
 //! keeps what its steps wrote in memory until their entries commit, and steps read it from there
@@ -24,6 +24,7 @@ use raft::eraftpb::Message;
 use crate::agent::{
     Agent, AgentId, Answer, Call, Event, Handle, Job, State, Step, Template, TenantId,
 };
+use crate::journal::{Journal, Saved, Write};
 use crate::partition::{Admission, Channels, Letter, Mail, Partition};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
@@ -63,7 +64,8 @@ pub struct Runtime {
     released: Vec<Call>,
     mail: Vec<Mail>,
     receipts: Vec<Receipt>,
-    /// A snapshot of the state through the entry at its index, saved once that entry commits.
+    /// A snapshot of the state through the entry at its index, saved once the replica has applied
+    /// that entry.
     unsaved: Option<(u64, Vec<u8>)>,
     /// What the leader's steps wrote that the store won't hold until their entries commit: each
     /// agent's latest values, and how many entries they come from.
@@ -73,17 +75,41 @@ pub struct Runtime {
     unwritten: Vec<(AgentId, State)>,
     /// Set while a change may write the journal, and left set if it fails.
     stopped: bool,
+    /// The journal, for a runtime on its own. A node's runtimes share the node's.
+    journal: Option<Journal>,
 }
 
 impl Runtime {
     /// Opens node `node` of the group `members` that holds `partition`, with its journal at
     /// `path` and its store beside it, at `path` with the extension `store`. Recorded agents come
-    /// back as they are added again.
+    /// back as they are added again. Each change returns once what it journaled is durable.
     pub fn open(path: &Path, partition: Partition, node: u64, members: &[u64]) -> Result<Self> {
+        let (journal, mut saved) =
+            Journal::open_partition(path, node, partition.depth, partition.prefix, members)?;
+        let saved = saved.remove(&partition.prefix).unwrap_or_default();
+        let store = path.with_extension("store");
+        let mut runtime = Self::with_log(saved, &store, partition, node, members, &journal)?;
+        runtime.journal = Some(journal);
+        Ok(runtime)
+    }
+
+    /// A runtime that shares a node's journal, which holds `saved` of its log. Its changes leave
+    /// what they journal for the node to take (see [`Runtime::take_writes`]).
+    pub(crate) fn with_log(
+        saved: Saved,
+        store: &Path,
+        partition: Partition,
+        node: u64,
+        members: &[u64],
+        journal: &Journal,
+    ) -> Result<Self> {
+        let (minimum, maximum) = journal.store_range(partition.prefix);
+        let store = Store::open(store, journal.id(), partition.prefix, minimum, maximum)?;
         Ok(Self {
             partition,
-            replica: Replica::open(path, node, members)?,
-            store: Store::open(&path.with_extension("store"))?,
+            replica: Replica::new(saved, node, members, partition.prefix)?,
+            store,
+            last_job: AgentId(0),
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
@@ -93,7 +119,6 @@ impl Runtime {
             batch: Batch::default(),
             unproposed: Vec::new(),
             ready: BTreeSet::new(),
-            last_job: AgentId(0),
             backlog: HashMap::new(),
             waiting: Vec::new(),
             released: Vec::new(),
@@ -103,6 +128,7 @@ impl Runtime {
             unstored: HashMap::new(),
             unwritten: Vec::new(),
             stopped: false,
+            journal: None,
         })
     }
 
@@ -175,6 +201,14 @@ impl Runtime {
 
     pub(crate) fn term(&self) -> u64 {
         self.replica.term()
+    }
+
+    pub(crate) fn read_index(&mut self, token: u64) {
+        self.replica.read_index(token);
+    }
+
+    pub(crate) fn confirmed_read(&self) -> u64 {
+        self.replica.confirmed_read()
     }
 
     /// Queues `event` for agent `id`, which may be added later. Fails with [`Error::Busy`] if the
@@ -399,7 +433,8 @@ impl Runtime {
     /// Proposes what this node has taken and journaled since it last did, as one log entry, and
     /// returns the calls that have committed since.
     pub fn propose(&mut self) -> Result<Vec<Call>> {
-        self.change(Self::propose_batch)
+        self.change(Self::propose_batch)?;
+        Ok(mem::take(&mut self.released))
     }
 
     /// Runs steps in `workers`, one at a time, until no agent has one to start, then proposes
@@ -418,28 +453,71 @@ impl Runtime {
                     runtime.finish(workers.run(job)?);
                 }
             }
-        })
+        })?;
+        Ok(mem::take(&mut self.released))
     }
 
-    /// The agent's state as of the entries this node has applied, which on the leader may not be
-    /// committed yet.
+    /// This replica's committed state. For a quorum-confirmed read use the network client.
     pub fn state(&self, id: AgentId) -> Result<State> {
+        self.committed_state(id)
+    }
+
+    pub(crate) fn committed_state(&self, id: AgentId) -> Result<State> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
         if !self.agents.contains_key(&id) {
             return Err(Error::NoAgent(id));
         }
-        read_state(&self.store, &self.unstored, id)
+        Ok(self.store.state(id)?)
+    }
+
+    /// What this runtime's log has to write, for a node that shares its journal. The node makes it
+    /// durable, then calls [`Runtime::persisted`] before it changes this runtime again.
+    pub(crate) fn take_writes(&mut self) -> Vec<Write> {
+        self.replica.take_writes()
+    }
+
+    /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
+    /// since.
+    pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
+        self.change(|runtime| {
+            runtime.replica.persisted();
+            runtime.catch_up()
+        })?;
+        Ok(mem::take(&mut self.released))
     }
 
     /// Fail-stop: if a change that may write the journal fails, memory may no longer match the
-    /// disk, so the node refuses everything until reopened.
+    /// disk, so the node refuses everything until reopened. A runtime on its own makes what the
+    /// change journaled durable before it returns.
     fn change<T>(&mut self, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.stopped {
             return Err(Error::Stopped);
         }
         self.stopped = true;
         let value = change(self)?;
+        if let Some(mut journal) = self.journal.take() {
+            let persisted = self.persist(&mut journal);
+            self.journal = Some(journal);
+            persisted?;
+        }
         self.stopped = false;
         Ok(value)
+    }
+
+    /// Writes and syncs what the log has to write until catching up leaves nothing more.
+    fn persist(&mut self, journal: &mut Journal) -> Result<()> {
+        loop {
+            let writes = self.replica.take_writes();
+            if writes.is_empty() {
+                return Ok(());
+            }
+            journal.write(self.partition.prefix, writes)?;
+            journal.sync()?;
+            self.replica.persisted();
+            self.catch_up()?;
+        }
     }
 
     fn check_serving(&self) -> Result<()> {
@@ -576,7 +654,7 @@ impl Runtime {
         }
     }
 
-    fn propose_batch(&mut self) -> Result<Vec<Call>> {
+    fn propose_batch(&mut self) -> Result<()> {
         self.check_serving()?;
         if !self.batch.is_empty() {
             let index = self
@@ -586,8 +664,7 @@ impl Runtime {
             self.waiting
                 .extend(self.unproposed.drain(..).map(|release| (index, release)));
         }
-        self.catch_up()?;
-        Ok(mem::take(&mut self.released))
+        self.catch_up()
     }
 
     /// Applies newly committed entries, releases calls that have committed, writes what they
@@ -598,7 +675,15 @@ impl Runtime {
     /// new leader releases every pending call, since it cannot know which ones the old leader
     /// released.
     fn catch_up(&mut self) -> Result<()> {
-        let mut committed = self.replica.advance()?;
+        let mut committed = self.replica.advance();
+        // A peer snapshot replaces the log. Never advance the store past a snapshot that
+        // could still disappear on a crash. persisted() calls us again after the sync.
+        if self.replica.restoring() {
+            if self.serving {
+                self.reset();
+            }
+            return Ok(());
+        }
         let deposed = self.serving && !self.replica.can_serve();
         if deposed || self.replica.snapshot().0 > self.applied {
             self.reset();
@@ -621,7 +706,7 @@ impl Runtime {
             self.mail.extend(self.channels.lead());
             self.ready.extend(self.agents.keys());
         }
-        let commit = self.replica.commit_index();
+        let commit = self.replica.applied();
         for (_, release) in self.waiting.extract_if(.., |(index, _)| *index <= commit) {
             match release {
                 Release::Call(call) => self.released.push(call),
@@ -649,6 +734,9 @@ impl Runtime {
         // may also hold what later entries wrote, which the follower then writes again.
         let store = &self.store;
         self.replica.fill_snapshots(|data| {
+            if record::has_store(data)? {
+                return Ok(());
+            }
             let mut batch = Batch::default();
             store.each(|id, state| batch.append_state(id, &state))?;
             data.extend(batch.into_bytes());
@@ -658,7 +746,8 @@ impl Runtime {
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.store.write(&mem::take(&mut self.unwritten))?;
+        self.store
+            .write(self.replica.applied(), &mem::take(&mut self.unwritten))?;
         Ok(())
     }
 
@@ -673,7 +762,8 @@ impl Runtime {
     }
 
     /// Snapshots the state once the log has outgrown its last snapshot, and saves the snapshot,
-    /// trimming the log behind it, once the entries it holds have committed. The state is that of
+    /// trimming the log behind it, once the replica has applied the entries it holds (see
+    /// [`Replica::applied`]). The state is that of
     /// the entries through `applied` only while the leader has nothing unproposed, so a leader
     /// can snapshot what it has run ahead of the log and need not stop to let commits catch up.
     fn compact(&mut self) -> Result<()> {
@@ -682,10 +772,10 @@ impl Runtime {
         {
             self.unsaved = Some((self.applied, self.snapshot()));
         }
-        let commit = self.replica.commit_index();
-        if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= commit) {
+        let applied = self.replica.applied();
+        if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
             // What the trimmed entries wrote must be on disk before they go.
-            self.store.sync()?;
+            self.store.sync(index)?;
             self.replica.compact(index, snapshot)?;
         }
         Ok(())
@@ -760,6 +850,7 @@ impl Runtime {
 
     fn apply(&mut self, record: Record) {
         match record {
+            Record::Agent(id, AgentRecord::State(state)) => self.unwritten.push((id, state)),
             Record::Agent(id, record) => self.apply_to(id, record),
             Record::Sent {
                 sender,

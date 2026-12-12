@@ -10,8 +10,14 @@
 //! repairs lost mail.
 //!
 //! A client hears that its input was taken only once it has committed (see [`Runtime::receipt`]).
+//! A state request waits until a quorum confirms the leader and that leader has applied the
+//! committed log through the read index. Reads in one batch share a round of heartbeats.
+//!
+//! The partitions share one journal, so that one sync makes durable what all of them wrote since
+//! the last (L2-D2). [`Node::propose`] syncs, once the caller has handed the node what arrived: the
+//! more that arrives between syncs, the more each one carries, as in a group commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::{fmt, fs, mem};
@@ -19,6 +25,7 @@ use std::{fmt, fs, mem};
 use raft::raw_node::is_local_msg;
 
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
+use crate::journal::Journal;
 use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
@@ -31,6 +38,8 @@ pub use client::Client;
 pub use wire::{Reply, Request};
 
 const RESEND: u64 = 10;
+/// Maximum pending reads on an isolated partition.
+const MAX_READS: usize = 1_024;
 
 /// A cluster's nodes, and the depth of its partitions. Every node and client of it must agree.
 #[derive(Debug, Clone)]
@@ -43,34 +52,64 @@ pub struct Cluster {
 pub struct Node {
     id: u64,
     cluster: Cluster,
+    journal: Journal,
+    stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
     ticks: u64,
     /// Replies waiting on a receipt, by its token, and the connection they go to.
     held: BTreeMap<u64, (u64, Reply)>,
+    reads: BTreeMap<Partition, Reads>,
     tokens: u64,
     messages: Vec<(u64, Request)>,
     replies: Vec<(u64, Reply)>,
 }
 
+#[derive(Default)]
+struct Reads {
+    queue: VecDeque<Read>,
+    /// The last token for which we have sent a quorum request.
+    sent: u64,
+}
+
+struct Read {
+    connection: u64,
+    agent: AgentId,
+    token: u64,
+    term: u64,
+}
+
 impl Node {
-    /// Opens node `id` of `cluster`, with its journals in `dir`.
+    /// Opens node `id` of `cluster`, with its journal at `dir/journal` and each partition's store
+    /// beside it.
     pub fn open(dir: &Path, id: u64, cluster: Cluster) -> Result<Self> {
+        if id == raft::INVALID_ID || !cluster.nodes.contains_key(&id) {
+            return Err(Error::NotMember(id));
+        }
+        if cluster.nodes.contains_key(&raft::INVALID_ID) || u32::from(cluster.depth) >= u64::BITS {
+            return Err(Error::Refused("invalid cluster configuration".into()));
+        }
         fs::create_dir_all(dir)?;
         let members: Vec<u64> = cluster.nodes.keys().copied().collect();
+        let (journal, mut saved) =
+            Journal::open_node(&dir.join("journal"), id, cluster.depth, &members)?;
         let mut partitions = BTreeMap::new();
         for partition in Partition::all(cluster.depth) {
-            let path = dir.join(format!("partition-{}", partition.prefix));
-            let runtime = Runtime::open(&path, partition, id, &members)?;
+            let saved = saved.remove(&partition.prefix).unwrap_or_default();
+            let store = dir.join(format!("partition-{}.store", partition.prefix));
+            let runtime = Runtime::with_log(saved, &store, partition, id, &members, &journal)?;
             partitions.insert(partition, runtime);
         }
         Ok(Self {
             id,
             cluster,
+            journal,
+            stopped: false,
             partitions,
             next_partition: 0,
             ticks: 0,
             held: BTreeMap::new(),
+            reads: BTreeMap::new(),
             tokens: 0,
             messages: Vec::new(),
             replies: Vec::new(),
@@ -80,10 +119,12 @@ impl Node {
     /// Adds agent `id` to its partition (see [`Runtime::add`]). Every node must add the same
     /// agents.
     pub fn add(&mut self, id: AgentId, tenant: TenantId, template: &Template) -> Result<()> {
+        self.check_running()?;
         self.runtime(id).add(id, tenant, template)
     }
 
     pub fn tick(&mut self) -> Result<()> {
+        self.check_running()?;
         self.ticks += 1;
         for runtime in self.partitions.values_mut() {
             runtime.tick()?;
@@ -97,6 +138,7 @@ impl Node {
     /// Takes `request`, which arrived on `connection`, a number of the caller's that replies to it
     /// go back to.
     pub fn receive(&mut self, connection: u64, request: Request) -> Result<()> {
+        self.check_running()?;
         match request {
             Request::Raft(partition, message) => {
                 let from = message.from;
@@ -125,14 +167,23 @@ impl Node {
                 self.reply_once_committed(connection, holder, taken.map(Reply::Granted));
             }
             Request::State(agent) => {
-                let runtime = self.runtime(agent);
-                let state = if runtime.is_serving() {
-                    runtime.state(agent).map(Reply::State)
+                let partition = Partition::of(agent, self.cluster.depth);
+                let runtime = &self.partitions[&partition];
+                let reads = self.reads.entry(partition).or_default();
+                if !runtime.is_serving() {
+                    self.replies
+                        .push((connection, Reply::NotLeader(runtime.leader())));
+                } else if reads.queue.len() >= MAX_READS {
+                    self.replies.push((connection, Reply::Busy));
                 } else {
-                    Err(Error::NotServing)
-                };
-                let reply = self.reply_or_refuse(agent, state);
-                self.replies.push((connection, reply));
+                    self.tokens += 1;
+                    reads.queue.push_back(Read {
+                        agent,
+                        connection,
+                        token: self.tokens,
+                        term: runtime.term(),
+                    });
+                }
             }
         }
         Ok(())
@@ -147,6 +198,7 @@ impl Node {
     /// Resume after the last partition served. A busy partition may fill a batch, never all
     /// future batches while another partition has work.
     fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+        self.check_running()?;
         let mut jobs = Vec::new();
         let count = self.partitions.len() as u64;
         for _ in 0..count {
@@ -172,21 +224,66 @@ impl Node {
         self.runtime(answer.agent).finish(answer);
     }
 
-    /// Proposes each partition this node serves (see [`Runtime::propose`]), and returns the calls
-    /// its agents wait on.
+    /// Proposes each partition this node serves (see [`Runtime::propose`]), makes durable what
+    /// every partition has journaled since the last time, and returns the calls its agents wait
+    /// on. Call it each time the node has been handed what arrived: until then, entries don't
+    /// commit, and a follower's messages wait.
     pub fn propose(&mut self) -> Result<Vec<Call>> {
+        self.check_running()?;
+        // take_writes drains per-partition queues. Once a shared write fails no replica
+        // can safely continue with a partial batch.
+        self.stopped = true;
+        let calls = self.persist_batch()?;
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    fn check_running(&self) -> Result<()> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
+        Ok(())
+    }
+
+    fn persist_batch(&mut self) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
-        for runtime in self.partitions.values_mut() {
+        for (partition, runtime) in &mut self.partitions {
             if runtime.is_serving() {
+                if let Some(reads) = self.reads.get_mut(partition)
+                    && let Some(last) = reads.queue.back()
+                    && last.term == runtime.term()
+                    && last.token > reads.sent
+                {
+                    runtime.read_index(last.token);
+                    reads.sent = last.token;
+                }
                 calls.extend(runtime.propose()?);
             }
         }
-        Ok(calls)
+        // What commits once synced may let partitions compact, which writes again.
+        loop {
+            let mut written = Vec::new();
+            for (partition, runtime) in &mut self.partitions {
+                let writes = runtime.take_writes();
+                if !writes.is_empty() {
+                    self.journal.write(partition.prefix, writes)?;
+                    written.push(runtime);
+                }
+            }
+            if written.is_empty() {
+                return Ok(calls);
+            }
+            self.journal.sync()?;
+            for runtime in written {
+                calls.extend(runtime.persisted()?);
+            }
+        }
     }
 
     /// Delivers the result of `call`. A late or repeated one is dropped, and if this node has lost
     /// the lead, the new leader makes the call again.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
+        self.check_running()?;
         match self.runtime(call.agent).resume(call, result) {
             Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => Ok(()),
             Err(err) => Err(err),
@@ -195,24 +292,32 @@ impl Node {
 
     /// Requests for other nodes, by node.
     pub fn take_messages(&mut self) -> Vec<(u64, Request)> {
+        if self.stopped {
+            return Vec::new();
+        }
         self.collect();
         mem::take(&mut self.messages)
     }
 
     /// Replies for clients, by connection.
     pub fn take_replies(&mut self) -> Vec<(u64, Reply)> {
+        if self.stopped {
+            return Vec::new();
+        }
         self.collect();
         mem::take(&mut self.replies)
     }
 
-    /// Agent `id`'s state as this node has applied it.
+    /// Local committed state, possibly stale. Use [`Request::State`] for a quorum-confirmed read.
     pub fn state(&self, id: AgentId) -> Result<State> {
+        self.check_running()?;
         let partition = Partition::of(id, self.cluster.depth);
-        self.partitions[&partition].state(id)
+        self.partitions[&partition].committed_state(id)
     }
 
     /// The term in which this node serves `partition`'s lead, if it does.
     pub fn serves(&self, partition: Partition) -> Option<u64> {
+        self.check_running().ok()?;
         let runtime = self.partitions.get(&partition)?;
         runtime.is_serving().then(|| runtime.term())
     }
@@ -269,6 +374,23 @@ impl Node {
             mail.extend(runtime.take_mail());
             receipts.extend(runtime.take_receipts());
         }
+        for (partition, reads) in &mut self.reads {
+            let runtime = &self.partitions[partition];
+            while let Some(read) = reads.queue.front() {
+                let reply = if !runtime.is_serving() || runtime.term() != read.term {
+                    Reply::NotLeader(runtime.leader())
+                } else if read.token <= runtime.confirmed_read() {
+                    match runtime.committed_state(read.agent) {
+                        Ok(state) => Reply::State(state),
+                        Err(err) => Reply::Failed(err.to_string()),
+                    }
+                } else {
+                    break;
+                };
+                self.replies.push((read.connection, reply));
+                reads.queue.pop_front();
+            }
+        }
         for receipt in receipts {
             let (token, committed) = match receipt {
                 Receipt::Committed(token) => (token, true),
@@ -312,6 +434,48 @@ mod tests {
                 .collect(),
             depth,
         }
+    }
+
+    #[test]
+    fn a_journal_belongs_to_one_node_and_topology() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |id, depth, members: &[u64]| Node::open(dir.path(), id, cluster(depth, members));
+        let members = &[1, 2, 3];
+        drop(open(1, 0, members).unwrap());
+        assert!(open(2, 0, members).is_err());
+        assert!(open(1, 1, members).is_err());
+        assert!(open(1, 0, &[1, 2]).is_err());
+        open(1, 0, members).unwrap();
+    }
+
+    #[test]
+    fn legacy_or_missing_node_logs_cannot_start_a_new_history() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["partition-0", "partition-0.store"] {
+            let path = dir.path().join(file);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(file), b"legacy").unwrap();
+            assert!(Node::open(&path, 1, cluster(0, &[1])).is_err());
+            assert!(!path.join("journal").exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_write_stops_every_partition() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
+        node.journal.fail_next_write();
+        for _ in 0..40 {
+            node.tick().unwrap();
+            if node.propose().is_err() {
+                break;
+            }
+        }
+        assert!(matches!(node.propose(), Err(Error::Stopped)));
+        assert!(matches!(node.tick(), Err(Error::Stopped)));
+        assert!(matches!(node.state(AgentId(1)), Err(Error::Stopped)));
+        assert!(node.take_messages().is_empty());
+        assert!(node.take_replies().is_empty());
     }
 
     #[test]

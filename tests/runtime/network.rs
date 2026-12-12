@@ -5,11 +5,108 @@ use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal::{Client, Cluster};
+use colossal::{Client, Cluster, Node, Reply, Request};
+use raft::eraftpb::MessageType;
 
 use super::*;
 
 const NODE: &str = env!("CARGO_BIN_EXE_colossal");
+
+/// Advances a three-node cluster to quiescence, optionally losing all append requests while
+/// delivering heartbeats. This lets a quorum confirm a read while a step remains uncommitted.
+fn exchange(nodes: &mut BTreeMap<u64, Node>, drop_appends: bool) {
+    for _ in 0..100 {
+        let mut messages = Vec::new();
+        for node in nodes.values_mut() {
+            node.propose().unwrap();
+            messages.extend(node.take_messages());
+        }
+        if messages.is_empty() {
+            return;
+        }
+        for (to, request) in messages {
+            if drop_appends
+                && matches!(&request, Request::Raft(_, msg) if msg.msg_type() == MessageType::MsgAppend)
+            {
+                continue;
+            }
+            nodes.get_mut(&to).unwrap().receive(0, request).unwrap();
+        }
+    }
+    panic!("messages did not settle");
+}
+
+#[test]
+fn a_read_needs_a_fresh_quorum_and_excludes_speculative_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = AgentId(1);
+    let cluster = Cluster {
+        nodes: (1..=3)
+            .map(|id| (id, "127.0.0.1:0".parse().unwrap()))
+            .collect(),
+        depth: 0,
+    };
+    let mut nodes = BTreeMap::new();
+    for id in 1..=3 {
+        let mut node = Node::open(&dir.path().join(id.to_string()), id, cluster.clone()).unwrap();
+        node.add(agent, TENANT, &Template::new(&tally())).unwrap();
+        nodes.insert(id, node);
+    }
+    let leader = (0..80)
+        .find_map(|_| {
+            for node in nodes.values_mut() {
+                node.tick().unwrap();
+            }
+            exchange(&mut nodes, false);
+            nodes
+                .iter()
+                .find_map(|(&id, node)| node.serves(Partition::ALL).map(|_| id))
+        })
+        .expect("leader");
+    let node = nodes.get_mut(&leader).unwrap();
+    node.receive(
+        1,
+        Request::Send {
+            request: RequestId(1),
+            agent,
+            event: b"x".to_vec(),
+        },
+    )
+    .unwrap();
+    exchange(&mut nodes, false);
+    let node = nodes.get_mut(&leader).unwrap();
+    assert_eq!(node.take_replies(), [(1, Reply::Done)]);
+    let mut workers = Workers::new(Path::new(WORKER));
+    let job = node.take_jobs().unwrap().pop().unwrap();
+    node.finish(workers.run(job).unwrap());
+    node.propose().unwrap();
+    node.receive(2, Request::State(agent)).unwrap();
+    node.receive(3, Request::State(agent)).unwrap();
+    node.propose().unwrap();
+    assert!(node.take_replies().is_empty());
+    exchange(&mut nodes, true);
+
+    let node = nodes.get_mut(&leader).unwrap();
+    let empty = Reply::State(BTreeMap::new());
+    assert_eq!(node.take_replies(), [(2, empty.clone()), (3, empty)]);
+    assert!(node.state(agent).unwrap().is_empty());
+
+    // The previous quorum cannot authorize a new request after isolation.
+    node.receive(4, Request::State(agent)).unwrap();
+    node.propose().unwrap();
+    assert!(node.take_replies().is_empty());
+    for _ in 0..40 {
+        node.tick().unwrap();
+        node.propose().unwrap();
+        if node.serves(Partition::ALL).is_none() {
+            break;
+        }
+    }
+    assert!(matches!(
+        node.take_replies().as_slice(),
+        [(4, Reply::NotLeader(_))]
+    ));
+}
 
 /// Node processes 1 to 3, killed when dropped.
 struct Nodes {
@@ -71,7 +168,7 @@ impl Nodes {
         nodes
     }
 
-    /// Starts node `id`, or starts it again from its journals.
+    /// Starts node `id`, or starts it again from its journal.
     fn restart(&mut self, id: u64) {
         let dir = self.dir.path().join(id.to_string());
         let child = Command::new(NODE)

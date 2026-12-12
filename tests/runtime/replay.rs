@@ -1,11 +1,12 @@
 //! Running a partition's history again, offline.
 
-use std::fs;
 use std::path::Path;
 
-use colossal::{AgentId, Handle, Template, TenantId, Workers, replay};
+use colossal::{AgentId, Handle, Partition, Template, TenantId, Workers, replay};
 
-use super::{COUNTER, Runner, TENANT, WORKER, amount_call, forward, open, relay, stamp, tally};
+use super::{
+    COUNTER, Runner, TENANT, WORKER, amount_call, forward, open, relay, stamp, tally, trimmed,
+};
 
 /// The counter, the tally, the stamp and the relay, as agents 1 to 4, with `counter` as agent 1's
 /// code.
@@ -52,14 +53,10 @@ fn every_journaled_step_runs_again_to_the_same_outcome() {
     runtime.send(AgentId(1), b"increment").unwrap();
     amount_call(&mut runtime, AgentId(1));
     drop(runtime);
-    let bytes = fs::metadata(&path).unwrap().len();
-    assert!(
-        bytes < 128 << 10,
-        "{bytes} bytes: the journal was never trimmed"
-    );
+    assert!(trimmed(&path), "the journal was never trimmed");
 
     let mut workers = Workers::new(Path::new(WORKER));
-    let replay = replay(&path, &agents(COUNTER), &mut workers).unwrap();
+    let replay = replay(&path, Partition::ALL, &agents(COUNTER), &mut workers).unwrap();
     let diverged: Vec<String> = replay.diverged.iter().map(ToString::to_string).collect();
     assert!(diverged.is_empty(), "{diverged:#?}");
     assert_eq!((replay.steps, replay.gap), (steps + 1, None));
@@ -75,7 +72,7 @@ fn a_step_that_runs_to_another_outcome_is_reported() {
 
     // Agent 1's code changed: each of its steps runs to another outcome, and only its.
     let mut workers = Workers::new(Path::new(WORKER));
-    let replay = replay(&path, &agents(&tally()), &mut workers).unwrap();
+    let replay = replay(&path, Partition::ALL, &agents(&tally()), &mut workers).unwrap();
     assert_eq!(replay.steps, steps);
     assert_eq!(replay.diverged.len(), 4);
     assert!(replay.diverged.iter().all(|step| step.agent == AgentId(1)));

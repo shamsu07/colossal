@@ -15,6 +15,7 @@ use std::path::Path;
 use super::{Requests, apply, digest_of};
 use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
 use crate::journal;
+use crate::partition::Partition;
 use crate::record::{self, AgentRecord, Record};
 use crate::worker::Workers;
 use crate::{Error, Result};
@@ -24,6 +25,10 @@ use crate::{Error, Result};
 pub struct Replay {
     /// How many entries the history held, from the first.
     pub entries: u64,
+    /// Highest index proven committed by this copy of the journal.
+    pub committed: u64,
+    /// Last log index, including entries whose commitment this node cannot prove.
+    pub last: u64,
     /// How many steps ran again.
     pub steps: u64,
     /// The steps that ran to another outcome than the one journaled, in the order they were
@@ -57,9 +62,9 @@ impl fmt::Display for Divergence {
     }
 }
 
-/// Runs again, in `workers`, each step of `agents` that the history of the journal at `path`
-/// holds, and reports those that don't reproduce. Each agent comes with its tenant and code, as
-/// [`Runtime::add`](super::Runtime::add) takes them; other agents' steps are left out.
+/// Runs again, in `workers`, each step of `agents` that the history of `partition` in the journal
+/// at `path` holds, and reports those that don't reproduce. Each agent comes with its tenant and
+/// code, as [`Runtime::add`](super::Runtime::add) takes them; other agents' steps are left out.
 ///
 /// Reads the journal and its archive without writing, so it can replay a stopped node's journal,
 /// or a copy. A node that took a leader's snapshot in place of entries it lacked has a gap in its
@@ -67,6 +72,7 @@ impl fmt::Display for Divergence {
 /// when sent, not as of the snapshot's last entry.
 pub fn replay(
     path: &Path,
+    partition: Partition,
     agents: &[(AgentId, TenantId, Template)],
     workers: &mut Workers,
 ) -> Result<Replay> {
@@ -79,7 +85,7 @@ pub fn replay(
     // What is queued, which only admission needs.
     let mut backlog = 0;
     let mut replay = Replay::default();
-    let gap = journal::history(path, |entry| {
+    let history = journal::history(path, partition.depth, partition.prefix, |entry| {
         for record in record::decode(&entry.data)? {
             let (id, record) = match record {
                 Record::Agent(id, record) => (id, record),
@@ -132,6 +138,8 @@ pub fn replay(
         replay.entries += 1;
         Ok(())
     })?;
-    replay.gap = gap;
+    replay.gap = history.gap;
+    replay.committed = history.committed;
+    replay.last = history.last;
     Ok(replay)
 }

@@ -1,8 +1,8 @@
 //! Agents' state on disk: what their finished invocations wrote, as far as the log has committed.
 //! Knows nothing of the log. Memory holds only what the store caches (L6-D4).
 //!
-//! A write is durable once a later [`Store::sync`] returns. A crash loses the writes since the
-//! last sync, and keeps the rest in order. Each write sets keys to what the log says and none
+//! A write is durable once a later [`Store::sync`] returns. Each commit binds the values to a
+//! journal, partition, and applied index. Each write sets keys to what the log says and none
 //! removes one, so applying the log again from any entry the store already holds ends in the same
 //! state: what the caller must not do is trim the log past the last sync, just as etcd trims its
 //! log only behind what its backend has committed.
@@ -12,34 +12,76 @@
 //! long values are written about once (L2-D4). A B-tree also writes each value once per put, but
 //! rewrites a whole page for a small one; gate G2.4 will tell whether that is too much.
 
+use std::fs::File;
 use std::path::Path;
 
 use redb::{Database, Durability, Error, ReadableDatabase, ReadableTable, TableDefinition};
 
-use crate::Result;
 use crate::agent::{AgentId, State};
+use crate::{Error as RuntimeError, Result};
 
 /// Each agent's keys, in order of agent and then key.
 const STATE: TableDefinition<(u64, &str), &str> = TableDefinition::new("state");
+
+/// One row, in the same transaction as the last write.
+const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("position");
 
 /// How much of a partition's store stays in memory. A node of 64 partitions spends at most 1 GiB,
 /// redb's default for one store.
 const CACHE: usize = 16 << 20;
 
-pub(crate) struct Store(Database);
+pub(crate) struct Store {
+    database: Database,
+    journal: u128,
+    group: u64,
+    applied: u64,
+}
 
 impl Store {
-    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
-        let database = Database::builder().set_cache_size(CACHE).create(path)?;
-        let transaction = database.begin_write()?;
-        transaction.open_table(STATE)?;
-        transaction.commit()?;
-        Ok(Self(database))
+    /// The store must cover everything missing from the log and cannot be newer than its tail.
+    pub(crate) fn open(
+        path: &Path,
+        journal: u128,
+        group: u64,
+        minimum: u64,
+        maximum: u64,
+    ) -> Result<Self> {
+        let mut builder = Database::builder();
+        builder.set_cache_size(CACHE);
+        let (database, applied) = if path.try_exists()? {
+            let database = builder.open(path).map_err(Error::from)?;
+            let (source, partition, index) = position(&database)?.ok_or_else(|| {
+                RuntimeError::Corrupt(format!("missing store position for group {group}"))
+            })?;
+            if (source, partition) != (journal, group) || !(minimum..=maximum).contains(&index) {
+                return Err(RuntimeError::Corrupt(format!(
+                    "store for group {group}: unexpected journal, group or index {index} (expected {minimum}..={maximum})"
+                )));
+            }
+            (database, index)
+        } else {
+            if minimum > 0 {
+                return Err(RuntimeError::Corrupt(format!(
+                    "missing store for group {group} at compacted index {minimum}"
+                )));
+            }
+            let database = builder.create(path).map_err(Error::from)?;
+            initialize(&database, journal, group)?;
+            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+            File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
+            (database, 0)
+        };
+        Ok(Self {
+            database,
+            journal,
+            group,
+            applied,
+        })
     }
 
     /// What agent `id`'s finished invocations wrote.
     pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
-        let transaction = self.0.begin_read()?;
+        let transaction = self.database.begin_read()?;
         let table = transaction.open_table(STATE)?;
         let mut state = State::new();
         for pair in table.range((id.0, "")..)? {
@@ -55,7 +97,7 @@ impl Store {
 
     /// Calls `visit` with each agent that has state, and its state, in order of agent.
     pub(crate) fn each(&self, mut visit: impl FnMut(AgentId, State)) -> Result<(), Error> {
-        let transaction = self.0.begin_read()?;
+        let transaction = self.database.begin_read()?;
         let table = transaction.open_table(STATE)?;
         let mut current: Option<(AgentId, State)> = None;
         for pair in table.iter()? {
@@ -74,11 +116,11 @@ impl Store {
     }
 
     /// Sets each agent's keys to the values it is paired with, in one write.
-    pub(crate) fn write(&mut self, writes: &[(AgentId, State)]) -> Result<(), Error> {
+    pub(crate) fn write(&mut self, index: u64, writes: &[(AgentId, State)]) -> Result<(), Error> {
         if writes.is_empty() {
             return Ok(());
         }
-        let mut transaction = self.0.begin_write()?;
+        let mut transaction = self.database.begin_write()?;
         transaction.set_durability(Durability::None)?;
         {
             let mut table = transaction.open_table(STATE)?;
@@ -88,15 +130,42 @@ impl Store {
                 }
             }
         }
-        transaction.commit()?;
-        Ok(())
+        self.commit(transaction, index)
     }
 
     /// Makes every write so far durable.
-    pub(crate) fn sync(&mut self) -> Result<(), Error> {
-        self.0.begin_write()?.commit()?;
+    pub(crate) fn sync(&mut self, index: u64) -> Result<(), Error> {
+        self.commit(self.database.begin_write()?, index)
+    }
+
+    fn commit(&mut self, transaction: redb::WriteTransaction, index: u64) -> Result<(), Error> {
+        // Recovery can reapply committed entries already present on disk.
+        let index = index.max(self.applied);
+        transaction
+            .open_table(POSITION)?
+            .insert((), (self.journal, self.group, index))?;
+        transaction.commit()?;
+        self.applied = index;
         Ok(())
     }
+}
+
+fn initialize(database: &Database, journal: u128, group: u64) -> Result<(), Error> {
+    let transaction = database.begin_write()?;
+    transaction.open_table(STATE)?;
+    transaction
+        .open_table(POSITION)?
+        .insert((), (journal, group, 0))?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn position(database: &Database) -> Result<Option<(u128, u64, u64)>, Error> {
+    let transaction = database.begin_read()?;
+    transaction.open_table(STATE)?;
+    let table = transaction.open_table(POSITION)?;
+    let position = table.get(())?;
+    Ok(position.map(|value| value.value()))
 }
 
 #[cfg(test)]
@@ -113,15 +182,18 @@ mod tests {
     #[test]
     fn a_write_sets_keys_and_leaves_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("store")).unwrap();
+        let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
         store
-            .write(&[(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
+            .write(1, &[(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
             .unwrap();
         store
-            .write(&[
-                (AgentId(1), state(&[("b", "2")])),
-                (AgentId(2), state(&[("a", "3")])),
-            ])
+            .write(
+                2,
+                &[
+                    (AgentId(1), state(&[("b", "2")])),
+                    (AgentId(2), state(&[("a", "3")])),
+                ],
+            )
             .unwrap();
         assert_eq!(
             store.state(AgentId(1)).unwrap(),
@@ -144,16 +216,32 @@ mod tests {
     fn writes_survive_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
-        let mut store = Store::open(&path).unwrap();
+        let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
         store
-            .write(&[(AgentId(u64::MAX), state(&[("a", "1")]))])
+            .write(4, &[(AgentId(u64::MAX), state(&[("a", "1")]))])
             .unwrap();
-        store.sync().unwrap();
+        store.sync(3).unwrap();
         drop(store);
-        let store = Store::open(&path).unwrap();
+        let store = Store::open(&path, 5, 0, 4, 4).unwrap();
         assert_eq!(
             store.state(AgentId(u64::MAX)).unwrap(),
             state(&[("a", "1")])
         );
+    }
+
+    #[test]
+    fn a_compacted_store_must_match_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        assert!(Store::open(&path, 5, 0, 1, 1).is_err());
+        assert!(!path.exists());
+        Store::open(&path, 5, 0, 0, 0).unwrap().sync(4).unwrap();
+        for (id, group, lo, hi) in [(6, 0, 4, 4), (5, 1, 4, 4), (5, 0, 5, 6), (5, 0, 0, 3)] {
+            assert!(matches!(
+                Store::open(&path, id, group, lo, hi),
+                Err(RuntimeError::Corrupt(_))
+            ));
+        }
+        Store::open(&path, 5, 0, 4, 6).unwrap();
     }
 }

@@ -5,6 +5,7 @@ mod gateway;
 mod isolation;
 mod network;
 mod partitions;
+mod recovery;
 mod replay;
 mod simulation;
 
@@ -74,6 +75,12 @@ fn open(path: &Path, agents: &[&[u8]]) -> Runner {
             .unwrap();
     }
     runtime
+}
+
+/// Whether the journal at `path` has trimmed its log behind a snapshot, which moves what it trims
+/// to the archive.
+fn trimmed(path: &Path) -> bool {
+    path.with_extension("archive").exists()
 }
 
 fn count(runtime: &Runtime, id: AgentId) -> Option<String> {
@@ -311,8 +318,7 @@ fn a_restart_starts_from_a_snapshot_and_the_entries_after_it() {
         runtime.send(AgentId(1), &event).unwrap();
         call = Some(amount_call(&mut runtime, AgentId(1)));
     }
-    let bytes = fs::metadata(&path).unwrap().len();
-    assert!(bytes < 128 << 10, "{bytes} bytes kept of 256 KiB sent");
+    assert!(trimmed(&path), "never snapshotted");
 
     // The invocation left open replays from the snapshot: it waits on the same call.
     drop(runtime);
@@ -340,10 +346,11 @@ fn a_crash_that_loses_the_stores_last_writes_loses_no_state() {
     increment(&mut runtime, AgentId(1), b"increment");
     // Agent 2 fills the journal until it is trimmed behind a snapshot that holds all agent 1
     // wrote. The store is synced first.
-    let mut journal = 0;
+    // Trimming one group archives its entries. The shared file only shrinks on a
+    // later whole-file rewrite, which this test does not need to force.
     let mut increments = 0;
-    while fs::metadata(&path).unwrap().len() >= journal {
-        journal = fs::metadata(&path).unwrap().len();
+    while !trimmed(&path) {
+        assert!(increments < 16, "the partition never compacted");
         increment(&mut runtime, AgentId(2), &[b'x'; 8 << 10]);
         increments += 1;
     }
@@ -399,12 +406,13 @@ fn a_step_journals_its_event_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut runtime = open(&path, &[COUNTER]);
+    let before = fs::metadata(&path).unwrap().len();
     let event = vec![b'x'; 10_000];
     runtime.send(AgentId(1), &event).unwrap();
     amount_call(&mut runtime, AgentId(1));
 
-    // G2.1: a step journals at most its input and outputs, plus 256 bytes.
-    let bytes = fs::metadata(&path).unwrap().len();
+    // G2.1 applies to the bytes the step appends, excluding file creation and the election.
+    let bytes = fs::metadata(&path).unwrap().len() - before;
     let budget = event.len() + b"amount".len() + 256;
     assert!(bytes <= budget as u64, "{bytes} bytes");
 }
@@ -693,10 +701,10 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
         cluster.node(1).run().unwrap();
         cluster.settle(apart);
     }
-    let bytes = fs::metadata(cluster.dir.path().join("node1"))
-        .unwrap()
-        .len();
-    assert!(bytes < 128 << 10, "{bytes} bytes kept of 256 KiB sent");
+    assert!(
+        trimmed(&cluster.dir.path().join("node1")),
+        "never snapshotted"
+    );
 
     // The first snapshot node 1 sends is lost on the way, so it has to send another.
     cluster.node(1).tick().unwrap();
@@ -751,6 +759,7 @@ fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
     let mut replay = |id| {
         replay(
             &cluster.dir.path().join(format!("node{id}")),
+            Partition::ALL,
             &agents,
             &mut workers,
         )

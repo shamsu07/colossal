@@ -67,7 +67,8 @@ impl Client {
         }
     }
 
-    /// Agent `id`'s state on its partition's leader, which may not have committed yet.
+    /// Agent `id`'s committed state after the leader has confirmed its authority with a quorum.
+    /// A committed input may still be waiting for its agent to run.
     pub fn state(&mut self, id: AgentId) -> Result<State> {
         match self.request(id, &Request::State(id))? {
             Reply::State(state) => Ok(state),
