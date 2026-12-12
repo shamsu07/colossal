@@ -1,5 +1,6 @@
 //! Three node processes on localhost, carrying Raft messages and mail over TCP.
 
+use std::env;
 use std::net::TcpListener;
 use std::process::{Child, Command};
 use std::thread;
@@ -120,6 +121,10 @@ struct Nodes {
 impl Nodes {
     /// Starts a cluster whose partitions have depth `depth`.
     fn start(depth: u8, agents: &[(AgentId, &[u8])]) -> Self {
+        Self::with_tenants(depth, agents, 1)
+    }
+
+    fn with_tenants(depth: u8, agents: &[(AgentId, &[u8])], tenants: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         // Ports the system chose a moment ago, which nothing else on localhost should take first.
         let listeners: Vec<_> = (0..3)
@@ -152,7 +157,7 @@ impl Nodes {
             args.push(format!(
                 "{}:{}:{}",
                 agent.0,
-                TENANT.0,
+                1 + (agent.0 - 1) % tenants,
                 path(program).display()
             ));
         }
@@ -350,7 +355,14 @@ fn the_load_agent_detects_a_missing_step_even_if_a_duplicate_hides_it() {
 }
 
 const LOAD_AGENTS: u64 = 1_000;
-const LOAD_TIME: Duration = Duration::from_secs(5);
+fn setting(key: &str, default: u64, max: u64) -> u64 {
+    let value = env::var(key).map_or(default, |s| s.parse().unwrap());
+    assert!(
+        (1..=max).contains(&value),
+        "{key} must be between 1 and {max}"
+    );
+    value
+}
 type Counts = BTreeMap<AgentId, u32>;
 
 /// `cargo test --release --test runtime network::load -- --ignored --exact --nocapture`
@@ -361,7 +373,6 @@ type Counts = BTreeMap<AgentId, u32>;
 #[test]
 #[ignore = "a measurement: run it with --release --ignored --nocapture"]
 fn load() {
-    use std::env;
     use std::net::ToSocketAddrs;
 
     let wasm = load_agent();
@@ -383,19 +394,70 @@ fn load() {
             }))
             .collect();
         assert_eq!(nodes.len(), 3, "expected three host:port pairs");
-        run_load(&Cluster { nodes, depth });
+        let cluster = Cluster { nodes, depth };
+        if let Ok(path) = env::var("COLOSSAL_LOAD_VERIFY") {
+            let expected = read_counts(&fs::read_to_string(path).unwrap(), cluster.depth);
+            let total: u64 = expected.values().copied().map(u64::from).sum();
+            verify(cluster, expected);
+            println!("verified {total} inputs after restart");
+            return;
+        }
+        run_load(&cluster, None);
         return;
     }
     let agents: Vec<_> = (1..=LOAD_AGENTS)
         .map(|id| (AgentId(id), wasm.as_slice()))
         .collect();
-    for depth in [0, 3] {
-        let nodes = Nodes::start(depth, &agents);
-        run_load(&nodes.cluster);
+    assert!(env::var_os("COLOSSAL_LOAD_VERIFY").is_none());
+    assert!(env::var_os("COLOSSAL_LOAD_SAVE").is_none());
+    let tenants = setting("COLOSSAL_LOAD_TENANTS", 1, 8);
+    let depths =
+        env::var("COLOSSAL_LOAD_DEPTH").map_or_else(|_| vec![0, 3], |s| vec![s.parse().unwrap()]);
+    for depth in depths {
+        assert!(matches!(depth, 0 | 3));
+        let mut nodes = Nodes::with_tenants(depth, &agents, tenants);
+        run_load(&nodes.cluster.clone(), Some(&mut nodes));
     }
 }
 
-fn run_load(cluster: &Cluster) {
+/// Capture every agent, including those with no acknowledged inputs. A partial
+/// manifest, missing trailing lines or the wrong topology must fail the drill.
+fn write_counts(path: &str, expected: &Counts, depth: u8) {
+    use std::io::Write;
+    let mut file = fs::File::create_new(path).unwrap();
+    writeln!(file, "colossal-load-v1 {depth}").unwrap();
+    for id in (1..=LOAD_AGENTS).map(AgentId) {
+        writeln!(file, "{id} {}", expected.get(&id).copied().unwrap_or(0)).unwrap();
+    }
+    file.sync_all().unwrap();
+}
+
+fn read_counts(text: &str, depth: u8) -> Counts {
+    let mut lines = text.lines();
+    assert_eq!(lines.next().unwrap(), format!("colossal-load-v1 {depth}"));
+    let counts: Counts = (1..=LOAD_AGENTS)
+        .map(|id| {
+            let (agent, count) = lines.next().unwrap().split_once(' ').unwrap();
+            assert_eq!(agent.parse::<u64>().unwrap(), id);
+            (AgentId(id), count.parse().unwrap())
+        })
+        .collect();
+    assert!(lines.next().is_none());
+    assert!(counts.values().any(|&n| n > 0));
+    counts
+}
+
+#[test]
+fn recovery_counts_cover_idle_agents_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("counts");
+    write_counts(path.to_str().unwrap(), &Counts::from([(AgentId(3), 17)]), 3);
+    let counts = read_counts(&fs::read_to_string(path).unwrap(), 3);
+    assert_eq!(counts[&AgentId(3)], 17);
+    assert_eq!(counts[&AgentId(LOAD_AGENTS)], 0);
+}
+
+fn run_load(cluster: &Cluster, mut local: Option<&mut Nodes>) {
     println!(
         "partitions: {}, nodes: {:?}",
         1 << cluster.depth,
@@ -408,8 +470,33 @@ fn run_load(cluster: &Cluster) {
         expected.insert(id, 1);
     }
     verify(cluster.clone(), expected.clone());
-    for clients in [1, 4, 16, 64] {
-        load_with(cluster, &mut expected, clients);
+    let clients = if env::var_os("COLOSSAL_LOAD_CLIENTS").is_some() {
+        vec![setting("COLOSSAL_LOAD_CLIENTS", 64, LOAD_AGENTS)]
+    } else {
+        vec![1, 4, 16, 64]
+    };
+    let rounds = setting("COLOSSAL_LOAD_ROUNDS", 1, 100);
+    for round in 1..=rounds {
+        for &count in &clients {
+            let last = round == rounds && Some(&count) == clients.last();
+            load_with(cluster, &mut expected, count, |expected| {
+                if !last {
+                    return;
+                }
+                if let Ok(path) = env::var("COLOSSAL_LOAD_SAVE") {
+                    write_counts(&path, expected, cluster.depth);
+                }
+                if env::var("COLOSSAL_LOAD_RESTART").as_deref() == Ok("1") {
+                    let nodes = local.as_mut().expect("restart is for child processes only");
+                    for id in 1..=3 {
+                        nodes.kill(id);
+                    }
+                    for id in 1..=3 {
+                        nodes.restart(id);
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -428,7 +515,11 @@ fn verify(cluster: Cluster, expected: Counts) {
                 );
                 assert!(ran <= count, "agent {agent} ran {ran} of {count}");
                 if ran == count {
-                    assert_eq!(state["last"], event(agent, count), "agent {agent}");
+                    if count == 0 {
+                        assert!(state.is_empty());
+                    } else {
+                        assert_eq!(state["last"], event(agent, count), "agent {agent}");
+                    }
                     break;
                 }
                 thread::sleep(Duration::from_millis(1));
@@ -445,12 +536,43 @@ fn verify(cluster: Cluster, expected: Counts) {
 }
 
 /// Measure input acknowledgements separately from the time through verifying execution.
-fn load_with(cluster: &Cluster, expected: &mut Counts, clients: u64) {
+fn load_with(
+    cluster: &Cluster,
+    expected: &mut Counts,
+    clients: u64,
+    after_send: impl FnOnce(&Counts),
+) {
+    let warm = env::var("COLOSSAL_LOAD_WARM").as_deref() == Ok("1");
+    let preparing = Instant::now();
+    let senders: Vec<_> = thread::scope(|scope| {
+        let building: Vec<_> = (0..clients)
+            .map(|sender| {
+                scope.spawn(move || {
+                    let mut client = Client::new(cluster.clone());
+                    if warm {
+                        let mut seen = std::collections::BTreeSet::new();
+                        for agent in assigned(sender, clients) {
+                            if seen.insert(Partition::of(agent, cluster.depth)) {
+                                client.state(agent).unwrap();
+                            }
+                        }
+                    }
+                    (sender, client)
+                })
+            })
+            .collect();
+        building
+            .into_iter()
+            .map(|task| task.join().unwrap())
+            .collect()
+    });
+    println!("  warm {warm}, preparation {:.3?}", preparing.elapsed());
     let started = Instant::now();
     let sent: Vec<_> = thread::scope(|scope| {
         let prior = &*expected;
-        let senders: Vec<_> = (0..clients)
-            .map(|sender| scope.spawn(move || send_for(cluster.clone(), sender, clients, prior)))
+        let senders: Vec<_> = senders
+            .into_iter()
+            .map(|(sender, client)| scope.spawn(move || send_for(client, sender, clients, prior)))
             .collect();
         senders
             .into_iter()
@@ -463,6 +585,7 @@ fn load_with(cluster: &Cluster, expected: &mut Counts, clients: u64) {
         expected.extend(counts);
         latencies.extend(each);
     }
+    after_send(expected);
     verify(cluster.clone(), expected.clone());
     let verified = started.elapsed();
     latencies.sort_unstable();
@@ -478,19 +601,22 @@ fn load_with(cluster: &Cluster, expected: &mut Counts, clients: u64) {
 
 /// Each sender owns disjoint agents during a batch. Continue their sequences from the
 /// preceding batch, even when the number of senders changes.
+fn assigned(sender: u64, senders: u64) -> impl Iterator<Item = AgentId> + Clone {
+    (1..=LOAD_AGENTS)
+        .filter(move |id| id % senders == sender)
+        .map(AgentId)
+}
+
 fn send_for(
-    cluster: Cluster,
+    mut client: Client,
     sender: u64,
     senders: u64,
     prior: &Counts,
 ) -> (Vec<Duration>, Counts) {
-    let mut client = Client::new(cluster);
-    let agents = (1..=LOAD_AGENTS)
-        .filter(|id| id % senders == sender)
-        .map(AgentId);
+    let agents = assigned(sender, senders);
     let mut latencies = Vec::new();
     let mut counts = Counts::new();
-    let deadline = Instant::now() + LOAD_TIME;
+    let deadline = Instant::now() + Duration::from_secs(setting("COLOSSAL_LOAD_SECONDS", 5, 3600));
     for agent in agents.cycle() {
         if Instant::now() >= deadline {
             break;
