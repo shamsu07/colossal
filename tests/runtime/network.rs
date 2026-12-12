@@ -246,6 +246,33 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
 }
 
 #[test]
+fn a_sender_can_retry_across_client_restarts_and_cannot_queue_unknown_agents() {
+    let agent = AgentId(1);
+    let nodes = Nodes::start(0, &[(agent, &tally())]);
+    let mut first = Client::new(nodes.cluster.clone());
+    first.send_once(RequestId(7), agent, b"x").unwrap();
+    let handle = first.grant_once(RequestId(9), agent, agent).unwrap();
+    drop(first);
+    let mut next = Client::new(nodes.cluster.clone());
+    assert_eq!(next.grant_once(RequestId(9), agent, agent).unwrap(), handle);
+    assert!(matches!(
+        next.grant_once(RequestId(7), agent, agent),
+        Err(Error::Refused(_))
+    ));
+    next.send_once(RequestId(7), agent, b"x").unwrap();
+    assert!(matches!(
+        next.send_once(RequestId(7), agent, b"y"),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        next.send(AgentId(2), b"x"),
+        Err(Error::Refused(_))
+    ));
+    next.send_once(RequestId(8), agent, b"x").unwrap();
+    wait_for(&mut next, agent, 2);
+}
+
+#[test]
 fn a_client_hears_that_its_tenant_has_too_much_waiting() {
     let nodes = Nodes::start(1, &[(AgentId(1), COUNTER)]);
     let mut client = Client::new(nodes.cluster.clone());

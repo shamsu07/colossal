@@ -105,7 +105,9 @@ pub fn replay(
                     }
                     (agent, AgentRecord::Event(Event::Message(event)))
                 }
-                Record::Request { request, digest } => {
+                Record::Request {
+                    request, digest, ..
+                } => {
                     requests.take(request, digest);
                     continue;
                 }

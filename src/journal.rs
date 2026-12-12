@@ -51,7 +51,7 @@ const RESTORE: u8 = 3;
 /// arrived from a peer, this one depends on the local store.
 const BASE: u8 = 4;
 
-const FORMAT: &[u8; 8] = b"COLWAL\0\x01";
+const FORMAT: &[u8; 8] = b"COLWAL\0\x02";
 
 /// The kind and the group, before a frame's protobuf.
 const HEADER: usize = 9;

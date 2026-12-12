@@ -156,12 +156,34 @@ impl Node {
                 agent,
                 event,
             } => {
-                let taken = self.runtime(agent).send_once(request, agent, &event);
+                let runtime = self.runtime(agent);
+                let taken = if runtime.tenant(agent).is_some() {
+                    runtime.send_once(request, agent, &event)
+                } else {
+                    Err(Error::NoAgent(agent))
+                };
                 self.reply_once_committed(connection, agent, taken.map(|()| Reply::Done));
             }
             Request::Grant { holder, target } => {
+                let taken = match (
+                    self.runtime(holder).tenant(holder),
+                    self.runtime(target).tenant(target),
+                ) {
+                    (None, _) => Err(Error::NoAgent(holder)),
+                    (_, None) => Err(Error::NoAgent(target)),
+                    (_, Some(tenant)) => self.runtime(holder).grant(holder, target, tenant),
+                };
+                self.reply_once_committed(connection, holder, taken.map(Reply::Granted));
+            }
+            Request::GrantOnce {
+                request,
+                holder,
+                target,
+            } => {
                 let taken = match self.runtime(target).tenant(target) {
-                    Some(tenant) => self.runtime(holder).grant(holder, target, tenant),
+                    Some(tenant) => self
+                        .runtime(holder)
+                        .grant_once(request, holder, target, tenant),
                     None => Err(Error::NoAgent(target)),
                 };
                 self.reply_once_committed(connection, holder, taken.map(Reply::Granted));

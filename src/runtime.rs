@@ -20,6 +20,7 @@ use std::path::Path;
 use std::{fmt, io, mem};
 
 use raft::eraftpb::Message;
+use sha2::{Digest, Sha256};
 
 use crate::agent::{
     Agent, AgentId, Answer, Call, Event, Handle, Job, State, Step, Template, TenantId,
@@ -249,7 +250,7 @@ impl Runtime {
 
     /// Queues `event` for agent `id` unless an input with the same `request` was taken recently,
     /// so a client can send it again until it hears that it committed. The partition remembers its
-    /// last 100,000 inputs. Reusing `request` for another event fails with
+    /// last 100,000 keyed inputs and grants. Reusing `request` for another event fails with
     /// [`Error::RequestReused`], and new input fails as [`Runtime::send`] does.
     pub fn send_once(&mut self, request: RequestId, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
@@ -407,6 +408,44 @@ impl Runtime {
             tenant,
         };
         self.apply(Record::Agent(holder, grant));
+        Ok(handle)
+    }
+
+    /// Like [`Runtime::grant`], but remembers the handle within the input retry window.
+    pub fn grant_once(
+        &mut self,
+        request: RequestId,
+        holder: AgentId,
+        target: AgentId,
+        tenant: TenantId,
+    ) -> Result<Handle> {
+        self.check_serving()?;
+        if !self.partition.holds(holder) {
+            return Err(Error::WrongPartition);
+        }
+        if !self.agents.contains_key(&holder) {
+            return Err(Error::NoAgent(holder));
+        }
+        let digest = Sha256::new()
+            .chain_update(b"grant")
+            .chain_update(holder.0.to_le_bytes())
+            .chain_update(target.0.to_le_bytes())
+            .chain_update(tenant.0.to_le_bytes())
+            .finalize()
+            .into();
+        if let Some(previous) = self.requests.digest(request) {
+            return self
+                .requests
+                .grants
+                .get(&request)
+                .copied()
+                .filter(|_| previous == digest)
+                .ok_or(Error::RequestReused(request));
+        }
+        let handle = self.grant(holder, target, tenant)?;
+        self.batch.append_request(request, digest, Some(handle));
+        self.requests.take(request, digest);
+        self.requests.grants.insert(request, handle);
         Ok(handle)
     }
 
@@ -846,7 +885,7 @@ impl Runtime {
             }
         }
         for (request, digest) in self.requests.iter() {
-            batch.append_request(request, digest);
+            batch.append_request(request, digest, self.requests.grants.get(&request).copied());
         }
         for channel in self.channels.snapshot() {
             batch.append_channel(&channel);
@@ -964,8 +1003,16 @@ impl Runtime {
                     self.apply_to(agent, AgentRecord::Event(Event::Message(event)));
                 }
             }
-            Record::Request { request, digest } => {
-                self.requests.take(request, digest);
+            Record::Request {
+                request,
+                digest,
+                handle,
+            } => {
+                if self.requests.take(request, digest)
+                    && let Some(handle) = handle
+                {
+                    self.requests.grants.insert(request, handle);
+                }
             }
             Record::Channel(record) => self.channels.restore(record),
         }
@@ -985,31 +1032,31 @@ impl Runtime {
     }
 }
 
-/// How many inputs a partition remembers. SQS remembers its for five minutes instead, which needs
-/// entries to carry the leader's clock (L3-D5).
+/// Number of keyed inputs and grants in each partition's shared retry window.
 const WINDOW: usize = 100_000;
 
-/// The partition's last `WINDOW` inputs, by request id, with a checksum of what each carried to
+/// The partition's last `WINDOW` requests, by id, with a digest of what each carried to
 /// catch an id reused for another event. Every replica forgets them in the same order.
 #[derive(Default)]
 struct Requests {
-    digests: HashMap<RequestId, u32>,
+    digests: HashMap<RequestId, [u8; 32]>,
+    grants: HashMap<RequestId, Handle>,
     order: VecDeque<RequestId>,
 }
 
 impl Requests {
-    fn digest(&self, request: RequestId) -> Option<u32> {
+    fn digest(&self, request: RequestId) -> Option<[u8; 32]> {
         self.digests.get(&request).copied()
     }
 
     /// Oldest first, with each one's digest.
-    fn iter(&self) -> impl Iterator<Item = (RequestId, u32)> {
+    fn iter(&self) -> impl Iterator<Item = (RequestId, [u8; 32])> {
         let order = self.order.iter();
         order.map(|request| (*request, self.digests[request]))
     }
 
     /// Whether `request` is new, in which case it is remembered.
-    fn take(&mut self, request: RequestId, digest: u32) -> bool {
+    fn take(&mut self, request: RequestId, digest: [u8; 32]) -> bool {
         if self.digests.contains_key(&request) {
             return false;
         }
@@ -1017,6 +1064,7 @@ impl Requests {
             && let Some(oldest) = self.order.pop_front()
         {
             self.digests.remove(&oldest);
+            self.grants.remove(&oldest);
         }
         self.digests.insert(request, digest);
         self.order.push_back(request);
@@ -1024,11 +1072,13 @@ impl Requests {
     }
 }
 
-fn digest_of(agent: AgentId, event: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&agent.0.to_le_bytes());
-    hasher.update(event);
-    hasher.finalize()
+fn digest_of(agent: AgentId, event: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"input")
+        .chain_update(agent.0.to_le_bytes())
+        .chain_update(event)
+        .finalize()
+        .into()
 }
 
 /// What a committed entry lets go.
@@ -1115,10 +1165,10 @@ mod tests {
     fn requests_forget_the_oldest_beyond_the_window() {
         let mut requests = Requests::default();
         for id in 0..=u128::try_from(WINDOW).unwrap() {
-            assert!(requests.take(RequestId(id), 7));
+            assert!(requests.take(RequestId(id), [7; 32]));
         }
-        assert!(!requests.take(RequestId(1), 7));
+        assert!(!requests.take(RequestId(1), [7; 32]));
         assert_eq!(requests.digest(RequestId(0)), None);
-        assert!(requests.take(RequestId(0), 7));
+        assert!(requests.take(RequestId(0), [7; 32]));
     }
 }

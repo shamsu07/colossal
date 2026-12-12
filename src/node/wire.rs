@@ -20,8 +20,14 @@ pub enum Request {
         agent: AgentId,
         event: Vec<u8>,
     },
-    /// See [`Client::grant`](super::Client::grant).
+    /// A single attempt without a request id. Use [`Request::GrantOnce`] for retries.
     Grant {
+        holder: AgentId,
+        target: AgentId,
+    },
+    /// See [`Client::grant_once`](super::Client::grant_once).
+    GrantOnce {
+        request: RequestId,
         holder: AgentId,
         target: AgentId,
     },
@@ -102,6 +108,16 @@ impl Request {
                 out.extend(holder.0.to_le_bytes());
                 out.extend(target.0.to_le_bytes());
             }
+            Self::GrantOnce {
+                request,
+                holder,
+                target,
+            } => {
+                out.push(7);
+                out.extend(request.0.to_le_bytes());
+                out.extend(holder.0.to_le_bytes());
+                out.extend(target.0.to_le_bytes());
+            }
             Self::State(agent) => {
                 out.push(5);
                 out.extend(agent.0.to_le_bytes());
@@ -147,6 +163,11 @@ impl Request {
                     .map(|_| Ok(TenantId(frame.u64()?)))
                     .collect::<Result<_>>()?,
             }),
+            7 => Self::GrantOnce {
+                request: RequestId(u128::from_le_bytes(frame.array()?)),
+                holder: AgentId(frame.u64()?),
+                target: AgentId(frame.u64()?),
+            },
             _ => return Err(corrupt("request kind")),
         })
     }

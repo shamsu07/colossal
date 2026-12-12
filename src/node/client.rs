@@ -21,9 +21,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sends requests to the leaders of a [`Cluster`]'s partitions, finding them as it goes.
 ///
-/// A request that reached a node which then failed to answer is asked again elsewhere if that is
-/// safe: a read, or a send, which carries a request id. Otherwise it fails with
-/// [`Error::OutcomeUnknown`].
+/// Retries reads and keyed requests on connection loss. The caller can supply the same request
+/// id after a restart via [`Client::send_once`] and [`Client::grant_once`].
 #[derive(Debug)]
 pub struct Client {
     cluster: Cluster,
@@ -47,8 +46,15 @@ impl Client {
     /// leader says so, as AWS's clients retry with a client token. Fails with [`Error::Busy`]
     /// while the agent's tenant has as much waiting as it may.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
+        self.send_once(RequestId::random()?, id, event)
+    }
+
+    /// Like [`Client::send`], with a caller-supplied id that survives a client restart. Reuse
+    /// it only for the same event and agent, within [`Runtime::send_once`](crate::Runtime::send_once)'s
+    /// retry window.
+    pub fn send_once(&mut self, request: RequestId, id: AgentId, event: &[u8]) -> Result<()> {
         let request = Request::Send {
-            request: RequestId::random()?,
+            request,
             agent: id,
             event: event.to_vec(),
         };
@@ -61,7 +67,23 @@ impl Client {
     /// See [`Runtime::grant`](crate::Runtime::grant). Returns once the grant has committed. Fails
     /// if the cluster has no agent `target`.
     pub fn grant(&mut self, holder: AgentId, target: AgentId) -> Result<Handle> {
-        match self.request(holder, &Request::Grant { holder, target })? {
+        self.grant_once(RequestId::random()?, holder, target)
+    }
+
+    /// Repeating the grant with the same request id returns its original handle within the
+    /// partition's retry window.
+    pub fn grant_once(
+        &mut self,
+        request: RequestId,
+        holder: AgentId,
+        target: AgentId,
+    ) -> Result<Handle> {
+        let grant = Request::GrantOnce {
+            request,
+            holder,
+            target,
+        };
+        match self.request(holder, &grant)? {
             Reply::Granted(handle) => Ok(handle),
             reply => Err(unexpected(&reply)),
         }
@@ -83,7 +105,7 @@ impl Client {
     }
 
     /// Fails with [`Error::NotServing`] if no leader answers in time, or [`Error::OutcomeUnknown`]
-    /// if one may have taken a send without saying so.
+    /// if one may have taken a write without saying so.
     fn request(&mut self, agent: AgentId, request: &Request) -> Result<Reply> {
         let partition = Partition::of(agent, self.cluster.depth);
         let nodes: Vec<u64> = self.cluster.nodes.keys().copied().collect();
@@ -95,7 +117,7 @@ impl Client {
             nodes[(at + 1) % nodes.len()]
         };
         let reads = matches!(request, Request::State(_));
-        let sends = matches!(request, Request::Send { .. });
+        let keyed = matches!(request, Request::Send { .. } | Request::GrantOnce { .. });
         let mut unsure = false;
         let frame = request.encode();
         let mut node = self.leader(agent).unwrap_or(first);
@@ -121,7 +143,7 @@ impl Client {
                 }
                 Ok(Reply::Failed(message)) => return Err(Error::Refused(message)),
                 Ok(Reply::Busy) => return Err(Error::Busy),
-                Ok(Reply::Unknown) if sends => {
+                Ok(Reply::Unknown) if keyed => {
                     unsure = true;
                     node = next(node);
                     thread::sleep(PAUSE);
@@ -131,8 +153,8 @@ impl Client {
                     self.leaders.insert(partition, node);
                     return Ok(reply);
                 }
-                Err(_) if reads || sends => {
-                    unsure |= sends;
+                Err(_) if reads || keyed => {
+                    unsure |= keyed;
                     node = next(node);
                 }
                 Err(_) => return Err(Error::OutcomeUnknown),
@@ -162,6 +184,7 @@ impl Client {
                 let address = self.cluster.nodes.get(&node)?;
                 let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT).ok()?;
                 stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok()?;
+                stream.set_write_timeout(Some(REPLY_TIMEOUT)).ok()?;
                 stream.set_nodelay(true).ok()?;
                 Some(entry.insert(stream))
             }

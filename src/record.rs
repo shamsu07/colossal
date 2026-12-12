@@ -64,10 +64,11 @@ pub(crate) enum Record {
         agent: AgentId,
         event: Vec<u8>,
     },
-    /// An input taken before, which carried an event with checksum `digest`.
+    /// A previous input or grant, and the handle a grant returned.
     Request {
         request: RequestId,
-        digest: u32,
+        digest: [u8; 32],
+        handle: Option<Handle>,
     },
     Channel(ChannelRecord),
 }
@@ -245,10 +246,18 @@ impl Batch {
         }
     }
 
-    pub(crate) fn append_request(&mut self, request: RequestId, digest: u32) {
+    pub(crate) fn append_request(
+        &mut self,
+        request: RequestId,
+        digest: [u8; 32],
+        handle: Option<Handle>,
+    ) {
         let mut record = vec![9];
         record.extend(request.0.to_le_bytes());
-        record.extend(digest.to_le_bytes());
+        record.extend(digest);
+        if let Some(handle) = handle {
+            record.extend(handle.0.to_le_bytes());
+        }
         put_bytes(&mut self.0, &record);
     }
 
@@ -391,7 +400,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
             }
             9 => Record::Request {
                 request: RequestId(record.u128()?),
-                digest: u32::from_le_bytes(record.array()?),
+                digest: record.array()?,
+                handle: if record.0.is_empty() {
+                    None
+                } else {
+                    Some(Handle(record.u64()?))
+                },
             },
             kind @ 10..=14 => Record::Channel(record.channel(kind)?),
             15 => Record::Binding(
@@ -797,7 +811,8 @@ mod tests {
             ),
             Record::Request {
                 request: RequestId(u128::MAX - 1),
-                digest: 7,
+                digest: [7; 32],
+                handle: Some(Handle(17)),
             },
             Record::Binding(AgentId(1), TenantId(2), [4; 32]),
             Record::Agent(AgentId(1), AgentRecord::Response(b"done".to_vec())),
@@ -881,7 +896,11 @@ mod tests {
                     agent,
                     event,
                 } => batch.append_input(*request, *agent, event),
-                Record::Request { request, digest } => batch.append_request(*request, *digest),
+                Record::Request {
+                    request,
+                    digest,
+                    handle,
+                } => batch.append_request(*request, *digest, *handle),
                 Record::Channel(channel) => batch.append_channel(channel),
             }
         }

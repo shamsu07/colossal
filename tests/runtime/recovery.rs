@@ -234,3 +234,32 @@ fn an_open_invocation_keeps_its_tenant_and_module_after_compaction() {
     restored.add(id, TENANT, &Template::new(COUNTER)).unwrap();
     assert_eq!(amount_call(&mut restored, id), original);
 }
+
+#[test]
+fn a_grant_retry_returns_the_original_handle_after_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let holder = AgentId(1);
+    let target = AgentId(3);
+    let request = RequestId(7);
+    let mut runtime = open(&path, &[&relay()]);
+    let handle = runtime.grant_once(request, holder, target, TENANT).unwrap();
+    compact(&mut runtime, &path);
+    drop(runtime);
+
+    let mut restored = open(&path, &[&relay()]);
+    assert_eq!(
+        restored
+            .grant_once(request, holder, target, TENANT)
+            .unwrap(),
+        handle
+    );
+    assert!(matches!(
+        restored.grant_once(request, holder, AgentId(4), TENANT),
+        Err(Error::RequestReused(id)) if id == request
+    ));
+    assert!(matches!(
+        restored.send_once(request, holder, b"other"),
+        Err(Error::RequestReused(id)) if id == request
+    ));
+}
