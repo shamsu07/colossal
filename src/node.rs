@@ -259,11 +259,15 @@ impl Node {
     /// on. Call it each time the node has been handed what arrived: until then, entries don't
     /// commit, and a follower's messages wait.
     pub fn propose(&mut self) -> Result<Vec<Call>> {
+        self.propose_with(|_, _| false)
+    }
+
+    fn propose_with(&mut self, replicate: impl FnMut(u64, &Request) -> bool) -> Result<Vec<Call>> {
         self.check_running()?;
         // take_writes drains per-partition queues. Once a shared write fails no replica
         // can safely continue with a partial batch.
         self.stopped = true;
-        let calls = self.persist_batch()?;
+        let calls = self.persist_batch(replicate)?;
         self.stopped = false;
         Ok(calls)
     }
@@ -275,7 +279,10 @@ impl Node {
         Ok(())
     }
 
-    fn persist_batch(&mut self) -> Result<Vec<Call>> {
+    fn persist_batch(
+        &mut self,
+        mut replicate: impl FnMut(u64, &Request) -> bool,
+    ) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
         for (partition, runtime) in &mut self.partitions {
             if runtime.is_serving() {
@@ -288,6 +295,17 @@ impl Node {
                     reads.sent = last.token;
                 }
                 calls.extend(runtime.propose()?);
+                // Raft lets a serving leader replicate entries while its own disk syncs.
+                // Follower replies stay in Replica::held. No receipts, reads or calls
+                // leave this node through the early path.
+                for message in runtime.take_messages() {
+                    let to = message.to;
+                    let append = message.msg_type() == raft::eraftpb::MessageType::MsgAppend;
+                    let request = Request::Raft(*partition, Box::new(message));
+                    if !append || !replicate(to, &request) {
+                        self.messages.push((to, request));
+                    }
+                }
             }
         }
         // What commits once synced may let partitions compact, which writes again.
@@ -495,6 +513,60 @@ mod tests {
             assert!(Node::open(&path, 1, cluster(0, &[1])).is_err());
             assert!(!path.join("journal").exists());
         }
+    }
+
+    #[test]
+    fn a_leader_can_replicate_before_sync_but_cannot_ack_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut nodes: BTreeMap<_, _> = (1..=3)
+            .map(|id| {
+                let mut node =
+                    Node::open(&dir.path().join(id.to_string()), id, cluster(0, &[1, 2, 3]))
+                        .unwrap();
+                node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
+                    .unwrap();
+                (id, node)
+            })
+            .collect();
+        for _ in 0..60 {
+            let mut sent = Vec::new();
+            for node in nodes.values_mut() {
+                node.tick().unwrap();
+                node.propose().unwrap();
+                sent.extend(node.take_messages());
+            }
+            for (to, request) in sent {
+                nodes.get_mut(&to).unwrap().receive(0, request).unwrap();
+            }
+        }
+        let leader = nodes
+            .values_mut()
+            .find(|node| node.serves(Partition::ALL).is_some())
+            .unwrap();
+        leader
+            .receive(
+                1,
+                Request::Send {
+                    request: RequestId(1),
+                    agent: AgentId(1),
+                    event: b"new".to_vec(),
+                },
+            )
+            .unwrap();
+        leader.journal.fail_next_write();
+        let mut early = Vec::new();
+        let result = leader.propose_with(|_, request| {
+            let Request::Raft(_, message) = request else {
+                panic!("only raft can be sent early")
+            };
+            assert_eq!(message.msg_type(), raft::eraftpb::MessageType::MsgAppend);
+            early.push(message.entries.len());
+            true
+        });
+        assert!(result.is_err());
+        assert!(early.iter().sum::<usize>() > 0);
+        assert!(leader.take_replies().is_empty());
+        assert!(matches!(leader.propose(), Err(Error::Stopped)));
     }
 
     #[test]

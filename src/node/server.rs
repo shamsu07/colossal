@@ -79,7 +79,17 @@ impl Node {
                     Err(err) => return Err(err),
                 }
             }
-            dispatch.enqueue(self.propose()?);
+            dispatch.enqueue(self.propose_with(|peer, request| {
+                // Never wait for a connect before syncing our own journal.
+                let Some(connection) = server.peers.get_mut(&peer) else {
+                    return false;
+                };
+                connection.send(&request.encode());
+                if !connection.flush() {
+                    server.peers.remove(&peer);
+                }
+                true
+            })?);
             dispatch.start(self, &mut gateways)?;
             for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
