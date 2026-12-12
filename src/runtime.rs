@@ -613,7 +613,8 @@ impl Runtime {
                 Release::Mail(mail) => {
                     match mail {
                         Mail::Ack { to, through, .. } => self.channels.acked(to, through),
-                        Mail::Message { .. } | Mail::Blocked { .. } => {}
+                        Mail::Message { to, seq, .. } => self.channels.release(to, seq),
+                        Mail::Blocked { .. } => {}
                     }
                     self.mail.push(mail);
                 }

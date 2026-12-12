@@ -131,6 +131,8 @@ pub(crate) struct Channels {
 #[derive(Debug, Default)]
 struct Outbox {
     last: u64,
+    /// Only the prefix released by committed log entries can be retransmitted or acknowledged.
+    released: u64,
     /// The last message acknowledged.
     acked: u64,
     /// By sequence number, oldest first.
@@ -288,7 +290,7 @@ impl Channels {
                 let credit = outbox.credits.get(&tenant);
                 credit.is_some_and(|credit| credit.acked.saturating_add(room) > credit.limit)
             };
-            (outbox.acked..=outbox.last).contains(&through)
+            (outbox.acked..=outbox.released).contains(&through)
                 && (through > outbox.acked || rooms.iter().any(gives))
         })
     }
@@ -370,10 +372,22 @@ impl Channels {
         self.taken.get(&from).map_or(0, |inbox| inbox.acked)
     }
 
+    pub(crate) fn release(&mut self, to: Partition, seq: u64) {
+        let outbox = self
+            .sent
+            .get_mut(&to)
+            .expect("the committed message has an outbox");
+        debug_assert_eq!(seq, outbox.released + 1);
+        outbox.released = seq;
+    }
+
     pub(crate) fn unacked(&self) -> impl Iterator<Item = Mail> {
         let here = self.here;
         self.sent.iter().flat_map(move |(&to, outbox)| {
-            let unacked = outbox.unacked.iter();
+            let unacked = outbox
+                .unacked
+                .iter()
+                .take_while(|item| item.seq <= outbox.released);
             unacked.map(move |unacked| unacked.mail(here, to))
         })
     }
@@ -399,6 +413,9 @@ impl Channels {
     /// What a new leader sends: every unacknowledged message again, and an acknowledgement of
     /// everything taken, which has all committed by the time a leader serves.
     pub(crate) fn lead(&mut self) -> Vec<Mail> {
+        for outbox in self.sent.values_mut() {
+            outbox.released = outbox.last;
+        }
         let here = self.here;
         let acks = self.taken.iter_mut().map(|(&from, inbox)| {
             inbox.acked = inbox.last;
@@ -631,6 +648,10 @@ mod tests {
         let (mut channels, agent, to) = channels();
         channels.send(SENDER, agent, RECEIVER, letter(b"1"));
         let second = channels.send(SENDER, agent, RECEIVER, letter(b"2"));
+        assert!(channels.unacked().next().is_none());
+        assert!(!channels.is_new_ack(to, 1, &[]));
+        channels.release(to, 1);
+        assert_eq!(channels.unacked().count(), 1);
         assert!(!channels.is_new_ack(to, 3, &[]), "never sent");
         assert!(channels.is_new_ack(to, 1, &[]));
         channels.acknowledge(to, 1, &[]);
@@ -667,6 +688,7 @@ mod tests {
             "a bounce never waits"
         );
 
+        channels.release(to, 1);
         assert!(channels.acknowledge(to, 1, &[(RECEIVER, 0)]).is_empty());
         assert!(
             !channels.is_new_ack(to, 1, &[(RECEIVER, 0)]),
