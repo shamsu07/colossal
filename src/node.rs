@@ -44,6 +44,7 @@ pub struct Node {
     id: u64,
     cluster: Cluster,
     partitions: BTreeMap<Partition, Runtime>,
+    next_partition: u64,
     ticks: u64,
     /// Replies waiting on a receipt, by its token, and the connection they go to.
     held: BTreeMap<u64, (u64, Reply)>,
@@ -67,6 +68,7 @@ impl Node {
             id,
             cluster,
             partitions,
+            next_partition: 0,
             ticks: 0,
             held: BTreeMap::new(),
             tokens: 0,
@@ -139,9 +141,28 @@ impl Node {
     /// Steps for workers to run, from every partition this node serves (see
     /// [`Runtime::take_jobs`]).
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
+        self.take_up_to(usize::MAX)
+    }
+
+    /// Resume after the last partition served. A busy partition may fill a batch, never all
+    /// future batches while another partition has work.
+    fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
         let mut jobs = Vec::new();
-        for runtime in self.partitions.values_mut() {
-            jobs.extend(runtime.take_jobs()?);
+        let count = self.partitions.len() as u64;
+        for _ in 0..count {
+            if jobs.len() == limit {
+                break;
+            }
+            let partition = Partition {
+                depth: self.cluster.depth,
+                prefix: self.next_partition,
+            };
+            self.next_partition = (self.next_partition + 1) % count;
+            let runtime = self
+                .partitions
+                .get_mut(&partition)
+                .expect("a node holds every partition");
+            jobs.extend(runtime.take_up_to(limit - jobs.len())?);
         }
         Ok(jobs)
     }
@@ -274,5 +295,55 @@ impl fmt::Debug for Node {
             .field("id", &self.id)
             .field("cluster", &self.cluster)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::RequestId;
+    use crate::testing::COUNTER;
+
+    fn cluster(depth: u8, members: &[u64]) -> Cluster {
+        Cluster {
+            nodes: members
+                .iter()
+                .map(|id| (*id, "127.0.0.1:0".parse().unwrap()))
+                .collect(),
+            depth,
+        }
+    }
+
+    #[test]
+    fn limited_dispatch_rotates_between_busy_partitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
+        let template = Template::new(COUNTER);
+        for _ in 0..40 {
+            node.tick().unwrap();
+            node.propose().unwrap();
+        }
+        for partition in Partition::all(1) {
+            for agent in (1..).map(AgentId).filter(|id| partition.holds(*id)).take(2) {
+                node.add(agent, TenantId(1), &template).unwrap();
+                node.receive(
+                    1,
+                    Request::Send {
+                        request: RequestId(agent.0.into()),
+                        agent,
+                        event: Vec::new(),
+                    },
+                )
+                .unwrap();
+            }
+        }
+        node.propose().unwrap();
+        assert!(node.take_up_to(0).unwrap().is_empty());
+        for partition in Partition::all(1).chain(Partition::all(1)) {
+            let jobs = node.take_up_to(1).unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert!(partition.holds(jobs[0].agent));
+        }
+        assert!(node.take_jobs().unwrap().is_empty());
     }
 }

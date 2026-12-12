@@ -10,9 +10,8 @@
 //! Workers keep no agent state. A step arrives with its agent's state and the invocation's steps
 //! so far, which the worker replays on a fresh instance before it runs the new step.
 //!
-//! Nothing a worker says is trusted. One that dies, takes too long, or answers with something that
-//! doesn't decode fails the step it was running, as a trap would, and is replaced. An answer that
-//! decodes is checked like any step (see `agent`).
+//! A broken worker is replaced once, using the very same job with a new attempt id. A second
+//! failure stops the node without consuming the event. Only a guest failure ends its invocation.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
@@ -37,8 +36,12 @@ mod guest;
 
 use guest::{Compiled, Input, Live};
 
-/// Bounds what a compromised worker can make the node allocate.
-const MAX_ANSWER: usize = 64 << 20;
+const MAX_REQUEST: usize = 64 << 20;
+const MAX_ANSWER: usize = 8 << 20;
+const MAX_TEMPLATES: usize = 128;
+const MAX_TEMPLATE_BYTES: usize = 32 << 20;
+const IDLE_TIME: Duration = Duration::from_secs(30);
+const DIVERGED: u8 = 3;
 
 /// How long a worker may take over each step it runs or replays, compiling included. Fuel ends a
 /// step long before, so only a worker that has left Wasm, or a stalled machine, takes longer.
@@ -61,6 +64,7 @@ pub struct Workers {
     running: HashMap<TenantId, Vec<Worker>>,
     queue: Queue,
     answers: Vec<Answer>,
+    attempt: u64,
 }
 
 struct Worker {
@@ -68,12 +72,14 @@ struct Worker {
     /// What the worker has been sent, in order.
     templates: Vec<Template>,
     out: Option<Out>,
+    idle_since: Instant,
 }
 
 /// The step a worker runs.
 struct Out {
-    /// What to answer if the worker doesn't.
-    answer: Answer,
+    job: Job,
+    attempt: u64,
+    retry: bool,
     since: Instant,
     deadline: Instant,
 }
@@ -105,24 +111,39 @@ impl Workers {
             running: HashMap::new(),
             queue: Queue::default(),
             answers: Vec::new(),
+            attempt: 0,
         }
     }
 
-    /// Runs `job` and waits for its answer, for a caller that runs one step at a time. Fails only
-    /// if a worker doesn't start, which is the host's fault rather than the tenant's.
+    /// Runs `job` and waits for its answer. A host error or replay divergence leaves the event
+    /// pending. A deterministic guest trap yields a failed step.
     pub fn run(&mut self, job: Job) -> Result<Answer> {
+        let agent = job.agent;
         let seed = job.seed;
         self.start(job)?;
         loop {
-            if let Some(at) = self.answers.iter().position(|answer| answer.seed == seed) {
+            if let Some(at) = self
+                .answers
+                .iter()
+                .position(|answer| answer.agent == agent && answer.seed == seed)
+            {
                 return Ok(self.answers.swap_remove(at));
             }
             self.wait()?;
         }
     }
 
+    /// Keep at most one wave of jobs waiting behind the running wave. Until there is room
+    /// the runtime can leave the agent's state on disk.
+    pub(crate) fn capacity(&self) -> usize {
+        (2 * self.cores).saturating_sub(self.busy().count() + self.queue.len() + self.answers.len())
+    }
+
     /// Hands `job` to a worker, or queues it until one is free. Fails as [`Workers::run`] does.
     pub(crate) fn start(&mut self, job: Job) -> Result<()> {
+        if self.capacity() == 0 {
+            return Err(Error::Busy);
+        }
         self.queue.push(job);
         self.dispatch()
     }
@@ -144,36 +165,49 @@ impl Workers {
             .min()
     }
 
-    /// Moves the steps out along as far as their pipes allow now, and fails those out of time.
-    /// Fails as [`Workers::run`] does.
+    /// Advances the pipes without waiting. An overdue worker cannot publish a guest failure.
     pub(crate) fn pump(&mut self) -> Result<()> {
         let now = Instant::now();
+        let mut retry = Vec::new();
+        let mut fault = None;
         for (tenant, workers) in &mut self.running {
             workers.retain_mut(|worker| {
                 let Some(out) = worker.out.take() else {
+                    return now.duration_since(worker.idle_since) < IDLE_TIME;
+                };
+                let reply = worker.exchange(out.attempt);
+                if matches!(reply, Ok(None)) && now < out.deadline {
+                    worker.out = Some(out);
                     return true;
-                };
-                let (answer, keep) = match worker.exchange() {
-                    Ok(Some((status, outputs))) => (
-                        Answer {
-                            status,
-                            outputs,
-                            ..out.answer
-                        },
-                        true,
-                    ),
-                    Ok(None) if now < out.deadline => {
-                        worker.out = Some(out);
-                        return true;
-                    }
-                    // It may be compromised, so it runs nothing more.
-                    Ok(None) | Err(_) => (out.answer, false),
-                };
+                }
                 self.queue
                     .charge(*tenant, now.saturating_duration_since(out.since));
-                self.answers.push(answer);
-                keep
+                match reply {
+                    Ok(Some(Reply::Outcome(status, outputs))) => {
+                        self.answers.push(out.job.answer(status, outputs));
+                        worker.idle_since = now;
+                        return true;
+                    }
+                    Ok(Some(Reply::Diverged)) => {
+                        fault = Some(Error::Diverged(out.job.agent));
+                    }
+                    Ok(None) | Err(_) if !out.retry => retry.push(out.job),
+                    Ok(None) | Err(_) => {
+                        fault = Some(Error::Worker {
+                            agent: out.job.agent,
+                            reason: "worker stopped responding or broke the protocol twice",
+                        });
+                    }
+                }
+                false
             });
+        }
+        self.running.retain(|_, workers| !workers.is_empty());
+        if let Some(err) = fault {
+            return Err(err);
+        }
+        for job in retry {
+            self.launch(job, true)?;
         }
         self.dispatch()
     }
@@ -205,19 +239,65 @@ impl Workers {
         while busy < self.cores
             && let Some(job) = self.queue.pop()
         {
-            let workers = self.running.entry(job.tenant).or_default();
-            let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
-            let deadline = Instant::now() + self.step_time * steps;
-            if let Some(worker) = workers.iter_mut().find(|worker| worker.out.is_none()) {
-                worker.send(&job, deadline);
-            } else {
-                let mut worker = Worker::start(&self.program)?;
-                worker.send(&job, deadline);
-                workers.push(worker);
-            }
+            self.launch(job, false)?;
             busy += 1;
         }
         Ok(())
+    }
+
+    fn launch(&mut self, job: Job, retry: bool) -> Result<()> {
+        let steps = u32::try_from(job.replay.len() + 1).unwrap_or(u32::MAX);
+        let deadline = Instant::now() + self.step_time * steps;
+        self.attempt = self.attempt.checked_add(1).ok_or(Error::Worker {
+            agent: job.agent,
+            reason: "attempt id exhausted",
+        })?;
+        let tenant = job.tenant;
+        let worker = self.running.get_mut(&tenant).and_then(|workers| {
+            workers
+                .iter_mut()
+                .find(|worker| !retry && worker.out.is_none())
+        });
+        let worker = if let Some(worker) = worker {
+            if !worker.fits(&job.template) {
+                *worker = Worker::start(&self.program)?;
+            }
+            worker
+        } else {
+            self.make_room();
+            let workers = self.running.entry(tenant).or_default();
+            workers.push(Worker::start(&self.program)?);
+            workers.last_mut().expect("a worker was just added")
+        };
+        worker.send(job, deadline, self.attempt, retry)
+    }
+
+    /// A burst across many tenants must not leave a process per tenant.
+    fn make_room(&mut self) {
+        if self.running.values().map(Vec::len).sum::<usize>() < 2 * self.cores {
+            return;
+        }
+        let oldest = self
+            .running
+            .iter()
+            .flat_map(|(&tenant, workers)| {
+                workers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, worker)| worker.out.is_none())
+                    .map(move |(index, worker)| (worker.idle_since, tenant, index))
+            })
+            .min();
+        if let Some((_, tenant, index)) = oldest {
+            let workers = self
+                .running
+                .get_mut(&tenant)
+                .expect("a tenant with an idle worker");
+            workers.swap_remove(index);
+            if workers.is_empty() {
+                self.running.remove(&tenant);
+            }
+        }
     }
 }
 
@@ -238,41 +318,77 @@ impl Worker {
             child: Child::start(&mut Command::new(program))?,
             templates: Vec::new(),
             out: None,
+            idle_since: Instant::now(),
         })
     }
 
+    fn fits(&self, template: &Template) -> bool {
+        self.templates.iter().any(|sent| sent.is(template))
+            || (self.templates.len() < MAX_TEMPLATES
+                && self
+                    .templates
+                    .iter()
+                    .map(|sent| sent.wasm().len())
+                    .sum::<usize>()
+                    + template.wasm().len()
+                    <= MAX_TEMPLATE_BYTES)
+    }
+
     /// Queues `job` for the worker, to be answered by `deadline`.
-    fn send(&mut self, job: &Job, deadline: Instant) {
+    fn send(&mut self, job: Job, deadline: Instant, attempt: u64, retry: bool) -> Result<()> {
         let loaded = self
             .templates
             .iter()
             .position(|sent| sent.is(&job.template));
-        let template = if let Some(template) = loaded {
-            template
-        } else {
+        let template = loaded.unwrap_or(self.templates.len());
+        let request = encode_run(attempt, template, &job).ok_or(Error::Worker {
+            agent: job.agent,
+            reason: "state and invocation history exceed the worker frame limit",
+        })?;
+        if loaded.is_none() {
             let mut load = vec![LOAD];
             put_bytes(&mut load, job.template.wasm());
             self.child.send(&load);
             self.templates.push(job.template.clone());
-            self.templates.len() - 1
-        };
-        self.child.send(&encode_run(template, job));
+        }
+        self.child.send(&request);
         self.out = Some(Out {
-            answer: job.answer(Status::Failed, Vec::new()),
+            job,
+            attempt,
+            retry,
             since: Instant::now(),
             deadline,
         });
+        Ok(())
     }
 
     /// The step's outcome once the worker has answered; an error if it broke the protocol or went
     /// away.
-    fn exchange(&mut self) -> Result<Option<(Status, Vec<Output>)>> {
+    fn exchange(&mut self, attempt: u64) -> Result<Option<Reply>> {
         match self.child.exchange(MAX_ANSWER)?.as_slice() {
             [] => Ok(None),
-            [answer] => record::decode_outcome(Reader(answer)).map(Some),
+            [answer] => decode_reply(attempt, answer).map(Some),
             [_, _, ..] => Err(Error::Corrupt("worker: answered twice".into())),
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    Outcome(Status, Vec<Output>),
+    Diverged,
+}
+
+fn decode_reply(attempt: u64, answer: &[u8]) -> Result<Reply> {
+    let mut reader = Reader(answer);
+    if reader.u64()? != attempt {
+        return Err(Error::Corrupt("worker: wrong attempt".into()));
+    }
+    if reader.0 == [DIVERGED] {
+        return Ok(Reply::Diverged);
+    }
+    let (status, outputs) = record::decode_outcome(reader)?;
+    Ok(Reply::Outcome(status, outputs))
 }
 
 impl Queue {
@@ -321,7 +437,7 @@ pub fn serve_worker() -> Result<()> {
     write_frame(&mut answers, &[])?;
     let mut templates = Vec::new();
     loop {
-        let request = match read_frame(&mut requests, u64::MAX) {
+        let request = match read_frame(&mut requests, MAX_REQUEST as u64) {
             Ok(request) => request,
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(err) => return Err(err.into()),
@@ -330,10 +446,13 @@ pub fn serve_worker() -> Result<()> {
         match request.byte()? {
             LOAD => templates.push(compile(request.bytes()?)),
             RUN => {
-                let (status, outputs) =
-                    run(&templates, request)?.unwrap_or((Status::Failed, Vec::new()));
-                let mut answer = Vec::new();
-                record::encode_outcome(&mut answer, status, &outputs);
+                let mut answer = request.u64()?.to_le_bytes().to_vec();
+                match run(&templates, request)? {
+                    Reply::Outcome(status, outputs) => {
+                        record::encode_outcome(&mut answer, status, &outputs);
+                    }
+                    Reply::Diverged => answer.push(DIVERGED),
+                }
                 write_frame(&mut answers, &answer)?;
             }
             _ => return Err(Error::Corrupt("request: unknown kind".into())),
@@ -348,31 +467,44 @@ fn compile(wasm: &[u8]) -> Option<Compiled> {
         .ok()
 }
 
-fn encode_run(template: usize, job: &Job) -> Vec<u8> {
+fn encode_run(attempt: u64, template: usize, job: &Job) -> Option<Vec<u8>> {
     let mut run = vec![RUN];
+    run.extend(attempt.to_le_bytes());
     run.extend((template as u64).to_le_bytes());
     run.extend((job.state.len() as u64).to_le_bytes());
     for (key, value) in &job.state {
+        if run.len() + 16 + key.len() + value.len() > MAX_REQUEST {
+            return None;
+        }
         put_bytes(&mut run, key.as_bytes());
         put_bytes(&mut run, value.as_bytes());
+    }
+    let event_len = match &job.event {
+        Event::Message(message) => 9 + message.len(),
+        Event::Bounced { message, .. } => 17 + message.len(),
+    };
+    if run.len() + event_len + 8 > MAX_REQUEST {
+        return None;
     }
     record::put_event(&mut run, &job.event);
     run.extend((job.replay.len() as u64).to_le_bytes());
     for step in &job.replay {
         let mut encoded = Vec::new();
         record::encode_step(&mut encoded, step);
+        if run.len() + 8 + encoded.len() > MAX_REQUEST {
+            return None;
+        }
         put_bytes(&mut run, &encoded);
     }
+    if run.len() + 41 + job.result.as_ref().map_or(0, |r| 8 + r.len()) > MAX_REQUEST {
+        return None;
+    }
     record::encode_inputs(&mut run, job.result.as_deref(), job.time, job.seed);
-    run
+    Some(run)
 }
 
-/// Runs the step `request` describes. `None` if its template didn't compile, the agent trapped, or
-/// the replay did not match the journal: each fails the step.
-fn run(
-    templates: &[Option<Compiled>],
-    mut request: Reader<'_>,
-) -> Result<Option<(Status, Vec<Output>)>> {
+/// A trap in new work resolves the step. A trap replaying committed work is a divergence.
+fn run(templates: &[Option<Compiled>], mut request: Reader<'_>) -> Result<Reply> {
     let template = usize::try_from(request.u64()?)
         .ok()
         .and_then(|template| templates.get(template))
@@ -388,20 +520,27 @@ fn run(
     }
     let (result, time, seed) = record::decode_inputs(&mut request)?;
 
-    let Some(compiled) = template else {
-        return Ok(None);
-    };
-    let Ok(mut live) = Live::new(compiled, &state) else {
-        return Ok(None);
+    let Some(mut live) = template
+        .as_ref()
+        .and_then(|compiled| Live::new(compiled, &state).ok())
+    else {
+        return Ok(if replay.is_empty() {
+            Reply::Outcome(Status::Failed, Vec::new())
+        } else {
+            Reply::Diverged
+        });
     };
     for step in &replay {
         let outcome = live.run(input(&event, step.result.as_deref()), step.time, step.seed);
         if !outcome.is_ok_and(|(status, outputs)| status == step.status && outputs == step.outputs)
         {
-            return Ok(None);
+            return Ok(Reply::Diverged);
         }
     }
-    Ok(live.run(input(&event, result.as_deref()), time, seed).ok())
+    let (status, outputs) = live
+        .run(input(&event, result.as_deref()), time, seed)
+        .unwrap_or((Status::Failed, Vec::new()));
+    Ok(Reply::Outcome(status, outputs))
 }
 
 fn input<'a>(event: &'a Event, result: Option<&'a [u8]>) -> Input<'a> {
@@ -440,11 +579,11 @@ mod tests {
     }
 
     /// Runs the counter's second step, replaying `first`, as a worker would.
-    fn resume(first: Step) -> Option<(Status, Vec<Output>)> {
+    fn resume(first: Step) -> Reply {
         let job = job(COUNTER, b"increment", vec![first], Some(b"1"));
-        let request = encode_run(0, &job);
+        let request = encode_run(1, 0, &job).unwrap();
         let templates = [Some(Compiled::new(COUNTER).unwrap())];
-        run(&templates, Reader(&request[1..])).unwrap()
+        run(&templates, Reader(&request[9..])).unwrap()
     }
 
     fn first_step(request: &[u8]) -> Step {
@@ -465,13 +604,13 @@ mod tests {
         };
         assert_eq!(
             resume(first_step(b"amount")),
-            Some((Status::Done, vec![put]))
+            Reply::Outcome(Status::Done, vec![put])
         );
     }
 
     #[test]
-    fn replay_that_diverges_from_the_journal_fails_the_step() {
-        assert_eq!(resume(first_step(b"something else")), None);
+    fn replay_that_diverges_from_the_journal_is_not_a_guest_failure() {
+        assert_eq!(resume(first_step(b"something else")), Reply::Diverged);
     }
 
     /// A stand-in for the worker program, which runs `script` after saying it is ready.
@@ -484,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_stops_reading_or_answering_fails_its_step_in_time() {
+    fn workers_that_stop_reading_or_answering_return_a_host_fault_in_time() {
         // More than a pipe holds, so a worker that doesn't read can't take it.
         let job = || job(&vec![0; 1 << 20], b"", Vec::new(), None);
         let dir = tempfile::tempdir().unwrap();
@@ -492,20 +631,19 @@ mod tests {
             let mut workers = Workers::new(&fake_worker(dir.path(), script));
             workers.step_time = Duration::from_millis(100);
             let started = Instant::now();
-            let answer = workers.run(job()).unwrap();
-            assert_eq!(
-                (answer.status, answer.outputs),
-                (Status::Failed, Vec::new()),
+            assert!(
+                matches!(workers.run(job()), Err(Error::Worker { .. })),
                 "{script}"
             );
+            assert_eq!(workers.attempt, 2);
             assert!(started.elapsed() < Duration::from_secs(5), "{script}");
             assert!(workers.running.values().all(Vec::is_empty), "{script}");
         }
     }
 
     /// An answer that a step finished, as `printf` takes it.
-    fn done() -> String {
-        let mut outcome = Vec::new();
+    fn done(attempt: u64) -> String {
+        let mut outcome = attempt.to_le_bytes().to_vec();
         record::encode_outcome(&mut outcome, Status::Done, &[]);
         let mut frame = Vec::new();
         put_bytes(&mut frame, &outcome);
@@ -516,12 +654,21 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_answers_twice_fails_its_step() {
+    fn a_repeated_answer_never_finishes_another_attempt() {
         let dir = tempfile::tempdir().unwrap();
-        let script = format!("printf '{0}{0}'; exec sleep 60", done());
+        let script = format!("printf '{0}{0}'; exec sleep 60", done(1));
         let mut workers = Workers::new(&fake_worker(dir.path(), &script));
-        let answer = workers.run(job(b"", b"", Vec::new(), None)).unwrap();
-        assert_eq!(answer.status, Status::Failed);
+        assert!(matches!(
+            workers.run(job(b"", b"", Vec::new(), None)),
+            Err(Error::Worker { .. })
+        ));
+        let mut answer = 10u64.to_le_bytes().to_vec();
+        record::encode_outcome(&mut answer, Status::Done, &[]);
+        assert!(decode_reply(11, &answer).is_err());
+        assert_eq!(
+            decode_reply(10, &answer).unwrap(),
+            Reply::Outcome(Status::Done, Vec::new())
+        );
     }
 
     #[test]
@@ -532,6 +679,8 @@ mod tests {
         workers.start(step_for(1, 1)).unwrap();
         workers.start(step_for(2, 2)).unwrap();
         assert_eq!((workers.busy().count(), workers.queue.len()), (1, 1));
+        assert_eq!(workers.capacity(), 0);
+        assert!(matches!(workers.start(step_for(3, 3)), Err(Error::Busy)));
     }
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -582,7 +731,7 @@ mod tests {
     fn a_step_that_hangs_holds_up_no_other() {
         let dir = tempfile::tempdir().unwrap();
         // Each worker answers its first step and never another.
-        let script = format!("printf '{}'; exec sleep 60", done());
+        let script = format!("printf '{}'; exec sleep 60", done(1));
         let mut workers = Workers::new(&fake_worker(dir.path(), &script));
         workers.cores = 2;
         let step = |seed| Job {
@@ -592,6 +741,7 @@ mod tests {
 
         assert_eq!(workers.run(step(1)).unwrap().status, Status::Done);
         workers.start(step(2)).unwrap();
+        workers.program = fake_worker(dir.path(), &format!("printf '{}'; exec sleep 60", done(3)));
         assert_eq!(workers.run(step(3)).unwrap().status, Status::Done);
         assert_eq!(
             workers.busy().count(),

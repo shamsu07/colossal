@@ -40,16 +40,20 @@ pub struct Divergence {
     /// The log entry that journaled the step.
     pub index: u64,
     journaled: (Status, Vec<Output>),
-    replayed: (Status, Vec<Output>),
+    replayed: Option<(Status, Vec<Output>)>,
 }
 
 impl fmt::Display for Divergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "agent {} in entry {}: journaled {:?}, replayed {:?}",
-            self.agent, self.index, self.journaled, self.replayed
-        )
+            "agent {} in entry {}: journaled {:?}, ",
+            self.agent, self.index, self.journaled
+        )?;
+        match &self.replayed {
+            Some(result) => write!(f, "replayed {result:?}"),
+            None => f.write_str("could not reproduce the revision or its earlier steps"),
+        }
     }
 }
 
@@ -107,13 +111,19 @@ pub fn replay(
                 let job = agent.redo(step, state.clone()).ok_or_else(|| {
                     Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
                 })?;
-                let (status, outputs) = agent.judge(workers.run(job)?);
-                if (status, &outputs) != (step.status, &step.outputs) {
+                let replayed = match workers.run(job) {
+                    Ok(answer) => Some(agent.judge(answer)),
+                    Err(Error::Diverged(_)) => None,
+                    Err(err) => return Err(err),
+                };
+                if replayed.as_ref().is_none_or(|(status, outputs)| {
+                    (*status, outputs) != (step.status, &step.outputs)
+                }) {
                     replay.diverged.push(Divergence {
                         agent: id,
                         index: entry.index,
                         journaled: (step.status, step.outputs.clone()),
-                        replayed: (status, outputs),
+                        replayed,
                     });
                 }
             }

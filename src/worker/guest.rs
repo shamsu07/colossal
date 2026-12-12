@@ -14,15 +14,21 @@ use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use wasmtime::{
     Caller, Config, Engine, Extern, Instance, InstancePre, Linker, Memory, Module, Result, Store,
-    bail, format_err,
+    StoreLimits, StoreLimitsBuilder, bail, format_err,
 };
 
+use super::MAX_ANSWER;
 use crate::agent::{Handle, Output, State, Status};
 
 mod wasi;
 
 /// About a tenth of a second of work. Fuel is deterministic, so replay traps where the run did.
 const STEP_FUEL: u64 = 100_000_000;
+const MAX_MEMORY: usize = 64 << 20;
+const MAX_TABLE_ELEMENTS: usize = 64 << 10;
+/// Reserve the attempt id and status byte before charging for each encoded output.
+const OUTPUT_BYTES: usize = MAX_ANSWER - 9;
+const MAX_OUTPUTS: usize = 4096;
 
 /// A template, compiled once and shared by every agent that runs it.
 pub(super) struct Compiled(InstancePre<Context>);
@@ -41,9 +47,11 @@ pub(super) struct Live {
 
 /// What the host functions see during a step.
 pub(super) struct Context {
-    /// As of the start of the invocation: writes are staged in `outputs`.
+    /// Private to this invocation, including writes from earlier replayed steps.
     state: State,
     outputs: Vec<Output>,
+    output_bytes: usize,
+    limits: StoreLimits,
     time: i64,
     random: ChaCha20Rng,
     clock_reads: i64,
@@ -51,7 +59,14 @@ pub(super) struct Context {
 
 impl Compiled {
     pub(super) fn new(wasm: &[u8]) -> Result<Self> {
-        let engine = Engine::new(Config::new().consume_fuel(true))?;
+        let mut config = Config::new();
+        config
+            .consume_fuel(true)
+            .cranelift_nan_canonicalization(true)
+            .wasm_relaxed_simd(false)
+            .wasm_multi_memory(false)
+            .wasm_memory64(false);
+        let engine = Engine::new(&config)?;
         let module = Module::new(&engine, wasm)?;
         let mut linker = Linker::new(&engine);
         linker.func_wrap("rt", "kv_get", kv_get)?;
@@ -70,11 +85,19 @@ impl Live {
         let context = Context {
             state: state.clone(),
             outputs: Vec::new(),
+            output_bytes: 0,
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MAX_MEMORY)
+                .table_elements(MAX_TABLE_ELEMENTS)
+                .memories(1)
+                .tables(1)
+                .build(),
             time: 0,
             random: ChaCha20Rng::from_seed([0; 32]),
             clock_reads: 0,
         };
         let mut store = Store::new(compiled.0.module().engine(), context);
+        store.limiter(|context| &mut context.limits);
         // Start-up, including `_initialize` in WASI reactors such as Go's, gets one step's fuel
         // and sees time 0 and a zero seed, so it too replays exactly.
         store.set_fuel(STEP_FUEL)?;
@@ -97,6 +120,7 @@ impl Live {
         context.time = time;
         context.random = ChaCha20Rng::from_seed(seed);
         context.clock_reads = 0;
+        context.output_bytes = OUTPUT_BYTES;
         let buffer = self
             .instance
             .get_typed_func::<u32, u32>(&mut *store, "agent_buffer")?;
@@ -135,14 +159,20 @@ fn kv_get(
     out_cap: u32,
 ) -> Result<i32> {
     let key = read_string(&mut caller, key_ptr, key_len)?;
-    let Some(value) = caller.data().state.get(&key).cloned() else {
+    let Some(value) = caller.data().state.get(&key) else {
         return Ok(-1);
     };
-    if value.len() > usize::try_from(out_cap)? {
+    let len = value.len();
+    if len > usize::try_from(out_cap)? {
         bail!("the value of `{key}` does not fit the agent's buffer");
     }
-    memory(&mut caller)?.write(&mut caller, usize::try_from(out_ptr)?, value.as_bytes())?;
-    Ok(i32::try_from(value.len())?)
+    charge(&mut caller, len)?;
+    let (data, context) = memory(&mut caller)?.data_and_store_mut(&mut caller);
+    let start = usize::try_from(out_ptr)?;
+    data.get_mut(start..start + len)
+        .ok_or_else(|| format_err!("the agent passed an out-of-bounds range"))?
+        .copy_from_slice(context.state[&key].as_bytes());
+    Ok(i32::try_from(len)?)
 }
 
 fn kv_put(
@@ -152,23 +182,49 @@ fn kv_put(
     value_ptr: u32,
     value_len: u32,
 ) -> Result<()> {
+    reserve_output(
+        &mut caller,
+        17 + usize::try_from(key_len)? + usize::try_from(value_len)?,
+    )?;
     let key = read_string(&mut caller, key_ptr, key_len)?;
     let value = read_string(&mut caller, value_ptr, value_len)?;
-    caller.data_mut().outputs.push(Output::Put { key, value });
+    let context = caller.data_mut();
+    context.state.insert(key.clone(), value.clone());
+    context.outputs.push(Output::Put { key, value });
     Ok(())
 }
 
 fn call(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
+    reserve_output(&mut caller, 9 + usize::try_from(len)?)?;
     let request = read(&mut caller, ptr, len)?;
     caller.data_mut().outputs.push(Output::Call(request));
     Ok(())
 }
 
 fn send(mut caller: Caller<'_, Context>, handle: u64, ptr: u32, len: u32) -> Result<()> {
+    reserve_output(&mut caller, 17 + usize::try_from(len)?)?;
     let message = read(&mut caller, ptr, len)?;
     let to = Handle(handle);
     caller.data_mut().outputs.push(Output::Send { to, message });
     Ok(())
+}
+
+fn reserve_output(caller: &mut Caller<'_, Context>, bytes: usize) -> Result<()> {
+    let context = caller.data_mut();
+    if context.outputs.len() >= MAX_OUTPUTS || context.output_bytes < bytes {
+        bail!("step output budget exhausted");
+    }
+    context.output_bytes -= bytes;
+    Ok(())
+}
+
+/// Wasmtime meters Wasm instructions, but a single host call can copy megabytes.
+fn charge(caller: &mut Caller<'_, Context>, bytes: usize) -> Result<()> {
+    let fuel = caller
+        .get_fuel()?
+        .checked_sub(u64::try_from(bytes)?)
+        .ok_or_else(|| format_err!("host byte budget exhausted"))?;
+    caller.set_fuel(fuel)
 }
 
 #[expect(
@@ -180,6 +236,7 @@ fn now(caller: Caller<'_, Context>) -> i64 {
 }
 
 fn random(mut caller: Caller<'_, Context>, ptr: u32, len: u32) -> Result<()> {
+    charge(&mut caller, usize::try_from(len)?)?;
     let start = usize::try_from(ptr)?;
     let end = start + usize::try_from(len)?;
     let (data, context) = memory(&mut caller)?.data_and_store_mut(&mut caller);
@@ -198,6 +255,7 @@ fn memory(caller: &mut Caller<'_, Context>) -> Result<Memory> {
 }
 
 fn read(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<Vec<u8>> {
+    charge(caller, usize::try_from(len)?)?;
     let start = usize::try_from(ptr)?;
     let end = start + usize::try_from(len)?;
     let memory = memory(caller)?;

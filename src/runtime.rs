@@ -55,6 +55,7 @@ pub struct Runtime {
     unproposed: Vec<Release>,
     /// Agents that may have a step to start.
     ready: BTreeSet<AgentId>,
+    last_job: AgentId,
     /// What each tenant's agents have waiting in their queues, as [`Event::footprint`] counts it.
     backlog: HashMap<TenantId, usize>,
     /// Held back until their entry, by index, commits.
@@ -92,6 +93,7 @@ impl Runtime {
             batch: Batch::default(),
             unproposed: Vec::new(),
             ready: BTreeSet::new(),
+            last_job: AgentId(0),
             backlog: HashMap::new(),
             waiting: Vec::new(),
             released: Vec::new(),
@@ -366,10 +368,20 @@ impl Runtime {
     /// Starts a step for each agent with input and no step out, for the caller to run in a worker
     /// and bring back to [`Runtime::finish`]. Only the serving leader runs agents.
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
+        self.take_up_to(usize::MAX)
+    }
+
+    /// Load only jobs that workers have capacity to accept, rotating past busy low IDs.
+    pub(crate) fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+        use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
-        while self.serving
-            && let Some(id) = self.ready.pop_first()
-        {
+        while self.serving && jobs.len() < limit {
+            let mut later = self.ready.range((Excluded(self.last_job), Unbounded));
+            let Some(&id) = later.next().or_else(|| self.ready.first()) else {
+                break;
+            };
+            self.last_job = id;
+            self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let (store, unstored) = (&self.store, &self.unstored);
                 jobs.extend(agent.start(|| read_state(store, unstored, id))?);
@@ -398,7 +410,7 @@ impl Runtime {
     pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
         self.change(|runtime| {
             loop {
-                let jobs = runtime.take_jobs()?;
+                let jobs = runtime.take_up_to(1)?;
                 if jobs.is_empty() {
                     return runtime.propose_batch();
                 }

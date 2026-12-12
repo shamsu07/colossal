@@ -70,7 +70,7 @@ impl Node {
             for call in self.propose()? {
                 gateways.start(call)?;
             }
-            for job in self.take_jobs()? {
+            for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
             }
             server.send(self);

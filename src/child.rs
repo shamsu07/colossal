@@ -2,16 +2,19 @@
 //! it: the caller polls its pipes and moves bytes along when they are ready.
 //!
 //! A child says it is ready with an empty frame once it has locked itself down. Until then it runs
-//! only our code, so starting one waits for that frame without a deadline.
+//! only our code. Bound the wait even if the process stalls before sending the complete header.
 
 use std::io::{self, Read, Write};
 use std::iter;
 use std::path::Path;
 use std::process::{self, ChildStdin, ChildStdout, Command, Stdio};
 
-use rustix::event::{PollFd, PollFlags};
+use std::time::{Duration, Instant};
 
-use crate::record::{put_bytes, read_frame};
+use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
+
+use crate::record::put_bytes;
 use crate::{Error, Result};
 
 pub(crate) struct Child {
@@ -39,16 +42,45 @@ impl Child {
             unsent: Vec::new(),
             received: Vec::new(),
         };
-        if read_frame(&mut child.answers, 0).is_err() {
+        rustix::io::ioctl_fionbio(&child.requests, true)
+            .and_then(|()| rustix::io::ioctl_fionbio(&child.answers, true))
+            .map_err(io::Error::from)?;
+        if !child.ready(Instant::now() + Duration::from_secs(2))? {
             return Err(Error::Io(io::Error::other(format!(
                 "{} did not start; its stderr says why",
                 Path::new(command.get_program()).display()
             ))));
         }
-        rustix::io::ioctl_fionbio(&child.requests, true)
-            .and_then(|()| rustix::io::ioctl_fionbio(&child.answers, true))
-            .map_err(io::Error::from)?;
         Ok(child)
+    }
+
+    fn ready(&mut self, deadline: Instant) -> io::Result<bool> {
+        let mut header = [0; 8];
+        let mut remaining = &mut header[..];
+        while !remaining.is_empty() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(false);
+            };
+            let mut fds = [PollFd::new(&self.answers, PollFlags::IN)];
+            let timeout = Timespec::try_from(left).map_err(io::Error::other)?;
+            match event::poll(&mut fds, Some(&timeout)) {
+                Ok(0) => return Ok(false),
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(err) => return Err(err.into()),
+            }
+            match self.answers.read(remaining) {
+                Ok(0) => return Ok(false),
+                Ok(n) => remaining = &mut remaining[n..],
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(header == [0; 8])
     }
 
     pub(crate) fn send(&mut self, frame: &[u8]) {

@@ -56,6 +56,16 @@ pub enum Error {
     #[error("corrupt {0}")]
     Corrupt(String),
 
+    #[error("worker for agent {0} could not reproduce a committed step")]
+    Diverged(AgentId),
+
+    /// No step was accepted. Reopen with a healthy worker and the pinned module.
+    #[error("worker for agent {agent}: {reason}")]
+    Worker {
+        agent: AgentId,
+        reason: &'static str,
+    },
+
     #[error("{0} are not supported yet")]
     Unsupported(&'static str),
 

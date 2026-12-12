@@ -48,7 +48,7 @@ fn fake_worker(dir: &Path, script: &str) -> String {
 }
 
 #[test]
-fn a_worker_that_dies_or_lies_fails_only_its_step() {
+fn repeated_worker_faults_preserve_the_accepted_input() {
     let too_long = r"\377".repeat(8);
     for script in [
         format!("{READY}; exit"),
@@ -61,27 +61,54 @@ fn a_worker_that_dies_or_lies_fails_only_its_step() {
             .add(AgentId(1), TENANT, &Template::new(COUNTER))
             .unwrap();
         runtime.send(AgentId(1), b"increment").unwrap();
-        assert!(runtime.run().unwrap().is_empty(), "{script}");
-        runtime.send(AgentId(1), b"increment").unwrap();
+        runtime.propose().unwrap();
         assert!(
-            runtime.run().unwrap().is_empty(),
-            "a new worker ran the next step"
+            matches!(
+                runtime.run(),
+                Err(Error::Worker {
+                    agent: AgentId(1),
+                    ..
+                })
+            ),
+            "{script}"
         );
-
+        assert!(matches!(runtime.run(), Err(Error::Stopped)));
         drop(runtime);
         let mut runtime = open(&path, &[COUNTER]);
-        assert!(
-            runtime.run().unwrap().is_empty(),
-            "the journal holds both steps as failed, as if the agent trapped"
-        );
-        assert!(runtime.state(AgentId(1)).unwrap().is_empty());
+        let call = amount_call(&mut runtime, AgentId(1));
+        runtime.resume(&call, b"1").unwrap();
+        assert!(runtime.run().unwrap().is_empty());
+        assert_eq!(count(&runtime, AgentId(1)).as_deref(), Some("1"));
     }
+}
+
+#[test]
+fn a_fresh_worker_retries_the_same_step_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"if test -f "$0.started"; then exec "{WORKER}"; fi
+           : > "$0.started"
+           {READY}
+           exit"#,
+    );
+    let mut runtime = lone_node(
+        &dir.path().join("journal"),
+        &fake_worker(dir.path(), &script),
+    );
+    runtime
+        .add(AgentId(1), TENANT, &Template::new(COUNTER))
+        .unwrap();
+    runtime.send(AgentId(1), b"increment").unwrap();
+    let call = amount_call(&mut runtime, AgentId(1));
+    runtime.resume(&call, b"5").unwrap();
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(count(&runtime, AgentId(1)).as_deref(), Some("5"));
 }
 
 #[test]
 fn a_worker_that_cannot_lock_down_stops_the_node() {
     let dir = tempfile::tempdir().unwrap();
-    let worker = fake_worker(dir.path(), "exit 1");
+    let worker = fake_worker(dir.path(), r"printf '\000'; exec cat");
     let mut runtime = lone_node(&dir.path().join("journal"), &worker);
     runtime
         .add(AgentId(1), TENANT, &Template::new(COUNTER))
@@ -125,4 +152,41 @@ fn drill(sandbox: &[&str]) {
         String::from_utf8_lossy(&drill.stdout),
         String::from_utf8_lossy(&drill.stderr)
     );
+}
+
+#[test]
+fn a_staged_write_is_visible_before_and_after_a_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = AgentId(1);
+    let wasm = wat::parse_str(
+        r#"(module
+        (import "rt" "kv_get" (func $get (param i32 i32 i32 i32) (result i32)))
+        (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+        (import "rt" "call" (func $call (param i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "kXabamount")
+        (func (export "agent_buffer") (param i32) (result i32) (i32.const 32))
+        (func $observe (param $key i32)
+            (i32.store8 (i32.const 16) (i32.const 63))
+            (drop (call $get (i32.const 0) (i32.const 1) (i32.const 16) (i32.const 1)))
+            (call $put (local.get $key) (i32.const 1) (i32.const 16) (i32.const 1)))
+        (func (export "agent_step") (result i32)
+            (if (i32.eqz (i32.load8_u (i32.const 32))) (then
+                (call $put (i32.const 0) (i32.const 1) (i32.const 1) (i32.const 1))
+                (call $observe (i32.const 2))
+                (call $call (i32.const 4) (i32.const 6))
+                (return (i32.const 0))))
+            (call $observe (i32.const 3))
+            (i32.const 1)))"#,
+    )
+    .unwrap();
+    let mut runtime = open(&dir.path().join("journal"), &[&wasm]);
+    runtime.send(id, b"go").unwrap();
+    let call = amount_call(&mut runtime, id);
+    assert!(runtime.state(id).unwrap().is_empty());
+    runtime.resume(&call, b"1").unwrap();
+    runtime.run().unwrap();
+    let values = runtime.state(id).unwrap();
+    assert_eq!(values["k"], "X");
+    assert_eq!((&values["a"][..], &values["b"][..]), ("X", "X"));
 }
