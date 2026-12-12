@@ -72,7 +72,16 @@ fn repeated_worker_faults_preserve_the_accepted_input() {
             ),
             "{script}"
         );
+        assert!(!runtime.is_serving());
         assert!(matches!(runtime.run(), Err(Error::Stopped)));
+        assert!(matches!(runtime.take_jobs(), Err(Error::Stopped)));
+        assert!(matches!(
+            runtime.send(AgentId(1), b"again"),
+            Err(Error::Stopped)
+        ));
+        assert!(matches!(runtime.state(AgentId(1)), Err(Error::Stopped)));
+        assert!(runtime.take_messages().is_empty());
+        assert!(runtime.take_mail().is_empty());
         drop(runtime);
         let mut runtime = open(&path, &[COUNTER]);
         let call = amount_call(&mut runtime, AgentId(1));

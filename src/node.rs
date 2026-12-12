@@ -1,6 +1,6 @@
 //! A node: its replica of every partition, and what it says to other nodes and to clients.
 //!
-//! `Node` does no I/O, as `Runtime` doesn't. Its caller hands it what arrives, ticks its clock,
+//! `Node` syncs the shared journal. Its caller hands it what arrives, ticks its clock,
 //! runs its agents' steps in workers, makes their calls, and delivers what it sends, which may be
 //! lost, repeated or reordered. `server` is that caller over TCP, and tests drive it over a
 //! simulated network.
@@ -125,6 +125,7 @@ impl Node {
 
     pub fn tick(&mut self) -> Result<()> {
         self.check_running()?;
+        self.stopped = true;
         self.ticks += 1;
         for runtime in self.partitions.values_mut() {
             runtime.tick()?;
@@ -132,6 +133,7 @@ impl Node {
                 runtime.resend();
             }
         }
+        self.stopped = false;
         Ok(())
     }
 
@@ -147,7 +149,9 @@ impl Node {
                     && self.cluster.nodes.contains_key(&from)
                     && !is_local_msg(message.msg_type());
                 if is_peer && let Some(runtime) = self.partitions.get_mut(&partition) {
+                    self.stopped = true;
                     runtime.receive(*message)?;
+                    self.stopped = false;
                 }
             }
             Request::Mail(mail) => self.deliver(mail),
@@ -221,6 +225,7 @@ impl Node {
     /// future batches while another partition has work.
     fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
         self.check_running()?;
+        self.stopped = true;
         let mut jobs = Vec::new();
         let count = self.partitions.len() as u64;
         for _ in 0..count {
@@ -238,12 +243,15 @@ impl Node {
                 .expect("a node holds every partition");
             jobs.extend(runtime.take_up_to(limit - jobs.len())?);
         }
+        self.stopped = false;
         Ok(jobs)
     }
 
     /// See [`Runtime::finish`].
     pub fn finish(&mut self, answer: Answer) {
-        self.runtime(answer.agent).finish(answer);
+        if !self.stopped {
+            self.runtime(answer.agent).finish(answer);
+        }
     }
 
     /// Proposes each partition this node serves (see [`Runtime::propose`]), makes durable what
@@ -310,7 +318,7 @@ impl Node {
     }
 
     /// Delivers the result of `call`. A late or repeated one is dropped, and if this node has lost
-    /// the lead, the new leader makes the call again.
+    /// the lead, a new leader can reissue a call unless a pause or result committed.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_running()?;
         match self.runtime(call.agent).resume(call, result) {

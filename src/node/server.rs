@@ -37,8 +37,21 @@ impl Node {
     /// Listens at this node's address and serves until a partition fails, which stops the node
     /// (see [`Error::Stopped`]), or a worker or gateway doesn't start. Agents run in `worker`, the
     /// `colossal-worker` program, and their calls go to `gateways`, both beside the node's loop.
-    pub fn serve(&mut self, worker: &Path, mut gateways: Gateways) -> Result<()> {
-        let mut server = Server::bind(self.id, &self.cluster.nodes)?;
+    pub fn serve(&mut self, worker: &Path, gateways: Gateways) -> Result<()> {
+        self.check_running()?;
+        let server = Server::bind(self.id, &self.cluster.nodes)?;
+        let result = self.run_server(server, worker, gateways);
+        // Losing the worker pool can strand jobs already handed to it.
+        self.stopped = true;
+        result
+    }
+
+    fn run_server(
+        &mut self,
+        mut server: Server,
+        worker: &Path,
+        mut gateways: Gateways,
+    ) -> Result<()> {
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
         let mut next = Instant::now() + TICK;

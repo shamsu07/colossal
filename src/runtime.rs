@@ -196,6 +196,9 @@ impl Runtime {
 
     /// Messages for the caller to deliver to other nodes.
     pub fn take_messages(&mut self) -> Vec<Message> {
+        if self.stopped {
+            return Vec::new();
+        }
         self.replica.take_messages()
     }
 
@@ -361,13 +364,16 @@ impl Runtime {
     /// Mail for the caller to carry to other partitions. Each message leaves once it commits here,
     /// and again whenever a new leader of this partition starts to serve, until it is acknowledged.
     pub fn take_mail(&mut self) -> Vec<Mail> {
+        if self.stopped {
+            return Vec::new();
+        }
         mem::take(&mut self.mail)
     }
 
     /// Asks for `token` back from [`Runtime::take_receipts`] once the input this node has taken so
     /// far has committed, so the caller can tell its clients.
     pub fn receipt(&mut self, token: u64) {
-        if !self.serving {
+        if !self.is_serving() {
             self.receipts.push(Receipt::Unknown(token));
         } else if self.batch.is_empty() {
             self.waiting.push((self.applied, Release::Receipt(token)));
@@ -383,7 +389,7 @@ impl Runtime {
     /// On the serving leader, sends every unacknowledged message again, for any lost on the way,
     /// and asks for room wherever messages are held.
     pub fn resend(&mut self) {
-        if self.serving {
+        if self.is_serving() {
             self.mail.extend(self.channels.unacked());
             self.mail.extend(self.channels.blocked());
         }
@@ -532,6 +538,16 @@ impl Runtime {
 
     /// Load only jobs that workers have capacity to accept, rotating past busy low IDs.
     pub(crate) fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
+        // A failed state read can strand jobs already removed from the ready set.
+        let jobs = self.start_jobs(limit);
+        self.stopped = jobs.is_err();
+        jobs
+    }
+
+    fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
         use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
         while self.serving && jobs.len() < limit {
@@ -555,7 +571,9 @@ impl Runtime {
     /// Journals the step `answer` is for, to be proposed with the next entry. An answer to a job
     /// this node no longer waits on, such as one it handed out before it lost the lead, is dropped.
     pub fn finish(&mut self, answer: Answer) {
-        self.journal_step(answer);
+        if self.is_serving() {
+            self.journal_step(answer);
+        }
     }
 
     /// Proposes what this node has taken and journaled since it last did, as one log entry, and
@@ -573,12 +591,12 @@ impl Runtime {
     pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
         self.change(|runtime| {
             loop {
-                let jobs = runtime.take_up_to(1)?;
+                let jobs = runtime.start_jobs(1)?;
                 if jobs.is_empty() {
                     return runtime.propose_batch();
                 }
                 for job in jobs {
-                    runtime.finish(workers.run(job)?);
+                    runtime.journal_step(workers.run(job)?);
                 }
             }
         })?;
