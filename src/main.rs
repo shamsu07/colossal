@@ -1,11 +1,12 @@
 //! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journal
 //! and stores in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is
-//! `ID:TENANT:WASM`. Every node must be given the same cluster and agents.
+//! `ID:TENANT:WASM`. Every node must be given the same cluster and agents. Place
+//! `--idempotent-endpoints FILE` before the agents to configure trusted HTTP providers.
 //!
 //! `colossal replay JOURNAL DEPTH AGENT...` runs each step of the `AGENT`s, given as for `node`,
 //! again from the history of their partitions, of depth `DEPTH`, in the journal at `JOURNAL`, and
 //! prints those that ran to another outcome. A node's journal is `DIR/journal`. Run it on a
-//! stopped node's journal, or a copy. It exits with 1 if any step diverged.
+//! stopped node's journal, or a copy. Gaps, unverified tails, no steps or divergence exit 1.
 //!
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
@@ -27,7 +28,7 @@ use colossal::{
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
-const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... ID:TENANT:WASM... \
+const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... [--idempotent-endpoints FILE] ID:TENANT:WASM... \
     | replay JOURNAL DEPTH ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
@@ -41,19 +42,64 @@ fn main() -> Result<()> {
                 nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
                 depth: parse(depth),
             };
+            let mut gateways = Gateways::new(&env::current_exe()?);
+            let agents = match agents {
+                [flag, file, agents @ ..] if flag == "--idempotent-endpoints" => {
+                    configure(&mut gateways, &fs::read_to_string(file)?)?;
+                    agents
+                }
+                _ => agents,
+            };
             let mut node = Node::open(Path::new(dir), id, cluster)?;
             let mut templates = HashMap::new();
             for agent in agents {
                 let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
                 node.add(agent, tenant, &template)?;
             }
-            node.serve(&worker()?, Gateways::new(&env::current_exe()?))
+            node.serve(&worker()?, gateways)
         }
         [command, journal, depth, agents @ ..] if command == "replay" => {
             replay(journal, parse(depth), agents)
         }
         _ => usage(),
     }
+}
+
+/// Never echo configuration lines or pass credentials as command arguments.
+fn configure(gateways: &mut Gateways, contents: &str) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (line, record) in contents.lines().enumerate() {
+        if record.is_empty() {
+            continue;
+        }
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid or duplicate endpoint on line {}", line + 1),
+            )
+        };
+        let fields: Vec<_> = record.split('\t').collect();
+        let [tenant, name, url, token] = fields.as_slice() else {
+            return Err(invalid().into());
+        };
+        let tenant = TenantId(tenant.parse().map_err(|_| invalid())?);
+        if fields
+            .iter()
+            .any(|s| s.is_empty() || s.chars().any(char::is_control))
+            || !seen.insert((tenant, *name))
+        {
+            return Err(invalid().into());
+        }
+        let uri: ureq::http::Uri = url.parse().map_err(|_| invalid())?;
+        if !matches!(
+            (uri.scheme_str(), uri.host()),
+            (Some("https"), Some(_)) | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]"))
+        ) {
+            return Err(invalid().into());
+        }
+        gateways.add_endpoint(tenant, name, url, token);
+    }
+    Ok(())
 }
 
 fn replay(journal: &str, depth: u8, agents: &[String]) -> Result<()> {

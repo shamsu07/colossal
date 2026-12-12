@@ -38,6 +38,64 @@ fn amount_api() -> (String, Arc<Mutex<Vec<String>>>) {
     (url, keys)
 }
 
+#[test]
+fn a_node_uses_its_tenant_endpoint_file() {
+    use colossal::{Client, Cluster};
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = dir.path().join("counter.wasm");
+    let config = dir.path().join("providers");
+    fs::write(&wasm, COUNTER).unwrap();
+    let (url, keys) = amount_api();
+    let line = format!("1\tamount\t{url}\t{CREDENTIAL}\n");
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut command = Command::new(GATEWAY);
+    command
+        .arg("node")
+        .arg(dir.path().join("node"))
+        .args(["1", "0", &format!("1={address}"), "--idempotent-endpoints"])
+        .arg(&config)
+        .arg(format!("1:1:{}", wasm.display()));
+
+    fs::write(&config, line.repeat(2)).unwrap();
+    let invalid = command.output().unwrap();
+    assert!(!invalid.status.success());
+    let error = String::from_utf8_lossy(&invalid.stderr);
+    assert!(error.contains("line 2") && !error.contains(CREDENTIAL));
+    assert!(!dir.path().join("node").exists());
+
+    fs::write(&config, line).unwrap();
+    let mut node = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut client = Client::new(Cluster {
+            depth: 0,
+            nodes: [(1, address)].into(),
+        });
+        client.send(AgentId(1), b"increment").unwrap();
+        let started = Instant::now();
+        while client
+            .state(AgentId(1))
+            .unwrap()
+            .get("count")
+            .map(String::as_str)
+            != Some("1")
+        {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(keys.lock().unwrap().len(), 1);
+    });
+    let _ = node.kill();
+    node.wait().unwrap();
+    result.unwrap();
+}
+
 /// Makes `call` and waits for its result.
 fn make(gateways: &mut Gateways, call: &Call) -> colossal::Result<Vec<u8>> {
     gateways.start(call.clone()).unwrap();
