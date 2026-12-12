@@ -50,6 +50,11 @@ pub enum Reply {
 }
 
 impl Request {
+    /// Reject peer-only frames from clients before decoding Raft or mail payloads.
+    pub(super) fn client_frame(frame: &[u8]) -> bool {
+        matches!(frame.first(), Some(3 | 4 | 5 | 7))
+    }
+
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {

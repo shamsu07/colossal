@@ -30,6 +30,7 @@ use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
 
+mod auth;
 mod buffer;
 mod client;
 mod server;

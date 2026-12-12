@@ -1,7 +1,7 @@
 //! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journal
 //! and stores in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is
 //! `ID:TENANT:WASM`. Every node must be given the same cluster and agents. Place
-//! `--idempotent-endpoints FILE` before the agents to configure trusted HTTP providers.
+//! `--tls DIR` before any `--idempotent-endpoints FILE` and both before the agents.
 //!
 //! `colossal replay JOURNAL DEPTH AGENT...` runs each step of the `AGENT`s, given as for `node`,
 //! again from the history of their partitions, of depth `DEPTH`, in the journal at `JOURNAL`, and
@@ -28,7 +28,7 @@ use colossal::{
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
-const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... [--idempotent-endpoints FILE] ID:TENANT:WASM... \
+const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] ID:TENANT:WASM... \
     | replay JOURNAL DEPTH ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
@@ -41,6 +41,10 @@ fn main() -> Result<()> {
             let cluster = Cluster {
                 nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
                 depth: parse(depth),
+            };
+            let (tls, agents) = match agents {
+                [flag, dir, rest @ ..] if flag == "--tls" => (Some(Path::new(dir)), rest),
+                _ => (None, agents),
             };
             let mut gateways = Gateways::new(&env::current_exe()?);
             let agents = match agents {
@@ -56,7 +60,10 @@ fn main() -> Result<()> {
                 let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
                 node.add(agent, tenant, &template)?;
             }
-            node.serve(&worker()?, gateways)
+            match tls {
+                Some(dir) => node.serve_tls(&worker()?, gateways, dir),
+                None => node.serve(&worker()?, gateways),
+            }
         }
         [command, journal, depth, agents @ ..] if command == "replay" => {
             replay(journal, parse(depth), agents)

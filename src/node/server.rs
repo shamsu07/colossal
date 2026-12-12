@@ -1,22 +1,23 @@
 //! Serves a [`Node`] over TCP, on one thread. It waits on its sockets and its workers' pipes until
 //! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
-//! sends what it produces, framed as in `record`. Peers aren't authenticated yet, so a node trusts
-//! whoever connects: run a cluster on a private network.
+//! sends what it produces, framed as in `record`. External addresses require mutual TLS.
+//! Plaintext mode trusts every local caller, including peers.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
 use super::Node;
+use super::auth::{Channel, Principal, Tls, require_loopback};
 use super::buffer::{Buffer, Pool};
-use super::wire::Request;
+use super::wire::{Reply, Request};
 use crate::gateway::Gateways;
-
 use crate::worker::Workers;
 use crate::{AgentId, Call, CallId, Error, Result};
 
@@ -35,12 +36,25 @@ const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
 impl Node {
+    /// For trusted loopback development only. Use [`Node::serve_tls`] on shared hosts.
     /// Listens at this node's address and serves until a partition fails, which stops the node
     /// (see [`Error::Stopped`]), or a worker or gateway doesn't start. Agents run in `worker`, the
     /// `colossal-worker` program, and their calls go to `gateways`, both beside the node's loop.
     pub fn serve(&mut self, worker: &Path, gateways: Gateways) -> Result<()> {
+        require_loopback(&self.cluster.nodes)?;
+        self.listen(worker, gateways, None)
+    }
+
+    /// Serve only authenticated, authorized TLS connections. See `docs/transport.md`
+    /// for the certificate directory and tenant mapping.
+    pub fn serve_tls(&mut self, worker: &Path, gateways: Gateways, dir: &Path) -> Result<()> {
+        let tls = Tls::open(dir, &self.cluster.nodes, Some(self.id))?;
+        self.listen(worker, gateways, Some(tls))
+    }
+
+    fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
-        let server = Server::bind(self.id, &self.cluster.nodes)?;
+        let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
         let result = self.run_server(server, worker, gateways);
         // Losing the worker pool can strand jobs already handed to it.
         self.stopped = true;
@@ -150,6 +164,7 @@ impl Dispatch {
 }
 
 struct Server {
+    tls: Option<Rc<Tls>>,
     input: Pool,
     output: Pool,
     nodes: BTreeMap<u64, SocketAddr>,
@@ -163,6 +178,7 @@ struct Server {
 }
 
 struct Connection {
+    tls: Option<Box<Channel>>,
     stream: TcpStream,
     received: Buffer,
     unsent: Buffer,
@@ -170,11 +186,12 @@ struct Connection {
 }
 
 impl Server {
-    fn bind(id: u64, nodes: &BTreeMap<u64, SocketAddr>) -> Result<Self> {
+    fn bind(id: u64, nodes: &BTreeMap<u64, SocketAddr>, tls: Option<Tls>) -> Result<Self> {
         let address = nodes.get(&id).ok_or(Error::NotMember(id))?;
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
+            tls: tls.map(Rc::new),
             input: Pool::new(),
             output: Pool::new(),
             nodes: nodes.clone(),
@@ -200,7 +217,7 @@ impl Server {
         fds.push(PollFd::new(&self.listener, PollFlags::IN));
         for connection in self.accepted.values().chain(self.peers.values()) {
             let mut ready = PollFlags::IN;
-            if !connection.unsent.bytes().is_empty() {
+            if connection.wants_write() {
                 ready |= PollFlags::OUT;
             }
             fds.push(PollFd::new(&connection.stream, ready));
@@ -215,7 +232,7 @@ impl Server {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if self.accepted.len() < MAX_CONNECTIONS
-                        && let Ok(connection) = Connection::new(stream, &self.input, &self.output)
+                        && let Ok(connection) = Connection::new(stream, self, None)
                     {
                         self.connections += 1;
                         self.accepted.insert(self.connections, connection);
@@ -231,12 +248,17 @@ impl Server {
             let connection = self.accepted.get_mut(&id).expect("listed above");
             let mut open = connection.receive();
             for frame in connection.frames() {
-                let request = frame.and_then(|frame| Request::decode(&frame).ok());
+                let request = frame.and_then(|frame| {
+                    if !connection.can_receive_snapshot() && !Request::client_frame(&frame) {
+                        return None;
+                    }
+                    Request::decode(&frame).ok()
+                });
                 let Some(request) = request else {
                     open = false;
                     break;
                 };
-                node.receive(id, request)?;
+                connection.dispatch(id, node, request)?;
             }
             if !open {
                 self.accepted.remove(&id);
@@ -281,7 +303,7 @@ impl Server {
                 return;
             };
             let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
-                .and_then(|stream| Connection::new(stream, &self.input, &self.output));
+                .and_then(|stream| Connection::new(stream, self, Some(peer)));
             let Ok(connection) = connected else {
                 self.refused.insert(peer, Instant::now());
                 return;
@@ -295,24 +317,71 @@ impl Server {
 }
 
 impl Connection {
-    fn new(stream: TcpStream, input: &Pool, output: &Pool) -> io::Result<Self> {
+    fn new(stream: TcpStream, server: &Server, peer: Option<u64>) -> io::Result<Self> {
+        let tls = server
+            .tls
+            .as_ref()
+            .map(|tls| Channel::new(tls, peer))
+            .transpose()?;
+        Self::open(stream, &server.input, &server.output, tls)
+    }
+
+    fn open(
+        stream: TcpStream,
+        input: &Pool,
+        output: &Pool,
+        tls: Option<Channel>,
+    ) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         Ok(Self {
             stream,
+            tls: tls.map(Box::new),
             received: input.buffer(),
             unsent: output.buffer(),
             overflow: false,
         })
     }
 
+    fn wants_write(&self) -> bool {
+        let pending = !self.unsent.bytes().is_empty();
+        self.tls
+            .as_ref()
+            .map_or(pending, |tls| tls.wants_write(pending))
+    }
+
+    fn can_receive_snapshot(&self) -> bool {
+        self.tls
+            .as_ref()
+            .is_none_or(|tls| matches!(tls.principal(), Some(Principal::Peer(_))))
+    }
+
+    fn dispatch(&mut self, id: u64, node: &mut Node, mut request: Request) -> Result<()> {
+        if let Some(channel) = &self.tls
+            && !channel
+                .principal()
+                .is_some_and(|sender| sender.authorize(node, &mut request))
+        {
+            self.send(&Reply::Failed("access denied".into()).encode());
+            return Ok(());
+        }
+        node.receive(id, request)
+    }
+
     /// Reads what has arrived. False once the other end has closed or the connection broke.
     fn receive(&mut self) -> bool {
+        let mut encrypted = READ_BUDGET;
         let mut buffer = [0; 16 << 10];
         let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
         while budget > 0 {
             let size = buffer.len().min(budget);
-            match self.stream.read(&mut buffer[..size]) {
+            let read = match &mut self.tls {
+                Some(channel) => {
+                    channel.read(&mut self.stream, &mut buffer[..size], &mut encrypted)
+                }
+                None => self.stream.read(&mut buffer[..size]),
+            };
+            match read {
                 Ok(0) => return false,
                 Ok(read) => {
                     if !self.received.append(&buffer[..read], MAX_UNSENT) {
@@ -364,8 +433,14 @@ impl Connection {
             return false;
         }
         let mut sent = 0;
-        while sent < self.unsent.bytes().len() {
-            match self.stream.write(&self.unsent.bytes()[sent..]) {
+        let end = READ_BUDGET.min(self.unsent.bytes().len());
+        while sent < end || self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
+            let bytes = &self.unsent.bytes()[sent..end];
+            let write = match &mut self.tls {
+                Some(channel) => channel.write(&mut self.stream, bytes),
+                None => self.stream.write(bytes),
+            };
+            match write {
                 Ok(0) => return false,
                 Ok(written) => sent += written,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -387,8 +462,13 @@ mod tests {
     fn frames_larger_than_a_read_budget_span_turns() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut reader =
-            Connection::new(listener.accept().unwrap().0, &Pool::new(), &Pool::new()).unwrap();
+        let mut reader = Connection::open(
+            listener.accept().unwrap().0,
+            &Pool::new(),
+            &Pool::new(),
+            None,
+        )
+        .unwrap();
         let payload = vec![7; READ_BUDGET * 2];
         let mut bytes = Vec::new();
         put_bytes(&mut bytes, &payload);

@@ -181,6 +181,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "redb",
  "rustix 1.1.6",
+ "rustls",
  "seccompiler",
  "sha2",
  "slog",

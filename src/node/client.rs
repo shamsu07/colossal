@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustls::{ClientConnection, StreamOwned};
 
 use super::Cluster;
+use super::auth::{Principal, Tls, require_loopback};
 use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
 use super::wire::{Reply, Request};
 use crate::agent::{AgentId, Handle, State};
@@ -29,16 +33,51 @@ pub struct Client {
     leaders: BTreeMap<Partition, u64>,
     /// A connection to each node asked, kept open between requests, as HTTP keeps connections
     /// alive. One that failed is closed, so none has a reply waiting.
-    connections: BTreeMap<u64, TcpStream>,
+    connections: BTreeMap<u64, Connection>,
+    tls: Option<Tls>,
+}
+
+#[derive(Debug)]
+enum Connection {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl Connection {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(stream) => stream,
+            Self::Tls(stream) => &stream.sock,
+        }
+    }
+
+    fn exchange(&mut self, frame: &[u8]) -> Result<Reply> {
+        match self {
+            Self::Plain(stream) => exchange(stream, frame),
+            Self::Tls(stream) => exchange(stream, frame),
+        }
+    }
 }
 
 impl Client {
+    /// Trust all processes on this host. Requests to external addresses are refused.
     pub fn new(cluster: Cluster) -> Self {
         Self {
             cluster,
             leaders: BTreeMap::new(),
             connections: BTreeMap::new(),
+            tls: None,
         }
+    }
+
+    /// Authenticate as the client in `dir` and verify each node's certificate and identity.
+    /// See `docs/transport.md` for the expected files.
+    pub fn with_tls(cluster: Cluster, dir: &Path) -> Result<Self> {
+        let tls = Tls::open(dir, &cluster.nodes, None)?;
+        Ok(Self {
+            tls: Some(tls),
+            ..Self::new(cluster)
+        })
     }
 
     /// Queues `event` for agent `id` once (see [`Runtime::send_once`](crate::Runtime::send_once)),
@@ -108,6 +147,9 @@ impl Client {
     /// if one may have taken a write without saying so.
     fn request(&mut self, agent: AgentId, request: &Request) -> Result<Reply> {
         let partition = Partition::of(agent, self.cluster.depth);
+        if self.tls.is_none() {
+            require_loopback(&self.cluster.nodes)?;
+        }
         let nodes: Vec<u64> = self.cluster.nodes.keys().copied().collect();
         let Some(&first) = nodes.first() else {
             return Err(Error::NotServing);
@@ -126,12 +168,17 @@ impl Client {
                 node = first;
                 continue;
             }
-            let Some(stream) = self.connect(node) else {
-                node = next(node);
-                thread::sleep(PAUSE);
-                continue;
+            let stream = match self.connect(node) {
+                Ok(Some(stream)) => stream,
+                Ok(None) => {
+                    node = next(node);
+                    thread::sleep(PAUSE);
+                    continue;
+                }
+                Err(_) if unsure => return Err(Error::OutcomeUnknown),
+                Err(err) => return Err(err),
             };
-            let reply = exchange(stream, &frame);
+            let reply = stream.exchange(&frame);
             if reply.is_err() {
                 self.connections.remove(&node);
             }
@@ -168,25 +215,48 @@ impl Client {
     }
 
     /// The connection to `node`, opened if there is none. `None` if `node` can't be reached.
-    fn connect(&mut self, node: u64) -> Option<&mut TcpStream> {
+    fn connect(&mut self, node: u64) -> Result<Option<&mut Connection>> {
         // A node that stopped has closed its end, and a request sent on it would be lost, so a
         // node that is down refuses a request before it is sent.
         if self
             .connections
             .get(&node)
-            .is_some_and(|stream| !is_open(stream))
+            .is_some_and(|stream| !is_open(stream.socket()))
         {
             self.connections.remove(&node);
         }
         match self.connections.entry(node) {
-            Entry::Occupied(entry) => Some(entry.into_mut()),
+            Entry::Occupied(entry) => Ok(Some(entry.into_mut())),
             Entry::Vacant(entry) => {
-                let address = self.cluster.nodes.get(&node)?;
-                let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT).ok()?;
-                stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok()?;
-                stream.set_write_timeout(Some(REPLY_TIMEOUT)).ok()?;
-                stream.set_nodelay(true).ok()?;
-                Some(entry.insert(stream))
+                let address = self
+                    .cluster
+                    .nodes
+                    .get(&node)
+                    .ok_or(Error::NotMember(node))?;
+                let Ok(mut stream) = TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
+                    return Ok(None);
+                };
+                stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+                stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
+                stream.set_nodelay(true)?;
+                let connection = if let Some(tls) = &self.tls {
+                    let mut session = tls.connect(node)?;
+                    while session.is_handshaking() {
+                        if let Err(err) = session.complete_io(&mut stream) {
+                            if err.kind() == io::ErrorKind::InvalidData {
+                                return Err(Error::Refused("TLS authentication failed".into()));
+                            }
+                            return Ok(None);
+                        }
+                    }
+                    if tls.identify(session.peer_certificates()) != Some(Principal::Peer(node)) {
+                        return Err(Error::Refused("unexpected TLS node identity".into()));
+                    }
+                    Connection::Tls(Box::new(StreamOwned::new(session, stream)))
+                } else {
+                    Connection::Plain(stream)
+                };
+                Ok(Some(entry.insert(connection)))
             }
         }
     }
@@ -203,7 +273,7 @@ fn is_open(stream: &TcpStream) -> bool {
     matches!(event::poll(&mut fds, Some(&now)), Ok(0))
 }
 
-fn exchange(stream: &mut TcpStream, frame: &[u8]) -> Result<Reply> {
+fn exchange(stream: &mut (impl Read + Write), frame: &[u8]) -> Result<Reply> {
     write_frame(stream, frame)?;
     Reply::decode(&read_frame(stream, MAX_FRAME)?)
 }
