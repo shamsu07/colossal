@@ -457,6 +457,35 @@ fn recovery_counts_cover_idle_agents_too() {
     assert_eq!(counts[&AgentId(LOAD_AGENTS)], 0);
 }
 
+/// One principal per tenant. Each sender opens sockets only for agents it owns.
+struct LoadClients(Vec<Client>);
+
+impl LoadClients {
+    fn new(cluster: &Cluster) -> Self {
+        match env::var("COLOSSAL_LOAD_TLS") {
+            Ok(paths) => {
+                let clients: Vec<_> = paths
+                    .split(',')
+                    .map(|dir| Client::with_tls(cluster.clone(), Path::new(dir)).unwrap())
+                    .collect();
+                assert_eq!(clients.len() as u64, setting("COLOSSAL_LOAD_TENANTS", 1, 8));
+                Self(clients)
+            }
+            Err(env::VarError::NotPresent) => Self(vec![Client::new(cluster.clone())]),
+            Err(error) => panic!("invalid TLS path: {error}"),
+        }
+    }
+
+    fn tenant(&self, agent: AgentId) -> usize {
+        usize::try_from((agent.0 - 1) % self.0.len() as u64).unwrap()
+    }
+
+    fn for_agent(&mut self, agent: AgentId) -> &mut Client {
+        let index = self.tenant(agent);
+        &mut self.0[index]
+    }
+}
+
 fn run_load(cluster: &Cluster, mut local: Option<&mut Nodes>) {
     println!(
         "partitions: {}, nodes: {:?}",
@@ -464,9 +493,12 @@ fn run_load(cluster: &Cluster, mut local: Option<&mut Nodes>) {
         cluster.nodes
     );
     let mut expected = Counts::new();
-    let mut client = Client::new(cluster.clone());
+    let mut client = LoadClients::new(cluster);
     for id in (1..=64).map(AgentId) {
-        client.send(id, event(id, 1).as_bytes()).unwrap();
+        client
+            .for_agent(id)
+            .send(id, event(id, 1).as_bytes())
+            .unwrap();
         expected.insert(id, 1);
     }
     verify(cluster.clone(), expected.clone());
@@ -504,8 +536,9 @@ fn run_load(cluster: &Cluster, mut local: Option<&mut Nodes>) {
 fn verify(cluster: Cluster, expected: Counts) {
     let (done, completed) = std::sync::mpsc::channel();
     let reader = thread::spawn(move || {
-        let mut client = Client::new(cluster);
+        let mut clients = LoadClients::new(&cluster);
         for (agent, count) in expected {
+            let client = clients.for_agent(agent);
             loop {
                 let state = client.state(agent).unwrap();
                 let ran = state.get("count").map_or(0, |n| n.parse::<u32>().unwrap());
@@ -548,12 +581,14 @@ fn load_with(
         let building: Vec<_> = (0..clients)
             .map(|sender| {
                 scope.spawn(move || {
-                    let mut client = Client::new(cluster.clone());
+                    let mut client = LoadClients::new(cluster);
                     if warm {
                         let mut seen = std::collections::BTreeSet::new();
                         for agent in assigned(sender, clients) {
-                            if seen.insert(Partition::of(agent, cluster.depth)) {
-                                client.state(agent).unwrap();
+                            if seen
+                                .insert((client.tenant(agent), Partition::of(agent, cluster.depth)))
+                            {
+                                client.for_agent(agent).state(agent).unwrap();
                             }
                         }
                     }
@@ -608,7 +643,7 @@ fn assigned(sender: u64, senders: u64) -> impl Iterator<Item = AgentId> + Clone 
 }
 
 fn send_for(
-    mut client: Client,
+    mut client: LoadClients,
     sender: u64,
     senders: u64,
     prior: &Counts,
@@ -627,7 +662,10 @@ fn send_for(
         *seq += 1;
         let input = event(agent, *seq);
         let started = Instant::now();
-        client.send(agent, input.as_bytes()).unwrap();
+        client
+            .for_agent(agent)
+            .send(agent, input.as_bytes())
+            .unwrap();
         latencies.push(started.elapsed());
     }
     (latencies, counts)
