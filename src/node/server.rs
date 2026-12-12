@@ -27,7 +27,11 @@ const RECONNECT: Duration = Duration::from_secs(1);
 /// Bounds what a peer or client can make a node allocate.
 pub(super) const MAX_FRAME: u64 = 64 << 20;
 /// A connection with more than this waiting to be sent is given up on.
-const MAX_UNSENT: usize = 64 << 20;
+const MAX_UNSENT: usize = (64 << 20) + 8;
+/// Return to Raft and the workers even if one peer can keep the socket readable.
+const READ_BUDGET: usize = 256 << 10;
+const ACCEPT_BUDGET: usize = 32;
+const MAX_CONNECTIONS: usize = 1_024;
 
 impl Node {
     /// Listens at this node's address and serves until a partition fails, which stops the node
@@ -136,6 +140,7 @@ struct Connection {
     stream: TcpStream,
     received: Vec<u8>,
     unsent: Vec<u8>,
+    overflow: bool,
 }
 
 impl Server {
@@ -178,10 +183,12 @@ impl Server {
         }
         drop(fds);
 
-        loop {
+        for _ in 0..ACCEPT_BUDGET {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Ok(connection) = Connection::new(stream) {
+                    if self.accepted.len() < MAX_CONNECTIONS
+                        && let Ok(connection) = Connection::new(stream)
+                    {
                         self.connections += 1;
                         self.accepted.insert(self.connections, connection);
                     }
@@ -265,21 +272,28 @@ impl Connection {
             stream,
             received: Vec::new(),
             unsent: Vec::new(),
+            overflow: false,
         })
     }
 
     /// Reads what has arrived. False once the other end has closed or the connection broke.
     fn receive(&mut self) -> bool {
         let mut buffer = [0; 16 << 10];
-        loop {
-            match self.stream.read(&mut buffer) {
+        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.len()));
+        while budget > 0 {
+            let size = buffer.len().min(budget);
+            match self.stream.read(&mut buffer[..size]) {
                 Ok(0) => return false,
-                Ok(read) => self.received.extend(&buffer[..read]),
+                Ok(read) => {
+                    self.received.extend(&buffer[..read]);
+                    budget -= read;
+                }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
         }
+        true
     }
 
     /// The whole frames received so far. `None` for a frame too large to take, which ends the
@@ -304,22 +318,63 @@ impl Connection {
     }
 
     fn send(&mut self, frame: &[u8]) {
-        put_bytes(&mut self.unsent, frame);
+        self.overflow |= frame.len() + 8 > MAX_UNSENT - self.unsent.len();
+        if !self.overflow {
+            put_bytes(&mut self.unsent, frame);
+        }
     }
 
     /// Writes what the network takes now. False if the connection broke, or too much waits.
     fn flush(&mut self) -> bool {
-        while !self.unsent.is_empty() {
-            match self.stream.write(&self.unsent) {
+        if self.overflow {
+            return false;
+        }
+        let mut sent = 0;
+        while sent < self.unsent.len() {
+            match self.stream.write(&self.unsent[sent..]) {
                 Ok(0) => return false,
-                Ok(written) => {
-                    self.unsent.drain(..written);
-                }
+                Ok(written) => sent += written,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
         }
-        self.unsent.len() <= MAX_UNSENT
+        self.unsent.drain(..sent);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_larger_than_a_read_budget_span_turns() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut reader = Connection::new(listener.accept().unwrap().0).unwrap();
+        let payload = vec![7; READ_BUDGET * 2];
+        let mut bytes = Vec::new();
+        put_bytes(&mut bytes, &payload);
+        bytes.extend((MAX_FRAME + 1).to_le_bytes());
+        let sender = std::thread::spawn(move || writer.write_all(&bytes).unwrap());
+        let mut frames = Vec::new();
+        let mut turns = 0;
+        let start = Instant::now();
+        while frames.len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            let before = reader.received.len();
+            let open = reader.receive();
+            assert!(reader.received.len() - before <= READ_BUDGET);
+            frames.extend(reader.frames());
+            turns += 1;
+            if !open {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        sender.join().unwrap();
+        assert!(turns >= 3);
+        assert_eq!(frames, [Some(payload), None]);
     }
 }
