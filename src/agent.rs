@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fmt, io, mem};
+use std::{fmt, io};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -84,9 +84,13 @@ impl Event {
     }
 }
 
-/// What `message` takes of memory while it waits as an event, or as mail.
+/// A fixed charge for the envelope, so a compiler's enum layout cannot change a tenant's
+/// available credit across replicas. Covers the handle and a three-word byte buffer.
+const EVENT_OVERHEAD: usize = 32;
+
+/// The backlog charge for `message` while it waits as an event or as mail.
 pub(crate) fn footprint(message: &[u8]) -> usize {
-    mem::size_of::<Event>() + message.len()
+    EVENT_OVERHEAD + message.len()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

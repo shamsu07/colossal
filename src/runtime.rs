@@ -187,7 +187,7 @@ impl Runtime {
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
         }
-        self.admit(id)?;
+        self.admit(id, event)?;
         self.queue(id, Event::Message(event.to_vec()));
         Ok(())
     }
@@ -205,7 +205,7 @@ impl Runtime {
             Some(digest) if digest != digest_of(id, event) => Err(Error::RequestReused(request)),
             Some(_) => Ok(()),
             None => {
-                self.admit(id)?;
+                self.admit(id, event)?;
                 self.batch.append_input(request, id, event);
                 if self.agents.contains_key(&id) {
                     self.ready.insert(id);
@@ -457,7 +457,7 @@ impl Runtime {
                 sender,
                 handle,
                 message,
-            } if !self.has_room(agent) => {
+            } if !self.has_room(agent, &message) => {
                 self.batch
                     .append_refused(from, seq, sender, handle, &message);
                 self.channels.take(from, seq);
@@ -481,8 +481,8 @@ impl Runtime {
     }
 
     /// Refuses new input for agent `id` while its tenant has a full backlog.
-    fn admit(&self, id: AgentId) -> Result<()> {
-        if !self.has_room(id) {
+    fn admit(&self, id: AgentId, event: &[u8]) -> Result<()> {
+        if !self.has_room(id, event) {
             return Err(Error::Busy);
         }
         Ok(())
@@ -490,10 +490,12 @@ impl Runtime {
 
     /// Whether agent `id`'s tenant can have more waiting. An agent not added yet has no tenant to
     /// count against.
-    fn has_room(&self, id: AgentId) -> bool {
-        self.agents
+    fn has_room(&self, id: AgentId, message: &[u8]) -> bool {
+        let room = self
+            .agents
             .get(&id)
-            .is_none_or(|agent| self.room(agent.tenant()) > 0)
+            .map_or(MAX_BACKLOG as u64, |agent| self.room(agent.tenant()));
+        crate::agent::footprint(message) as u64 <= room
     }
 
     /// What more `tenant` can have waiting here: in its agents' queues, and sent by them and held
@@ -554,9 +556,11 @@ impl Runtime {
         message: Vec<u8>,
     ) {
         let here = self.partition.holds(to);
-        if here && self.has_room(to) {
+        if here && self.has_room(to, &message) {
             self.queue(to, Event::Message(message));
-        } else if here || (self.channels.must_wait(to, to_tenant) && !self.has_room(sender)) {
+        } else if here
+            || (self.channels.must_wait(to, to_tenant) && !self.has_room(sender, &message))
+        {
             self.queue(sender, Event::Bounced { handle, message });
         } else {
             self.batch
@@ -900,9 +904,7 @@ impl fmt::Debug for Runtime {
     }
 }
 
-/// How much input a tenant's agents may have waiting on a partition before its clients' new input
-/// is refused. A send that finds less goes in whatever its size, so the backlog can pass this by
-/// one frame.
+/// The byte budget for a tenant's queued input and held mail on this partition.
 const MAX_BACKLOG: usize = 16 << 20;
 
 /// What agent `id`'s finished invocations wrote: the store's, with what the leader holds back from

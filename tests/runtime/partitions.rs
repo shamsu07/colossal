@@ -354,13 +354,14 @@ fn a_message_that_must_wait_bounces_if_its_senders_tenant_is_full() {
     receiver.deliver(sent).unwrap();
     receiver.run().unwrap();
     let refused = receiver.take_mail();
-    let ack = refused
-        .into_iter()
-        .find(|mail| matches!(mail, Mail::Ack { .. }));
-    sender.deliver(ack.unwrap()).unwrap();
+    let [bounce, ack] = &refused[..] else {
+        panic!("{refused:?}");
+    };
+    sender.deliver(ack.clone()).unwrap();
     sender.run().unwrap();
 
-    // The relay's next event is queued, and then the rest of its tenant's room is taken.
+    // Leave under 64 KiB free. The earlier bounce must be accepted even though a new
+    // input of the same size would be refused. It occupies the space the relay needs.
     let hog = (2..1000)
         .map(AgentId)
         .find(|&id| id != pair.relay && Partition::of(pair.relay, 1).holds(id))
@@ -369,14 +370,21 @@ fn a_message_that_must_wait_bounces_if_its_senders_tenant_is_full() {
     sender
         .send(pair.relay, &forward(handle, b"second"))
         .unwrap();
-    let event = vec![0; 1 << 20];
-    let taken = (0..32)
-        .take_while(|_| sender.send(hog, &event).is_ok())
-        .count();
-    assert!(taken < 32, "never refused");
+    let event = vec![0; MIB_PAYLOAD - 1024];
+    for _ in 0..16 {
+        sender.send(hog, &event).unwrap();
+    }
+    assert!(matches!(
+        sender.send(hog, &vec![0; 64 << 10]),
+        Err(Error::Busy)
+    ));
+    sender.deliver(bounce.clone()).unwrap();
     sender.run().unwrap();
     assert_eq!(bounced(&sender, pair.relay), Some("second".into()));
-    assert!(sender.take_mail().is_empty(), "it never left");
+    assert!(
+        matches!(&sender.take_mail()[..], [Mail::Ack { through: 1, .. }]),
+        "only the acknowledgement for the earlier bounce leaves"
+    );
 }
 
 #[test]
@@ -395,16 +403,17 @@ fn held_messages_count_against_their_senders_tenant() {
     sender.run().unwrap();
     sender.take_mail();
 
-    let event = forward(handle, &vec![b'x'; 1 << 20]);
+    let event = forward(handle, &vec![b'x'; MIB_PAYLOAD]);
     let held = (0..32)
         .take_while(|_| {
             let sent = sender.send(pair.relay, &event);
             sent.is_ok() && sender.run().unwrap().is_empty()
         })
         .count();
-    assert_eq!(
-        held, 16,
-        "16 MiB held, and then the tenant's input is refused"
-    );
+    // Each held letter takes 1 MiB. Another relay input needs eight more bytes for its
+    // handle, so only a plain 1 MiB input fits after 15 letters.
+    assert_eq!(held, 15);
     assert!(sender.take_mail().is_empty());
+    sender.send(pair.relay, &event[..MIB_PAYLOAD]).unwrap();
+    assert!(matches!(sender.send(pair.relay, b""), Err(Error::Busy)));
 }

@@ -24,6 +24,9 @@ const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const WORKER: &str = env!("CARGO_BIN_EXE_colossal-worker");
 const TENANT: TenantId = TenantId(1);
 
+/// Each event counts its payload and a 32-byte envelope against the tenant's 16 MiB budget.
+const MIB_PAYLOAD: usize = (1 << 20) - 32;
+
 /// A runtime with workers of its own, which runs its agents' steps as a partition run alone does.
 struct Runner {
     runtime: Runtime,
@@ -81,16 +84,16 @@ fn bounced(runtime: &Runtime, id: AgentId) -> Option<String> {
     runtime.state(id).ok()?.remove("bounced")
 }
 
-/// Fills the backlog of counter `id`'s tenant: 16 MiB waits behind the call its first event makes,
-/// which this returns.
+/// Fills 16 MiB including the open event, returning the counter's outstanding call.
 fn fill_backlog(runtime: &mut Runner, id: AgentId) -> Call {
-    let event = vec![0; 1 << 20];
+    let event = vec![0; MIB_PAYLOAD];
     runtime.send(id, &event).unwrap();
     let call = amount_call(runtime, id);
     let taken = (0..32)
         .take_while(|_| runtime.send(id, &event).is_ok())
         .count();
-    assert!(taken < 32, "never refused");
+    assert_eq!(taken, 15);
+    assert!(matches!(runtime.send(id, &[]), Err(Error::Busy)));
     call
 }
 
