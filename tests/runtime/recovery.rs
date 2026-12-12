@@ -236,6 +236,55 @@ fn an_open_invocation_keeps_its_tenant_and_module_after_compaction() {
 }
 
 #[test]
+fn a_claim_needs_a_quorum_and_prevents_replacement_after_failover() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = AgentId(1);
+    let members = [1, 2, 3];
+    let mut nodes = group(
+        dir.path(),
+        &members,
+        Partition::ALL,
+        &Template::new(COUNTER),
+    );
+    let mut workers = Workers::new(Path::new(WORKER));
+    let leader = nodes.get_mut(&1).unwrap();
+    leader.send(id, b"increment").unwrap();
+    assert!(leader.run(&mut workers).unwrap().is_empty());
+    replicate(&mut nodes, &members);
+    let leader = nodes.get_mut(&1).unwrap();
+    let calls = leader.propose().unwrap();
+    let [call] = calls.as_slice() else {
+        panic!("expected one call")
+    };
+    leader.claim_call(call, 41).unwrap();
+    leader.propose().unwrap();
+    assert!(leader.take_receipts().is_empty());
+    assert!(leader.claim_call(call, 42).is_err());
+    replicate(&mut nodes, &members);
+    assert_eq!(
+        nodes.get_mut(&1).unwrap().take_receipts(),
+        [Receipt::Committed(41)]
+    );
+
+    // The old host can send now, but its response is lost. A new leader can only
+    // reconcile this attempt, even if the old host never got as far as sending it.
+    nodes.get_mut(&2).unwrap().campaign().unwrap();
+    replicate(&mut nodes, &[2, 3]);
+    let next = nodes.get_mut(&2).unwrap();
+    assert!(next.propose().unwrap().is_empty());
+    assert_eq!(next.uncertain_call(id).unwrap().as_ref(), Some(call));
+    assert!(next.claim_call(call, 43).is_err());
+    next.resume(call, b"5").unwrap();
+    next.propose().unwrap();
+    replicate(&mut nodes, &[2, 3]);
+    nodes.get_mut(&2).unwrap().run(&mut workers).unwrap();
+    replicate(&mut nodes, &[2, 3]);
+    for replica in [2, 3] {
+        assert_eq!(nodes[&replica].state(id).unwrap()["count"], "5");
+    }
+}
+
+#[test]
 fn an_uncertain_call_stays_paused_across_compaction_until_reconciled() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");

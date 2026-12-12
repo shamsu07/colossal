@@ -138,8 +138,8 @@ impl Runtime {
     /// Adds agent `id`, whose code `tenant` wrote. Every node must add the same agents, with the
     /// same tenants and templates.
     ///
-    /// If this node serves and the agent waits on a call, the next run releases the call again,
-    /// since no one can know whether it was made.
+    /// A serving replica reissues a pending call unless it has a response or is paused
+    /// for reconciliation.
     pub fn add(&mut self, id: AgentId, tenant: TenantId, template: &Template) -> Result<()> {
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
@@ -447,6 +447,24 @@ impl Runtime {
         self.requests.take(request, digest);
         self.requests.grants.insert(request, handle);
         Ok(handle)
+    }
+
+    /// Reserve one attempt for a trusted host whose provider cannot deduplicate.
+    /// Use a fresh receipt token. Propose the claim and submit the call only after
+    /// [`Receipt::Committed`] for that token. Never submit on [`Receipt::Unknown`].
+    /// A committed claim survives failover as an uncertain call until a verified
+    /// result arrives, even if the host crashed before sending anything.
+    pub fn claim_call(&mut self, call: &Call, token: u64) -> Result<()> {
+        self.check_serving()?;
+        if self.agents.get(&call.agent).is_some_and(Agent::uncertain) {
+            return Err(Error::NotWaiting {
+                agent: call.agent,
+                call: call.id,
+            });
+        }
+        self.mark_uncertain(call)?;
+        self.receipt(token);
+        Ok(())
     }
 
     /// Pauses reissue of a call whose outcome is unknown. Propose the change before relying
@@ -789,8 +807,7 @@ impl Runtime {
     ///
     /// A deposed leader first discards what it ran ahead of the log, and starts again from its
     /// snapshot. So does a replica whose leader sent a snapshot in place of entries it lacked. A
-    /// new leader releases every pending call, since it cannot know which ones the old leader
-    /// released.
+    /// new leader releases pending calls without responses or reconciliation markers.
     fn catch_up(&mut self) -> Result<()> {
         let mut committed = self.replica.advance();
         // A peer snapshot replaces the log. Never advance the store past a snapshot that
