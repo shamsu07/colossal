@@ -182,6 +182,7 @@ dependencies = [
  "redb",
  "rustix 1.1.6",
  "seccompiler",
+ "sha2",
  "slog",
  "tempfile",
  "thiserror 2.0.21",

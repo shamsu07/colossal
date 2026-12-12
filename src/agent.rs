@@ -17,6 +17,7 @@ use std::{fmt, io};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
+use sha2::{Digest, Sha256};
 
 use crate::{Error, Result};
 
@@ -30,7 +31,12 @@ pub struct TenantId(pub u64);
 /// An agent's Wasm code. Only workers compile it, so the node never handles it as code. Clones
 /// share it.
 #[derive(Clone)]
-pub struct Template(Arc<[u8]>);
+pub struct Template(Arc<Module>);
+
+struct Module {
+    wasm: Box<[u8]>,
+    revision: [u8; 32],
+}
 
 /// Random, and the same each time the call is released, so a server can deduplicate on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -193,11 +199,24 @@ impl fmt::Display for Handle {
 
 impl Template {
     pub fn new(wasm: &[u8]) -> Self {
-        Self(wasm.into())
+        // Bump the profile for changes to the ABI, engine, host calls or fuel rules.
+        let revision = Sha256::new()
+            .chain_update(b"colossal/wasmtime-51.0.1/profile-1\0")
+            .chain_update(wasm)
+            .finalize()
+            .into();
+        Self(Arc::new(Module {
+            wasm: wasm.into(),
+            revision,
+        }))
     }
 
     pub(crate) fn wasm(&self) -> &[u8] {
-        &self.0
+        &self.0.wasm
+    }
+
+    pub(crate) fn revision(&self) -> [u8; 32] {
+        self.0.revision
     }
 
     /// Whether both are clones of one template.
@@ -251,6 +270,7 @@ impl Agent {
     /// Applies a journaled step without running any code. If the step ends an invocation, returns
     /// the event it handled and what it wrote, which is nothing unless it finished.
     pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
+        self.result = None;
         let mut writes = State::new();
         match step.status {
             Status::Waiting => {
@@ -356,6 +376,21 @@ impl Agent {
         self.tenant
     }
 
+    pub(crate) fn binding(&self) -> (TenantId, [u8; 32]) {
+        (self.tenant, self.template.revision())
+    }
+
+    /// A snapshot can be taken after delivery, even while its continuation runs.
+    pub(crate) fn response(&self) -> Option<&[u8]> {
+        self.result
+            .as_deref()
+            .or_else(|| self.out.as_ref()?.result.as_deref())
+    }
+
+    pub(crate) fn restore_response(&mut self, result: Vec<u8>) {
+        self.result = Some(result);
+    }
+
     /// Each capability the agent holds: its handle, and the agent it reaches and that agent's
     /// tenant.
     pub(crate) fn capabilities(&self) -> impl Iterator<Item = (Handle, AgentId, TenantId)> {
@@ -374,6 +409,9 @@ impl Agent {
     }
 
     pub(crate) fn pending_call(&self) -> Option<Call> {
+        if self.response().is_some() {
+            return None;
+        }
         let step = self.in_flight.last()?;
         let request = step.outputs.iter().find_map(|output| match output {
             Output::Call(request) => Some(request),

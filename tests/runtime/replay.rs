@@ -70,10 +70,10 @@ fn a_step_that_runs_to_another_outcome_is_reported() {
     let steps = run(&mut runtime, 2);
     drop(runtime);
 
-    // Agent 1's code changed: each of its steps runs to another outcome, and only its.
+    // A replacement must be reported even if it would produce identical outputs.
     let mut workers = Workers::new(Path::new(WORKER));
     let replay = replay(&path, Partition::ALL, &agents(&tally()), &mut workers).unwrap();
-    assert_eq!(replay.steps, steps);
+    assert_eq!(replay.steps, steps - 4);
     assert_eq!(replay.diverged.len(), 4);
     assert!(replay.diverged.iter().all(|step| step.agent == AgentId(1)));
     let first = replay.diverged[0].to_string();

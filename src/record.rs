@@ -20,6 +20,8 @@ use crate::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Record {
+    /// The code and owner allowed to process this agent's history.
+    Binding(AgentId, TenantId, [u8; 32]),
     /// For an agent of this partition, or an event to send one elsewhere.
     Agent(AgentId, AgentRecord),
     /// `sender`, an agent of `tenant`, sent `message` through its `handle` to `to`, an agent of
@@ -92,6 +94,8 @@ impl fmt::Display for RequestId {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AgentRecord {
     Event(Event),
+    /// The answer to the sole outstanding call, before its continuation starts.
+    Response(Vec<u8>),
     Step(Step),
     /// A capability to reach `target`, an agent of `tenant`.
     Grant {
@@ -108,6 +112,21 @@ pub(crate) enum AgentRecord {
 pub(crate) struct Batch(Vec<u8>);
 
 impl Batch {
+    pub(crate) fn append_binding(&mut self, agent: AgentId, tenant: TenantId, revision: [u8; 32]) {
+        let mut record = vec![15];
+        record.extend(agent.0.to_le_bytes());
+        record.extend(tenant.0.to_le_bytes());
+        record.extend(revision);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_response(&mut self, agent: AgentId, result: &[u8]) {
+        let mut record = vec![16];
+        record.extend(agent.0.to_le_bytes());
+        put_bytes(&mut record, result);
+        put_bytes(&mut self.0, &record);
+    }
+
     pub(crate) fn append_event(&mut self, agent: AgentId, event: &Event) {
         let mut record = vec![0];
         record.extend(agent.0.to_le_bytes());
@@ -215,6 +234,7 @@ impl Batch {
     pub(crate) fn append_agent(&mut self, agent: AgentId, record: &AgentRecord) {
         match record {
             AgentRecord::Event(event) => self.append_event(agent, event),
+            AgentRecord::Response(result) => self.append_response(agent, result),
             AgentRecord::Step(step) => self.append_step(agent, step),
             AgentRecord::Grant {
                 handle,
@@ -373,36 +393,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 request: RequestId(record.u128()?),
                 digest: u32::from_le_bytes(record.array()?),
             },
-            10 => Record::Channel(ChannelRecord::Outbox {
-                to: record.partition()?,
-                acked: record.u64()?,
-            }),
-            11 => Record::Channel(ChannelRecord::Unacked {
-                tenant: match record.byte()? {
-                    0 => None,
-                    1 => Some(TenantId(record.u64()?)),
-                    _ => return Err(corrupt("unknown credit")),
-                },
-                agent: AgentId(record.u64()?),
-                letter: record.letter()?,
-            }),
-            12 => Record::Channel(ChannelRecord::Credit {
-                to: record.partition()?,
-                tenant: TenantId(record.u64()?),
-                sent: record.u64()?,
-                acked: record.u64()?,
-                limit: record.u64()?,
-            }),
-            13 => Record::Channel(ChannelRecord::Held {
-                tenant: TenantId(record.u64()?),
-                agent: AgentId(record.u64()?),
-                to_tenant: TenantId(record.u64()?),
-                letter: record.letter()?,
-            }),
-            14 => Record::Channel(ChannelRecord::Inbox {
-                from: record.partition()?,
-                last: record.u64()?,
-            }),
+            kind @ 10..=14 => Record::Channel(record.channel(kind)?),
+            15 => Record::Binding(
+                AgentId(record.u64()?),
+                TenantId(record.u64()?),
+                record.array()?,
+            ),
+            16 => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Response(record.bytes()?.to_vec()),
+            ),
             _ => return Err(corrupt("unknown record kind")),
         });
     }
@@ -620,6 +620,42 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
+    fn channel(&mut self, kind: u8) -> Result<ChannelRecord> {
+        Ok(match kind {
+            10 => ChannelRecord::Outbox {
+                to: self.partition()?,
+                acked: self.u64()?,
+            },
+            11 => ChannelRecord::Unacked {
+                tenant: match self.byte()? {
+                    0 => None,
+                    1 => Some(TenantId(self.u64()?)),
+                    _ => return Err(corrupt("unknown credit")),
+                },
+                agent: AgentId(self.u64()?),
+                letter: self.letter()?,
+            },
+            12 => ChannelRecord::Credit {
+                to: self.partition()?,
+                tenant: TenantId(self.u64()?),
+                sent: self.u64()?,
+                acked: self.u64()?,
+                limit: self.u64()?,
+            },
+            13 => ChannelRecord::Held {
+                tenant: TenantId(self.u64()?),
+                agent: AgentId(self.u64()?),
+                to_tenant: TenantId(self.u64()?),
+                letter: self.letter()?,
+            },
+            14 => ChannelRecord::Inbox {
+                from: self.partition()?,
+                last: self.u64()?,
+            },
+            _ => return Err(corrupt("unknown channel record")),
+        })
+    }
+
     pub(crate) fn partition(&mut self) -> Result<Partition> {
         Ok(Partition {
             depth: self.byte()?,
@@ -763,6 +799,8 @@ mod tests {
                 request: RequestId(u128::MAX - 1),
                 digest: 7,
             },
+            Record::Binding(AgentId(1), TenantId(2), [4; 32]),
+            Record::Agent(AgentId(1), AgentRecord::Response(b"done".to_vec())),
             Record::Channel(ChannelRecord::Outbox {
                 to: elsewhere,
                 acked: 5,
@@ -813,6 +851,9 @@ mod tests {
         for record in records {
             match record {
                 Record::Agent(agent, record) => batch.append_agent(*agent, record),
+                Record::Binding(agent, tenant, revision) => {
+                    batch.append_binding(*agent, *tenant, *revision);
+                }
                 Record::Sent {
                     sender,
                     tenant,

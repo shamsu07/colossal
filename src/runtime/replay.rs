@@ -85,10 +85,15 @@ pub fn replay(
     // What is queued, which only admission needs.
     let mut backlog = 0;
     let mut replay = Replay::default();
+    let mut bindings = HashMap::new();
     let history = journal::history(path, partition.depth, partition.prefix, |entry| {
         for record in record::decode(&entry.data)? {
             let (id, record) = match record {
                 Record::Agent(id, record) => (id, record),
+                Record::Binding(id, tenant, revision) => {
+                    bindings.insert(id, (tenant, revision));
+                    continue;
+                }
                 Record::Received { agent, event, .. } => (agent, AgentRecord::Event(event)),
                 Record::Input {
                     request,
@@ -113,14 +118,18 @@ pub fn replay(
                 continue;
             };
             if let AgentRecord::Step(step) = &record {
-                replay.steps += 1;
                 let job = agent.redo(step, state.clone()).ok_or_else(|| {
                     Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
                 })?;
-                let replayed = match workers.run(job) {
-                    Ok(answer) => Some(agent.judge(answer)),
-                    Err(Error::Diverged(_)) => None,
-                    Err(err) => return Err(err),
+                let replayed = if bindings.get(&id) == Some(&agent.binding()) {
+                    replay.steps += 1;
+                    match workers.run(job) {
+                        Ok(answer) => Some(agent.judge(answer)),
+                        Err(Error::Diverged(_)) => None,
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    None
                 };
                 if replayed.as_ref().is_none_or(|(status, outputs)| {
                     (*status, outputs) != (step.status, &step.outputs)

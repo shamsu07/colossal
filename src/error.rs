@@ -20,6 +20,9 @@ pub enum Error {
     #[error("agent {0} already exists")]
     AgentExists(AgentId),
 
+    #[error("agent {0} has a different tenant, module or execution profile in the journal")]
+    Revision(AgentId),
+
     #[error("no agent {0}")]
     NoAgent(AgentId),
 

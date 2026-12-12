@@ -43,6 +43,7 @@ pub struct Runtime {
     replica: Replica,
     store: Store,
     agents: HashMap<AgentId, Agent>,
+    bindings: BTreeMap<AgentId, (TenantId, [u8; 32])>,
     /// Records for agents not added yet.
     parked: HashMap<AgentId, Vec<AgentRecord>>,
     channels: Channels,
@@ -109,6 +110,7 @@ impl Runtime {
             partition,
             replica: Replica::new(saved, node, members, partition.prefix)?,
             store,
+            bindings: BTreeMap::new(),
             last_job: AgentId(0),
             agents: HashMap::new(),
             parked: HashMap::new(),
@@ -140,6 +142,14 @@ impl Runtime {
     pub fn add(&mut self, id: AgentId, tenant: TenantId, template: &Template) -> Result<()> {
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
+        }
+        if template.wasm().len() > 16 << 20 {
+            return Err(Error::Unsupported("templates over 16 MiB"));
+        }
+        if let Some(&expected) = self.bindings.get(&id)
+            && expected != (tenant, template.revision())
+        {
+            return Err(Error::Revision(id));
         }
         if self.agents.contains_key(&id) {
             return Err(Error::AgentExists(id));
@@ -211,6 +221,17 @@ impl Runtime {
         self.replica.confirmed_read()
     }
 
+    /// Bind a known agent before its first durable input. A parked input has no owner yet.
+    fn bind(&mut self, id: AgentId) {
+        if let Some(agent) = self.agents.get(&id)
+            && let std::collections::btree_map::Entry::Vacant(entry) = self.bindings.entry(id)
+        {
+            let (tenant, revision) = agent.binding();
+            entry.insert((tenant, revision));
+            self.batch.append_binding(id, tenant, revision);
+        }
+    }
+
     /// Queues `event` for agent `id`, which may be added later. Fails with [`Error::Busy`] if the
     /// agent's tenant has 16 MiB of input waiting on this partition, so that a tenant that sends
     /// more than its share of the cores can run fills no more of the node's memory (L6-D5).
@@ -240,6 +261,7 @@ impl Runtime {
             Some(_) => Ok(()),
             None => {
                 self.admit(id, event)?;
+                self.bind(id);
                 self.batch.append_input(request, id, event);
                 if self.agents.contains_key(&id) {
                     self.ready.insert(id);
@@ -377,6 +399,7 @@ impl Runtime {
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         let handle = Handle(u64::from_le_bytes(bytes));
+        self.bind(holder);
         self.batch.append_grant(holder, handle, target, tenant);
         let grant = AgentRecord::Grant {
             handle,
@@ -387,14 +410,21 @@ impl Runtime {
         Ok(handle)
     }
 
-    /// Delivers the result of `call`. A late duplicate fails with [`Error::NotWaiting`].
+    /// Stages the result of `call` for the next proposal, independently of its continuation.
+    /// A late duplicate fails with [`Error::NotWaiting`].
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_serving()?;
         let agent = self
             .agents
             .get_mut(&call.agent)
             .ok_or(Error::NoAgent(call.agent))?;
+        if agent.tenant() != call.tenant || result.len() > 8 << 20 {
+            return Err(Error::Refused(
+                "invalid call tenant or oversized result".into(),
+            ));
+        }
         agent.deliver(call.id, result)?;
+        self.batch.append_response(call.agent, result);
         self.ready.insert(call.agent);
         Ok(())
     }
@@ -418,7 +448,10 @@ impl Runtime {
             self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let (store, unstored) = (&self.store, &self.unstored);
-                jobs.extend(agent.start(|| read_state(store, unstored, id))?);
+                if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
+                    self.bind(id);
+                    jobs.push(job);
+                }
             }
         }
         Ok(jobs)
@@ -546,6 +579,7 @@ impl Runtime {
             Letter::Sent { message, .. } => Event::Message(message),
             Letter::Bounced { handle, message } => Event::Bounced { handle, message },
         };
+        self.bind(agent);
         self.batch.append_received(from, seq, agent, &event);
         if self.agents.contains_key(&agent) {
             self.ready.insert(agent);
@@ -695,7 +729,7 @@ impl Runtime {
                 continue;
             }
             for record in record::decode(&entry.data)? {
-                self.apply(record);
+                self.apply_committed(record)?;
             }
             self.applied = entry.index;
         }
@@ -755,7 +789,7 @@ impl Runtime {
     fn restore(&mut self) -> Result<()> {
         let (index, snapshot) = self.replica.snapshot();
         for record in record::decode(snapshot)? {
-            self.apply(record);
+            self.apply_committed(record)?;
         }
         self.applied = index;
         Ok(())
@@ -787,6 +821,9 @@ impl Runtime {
     /// bytes on every replica.
     fn snapshot(&self) -> Vec<u8> {
         let mut batch = Batch::default();
+        for (&id, &(tenant, revision)) in &self.bindings {
+            batch.append_binding(id, tenant, revision);
+        }
         let agents: BTreeMap<_, _> = self.agents.iter().collect();
         for (&id, agent) in agents {
             for (handle, target, tenant) in agent.capabilities() {
@@ -797,6 +834,9 @@ impl Runtime {
             }
             for step in agent.in_flight() {
                 batch.append_step(id, step);
+            }
+            if let Some(result) = agent.response() {
+                batch.append_response(id, result);
             }
         }
         let parked: BTreeMap<_, _> = self.parked.iter().collect();
@@ -819,6 +859,7 @@ impl Runtime {
             agent.reset();
         }
         self.parked.clear();
+        self.bindings.clear();
         self.channels = Channels::new(self.partition);
         self.requests = Requests::default();
         self.applied = 0;
@@ -841,6 +882,7 @@ impl Runtime {
 
     /// Queues `event` for agent `id`, of this partition.
     fn queue(&mut self, id: AgentId, event: Event) {
+        self.bind(id);
         self.batch.append_event(id, &event);
         if self.agents.contains_key(&id) {
             self.ready.insert(id);
@@ -848,8 +890,30 @@ impl Runtime {
         self.apply_to(id, AgentRecord::Event(event));
     }
 
+    fn apply_committed(&mut self, record: Record) -> Result<()> {
+        if let Record::Binding(id, tenant, revision) = &record {
+            let binding = (*tenant, *revision);
+            if self
+                .bindings
+                .get(id)
+                .is_some_and(|expected| *expected != binding)
+                || self
+                    .agents
+                    .get(id)
+                    .is_some_and(|agent| agent.binding() != binding)
+            {
+                return Err(Error::Revision(*id));
+            }
+        }
+        self.apply(record);
+        Ok(())
+    }
+
     fn apply(&mut self, record: Record) {
         match record {
+            Record::Binding(id, tenant, revision) => {
+                self.bindings.insert(id, (tenant, revision));
+            }
             Record::Agent(id, AgentRecord::State(state)) => self.unwritten.push((id, state)),
             Record::Agent(id, record) => self.apply_to(id, record),
             Record::Sent {
@@ -1021,6 +1085,7 @@ fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) -> State {
             agent.queue(event);
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog),
+        AgentRecord::Response(result) => agent.restore_response(result),
         AgentRecord::Grant {
             handle,
             target,

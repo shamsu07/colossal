@@ -182,3 +182,55 @@ fn replay_cannot_verify_a_missing_journal() {
     assert!(matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound));
     assert!(!path.exists());
 }
+
+#[test]
+fn a_received_result_survives_a_restart_before_the_worker_finishes() {
+    let id = AgentId(1);
+    for job_started in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = open(&path, &[COUNTER]);
+        runtime.send(id, b"go").unwrap();
+        let call = amount_call(&mut runtime, id);
+        runtime.resume(&call, b"7").unwrap();
+        runtime.propose().unwrap();
+        if job_started {
+            assert_eq!(runtime.take_jobs().unwrap().len(), 1);
+            compact(&mut runtime, &path);
+        }
+        drop(runtime);
+
+        let mut restored = open(&path, &[COUNTER]);
+        assert!(matches!(
+            restored.resume(&call, b"8"),
+            Err(Error::NotWaiting { .. })
+        ));
+        assert!(restored.run().unwrap().is_empty(), "call reissued");
+        assert_eq!(count(&restored, id).as_deref(), Some("7"));
+    }
+}
+
+#[test]
+fn an_open_invocation_keeps_its_tenant_and_module_after_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let id = AgentId(1);
+    let mut runtime = open(&path, &[COUNTER]);
+    runtime.send(id, b"go").unwrap();
+    let original = amount_call(&mut runtime, id);
+    compact(&mut runtime, &path);
+    drop(runtime);
+
+    let mut restored = lone_node(&path, WORKER);
+    for (tenant, module) in [
+        (TenantId(2), Template::new(COUNTER)),
+        (TENANT, Template::new(&tally())),
+    ] {
+        assert!(matches!(
+            restored.add(id, tenant, &module),
+            Err(Error::Revision(agent)) if agent == id
+        ));
+    }
+    restored.add(id, TENANT, &Template::new(COUNTER)).unwrap();
+    assert_eq!(amount_call(&mut restored, id), original);
+}
