@@ -30,6 +30,7 @@ use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
 
+mod buffer;
 mod client;
 mod server;
 mod wire;
@@ -40,6 +41,10 @@ pub use wire::{Reply, Request};
 const RESEND: u64 = 10;
 /// Maximum pending reads on an isolated partition.
 const MAX_READS: usize = 1_024;
+/// A node hosts all partitions, including their caches and independent queue budgets.
+pub(crate) const MAX_DEPTH: u8 = 4;
+/// Bound even repeated retries that consume no new event bytes.
+const MAX_RECEIPTS: usize = 4_096;
 
 /// A cluster's nodes, and the depth of its partitions. Every node and client of it must agree.
 #[derive(Debug, Clone)]
@@ -86,7 +91,7 @@ impl Node {
         if id == raft::INVALID_ID || !cluster.nodes.contains_key(&id) {
             return Err(Error::NotMember(id));
         }
-        if cluster.nodes.contains_key(&raft::INVALID_ID) || u32::from(cluster.depth) >= u64::BITS {
+        if cluster.nodes.contains_key(&raft::INVALID_ID) || cluster.depth > MAX_DEPTH {
             return Err(Error::Refused("invalid cluster configuration".into()));
         }
         fs::create_dir_all(dir)?;
@@ -142,6 +147,11 @@ impl Node {
     pub fn receive(&mut self, connection: u64, request: Request) -> Result<()> {
         self.check_running()?;
         match request {
+            Request::Send { .. } | Request::Grant { .. } | Request::GrantOnce { .. }
+                if self.held.len() >= MAX_RECEIPTS =>
+            {
+                self.replies.push((connection, Reply::Busy));
+            }
             Request::Raft(partition, message) => {
                 let from = message.from;
                 let is_peer = message.to == self.id
@@ -489,6 +499,41 @@ mod tests {
                 .collect(),
             depth,
         }
+    }
+
+    #[test]
+    fn excessive_depth_never_creates_a_log() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Node::open(dir.path(), 1, cluster(MAX_DEPTH + 1, &[1])).is_err());
+        assert!(!dir.path().join("journal").exists());
+    }
+
+    #[test]
+    fn duplicate_retries_cannot_grow_the_receipt_queue_without_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
+        node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
+            .unwrap();
+        for _ in 0..40 {
+            node.tick().unwrap();
+            node.propose().unwrap();
+        }
+        for _ in 0..=MAX_RECEIPTS {
+            node.receive(
+                1,
+                Request::Send {
+                    request: RequestId(1),
+                    agent: AgentId(1),
+                    event: Vec::new(),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(node.held.len(), MAX_RECEIPTS);
+        assert_eq!(node.take_replies(), [(1, Reply::Busy)]);
+        node.propose().unwrap();
+        assert_eq!(node.take_replies().len(), MAX_RECEIPTS);
+        assert!(node.held.is_empty());
     }
 
     #[test]

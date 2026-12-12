@@ -13,9 +13,10 @@ use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
 use super::Node;
+use super::buffer::{Buffer, Pool};
 use super::wire::Request;
 use crate::gateway::Gateways;
-use crate::record::put_bytes;
+
 use crate::worker::Workers;
 use crate::{AgentId, Call, CallId, Error, Result};
 
@@ -149,6 +150,8 @@ impl Dispatch {
 }
 
 struct Server {
+    input: Pool,
+    output: Pool,
     nodes: BTreeMap<u64, SocketAddr>,
     listener: TcpListener,
     /// Connections from peers and clients, by a number of our own.
@@ -161,8 +164,8 @@ struct Server {
 
 struct Connection {
     stream: TcpStream,
-    received: Vec<u8>,
-    unsent: Vec<u8>,
+    received: Buffer,
+    unsent: Buffer,
     overflow: bool,
 }
 
@@ -172,6 +175,8 @@ impl Server {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
+            input: Pool::new(),
+            output: Pool::new(),
             nodes: nodes.clone(),
             listener,
             accepted: BTreeMap::new(),
@@ -195,7 +200,7 @@ impl Server {
         fds.push(PollFd::new(&self.listener, PollFlags::IN));
         for connection in self.accepted.values().chain(self.peers.values()) {
             let mut ready = PollFlags::IN;
-            if !connection.unsent.is_empty() {
+            if !connection.unsent.bytes().is_empty() {
                 ready |= PollFlags::OUT;
             }
             fds.push(PollFd::new(&connection.stream, ready));
@@ -210,7 +215,7 @@ impl Server {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if self.accepted.len() < MAX_CONNECTIONS
-                        && let Ok(connection) = Connection::new(stream)
+                        && let Ok(connection) = Connection::new(stream, &self.input, &self.output)
                     {
                         self.connections += 1;
                         self.accepted.insert(self.connections, connection);
@@ -240,7 +245,9 @@ impl Server {
         // Peers never answer on our connections, so reading only tells when one closes.
         self.peers.retain(|_, connection| {
             let open = connection.receive();
-            connection.received.clear();
+            connection
+                .received
+                .consume(connection.received.bytes().len());
             open
         });
         Ok(())
@@ -273,8 +280,8 @@ impl Server {
             let Some(address) = self.nodes.get(&peer) else {
                 return;
             };
-            let connected =
-                TcpStream::connect_timeout(address, CONNECT_TIMEOUT).and_then(Connection::new);
+            let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
+                .and_then(|stream| Connection::new(stream, &self.input, &self.output));
             let Ok(connection) = connected else {
                 self.refused.insert(peer, Instant::now());
                 return;
@@ -288,13 +295,13 @@ impl Server {
 }
 
 impl Connection {
-    fn new(stream: TcpStream) -> io::Result<Self> {
+    fn new(stream: TcpStream, input: &Pool, output: &Pool) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         Ok(Self {
             stream,
-            received: Vec::new(),
-            unsent: Vec::new(),
+            received: input.buffer(),
+            unsent: output.buffer(),
             overflow: false,
         })
     }
@@ -302,13 +309,15 @@ impl Connection {
     /// Reads what has arrived. False once the other end has closed or the connection broke.
     fn receive(&mut self) -> bool {
         let mut buffer = [0; 16 << 10];
-        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.len()));
+        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
         while budget > 0 {
             let size = buffer.len().min(budget);
             match self.stream.read(&mut buffer[..size]) {
                 Ok(0) => return false,
                 Ok(read) => {
-                    self.received.extend(&buffer[..read]);
+                    if !self.received.append(&buffer[..read], MAX_UNSENT) {
+                        return false;
+                    }
                     budget -= read;
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
@@ -324,26 +333,28 @@ impl Connection {
     fn frames(&mut self) -> Vec<Option<Vec<u8>>> {
         let mut frames = Vec::new();
         let mut at = 0;
-        while let Some(len) = self.received[at..].first_chunk() {
+        while let Some(len) = self.received.bytes()[at..].first_chunk() {
             let len = u64::from_le_bytes(*len);
             let Some(len) = usize::try_from(len).ok().filter(|_| len <= MAX_FRAME) else {
                 frames.push(None);
                 break;
             };
-            let Some(frame) = self.received.get(at + 8..at + 8 + len) else {
+            let Some(frame) = self.received.bytes().get(at + 8..at + 8 + len) else {
                 break;
             };
             frames.push(Some(frame.to_vec()));
             at += 8 + len;
         }
-        self.received.drain(..at);
+        self.received.consume(at);
         frames
     }
 
     fn send(&mut self, frame: &[u8]) {
-        self.overflow |= frame.len() + 8 > MAX_UNSENT - self.unsent.len();
         if !self.overflow {
-            put_bytes(&mut self.unsent, frame);
+            self.overflow = !self
+                .unsent
+                .append(&(frame.len() as u64).to_le_bytes(), MAX_UNSENT)
+                || !self.unsent.append(frame, MAX_UNSENT);
         }
     }
 
@@ -353,8 +364,8 @@ impl Connection {
             return false;
         }
         let mut sent = 0;
-        while sent < self.unsent.len() {
-            match self.stream.write(&self.unsent[sent..]) {
+        while sent < self.unsent.bytes().len() {
+            match self.stream.write(&self.unsent.bytes()[sent..]) {
                 Ok(0) => return false,
                 Ok(written) => sent += written,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -362,7 +373,7 @@ impl Connection {
                 Err(_) => return false,
             }
         }
-        self.unsent.drain(..sent);
+        self.unsent.consume(sent);
         true
     }
 }
@@ -370,12 +381,14 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::put_bytes;
 
     #[test]
     fn frames_larger_than_a_read_budget_span_turns() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut reader = Connection::new(listener.accept().unwrap().0).unwrap();
+        let mut reader =
+            Connection::new(listener.accept().unwrap().0, &Pool::new(), &Pool::new()).unwrap();
         let payload = vec![7; READ_BUDGET * 2];
         let mut bytes = Vec::new();
         put_bytes(&mut bytes, &payload);
@@ -386,9 +399,9 @@ mod tests {
         let start = Instant::now();
         while frames.len() < 2 {
             assert!(start.elapsed() < Duration::from_secs(5));
-            let before = reader.received.len();
+            let before = reader.received.bytes().len();
             let open = reader.receive();
-            assert!(reader.received.len() - before <= READ_BUDGET);
+            assert!(reader.received.bytes().len() - before <= READ_BUDGET);
             frames.extend(reader.frames());
             turns += 1;
             if !open {
