@@ -90,8 +90,8 @@ pub struct Runtime {
     last_job: AgentId,
     /// What each tenant's agents have waiting in their queues, as [`Event::footprint`] counts it.
     backlog: HashMap<TenantId, usize>,
-    /// Held back until their entry, by index, commits.
-    waiting: Vec<(u64, Release)>,
+    /// Ordered by log index. A retry can add a receipt at the same index.
+    waiting: VecDeque<(u64, Release)>,
     released: Vec<Call>,
     mail: Vec<Mail>,
     receipts: Vec<Receipt>,
@@ -156,7 +156,7 @@ impl Runtime {
             unproposed: Vec::new(),
             ready: BTreeSet::new(),
             backlog: HashMap::new(),
-            waiting: Vec::new(),
+            waiting: VecDeque::new(),
             released: Vec::new(),
             mail: Vec::new(),
             receipts: Vec::new(),
@@ -424,7 +424,8 @@ impl Runtime {
         } else if let Some((_, releases)) = self.sealed.last_mut() {
             releases.push(Release::Receipt(token));
         } else {
-            self.waiting.push((self.applied, Release::Receipt(token)));
+            self.waiting
+                .push_back((self.applied, Release::Receipt(token)));
         }
     }
 
@@ -939,8 +940,9 @@ impl Runtime {
         for (entry, releases) in self.sealed.drain(..) {
             let bytes = entry.len();
             let index = self.replica.propose(entry)?;
+            debug_assert!(index > self.applied);
             self.applied = index;
-            self.waiting.push((index, Release::Bytes(bytes)));
+            self.waiting.push_back((index, Release::Bytes(bytes)));
             self.waiting
                 .extend(releases.into_iter().map(|release| (index, release)));
         }
@@ -986,7 +988,17 @@ impl Runtime {
             self.ready.extend(self.agents.keys());
         }
         let commit = self.replica.applied();
-        for (_, release) in self.waiting.extract_if(.., |(index, _)| *index <= commit) {
+        // A full commit needs one index check. Otherwise stop at the first pending entry.
+        let waiting = &mut self.waiting;
+        let ready = if waiting.back().is_some_and(|(index, _)| *index <= commit) {
+            waiting.len()
+        } else {
+            waiting
+                .iter()
+                .take_while(|(index, _)| *index <= commit)
+                .count()
+        };
+        for (_, release) in waiting.drain(..ready) {
             match release {
                 Release::Bytes(bytes) => self.usage.pending -= bytes,
                 Release::Call(call) => self.released.push(call),
@@ -1479,6 +1491,50 @@ mod tests {
         runtime.seal();
         runtime.reset();
         assert_eq!(runtime.take_receipts(), [Receipt::Unknown(4)]);
+    }
+
+    #[test]
+    fn a_partial_commit_releases_receipts_and_retries_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |id: u64| {
+            let path = dir.path().join(id.to_string());
+            Runtime::open(&path, Partition::ALL, id, &[1, 2]).unwrap()
+        };
+        let (mut leader, mut follower) = (open(1), open(2));
+        leader.campaign().unwrap();
+        while !leader.is_serving() {
+            let messages = leader.take_messages();
+            assert!(!messages.is_empty());
+            for message in messages {
+                follower.receive(message).unwrap();
+            }
+            for reply in follower.take_messages() {
+                leader.receive(reply).unwrap();
+            }
+        }
+
+        leader.send_once(RequestId(1), AgentId(1), b"one").unwrap();
+        leader.receipt(1);
+        leader.propose().unwrap();
+        leader.send_once(RequestId(1), AgentId(1), b"one").unwrap();
+        leader.receipt(2);
+        for message in leader.take_messages() {
+            follower.receive(message).unwrap();
+        }
+
+        // A retry of the first request after another proposal waits for both.
+        leader.send(AgentId(1), b"two").unwrap();
+        leader.receipt(3);
+        leader.propose().unwrap();
+        leader.send_once(RequestId(1), AgentId(1), b"one").unwrap();
+        leader.receipt(4);
+        assert!(leader.take_receipts().is_empty());
+        for reply in follower.take_messages() {
+            leader.receive(reply).unwrap();
+        }
+        assert_eq!(leader.take_receipts(), [1, 2].map(Receipt::Committed));
+        leader.reset();
+        assert_eq!(leader.take_receipts(), [3, 4].map(Receipt::Unknown));
     }
 
     #[test]
