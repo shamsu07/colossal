@@ -112,6 +112,16 @@ Use the client's final quorum reads for that. Missing samples leave the
 queue-growth check open. Leave sampling off in baseline trials because writes
 to the log can delay a tick.
 
+Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
+logs totals for the preceding ten ticks, then resets its counters. `bytes`
+counts new journal bytes. `append_us` includes encoding, appends and any
+archive work for `compactions`. `syncs` counts shared durability operations
+across partitions. `sync_us` and `max_sync_us` measure their total and longest
+elapsed times, including any `rewrites`. These timings exclude the state store.
+Use the actual interval between timestamps when comparing busy time. Compare
+sync counts per node against verified inputs over the same window. A quorum
+commit can involve a sync on every replica.
+
 Run separate recovery trials with stored values well above 256 MiB and with
 inboxes and histories near the [metadata limit](limits.md). Stop one follower,
 compact past its last index, bring it back and require it in a quorum for fresh

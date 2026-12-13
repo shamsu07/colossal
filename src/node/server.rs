@@ -20,6 +20,7 @@ use super::buffer::{Buffer, Pool};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use crate::gateway::Gateways;
+use crate::journal::JournalSample;
 use crate::worker::Workers;
 use crate::{AgentId, Call, CallId, Error, Result};
 
@@ -75,6 +76,9 @@ impl Node {
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
         let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
+        if std::env::var("COLOSSAL_SYNC_SAMPLES").as_deref() == Ok("1") {
+            self.journal.sample = Some(JournalSample::default());
+        }
         let mut next = Instant::now() + TICK;
         loop {
             let deadlines = [workers.deadline(), gateways.deadline()];
@@ -97,9 +101,14 @@ impl Node {
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
-                if sample_queues && self.ticks.is_multiple_of(10) {
+                if self.ticks.is_multiple_of(10) {
                     // Trial diagnostics must not turn a full log disk into a node error.
-                    let _ = self.write_queues(&mut io::stderr().lock());
+                    if sample_queues {
+                        let _ = self.write_queues(&mut io::stderr().lock());
+                    }
+                    if self.journal.sample.is_some() {
+                        let _ = self.write_syncs(&mut io::stderr().lock());
+                    }
                 }
             }
             for answer in workers.take_answers() {
@@ -156,6 +165,31 @@ impl Node {
             }
         }
         Ok(())
+    }
+
+    fn write_syncs(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let Some(sample) = self.journal.sample.as_mut() else {
+            return Ok(());
+        };
+        let sample = std::mem::take(sample);
+        let mut out = io::BufWriter::new(out);
+        let now = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map_err(io::Error::other)?;
+        writeln!(
+            out,
+            "journal unix_ms={} node={} bytes={} append_us={} compactions={} syncs={} sync_us={} max_sync_us={} rewrites={}",
+            now.as_millis(),
+            self.id,
+            sample.bytes,
+            sample.append.as_micros(),
+            sample.compactions,
+            sample.syncs,
+            sample.sync.as_micros(),
+            sample.longest.as_micros(),
+            sample.rewrites
+        )?;
+        out.flush()
     }
 
     fn write_queues(&self, out: &mut impl Write) -> io::Result<()> {
@@ -293,6 +327,39 @@ fn queue_samples_report_the_charged_bytes_without_the_event() {
         .unwrap();
     assert!(timestamp.parse::<u64>().is_ok());
     assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
+}
+
+#[test]
+fn journal_samples_count_shared_syncs_and_reset() {
+    use crate::Cluster;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 1,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+    let mut log = Vec::new();
+    node.write_syncs(&mut log).unwrap();
+    assert!(log.is_empty());
+    node.journal.sample = Some(JournalSample::default());
+    for runtime in node.partitions.values_mut() {
+        runtime.campaign().unwrap();
+    }
+    node.propose().unwrap();
+    node.write_syncs(&mut log).unwrap();
+    let sample = String::from_utf8(log).unwrap();
+    assert!(sample.starts_with("journal unix_ms="));
+    assert!(sample.contains(" node=1 bytes="));
+    assert!(!sample.contains(" bytes=0 "));
+    assert!(sample.contains(" compactions=0 syncs=1 "));
+
+    node.propose().unwrap();
+    let mut log = Vec::new();
+    node.write_syncs(&mut log).unwrap();
+    assert!(String::from_utf8(log).unwrap().ends_with(
+        "bytes=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
+    ));
 }
 
 #[test]

@@ -29,6 +29,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use prost::Message;
 use raft::eraftpb::{ConfState, Entry, EntryType, HardState, Snapshot};
@@ -66,6 +67,19 @@ pub(crate) struct Journal {
     groups: BTreeMap<u64, Group>,
     /// Set while a change may write, and left set if it fails.
     stopped: bool,
+    pub(crate) sample: Option<JournalSample>,
+}
+
+/// Successful journal operations since the last TCP server sample.
+#[derive(Default)]
+pub(crate) struct JournalSample {
+    pub(crate) bytes: u64,
+    pub(crate) append: Duration,
+    pub(crate) compactions: u64,
+    pub(crate) syncs: u64,
+    pub(crate) sync: Duration,
+    pub(crate) longest: Duration,
+    pub(crate) rewrites: u64,
 }
 
 /// What the journal holds of one group: the snapshot its log starts from, the entries after it,
@@ -269,6 +283,7 @@ impl Journal {
             len,
             groups,
             stopped: false,
+            sample: None,
         };
         Ok((journal, saved))
     }
@@ -276,8 +291,16 @@ impl Journal {
     /// Appends `writes` to the log of group `id`, in order. They are durable once synced.
     pub(crate) fn write(&mut self, id: u64, writes: Vec<Write>) -> Result<()> {
         self.change(|journal| {
+            let start = journal
+                .sample
+                .as_ref()
+                .map(|_| (Instant::now(), journal.len));
             for write in writes {
                 journal.write_one(id, write)?;
+            }
+            if let (Some(sample), Some((start, len))) = (&mut journal.sample, start) {
+                sample.append += start.elapsed();
+                sample.bytes += journal.len - len;
             }
             Ok(())
         })
@@ -306,6 +329,9 @@ impl Journal {
                 let trimmed = group.compact(index, span);
                 let trimmed = trimmed.expect("the log holds what a snapshot covers");
                 self.archive(id, first, &trimmed)?;
+                if let Some(sample) = &mut self.sample {
+                    sample.compactions += 1;
+                }
             }
             Write::Restore(snapshot) => {
                 let span = self.frame(&mut frames, RESTORE, id, &snapshot);
@@ -384,16 +410,30 @@ impl Journal {
     /// Makes everything written so far durable. Rewrites the file instead, once it is more than
     /// twice what is live and at least `MIN_REWRITE`.
     pub(crate) fn sync(&mut self) -> Result<()> {
-        self.change(|journal| {
-            if journal.len >= MIN_REWRITE {
-                let spans = journal.groups.values().flat_map(Group::spans);
-                let live: u64 = spans.map(|span| span.len).sum();
-                if live <= journal.len / 2 {
-                    return journal.rewrite();
+        let start = self.sample.as_ref().map(|_| Instant::now());
+        self.change(Self::sync_or_rewrite)?;
+        if let (Some(sample), Some(start)) = (&mut self.sample, start) {
+            let elapsed = start.elapsed();
+            sample.syncs += 1;
+            sample.sync += elapsed;
+            sample.longest = sample.longest.max(elapsed);
+        }
+        Ok(())
+    }
+
+    fn sync_or_rewrite(&mut self) -> Result<()> {
+        if self.len >= MIN_REWRITE {
+            let spans = self.groups.values().flat_map(Group::spans);
+            let live: u64 = spans.map(|span| span.len).sum();
+            if live <= self.len / 2 {
+                self.rewrite()?;
+                if let Some(sample) = &mut self.sample {
+                    sample.rewrites += 1;
                 }
+                return Ok(());
             }
-            Ok(journal.file.sync_data()?)
-        })
+        }
+        Ok(self.file.sync_data()?)
     }
 
     /// Writes the live frames to a new file, which takes the old one's place. Each group's go
