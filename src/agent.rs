@@ -50,7 +50,7 @@ pub struct Handle(pub u64);
 pub type State = BTreeMap<String, String>;
 
 // Together with one event and one result, these fit a 64 MiB worker request.
-const MAX_STATE: usize = 16 << 20;
+pub(crate) const MAX_STATE: usize = 16 << 20;
 const MAX_HISTORY: usize = 16 << 20;
 const MAX_STEPS: usize = 64;
 pub(crate) const MAX_OUTPUTS: usize = 4096;

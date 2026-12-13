@@ -42,6 +42,8 @@ pub use wire::{Reply, Request};
 const RESEND: u64 = 10;
 /// Maximum pending reads on an isolated partition.
 const MAX_READS: usize = 1_024;
+/// Reserve enough headroom for a single largest state before reading it.
+const MAX_READ_BYTES: usize = 64 << 20;
 /// A node hosts all partitions, including their caches and independent queue budgets.
 pub(crate) const MAX_DEPTH: u8 = 4;
 /// Bound even repeated retries that consume no new event bytes.
@@ -69,6 +71,7 @@ pub struct Node {
     tokens: u64,
     messages: Vec<(u64, Request)>,
     replies: Vec<(u64, Reply)>,
+    read_bytes: usize,
 }
 
 #[derive(Default)]
@@ -119,6 +122,7 @@ impl Node {
             tokens: 0,
             messages: Vec::new(),
             replies: Vec::new(),
+            read_bytes: 0,
         })
     }
 
@@ -371,6 +375,7 @@ impl Node {
             return Vec::new();
         }
         self.collect();
+        self.read_bytes = 0;
         mem::take(&mut self.replies)
     }
 
@@ -446,9 +451,19 @@ impl Node {
                 let reply = if !runtime.is_serving() || runtime.term() != read.term {
                     Reply::NotLeader(runtime.leader())
                 } else if read.token <= runtime.confirmed_read() {
-                    match runtime.committed_state(read.agent) {
-                        Ok(state) => Reply::State(state),
-                        Err(err) => Reply::Failed(err.to_string()),
+                    if self.read_bytes > MAX_READ_BYTES - crate::agent::MAX_STATE {
+                        Reply::Busy
+                    } else {
+                        match runtime.committed_state(read.agent) {
+                            Ok(state) => {
+                                self.read_bytes += state
+                                    .iter()
+                                    .map(|(k, v)| 64 + k.len() + v.len())
+                                    .sum::<usize>();
+                                Reply::State(state)
+                            }
+                            Err(err) => Reply::Failed(err.to_string()),
+                        }
                     }
                 } else {
                     break;
@@ -500,6 +515,27 @@ mod tests {
                 .collect(),
             depth,
         }
+    }
+
+    #[test]
+    fn collecting_peer_messages_cannot_reset_the_state_reply_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
+        node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
+            .unwrap();
+        for _ in 0..40 {
+            node.tick().unwrap();
+            node.propose().unwrap();
+        }
+        node.read_bytes = MAX_READ_BYTES;
+        node.receive(1, Request::State(AgentId(1))).unwrap();
+        node.propose().unwrap();
+        node.take_messages();
+        assert_eq!(node.read_bytes, MAX_READ_BYTES);
+        assert_eq!(node.take_replies(), [(1, Reply::Busy)]);
+        node.receive(2, Request::State(AgentId(1))).unwrap();
+        node.propose().unwrap();
+        assert_eq!(node.take_replies(), [(2, Reply::State(State::new()))]);
     }
 
     #[test]
