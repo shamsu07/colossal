@@ -39,6 +39,10 @@ use crate::{Error, Result};
 /// A file smaller than this isn't worth the syncs of rewriting.
 const MIN_REWRITE: u64 = 64 << 20;
 
+/// Coalesce small appends across partitions without accumulating a whole
+/// node's worth of large frames. Never split a frame to meet this target.
+const APPEND_TARGET: usize = 64 << 10;
+
 /// A segment of the archive that has grown past this is followed by a new one, so that a reader
 /// holds one segment at a time. etcd cuts its log into files of 64 MB.
 const SEGMENT: u64 = 64 << 20;
@@ -74,6 +78,7 @@ pub(crate) struct Journal {
 #[derive(Default)]
 pub(crate) struct JournalSample {
     pub(crate) bytes: u64,
+    pub(crate) appends: u64,
     pub(crate) append: Duration,
     pub(crate) compactions: u64,
     pub(crate) syncs: u64,
@@ -290,15 +295,28 @@ impl Journal {
 
     /// Appends `writes` to the log of group `id`, in order. They are durable once synced.
     pub(crate) fn write(&mut self, id: u64, writes: Vec<Write>) -> Result<()> {
+        self.write_batch([(id, writes)])
+    }
+
+    pub(crate) fn write_batch(
+        &mut self,
+        groups: impl IntoIterator<Item = (u64, Vec<Write>)>,
+    ) -> Result<()> {
         self.change(|journal| {
             let start = journal
                 .sample
                 .as_ref()
                 .map(|_| (Instant::now(), journal.len));
-            for write in writes {
-                journal.write_one(id, write)?;
+            let mut frames = Vec::new();
+            for (id, writes) in groups {
+                for write in writes {
+                    journal.write_one(&mut frames, id, write)?;
+                }
             }
-            if let (Some(sample), Some((start, len))) = (&mut journal.sample, start) {
+            journal.append(&mut frames)?;
+            if let (Some(sample), Some((start, len))) = (&mut journal.sample, start)
+                && journal.len > len
+            {
                 sample.append += start.elapsed();
                 sample.bytes += journal.len - len;
             }
@@ -306,23 +324,28 @@ impl Journal {
         })
     }
 
-    fn write_one(&mut self, id: u64, write: Write) -> Result<()> {
-        let mut frames = Vec::new();
+    fn write_one(&mut self, frames: &mut Vec<u8>, id: u64, write: Write) -> Result<()> {
         match write {
             Write::Entries(entries) => {
                 for entry in entries {
-                    let span = self.frame(&mut frames, ENTRY, id, &entry);
+                    let span = self.frame(frames, ENTRY, id, &entry);
                     let group = self.groups.entry(id).or_default();
                     let placed = group.entry(entry.index, span);
                     placed.expect("raft-rs appends after the snapshot, with no gap");
+                    if frames.len() >= APPEND_TARGET {
+                        self.append(frames)?;
+                    }
                 }
             }
             Write::State(state) => {
-                let span = self.frame(&mut frames, STATE, id, &state);
+                let span = self.frame(frames, STATE, id, &state);
                 self.groups.entry(id).or_default().state = Some(span);
             }
             Write::Compact(snapshot) => {
-                let span = self.frame(&mut frames, COMPACT, id, &snapshot);
+                // archive() reads the covered entries back by offset, including
+                // any earlier in this batch. It must sync before COMPACT leaves.
+                self.append(frames)?;
+                let span = self.frame(frames, COMPACT, id, &snapshot);
                 let group = self.groups.entry(id).or_default();
                 let first = group.covered + 1;
                 let index = snapshot.get_metadata().index;
@@ -334,20 +357,39 @@ impl Journal {
                 }
             }
             Write::Restore(snapshot) => {
-                let span = self.frame(&mut frames, RESTORE, id, &snapshot);
+                let span = self.frame(frames, RESTORE, id, &snapshot);
                 let group = self.groups.entry(id).or_default();
                 group.restore(snapshot.get_metadata().index, span);
             }
             Write::Install(snapshot) => {
-                let span = self.frame(&mut frames, BASE, id, &snapshot);
+                let span = self.frame(frames, BASE, id, &snapshot);
                 let group = self.groups.entry(id).or_default();
                 let index = snapshot.get_metadata().index;
                 group.restore(index, span);
                 group.minimum = index;
             }
         }
-        self.file.write_all(&frames)?;
+        if frames.len() >= APPEND_TARGET {
+            self.append(frames)?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, frames: &mut Vec<u8>) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.file.write_all(frames)?;
         self.len += frames.len() as u64;
+        // A large snapshot must not stay resident while the next group archives.
+        if frames.capacity() > 2 * APPEND_TARGET {
+            *frames = Vec::new();
+        } else {
+            frames.clear();
+        }
+        if let Some(sample) = &mut self.sample {
+            sample.appends += 1;
+        }
         Ok(())
     }
 
@@ -1162,6 +1204,64 @@ mod tests {
     }
 
     #[test]
+    fn shared_appends_keep_offsets_across_flushes_and_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.sample = Some(JournalSample::default());
+        let mut large = entry(2, 2);
+        large.data = vec![7; APPEND_TARGET + 1];
+        journal
+            .write_batch([
+                (0, vec![entries(1..=2, 1)]),
+                (7, vec![entries(1..=1, 2)]),
+                // Archive reads entries in the still-buffered prefix.
+                (0, vec![Write::Compact(snapshot(1)), entries(3..=3, 1)]),
+                (7, vec![Write::Entries(vec![large.clone(), entry(3, 2)])]),
+                (0, vec![entries(4..=4, 1)]),
+            ])
+            .unwrap();
+        journal.sync().unwrap();
+        let sample = journal.sample.as_ref().unwrap();
+        assert_eq!(
+            (sample.appends, sample.compactions, sample.syncs),
+            (3, 1, 1)
+        );
+        assert_eq!(sample.bytes, journal.len - journal.header.len() as u64);
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4], None));
+        journal.rewrite().unwrap();
+        drop(journal);
+        let (_, saved) = Journal::open(&path).unwrap();
+        assert_eq!(saved[&0].snapshot, snapshot(1));
+        assert_eq!(saved[&0].entries, [entry(2, 1), entry(3, 1), entry(4, 1)]);
+        assert_eq!(saved[&7].entries, [entry(1, 2), large, entry(3, 2)]);
+    }
+
+    #[test]
+    fn a_torn_shared_append_recovers_only_complete_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        let state = HardState {
+            term: 2,
+            vote: 1,
+            commit: 1,
+        };
+        journal
+            .write_batch([
+                (0, vec![entries(1..=1, 1)]),
+                (7, vec![entries(1..=1, 2), Write::State(state)]),
+            ])
+            .unwrap();
+        journal.file.set_len(journal.len - 1).unwrap();
+        drop(journal);
+        let (_, saved) = Journal::open(&path).unwrap();
+        assert_eq!(saved[&0].entries, [entry(1, 1)]);
+        assert_eq!(saved[&7].entries, [entry(1, 2)]);
+        assert_eq!(saved[&7].state, HardState::default());
+    }
+
+    #[test]
     fn a_checksum_failure_preserves_the_file_for_repair() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
@@ -1555,11 +1655,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut journal = open(&path);
-        journal.write(0, vec![entries(1..=2, 1)]).unwrap();
         // The archive can't be made where a file is in the way.
         fs::write(path.with_extension("archive"), b"").unwrap();
         let compact = || vec![Write::Compact(snapshot(1))];
-        assert!(matches!(journal.write(0, compact()), Err(Error::Io(_))));
+        let batch = [
+            (0, vec![entries(1..=2, 1)]),
+            (0, compact()),
+            (7, vec![entries(1..=1, 1)]),
+        ];
+        assert!(matches!(journal.write_batch(batch), Err(Error::Io(_))));
+        assert_eq!(saved(&path, 0).entries, [entry(1, 1), entry(2, 1)]);
+        assert_eq!(saved(&path, 0).snapshot, Snapshot::default());
+        assert!(saved(&path, 7).entries.is_empty());
         assert!(matches!(journal.write(0, compact()), Err(Error::Stopped)));
         assert!(matches!(journal.sync(), Err(Error::Stopped)));
     }

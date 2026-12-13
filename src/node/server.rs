@@ -187,10 +187,11 @@ impl Node {
             .map_err(io::Error::other)?;
         writeln!(
             out,
-            "journal unix_ms={} node={} bytes={} append_us={} compactions={} syncs={} sync_us={} max_sync_us={} rewrites={}",
+            "journal unix_ms={} node={} bytes={} appends={} append_us={} compactions={} syncs={} sync_us={} max_sync_us={} rewrites={}",
             now.as_millis(),
             self.id,
             sample.bytes,
+            sample.appends,
             sample.append.as_micros(),
             sample.compactions,
             sample.syncs,
@@ -361,13 +362,14 @@ fn journal_samples_count_shared_syncs_and_reset() {
     assert!(sample.starts_with("journal unix_ms="));
     assert!(sample.contains(" node=1 bytes="));
     assert!(!sample.contains(" bytes=0 "));
+    assert!(sample.contains(" appends=1 "));
     assert!(sample.contains(" compactions=0 syncs=1 "));
 
     node.propose().unwrap();
     let mut log = Vec::new();
     node.write_syncs(&mut log).unwrap();
     assert!(String::from_utf8(log).unwrap().ends_with(
-        "bytes=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
+        "bytes=0 appends=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
     ));
 }
 

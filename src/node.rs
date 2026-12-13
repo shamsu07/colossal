@@ -339,13 +339,18 @@ impl Node {
         // What commits once synced may let partitions compact, which writes again.
         loop {
             let mut written = Vec::new();
-            for (partition, runtime) in &mut self.partitions {
-                let writes = runtime.take_writes();
-                if !writes.is_empty() {
-                    self.journal.write(partition.prefix, writes)?;
+            let batches = self
+                .partitions
+                .iter_mut()
+                .filter_map(|(partition, runtime)| {
+                    let writes = runtime.take_writes();
+                    if writes.is_empty() {
+                        return None;
+                    }
                     written.push(runtime);
-                }
-            }
+                    Some((partition.prefix, writes))
+                });
+            self.journal.write_batch(batches)?;
             if written.is_empty() {
                 return Ok(calls);
             }

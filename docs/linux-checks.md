@@ -114,7 +114,8 @@ to the log can delay a tick.
 
 Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
 logs totals for the preceding ten ticks, then resets its counters. `bytes`
-counts new journal bytes. `append_us` includes encoding, appends and any
+counts new journal bytes and `appends` counts journal buffers written.
+`append_us` includes encoding, appends and any
 archive work for `compactions`. `syncs` counts shared durability operations
 across partitions. `sync_us` and `max_sync_us` measure their total and longest
 elapsed times, including any `rewrites`. These timings exclude the state store.
