@@ -1,6 +1,27 @@
 # Contributing
 
-How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line after that.
+Start with the [roadmap](docs/roadmap.md) and the module guide below.
+
+## Rights to contribute
+
+By intentionally submitting code, examples, or documentation for inclusion in Colossal,
+you offer your contribution under the [Apache License 2.0](LICENSE), including its
+patent grant in Section 3. Copyright stays with the respective rights holders.
+
+Read the [Developer Certificate of Origin 1.1](https://developercertificate.org/)
+and confirm it in your pull request. Only submit work you have the right to contribute.
+If your employer or client owns the work, obtain any necessary permission first.
+The confirmation and the information you submit will be public.
+
+- Identify any third-party material, including copied or adapted code and assets.
+  Link to the original source and license, preserve applicable notices, and describe
+  your changes. Flag uncertain terms before submitting the material.
+- The [rhino artwork](BRANDING.md) has separate terms. Discuss proposed artwork
+  with the maintainers before submitting it.
+
+Before merging, maintainers check that each contributor has confirmed these terms
+and review any third-party material. For a patch submitted outside a pull request,
+record the same confirmation from the contributor in the review.
 
 ## Philosophy
 
@@ -149,6 +170,18 @@ Write for a reader who knows Rust and has the design open.
   (compatible with Apache-2.0) and its use of `unsafe`, and say why in the commit.
 - Turn off default features and enable only what we use.
 - `Cargo.lock` is committed.
+
+### Before distributing binaries
+
+Review the exact target, features, and locked versions for each release artifact.
+Use `cargo metadata --locked --format-version 1` for declared licenses and
+`cargo tree --locked --target <target-triple> --edges normal` as a starting point.
+Check what the build actually includes, especially native libraries, embedded data,
+and the [counter Wasm module](build.rs) built under its own lockfile.
+
+Include [LICENSE](LICENSE), [NOTICE](NOTICE), and the license texts, attributions,
+and other materials required by the shipped components. Record the review with
+the release. If an artifact includes the rhino, include [BRANDING.md](BRANDING.md).
 
 ## Workflow
 
