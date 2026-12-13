@@ -374,13 +374,14 @@ impl Journal {
     /// twice what is live and at least `MIN_REWRITE`.
     pub(crate) fn sync(&mut self) -> Result<()> {
         self.change(|journal| {
-            let spans = journal.groups.values().flat_map(Group::spans);
-            let live: u64 = spans.map(|span| span.len).sum();
-            if journal.len >= (2 * live).max(MIN_REWRITE) {
-                journal.rewrite()
-            } else {
-                Ok(journal.file.sync_data()?)
+            if journal.len >= MIN_REWRITE {
+                let spans = journal.groups.values().flat_map(Group::spans);
+                let live: u64 = spans.map(|span| span.len).sum();
+                if live <= journal.len / 2 {
+                    return journal.rewrite();
+                }
             }
+            Ok(journal.file.sync_data()?)
         })
     }
 

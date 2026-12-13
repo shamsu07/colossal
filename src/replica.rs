@@ -439,9 +439,22 @@ impl Storage for Log {
         if low < self.first() {
             return Err(raft::Error::Store(StorageError::Compacted));
         }
-        let mut entries = self.entries[self.position(low)..self.position(high)].to_vec();
-        raft::util::limit_size(&mut entries, max_size.into());
-        Ok(entries)
+        let entries = &self.entries[self.position(low)..self.position(high)];
+        let Some(mut left) = max_size.into() else {
+            return Ok(entries.to_vec());
+        };
+        // A lagging follower can ask for the entire tail. Clone only the prefix that
+        // fits, always including the first entry so a large record can make progress.
+        let mut count = 0;
+        for entry in entries {
+            let size = prost::Message::encoded_len(entry) as u64;
+            if count != 0 && size > left {
+                break;
+            }
+            left = left.saturating_sub(size);
+            count += 1;
+        }
+        Ok(entries[..count].to_vec())
     }
 
     fn term(&self, index: u64) -> raft::Result<u64> {
@@ -504,6 +517,29 @@ mod tests {
         let log = (covered, saved.entries.clone());
         let replica = Replica::new(saved, id, &MEMBERS, 0).unwrap();
         (replica, Disk { journal, log })
+    }
+
+    #[test]
+    fn bounded_log_reads_match_raft_even_at_entry_boundaries() {
+        let mut replica = Replica::new(Saved::default(), 1, &MEMBERS, 0).unwrap();
+        let log = replica.node.mut_store();
+        for index in 1..=5 {
+            log.append(&[Entry {
+                index,
+                term: 2,
+                data: vec![7; 113],
+                ..Entry::default()
+            }]);
+        }
+        for limit in (0..=630).map(Some).chain([None, Some(u64::MAX)]) {
+            let mut expected = log.entries.clone();
+            raft::util::limit_size(&mut expected, limit);
+            assert_eq!(
+                log.entries(1, 6, limit, GetEntriesContext::empty(false))
+                    .unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
