@@ -91,23 +91,26 @@ impl Store {
     }
 
     /// Calls `visit` with each agent that has state, and its state, in order of agent.
-    pub(crate) fn each(&self, mut visit: impl FnMut(AgentId, State)) -> Result<(), Error> {
+    /// Return false and stop the scan as soon as the visitor refuses a row.
+    pub(crate) fn each(
+        &self,
+        mut visit: impl FnMut(AgentId, State) -> bool,
+    ) -> Result<bool, Error> {
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(STATE)?;
         let mut current: Option<(AgentId, State)> = None;
         for pair in table.iter()? {
             let (key, value) = pair?;
             let (agent, key) = key.value();
-            if let Some((id, state)) = current.take_if(|(id, _)| id.0 != agent) {
-                visit(id, state);
+            if let Some((id, state)) = current.take_if(|(id, _)| id.0 != agent)
+                && !visit(id, state)
+            {
+                return Ok(false);
             }
             let (_, state) = current.get_or_insert_with(|| (AgentId(agent), State::new()));
             state.insert(key.to_owned(), value.value().to_owned());
         }
-        if let Some((id, state)) = current {
-            visit(id, state);
-        }
-        Ok(())
+        Ok(current.is_none_or(|(id, state)| visit(id, state)))
     }
 
     /// Sets each agent's keys to the values it is paired with, in one write.
@@ -249,7 +252,15 @@ mod tests {
         assert_eq!(store.state(AgentId(3)).unwrap(), State::new());
 
         let mut each = Vec::new();
-        store.each(|id, state| each.push((id, state))).unwrap();
+        assert!(
+            store
+                .each(|id, state| {
+                    each.push((id, state));
+                    true
+                })
+                .unwrap()
+        );
+        assert!(!store.each(|_, _| false).unwrap());
         assert_eq!(
             each,
             [

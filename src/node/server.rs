@@ -16,6 +16,7 @@ use rustix::io::Errno;
 use super::Node;
 use super::auth::{Channel, Principal, Tls, require_loopback};
 use super::buffer::{Buffer, Pool};
+use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use crate::gateway::Gateways;
 use crate::worker::Workers;
@@ -181,6 +182,8 @@ impl Dispatch {
 }
 
 struct Server {
+    incoming: Incoming,
+    outgoing: Option<Outgoing>,
     tls: Option<Rc<Tls>>,
     input: Pool,
     output: Pool,
@@ -208,6 +211,8 @@ impl Server {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
+            incoming: Incoming::default(),
+            outgoing: None,
             tls: tls.map(Rc::new),
             input: Pool::new(),
             output: Pool::new(),
@@ -228,7 +233,17 @@ impl Server {
         pipes: impl Iterator<Item = PollFd<'a>>,
         deadline: Instant,
     ) -> Result<()> {
-        let left = deadline.saturating_duration_since(Instant::now());
+        // Keep sending on an empty socket, otherwise poll until it drains.
+        let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
+            self.peers
+                .get(&transfer.peer)
+                .is_some_and(|connection| connection.unsent.bytes().is_empty())
+        });
+        let left = if can_send {
+            Duration::ZERO
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
         let left = Timespec::try_from(left).map_err(io::Error::other)?;
         let mut fds: Vec<_> = pipes.collect();
         fds.push(PollFd::new(&self.listener, PollFlags::IN));
@@ -260,25 +275,37 @@ impl Server {
                 Err(_) => break,
             }
         }
+        self.incoming.expire();
         let ids: Vec<u64> = self.accepted.keys().copied().collect();
         for id in ids {
             let connection = self.accepted.get_mut(&id).expect("listed above");
             let mut open = connection.receive();
             for frame in connection.frames() {
-                let request = frame.and_then(|frame| {
-                    if !connection.can_receive_snapshot() && !Request::client_frame(&frame) {
-                        return None;
-                    }
-                    Request::decode(&frame).ok()
-                });
-                let Some(request) = request else {
+                let Some(frame) = frame else {
                     open = false;
                     break;
                 };
-                connection.dispatch(id, node, request)?;
+                if !connection.can_receive_snapshot() && !Request::client_frame(&frame) {
+                    open = false;
+                    break;
+                }
+                let decoded = if frame.first() == Some(&transfer::BLOCK) {
+                    self.incoming.receive(id, &frame)
+                } else {
+                    Request::decode(&frame).map(Some)
+                };
+                match decoded {
+                    Ok(Some(request)) => connection.dispatch(id, node, request)?,
+                    Ok(None) => {}
+                    Err(_) => {
+                        open = false;
+                        break;
+                    }
+                }
             }
             if !open {
                 self.accepted.remove(&id);
+                self.incoming.close(id);
             }
         }
         // Peers never answer on our connections, so reading only tells when one closes.
@@ -295,8 +322,9 @@ impl Server {
     /// Sends what `node` has produced, and as much as the network takes now.
     fn send(&mut self, node: &mut Node) {
         for (peer, request) in node.take_messages() {
-            self.send_to(peer, &request);
+            self.send_to(peer, request);
         }
+        self.send_block();
         for (connection, reply) in node.take_replies() {
             if let Some(connection) = self.accepted.get_mut(&connection) {
                 connection.send(&reply.encode());
@@ -306,8 +334,26 @@ impl Server {
         self.peers.retain(|_, connection| connection.flush());
     }
 
+    /// Send at most one block per turn. Heartbeats and append responses take priority.
+    fn send_block(&mut self) {
+        let Some(transfer) = &mut self.outgoing else {
+            return;
+        };
+        let Some(connection) = self.peers.get_mut(&transfer.peer) else {
+            self.outgoing = None;
+            return;
+        };
+        if connection.unsent.bytes().len() < transfer::CHUNK {
+            let (block, done) = transfer.next();
+            connection.send(&block);
+            if done {
+                self.outgoing = None;
+            }
+        }
+    }
+
     /// Drops `request` if the peer can't be reached; Raft and resent mail make up for it.
-    fn send_to(&mut self, peer: u64, request: &Request) {
+    fn send_to(&mut self, peer: u64, request: Request) {
         if !self.peers.contains_key(&peer) {
             if self
                 .refused
@@ -327,7 +373,12 @@ impl Server {
             };
             self.peers.insert(peer, connection);
         }
-        if let Some(connection) = self.peers.get_mut(&peer) {
+        if matches!(&request, Request::Raft(_, message) if message.snapshot.as_ref().is_some_and(|snap| snap.data.len() > transfer::CHUNK))
+        {
+            if self.outgoing.is_none() {
+                self.outgoing = Outgoing::start(peer, request);
+            }
+        } else if let Some(connection) = self.peers.get_mut(&peer) {
             connection.send(&request.encode());
         }
     }

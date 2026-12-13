@@ -1004,12 +1004,12 @@ impl Runtime {
         // may also hold what later entries wrote, which the follower then writes again.
         let store = &self.store;
         self.replica.fill_snapshots(|data| {
-            if record::has_store(data)? {
-                return Ok(());
+            if data.len() > record::MAX_SNAPSHOT
+                || (!record::has_store(data)?
+                    && !store.each(|id, state| record::append_snapshot_state(data, id, &state))?)
+            {
+                return Err(Error::Busy);
             }
-            let mut batch = Batch::default();
-            store.each(|id, state| batch.append_state(id, &state))?;
-            data.extend(batch.into_bytes());
             Ok(())
         })?;
         self.compact()

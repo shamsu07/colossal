@@ -34,6 +34,7 @@ mod auth;
 mod buffer;
 mod client;
 mod server;
+mod transfer;
 mod wire;
 
 pub use client::Client;

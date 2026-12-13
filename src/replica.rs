@@ -303,8 +303,20 @@ impl Replica {
     ) -> Result<()> {
         for mut message in mem::take(&mut self.snapshots) {
             let snapshot = message.snapshot.as_mut();
-            fill(&mut snapshot.expect("a snapshot message carries one").data)?;
-            self.outbox.push(message);
+            match fill(&mut snapshot.expect("a snapshot message carries one").data) {
+                Ok(()) => self.outbox.push(message),
+                Err(Error::Busy) => {
+                    // The local store is still valid. Never send an incomplete image or
+                    // stop the rest of the group because a follower cannot catch up.
+                    eprintln!(
+                        "snapshot for peer {} exceeds the transfer limit",
+                        message.to
+                    );
+                    self.node
+                        .report_snapshot(message.to, SnapshotStatus::Failure);
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }

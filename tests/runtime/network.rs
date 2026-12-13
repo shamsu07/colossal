@@ -218,6 +218,37 @@ fn wait_for(client: &mut Client, agent: AgentId, count: usize) {
 }
 
 #[test]
+fn a_lagging_peer_installs_a_multiblock_snapshot_before_confirming_new_writes() {
+    let blocked = AgentId(1);
+    let counter = AgentId(2);
+    let mut nodes = Nodes::start(0, &[(blocked, COUNTER), (counter, &tally())]);
+    let mut client = Client::new(nodes.cluster.clone());
+    client.send(blocked, b"increment").unwrap();
+    let leader = client.leader(blocked).unwrap();
+    let mut others = (1..=3).filter(|id| *id != leader);
+    let lagging = others.next().unwrap();
+    let healthy = others.next().unwrap();
+    nodes.kill(lagging);
+    // With no provider, the event stays behind an open invocation in the snapshot.
+    client.send(blocked, &vec![1; 2 << 20]).unwrap();
+    client.send(counter, b"one").unwrap();
+    wait_for(&mut client, counter, 1);
+    let archive = nodes
+        .dir
+        .path()
+        .join(leader.to_string())
+        .join("journal.archive/0");
+    assert!(archive.is_dir(), "compacted past the missing event");
+    nodes.restart(lagging);
+    nodes.kill(healthy);
+    // The only other possible voter must now have the snapshot and later entries.
+    client.send(counter, b"two").unwrap();
+    wait_for(&mut client, counter, 2);
+    let journal = nodes.dir.path().join(lagging.to_string()).join("journal");
+    assert!(journal.metadata().unwrap().len() >= 2 << 20);
+}
+
+#[test]
 fn node_processes_carry_mail_and_outlast_their_leaders() {
     let relay = AgentId(1);
     let counter = (2..100)

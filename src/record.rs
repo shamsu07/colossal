@@ -244,13 +244,7 @@ impl Batch {
     }
 
     pub(crate) fn append_state(&mut self, agent: AgentId, state: &State) {
-        let mut record = vec![8];
-        record.extend(agent.0.to_le_bytes());
-        for (key, value) in state {
-            put_bytes(&mut record, key.as_bytes());
-            put_bytes(&mut record, value.as_bytes());
-        }
-        put_bytes(&mut self.0, &record);
+        put_state(&mut self.0, agent, state);
     }
 
     pub(crate) fn append_agent(&mut self, agent: AgentId, record: &AgentRecord) {
@@ -349,6 +343,35 @@ impl Batch {
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.0
     }
+}
+
+/// Raft installs one contiguous image. The TCP layer streams it in smaller blocks.
+pub(crate) const MAX_SNAPSHOT: usize = 256 << 20;
+
+fn state_size(state: &State) -> usize {
+    // Outer length, kind, agent, and two length-prefixed strings per pair.
+    state
+        .iter()
+        .fold(17, |n, (key, value)| n + 16 + key.len() + value.len())
+}
+
+fn put_state(out: &mut Vec<u8>, agent: AgentId, state: &State) {
+    out.extend(((state_size(state) - 8) as u64).to_le_bytes());
+    out.push(8);
+    out.extend(agent.0.to_le_bytes());
+    for (key, value) in state {
+        put_bytes(out, key.as_bytes());
+        put_bytes(out, value.as_bytes());
+    }
+}
+
+/// Stop the store scan at the first record that cannot fit. Never send the prefix.
+pub(crate) fn append_snapshot_state(out: &mut Vec<u8>, agent: AgentId, state: &State) -> bool {
+    if state_size(state) > MAX_SNAPSHOT.saturating_sub(out.len()) {
+        return false;
+    }
+    put_state(out, agent, state);
+    true
 }
 
 /// Store records are appended only for transmission. A received snapshot already carries
