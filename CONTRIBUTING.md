@@ -16,8 +16,6 @@ The confirmation and the information you submit will be public.
 - Identify any third-party material, including copied or adapted code and assets.
   Link to the original source and license, preserve applicable notices, and describe
   your changes. Flag uncertain terms before submitting the material.
-- The [rhino artwork](BRANDING.md) has separate terms. Discuss proposed artwork
-  with the maintainers before submitting it.
 
 Before merging, maintainers check that each contributor has confirmed these terms
 and review any third-party material. For a patch submitted outside a pull request,
@@ -181,7 +179,7 @@ and the [counter Wasm module](build.rs) built under its own lockfile.
 
 Include [LICENSE](LICENSE), [NOTICE](NOTICE), and the license texts, attributions,
 and other materials required by the shipped components. Record the review with
-the release. If an artifact includes the rhino, include [BRANDING.md](BRANDING.md).
+the release. If it includes the rhino, include the [logo terms](README.md#license).
 
 ## Workflow
 

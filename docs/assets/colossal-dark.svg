@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 2048 2048">
-  <!-- Colossal rhino artwork. Separate logo permissions apply. See ../../BRANDING.md. -->
+  <!-- Colossal rhino artwork. See ../../README.md#license for logo permissions. -->
   <title>Colossal rhino</title>
   <!-- Light backing for the original colossal-logo.svg artwork on dark pages. -->
   <circle cx="1024" cy="1024" r="990" fill="#DEF4E7"/>

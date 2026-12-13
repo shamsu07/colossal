@@ -125,10 +125,10 @@ cargo test --locked
 For a recovery bug, [open an issue](https://github.com/shamsu07/colossal/issues) with the
 commit, OS, steps to reproduce, and the failing simulation seed if available.
 
-## License and branding
+## License
 
 Colossal's code, examples, and documentation are licensed under the
 [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 
-The rhino artwork has [separate terms](BRANDING.md) covering both logo files.
-You can use the name Colossal to credit the project or describe compatibility.
+The rhino logos are excluded from Apache 2.0. You may copy, display, and distribute
+them unchanged to identify Colossal, including in forks. Other uses require permission.
