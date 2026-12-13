@@ -61,7 +61,7 @@ fn a_backup_keeps_every_store_archive_and_retry_key() {
     let mut node = open(&source, 1);
     assert!(backup(&source, &copy).is_err(), "writer holds the lock");
     assert!(!copy.exists());
-    let event = vec![1; 40 << 10];
+    let event = vec![1; 540 << 10];
     send(&mut node, 9, &event);
     send(&mut node, 10, &event);
     assert_eq!(node.state(AGENT).unwrap()["tally"], "xx");
@@ -101,7 +101,7 @@ fn overlapping_archive_segments_recover_only_when_their_bytes_agree() {
     let target = root.path().join("restored");
     let mut node = open(&source, 0);
     for request in 1..=2 {
-        send(&mut node, request, &vec![1; 40 << 10]);
+        send(&mut node, request, &vec![1; 540 << 10]);
     }
     drop(node);
 
@@ -134,7 +134,7 @@ fn damaged_or_incomplete_copies_never_publish() {
     let target = root.path().join("restored");
     let mut node = open(&source, 0);
     for request in 1..=2 {
-        send(&mut node, request, &vec![1; 40 << 10]);
+        send(&mut node, request, &vec![1; 540 << 10]);
     }
     drop(node);
     backup(&source, &copy).unwrap();

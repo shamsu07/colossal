@@ -38,9 +38,6 @@ use crate::{Error, Result};
 
 const ELECTION_TICKS: usize = 10;
 
-/// Entries smaller than this aren't worth a snapshot.
-const MIN_COMPACTION: usize = 64 << 10;
-
 pub(crate) struct Replica {
     node: RawNode<Log>,
     /// For the caller to make durable.
@@ -357,9 +354,9 @@ impl Replica {
 
     /// Whether the entries after the snapshot have outgrown it, so that taking another is worth
     /// its cost.
-    pub(crate) fn wants_snapshot(&self) -> bool {
+    pub(crate) fn wants_snapshot(&self, floor: usize) -> bool {
         let log = self.node.store();
-        log.bytes >= log.snapshot.data.len().max(MIN_COMPACTION)
+        log.bytes >= log.snapshot.data.len().max(floor)
     }
 
     /// Replaces the entries through `index`, which this replica has applied, with `state`: what

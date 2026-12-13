@@ -67,6 +67,8 @@ struct Usage {
 pub struct Runtime {
     partition: Partition,
     replica: Replica,
+    /// Shared-journal groups amortize store and archive syncs over a larger batch.
+    compaction_floor: usize,
     store: Store,
     agents: HashMap<AgentId, Agent>,
     bindings: BTreeMap<AgentId, (TenantId, [u8; 32])>,
@@ -118,6 +120,7 @@ impl Runtime {
         let saved = saved.remove(&partition.prefix).unwrap_or_default();
         let store = path.with_extension("store");
         let mut runtime = Self::with_log(saved, &store, partition, node, members, &journal)?;
+        runtime.compaction_floor = 64 << 10;
         runtime.journal = Some(journal);
         Ok(runtime)
     }
@@ -137,6 +140,7 @@ impl Runtime {
         Ok(Self {
             partition,
             replica: Replica::new(saved, node, members, partition.prefix)?,
+            compaction_floor: 1 << 20,
             store,
             bindings: BTreeMap::new(),
             last_job: AgentId(0),
@@ -1043,7 +1047,7 @@ impl Runtime {
             && self.unsaved.is_none()
             && self.batch.is_empty()
             && self.sealed.is_empty()
-            && self.replica.wants_snapshot()
+            && self.replica.wants_snapshot(self.compaction_floor)
         {
             self.unsaved = Some((self.applied, self.snapshot()));
         }

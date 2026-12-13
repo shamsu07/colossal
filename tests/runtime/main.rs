@@ -209,7 +209,7 @@ fn tally() -> Vec<u8> {
         r#"(module
             (import "rt" "kv_get" (func $get (param i32 i32 i32 i32) (result i32)))
             (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
-            (memory (export "memory") 1)
+            (memory (export "memory") 16)
             (data (i32.const 0) "tally")
             (func (export "agent_buffer") (param i32) (result i32)
                 (i32.const 1024))
