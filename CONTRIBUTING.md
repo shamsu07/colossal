@@ -23,7 +23,9 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | Module | Owns |
 |---|---|
 | `node` | A node's replicas, shared journal sync, read barriers and replies to peers and clients. |
-| `node::server` | Serving a node over TCP. |
+| `node::server` | Serving a node over TCP with bounded socket buffers and snapshot transfers. |
+| `node::auth` | Mutual TLS, peer pins, client authorization and principal-scoped retries. |
+| `maintenance` | Checking, copying and restoring stopped nodes and importing supported legacy histories. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
 | `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
@@ -39,7 +41,8 @@ How we write Colossal. Read it once; `cargo fmt`, Clippy and CI hold the line af
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
-Dependencies point one way: `node` uses `agent`, `gateway`, `journal`, `partition`, `record`,
+`maintenance` uses the runtime to rebuild and verify stopped nodes.
+`node` uses `agent`, `gateway`, `journal`, `partition`, `record`,
 `runtime` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
 and `worker`; `worker` and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses
 `record`; `record` uses `agent` and `partition`; `partition` and `store` use `agent`; `replica`
@@ -149,7 +152,9 @@ Write for a reader who knows Rust and has the design open.
 
 ## Workflow
 
-Building needs the toolchain that `rust-toolchain.toml` pins, and `protoc`. Before you push:
+Building needs the toolchain that `rust-toolchain.toml` pins and `protoc`.
+The authentication tests use the `openssl` command to generate disposable certificates.
+Run these checks before pushing.
 
 ```sh
 cargo fmt --check

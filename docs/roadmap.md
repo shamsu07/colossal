@@ -1,9 +1,18 @@
 # Roadmap
 
-**The next milestone is a measured v1 kernel.** Stages 1–9 and the local work in stage 10
-have executable tests. Stage 10 remains open until the same workload passes on three named
-machines with independent disks. The [architecture](design/architecture.md) describes the target.
-The [measurements](measurements.md#shared-journal-and-verified-execution) describe what we have run.
+**v1 remains open.** The [architecture](design/architecture.md) defines the targets.
+The [measurements](measurements.md#kernel-validation) separate local process tests from
+the remaining [Linux host trials](linux-checks.md).
+
+## Freeze criteria
+
+| Gate | Checked locally | Required before freeze |
+|---|---|---|
+| Commit latency | Compared replication timing, connection warm-up and compaction thresholds. | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
+| Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Confirm that the largest supported partitions can recover within the image limit. |
+| Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
+| Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
+| Data compatibility | [Backup and restore](storage.md) of three stopped voters, plus a compacted single-voter legacy import. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
 
 ## Stages
 
@@ -49,8 +58,11 @@ client receipts and external effects wait for the required persistence and appli
   partition remembers the latest 100,000 distinct keyed requests across both methods, including
   the original grant handle. A different request under the same ID is refused. After eviction
   the same ID can execute again. A different partition has a separate window.
-- The TCP listener trusts its peers and clients. Use a private, trusted network. The protocol
-  has no authentication, principal-scoped request IDs or authorization boundary.
+- External listeners and clients require [mutual TLS](transport.md). A client can read,
+  send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
+  pinned peer can send Raft traffic or mail. Plaintext loopback trusts every local process.
+- Pending receipts are limited to 4,096 per node. A batch of state replies has a 64 MiB
+  allowance across partitions. Excess reads get `Busy` before loading another large state.
 
 ### 3. Workers and calls
 
@@ -61,13 +73,14 @@ an interrupted job once with the same inputs and a fresh attempt ID. Repeated fa
 divergence stops execution and preserves the accepted event for recovery. A guest trap or
 fuel exhaustion ends that invocation.
 
-The server loads at most two jobs per available core across running and waiting work. It rotates
+The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
 through partitions and ready agents. The worker queue accounts for time used per tenant.
 Workers retire after 30 seconds idle. A startup handshake can block the node for up to two
 seconds. Each run or replay step has a ten-second host deadline in addition to guest fuel.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
-an 8 MiB encoded answer. The entire state and invocation history must fit a 64 MiB worker
-request. Exceeding that last limit stops the worker path and needs operator intervention.
+an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
+each and requires an invocation to finish by step 64. A budget rejection terminates that
+invocation and preserves the evidence for replay. See [execution limits](limits.md).
 
 `kv_get` sees the invocation's own writes, including across waits. `Done` commits them. A
 later trap discards them. Calls and messages released by an earlier committed step can already
@@ -92,9 +105,11 @@ commit can cause another HTTP attempt. A stable key alone cannot prevent duplica
 
 The gateway tracks queued, active and undrained calls by ID. Per node it admits 256 calls and
 64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
-result is limited to 8 MiB. Excess work waits by agent and call ID. On an ambiguous failure
-the server records a pause and logs IDs for reconciliation. Once committed, the pause survives
-restart and compaction. Trusted hosts can inspect `uncertain_call`, check the provider's
+result is limited to 8 MiB. Active calls reserve space for their largest possible responses
+in a 512 MiB budget shared with retained replies. Excess work waits by agent and call ID.
+On an ambiguous failure the server records a pause and logs IDs for reconciliation.
+Once committed, the pause survives restart and compaction. Trusted hosts can inspect
+`uncertain_call`, check the provider's
 receipt and supply a verified result via `resume` and `propose`. This is an embedding API.
 The TCP interface cannot resolve a disputed action.
 
@@ -108,22 +123,26 @@ a replacement outside the runtime. The node CLI accepts only idempotent provider
 ### 4. Admission
 
 The leader charges the full message and a fixed 32-byte envelope before admitting input. Each
-tenant has a 16 MiB allowance per partition for queued events and held mail. A full tenant
-receives `Busy`. Results bypass the input allowance. Unregistered client targets are refused.
-The lower-level runtime can still park records for agents registered later.
+tenant has a 16 MiB admission threshold per partition for queued events and held mail.
+A full tenant receives `Busy`. Results bypass the input allowance. Unregistered client
+targets are refused. The lower-level runtime can still park records for agents registered
+later. Assigning parked records to a tenant and returning bounced mail can take it over
+the threshold. See [kernel limits](limits.md) for the partition and node budgets.
 
 Inter-partition credit starts at 64 KiB per receiving tenant and updates on acknowledgement.
 A sender probes for new credit every second. A held message that cannot fit at its sender
-bounces. Bounces are never bounced again and can exceed the normal queue budget. This
-allowance does not bound total process memory.
+bounces. A bounce cannot bounce again. Each partition reserves space for incoming traffic
+and applies a separate 32 MiB limit to results awaiting continuation. The server retries
+retained results while keeping other partitions eligible for gateway work. The
+[resource budgets](limits.md) cover logical work and buffers. They do not cap process RSS.
 
 ### 5. Storage and recovery
 
-Back up a stopped node's `journal`, `journal.archive/` and `partition-*.store` files together.
-Keep each node's identity, membership and partition depth fixed. The current format refuses
-the old per-partition journals. **Do not start a fresh journal beside old stores or delete files
-to force an upgrade.** There is no automatic migration. Preserve the old binary and complete
-data directory for rollback.
+Use `colossal backup DIR COPY` on a stopped node and `colossal restore COPY NEW_DIR` to
+restore into a new directory. Keep identity, membership and depth fixed. Preserve the original
+binary and data for rollback. The [storage guide](storage.md) describes which legacy
+single-voter histories can use `migrate-single`. Earlier bound execution profiles and legacy
+multi-voter histories require the matching binary. Never delete a store to force an upgrade.
 
 The journal checks frame lengths and contents. It can discard an incomplete final frame.
 A checksum failure requires repair from a known-good copy. A store records the journal identity,
@@ -134,7 +153,10 @@ write failure stops the node.
 Compaction syncs the store and archives trimmed entries before recording the snapshot.
 A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice
 its live size. A snapshot sent to a lagging follower carries the state once, including when
-forwarded by a new leader. Snapshot transfer still uses one frame.
+forwarded by a new leader. Node groups start compaction at 1 MiB of entries and standalone
+runtimes at 64 KiB. Images over 128 KiB travel in ordered, checksummed blocks. Raft
+installs the complete image in memory. Above 256 MiB the transfer fails and the lagging
+follower cannot use that snapshot to rejoin.
 
 ### 6. Offline replay
 
@@ -151,16 +173,15 @@ The [load harness](../tests/runtime/network.rs) times input acknowledgements and
 per-agent sequences, counts and final values through quorum reads. Report both acknowledgement
 latency and total time through verification. The [simulator](../tests/runtime/simulation.rs)
 also exercises dropped, duplicated and delayed messages, partitions, elections and restarts.
-The release suite passed with seeds 0–19. Run it from the repository root with the
-toolchain and dependencies cached.
+Run it from the repository root with the toolchain and dependencies cached.
 
 ```sh
 mkdir -p target/test-tmp
 export TMPDIR="$PWD/target/test-tmp"
-COLOSSAL_SEEDS=20 cargo test --release --offline --locked
+COLOSSAL_SEEDS=100 cargo test --release --offline --locked
 ```
 
-The remaining stage gate requires **three named machines with separate storage**. Record each
+The hardware trial requires **three named machines with separate storage**. Record each
 CPU, memory, OS, filesystem, drive, network, build revision, client placement and seed. Run
 one and eight partitions at 1, 4, 16 and 64 clients. Publish every trial, including failures.
 Compare acknowledgement latency against G3.2 in the design. Investigate growing drain time
@@ -168,11 +189,9 @@ before quoting sustainable throughput.
 
 ## Before production
 
-- Authenticate clients and peers, enforce tenant authorization and scope retry keys to principals.
-- Exercise Linux isolation, machine loss and restore from a complete backup. Test a migration
-  before an existing deployment upgrades. macOS is a development target.
-- Bound aggregate memory, histories and per-tenant rates. Stream large snapshots and measure
-  stalls from sync, snapshot creation and worker startup. Test sustained mixed-tenant load.
+- Complete the [Linux checks](linux-checks.md) above. macOS is a development target.
+- Track per-tenant request rates, process memory, storage sync stalls, snapshot creation
+  and worker startup. Prove sustained operation at the intended deployment size.
 - Add operator tooling for disputed calls, archive retention, revision migration and replay
   across execution profiles. A tool with an expiring key or no recovery contract needs a
   separate dispatch and reconciliation policy before it can run automatically.

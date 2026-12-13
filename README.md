@@ -10,11 +10,11 @@ replays earlier steps in the invocation. Each partition has its own Raft group. 
 crosses partitions only after the sender commits it.
 A node process holds a replica of every partition and talks to the other nodes over TCP.
 
-> **Early prototype.** Run on a trusted private network. Peers and clients are unauthenticated.
-> Existing per-partition journals require migration before upgrade. The new binary refuses
-> that layout. See the [roadmap](docs/roadmap.md) for supported recovery and HTTP contracts,
-> the [measurements](docs/measurements.md#shared-journal-and-verified-execution) for local
-> load results and the [design](docs/design/architecture.md) for longer-term goals.
+> **Experimental.** External connections require [mutual TLS](docs/transport.md).
+> Plaintext loopback trusts every local process. Read the [upgrade and recovery guide](docs/storage.md)
+> before opening an existing deployment. The [v1 roadmap](docs/roadmap.md) tracks
+> the remaining Linux, performance and machine recovery checks. See the
+> [measurements](docs/measurements.md) for local results.
 
 ## Try it
 

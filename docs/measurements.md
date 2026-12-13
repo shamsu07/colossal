@@ -229,40 +229,158 @@ export TMPDIR="$PWD/target/load-tmp"
 cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
 ```
 
-### Three-machine procedure
+## Kernel validation
 
-The fixture export and explicit-address mode passed a separate smoke test with three
-loopback processes. The independent-machine gate remains open.
+These release builds ran on one Mac with three processes sharing a disk and
+loopback. The [test](../tests/runtime/network.rs) uses 1,000 agents, consecutive
+events and a quorum read of every active agent. A client allows one outstanding
+input. All rates below count acknowledgements. Verified time includes execution
+and final reads. No external calls or inference run in this workload.
 
-Use three **dedicated, trusted test hosts** with the same build and
-separate storage. The load client writes to agent IDs 1 through 1,000. Use fresh test
-directories for each trial and depth. Keep the ports private. The transport is unauthenticated.
+### Replication and compaction
 
-1. On the client, prefix the local test command with `COLOSSAL_LOAD_EXPORT=1` to write
-   `target/load.wasm`. Copy the identical fixture to each node. Build both binaries with
-   `cargo build --release --locked` on each host.
-2. Run the following in Bash on each host. Set `NODE_ID` to 1, 2 or 3 and `DEPTH` to 0
-   or 3 on all hosts for that run. Replace the example IP addresses with the actual
-   addresses, in node ID order. Set `DATA_DIR` to a fresh directory.
+In the baseline (`f1ebeaa`), the server waited for a local journal sync before
+sending even the appends Raft had already released. In `7fb3ecb` the leader starts
+replication over connected sockets before its own sync. Follower confirmations and
+client receipts still wait for the appropriate durability barriers.
 
-```bash
-nodes='1=192.0.2.1:9000,2=192.0.2.2:9000,3=192.0.2.3:9000'
-agents=()
-for id in {1..1000}; do
-  agents+=("$id:1:target/load.wasm")
-done
-target/release/colossal node "$DATA_DIR" "$NODE_ID" "$DEPTH" "$nodes" "${agents[@]}"
-```
+These runs started at 64 clients, on fresh directories, for five seconds. All
+sequences verified. Median eight-partition throughput increased from 1,271 to 1,533
+inputs/s. Median p99 moved from 193.66 to 173.85 ms. One trial reached 232.37 ms.
+The single-partition runs admitted work faster than they completed it, with the
+last verification now over six seconds from the start. This experiment does not
+establish sustainable throughput.
 
-3. On the client, set the matching depth and addresses. Run the command once per fresh
-   cluster. The client uses the supplied addresses instead of launching local nodes.
+| Server | Trial | Partitions | Inputs | Inputs/s | p50 ms | p99 ms | Verified s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 1 | 1 | 8777 | 1740 | 35.89 | 90.25 | 5.640 |
+| Baseline | 1 | 8 | 6402 | 1271 | 42.04 | 165.25 | 5.120 |
+| Baseline | 2 | 1 | 9331 | 1859 | 32.86 | 86.28 | 5.707 |
+| Baseline | 2 | 8 | 6430 | 1275 | 42.18 | 193.66 | 5.140 |
+| Baseline | 3 | 1 | 8716 | 1738 | 33.99 | 117.89 | 5.624 |
+| Baseline | 3 | 8 | 6358 | 1261 | 42.06 | 200.11 | 5.132 |
+| Overlap | 1 | 1 | 11031 | 2191 | 27.07 | 95.05 | 6.889 |
+| Overlap | 1 | 8 | 8125 | 1609 | 32.22 | 158.14 | 5.147 |
+| Overlap | 2 | 1 | 10570 | 2103 | 27.15 | 80.98 | 7.297 |
+| Overlap | 2 | 8 | 6873 | 1366 | 36.30 | 232.37 | 5.161 |
+| Overlap | 3 | 1 | 11850 | 2354 | 24.25 | 73.89 | 7.326 |
+| Overlap | 3 | 8 | 7705 | 1533 | 33.04 | 173.85 | 5.164 |
+
+A second experiment on `47dba15` used **one fresh eight-partition cluster per
+row** and three consecutive five-second batches per cluster, at 64 clients.
+Warm clients found their leaders by reading each assigned partition before timing.
+The first batch still showed high tail latency. Each group also has to sync its
+store and archive at compaction, even with a shared WAL. The two experimental
+builds changed only the compaction floor. Each cell lists all three batches in order.
+
+| Compaction floor and connections | Inputs/s | p99 ms |
+|---|---|---|
+| 64 KiB, cold | 1547 / 1866 / 1692 | 150.94 / 67.33 / 79.08 |
+| 64 KiB, warm | 1635 / 1788 / 1966 | 154.03 / 76.22 / 61.25 |
+| 64–512 KiB by group, cold | 1576 / 1570 / 1882 | 118.87 / 101.06 / 81.23 |
+| 1 MiB, cold | 1914 / 2047 / 2039 | 119.19 / 45.03 / 47.05 |
+
+`9a7f75f` raised the shared-journal floor to 1 MiB. It retains more log data
+between compactions. The short experiment can move sync work past a measurement
+window. It cannot isolate every source of tail latency. Do not extrapolate it to
+independent devices or use it as evidence of G3.2.
+
+### Faults and recovery
+
+- The release simulation completed seeds 0–99 with 1,500 fault ticks per seed,
+  40 KiB messages and a 3,000-tick recovery deadline. It checked agreement,
+  execution counts and replay up to any history gap. All 100 seeds passed on
+  `9a7f75f` and again on `13ab89b` after the log-copy and transfer-timeout changes.
+- The authenticated restart drill in `04c08b0` ran two tenants and eight partitions
+  for 60 seconds with 64 clients. It acknowledged 85,124 timed inputs in 60.037 s
+  (1,418/s, p50 43.49 ms, p99 86.03 ms) and verified by 60.155 s. After stopping all
+  three processes abruptly and restarting them, the external count file matched
+  all 85,188 inputs including warm-up.
+- The plaintext loopback drill at `576e027` stopped all processes immediately after
+  the final acknowledgement, before verification. With two tenants and 64 clients,
+  one partition acknowledged 27,413 inputs in 15.006 s and verified by 24.261 s.
+  Eight partitions acknowledged 19,955 in 15.038 s and verified by 17.117 s.
+  Both runs passed, including the count, order and last value checks.
+- The three-voter [restore test](../tests/runtime/network.rs) first failed
+  because a crashed redb store could not open read-only. In `203ee1b` it
+  recovered a disposable copy, checked the binding and compared the bytes
+  of both stores and the journal for each voter. Only the restored set
+  restarted. It retained its grant, rejected a conflicting request ID,
+  accepted the original retry and delivered new mail across partitions.
+  A separate copy with swapped stores failed before publication.
+- The queue sampling smoke test on `a5b7ea7` used the debug build with 16
+  clients, two tenants and eight partitions for five seconds. It produced
+  216 parseable samples covering all 24 replicas in one shared log and
+  verified all 2,572 inputs including warm-up after restart. This checks the
+  sampling path. Peak resident memory under saturation remains unmeasured.
+
+The 60-second and 15-second drills shared the Mac with the running simulation. Use them as failure
+tests. Process termination leaves the OS and its disk cache running. Machine failure,
+loss of a disk and Linux isolation still require separate evidence.
 
 ```sh
-COLOSSAL_LOAD_NODES='192.0.2.1:9000,192.0.2.2:9000,192.0.2.3:9000' \
-COLOSSAL_LOAD_DEPTH="$DEPTH" \
-cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
+mkdir -p target/test-tmp
+export TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64
+COLOSSAL_LOAD_SECONDS=60 cargo test --release --locked --offline --test runtime \
+  network::authenticated_restart -- --ignored --exact --nocapture
+COLOSSAL_LOAD_TENANTS=2 COLOSSAL_LOAD_SECONDS=15 COLOSSAL_LOAD_RESTART=1 \
+  cargo test --release --locked --offline --test runtime network::load -- --ignored --exact --nocapture
+unset COLOSSAL_LOAD_CLIENTS
 ```
 
-4. Repeat each depth three times. Publish hardware, build revision, placement and raw
-   results for every run. Treat any sequence mismatch, timeout or missed acknowledgement
-   as a failed run.
+The final legacy check used a real `ea1b801` compacted single-voter directory.
+An earlier run reproduced the step but could not prove the journal tail after
+import. The importer now persists the elected voter's commit evidence before
+publishing. Migration, backup and restoration then produced identical journal
+and store bytes between the migrated and restored copies. The CLI replayed
+one step across four entries with zero divergences and a confirmed tail.
+
+### Final local matrix
+
+On 13 December 2026, `e6b9d55` completed three release-mode trials using the
+[local command above](#shared-journal-and-verified-execution). Each trial used
+fresh storage at each depth, one tenant, plaintext loopback, 64 warm-up inputs and
+the four client counts in order. The 24 batches verified all 98,272 timed inputs.
+The simulation and other load tests had finished before these trials began.
+
+At 64 clients, median p99 was **53.39 ms with one partition and 76.34 ms with
+eight**. Both are far above the design's G3.2 cloud target of 4 ms and bare-metal
+target of 250 µs. One partition admitted more inputs per second at the median
+(2,846 vs 2,244), but took an additional 2.252 s through verification compared with
+0.091 s for eight. Dividing each batch's inputs by total time through verification
+gives median rates of 1,956/s and 2,204/s. These include the verification reads.
+An acknowledgement alone would hide the larger execution backlog.
+
+| Trial | Partitions | Clients | Inputs | Send s | Inputs/s | p50 ms | p99 ms | Verified s |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1 | 367 | 5.000 | 73 | 13.62 | 23.21 | 5.046 |
+| 1 | 1 | 4 | 1174 | 5.022 | 234 | 16.89 | 34.58 | 5.118 |
+| 1 | 1 | 16 | 4088 | 5.059 | 808 | 18.09 | 42.32 | 5.147 |
+| 1 | 1 | 64 | 14607 | 5.001 | 2921 | 21.02 | 53.39 | 7.253 |
+| 1 | 8 | 1 | 383 | 5.015 | 76 | 13.08 | 22.37 | 5.065 |
+| 1 | 8 | 4 | 696 | 5.023 | 139 | 28.86 | 49.09 | 5.097 |
+| 1 | 8 | 16 | 2547 | 5.029 | 506 | 30.70 | 58.16 | 5.119 |
+| 1 | 8 | 64 | 9812 | 5.030 | 1951 | 31.20 | 81.80 | 5.121 |
+| 2 | 1 | 1 | 339 | 5.013 | 68 | 14.79 | 27.09 | 5.052 |
+| 2 | 1 | 4 | 1000 | 5.014 | 199 | 20.10 | 35.15 | 5.112 |
+| 2 | 1 | 16 | 3669 | 5.003 | 733 | 21.61 | 35.98 | 5.095 |
+| 2 | 1 | 64 | 9608 | 5.012 | 1917 | 33.08 | 74.85 | 6.682 |
+| 2 | 8 | 1 | 371 | 5.007 | 74 | 13.50 | 22.76 | 5.060 |
+| 2 | 8 | 4 | 695 | 5.028 | 138 | 28.00 | 47.21 | 5.101 |
+| 2 | 8 | 16 | 3033 | 5.014 | 605 | 25.23 | 50.93 | 5.110 |
+| 2 | 8 | 64 | 11492 | 5.030 | 2285 | 27.08 | 76.34 | 5.121 |
+| 3 | 1 | 1 | 359 | 5.004 | 72 | 13.93 | 22.83 | 5.047 |
+| 3 | 1 | 4 | 1038 | 5.003 | 207 | 19.12 | 34.89 | 5.086 |
+| 3 | 1 | 16 | 3577 | 5.010 | 714 | 22.14 | 39.09 | 5.108 |
+| 3 | 1 | 64 | 14241 | 5.004 | 2846 | 21.01 | 41.73 | 7.282 |
+| 3 | 8 | 1 | 294 | 5.023 | 59 | 17.98 | 26.86 | 5.062 |
+| 3 | 8 | 4 | 851 | 5.019 | 170 | 22.95 | 45.32 | 5.093 |
+| 3 | 8 | 16 | 2746 | 5.016 | 547 | 28.86 | 52.54 | 5.105 |
+| 3 | 8 | 64 | 11285 | 5.030 | 2244 | 27.12 | 74.76 | 5.121 |
+
+### Three-machine procedure
+
+Use the [Linux preflight and trial procedure](linux-checks.md) with three named
+machines and independent disks. It uses mutual TLS, records host and build details,
+and checks acknowledged input after a machine outage. Publish the hardware, client
+placement and all trials, including failures. This gate remains open.
