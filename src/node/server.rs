@@ -83,6 +83,7 @@ impl Node {
         loop {
             let deadlines = [workers.deadline(), gateways.deadline()];
             let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
+            let previous = self.tokens;
             server.wait(
                 self,
                 workers.poll_fds().chain(gateways.poll_fds()),
@@ -122,7 +123,7 @@ impl Node {
                 }
             }
             dispatch.resume(self)?;
-            self.fill_batch(&mut workers, until)?;
+            self.fill_batch(&mut workers, until, previous)?;
             dispatch.enqueue(self.propose_with(|peer, request| {
                 // Never wait for a connect before syncing our own journal.
                 let Some(connection) = server.peers.get_mut(&peer) else {
@@ -144,15 +145,23 @@ impl Node {
     }
 
     /// Fast steps can join this batch without waiting for another disk sync.
-    /// Never wait for a worker or keep a busy group in the loop indefinitely.
-    fn fill_batch(&mut self, workers: &mut Workers, until: Instant) -> Result<()> {
-        for _ in 0..8 {
+    /// Bound the time spent filling a batch even if a worker is slow.
+    fn fill_batch(&mut self, workers: &mut Workers, until: Instant, previous: u64) -> Result<()> {
+        for pass in 0..8 {
             if Instant::now() >= until {
                 break;
             }
-            for job in self.take_up_to(workers.capacity())? {
+            let jobs = self.take_up_to(workers.capacity())?;
+            let lone_input = pass == 0
+                && jobs.len() == 1
+                && self.held.len() == 1
+                && matches!(self.held.first_key_value(), Some((&token, (_, Reply::Done))) if token > previous);
+            for job in jobs {
                 workers.enqueue(job)?;
                 workers.dispatch_warm(until)?;
+            }
+            if lone_input {
+                workers.poll_lone_step(until)?;
             }
             workers.pump()?;
             workers.dispatch_warm(until)?;

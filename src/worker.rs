@@ -143,9 +143,11 @@ impl Workers {
     /// Keep at most one wave of jobs waiting behind the running wave. Until there is room
     /// the runtime can leave the agent's state on disk.
     pub(crate) fn capacity(&self) -> usize {
-        (2 * self.cores).saturating_sub(
-            self.busy().count() + self.queue.len() + self.answers.len() + self.retry.len(),
-        )
+        (2 * self.cores).saturating_sub(self.occupied())
+    }
+
+    fn occupied(&self) -> usize {
+        self.busy().count() + self.queue.len() + self.answers.len() + self.retry.len()
     }
 
     /// Hands `job` to a worker, or queues it until one is free. Fails as [`Workers::run`] does.
@@ -231,16 +233,40 @@ impl Workers {
 
     fn wait(&mut self) -> Result<()> {
         if let Some(deadline) = self.deadline() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let left = Timespec::try_from(left).map_err(io::Error::other)?;
-            let mut pipes: Vec<_> = self.poll_fds().collect();
-            match event::poll(&mut pipes, Some(&left)) {
-                Ok(_) | Err(Errno::INTR) => {}
-                Err(err) => return Err(io::Error::from(err).into()),
-            }
+            self.poll_until(deadline)?;
         }
         self.pump()?;
         self.dispatch()
+    }
+
+    /// Give a lone warm step one chance to finish in its input's journal batch.
+    /// A queued job, cold start or retry has no pipe to wait on here.
+    pub(crate) fn poll_lone_step(&self, until: Instant) -> Result<()> {
+        if let Some(deadline) = self.lone_step_deadline(Instant::now(), until) {
+            self.poll_until(deadline)?;
+        }
+        Ok(())
+    }
+
+    fn lone_step_deadline(&self, now: Instant, until: Instant) -> Option<Instant> {
+        if self.occupied() != 1 {
+            return None;
+        }
+        let limit = now + Duration::from_micros(50);
+        let deadline = self.deadline()?.min(until).min(limit);
+        (deadline > now).then_some(deadline)
+    }
+
+    fn poll_until(&self, deadline: Instant) -> Result<()> {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return Ok(());
+        };
+        let left = Timespec::try_from(left).map_err(io::Error::other)?;
+        let mut pipes: Vec<_> = self.poll_fds().collect();
+        match event::poll(&mut pipes, Some(&left)) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(err) => Err(io::Error::from(err).into()),
+        }
     }
 
     /// Before a sync, reuse only an idle worker already holding the next
@@ -733,6 +759,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_single_running_step_gets_a_bounded_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+        let now = Instant::now();
+        workers.enqueue(step_for(1, 1)).unwrap();
+        assert_eq!(workers.lone_step_deadline(now, now + SECOND), None);
+        workers.dispatch().unwrap();
+        let now = Instant::now();
+        let worker = workers.deadline().unwrap();
+        let limit = now + Duration::from_micros(50);
+        let batch = now + Duration::from_micros(10);
+        assert_eq!(workers.lone_step_deadline(now, now + SECOND), Some(limit));
+        assert_eq!(workers.lone_step_deadline(now, batch), Some(batch));
+        assert_eq!(workers.lone_step_deadline(now, now), None);
+        assert_eq!(
+            workers.lone_step_deadline(
+                worker.checked_sub(Duration::from_micros(1)).unwrap(),
+                worker + SECOND
+            ),
+            Some(worker)
+        );
+        assert_eq!(workers.lone_step_deadline(worker, worker + SECOND), None);
+        workers.enqueue(step_for(2, 2)).unwrap();
+        assert_eq!(workers.lone_step_deadline(now, now + SECOND), None);
+    }
+
+    #[test]
     fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
@@ -746,6 +799,8 @@ mod tests {
         workers.dispatch().unwrap();
         workers.pump().unwrap();
         assert_eq!(workers.retry.len(), 1);
+        let now = Instant::now();
+        assert_eq!(workers.lone_step_deadline(now, now + SECOND), None);
         assert_eq!(workers.capacity(), 1);
         workers.enqueue(step_for(2, 2)).unwrap();
         workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
