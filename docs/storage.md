@@ -68,9 +68,17 @@ replay evidence for its agents.
    newer live cluster. A reverted voter could vote twice in one term.
    Restore all members of one known recovery set together.
 
-The backup takes the journal's exclusive lock and reads checkpoints without
-repair. It requires matching stores, decodable WAL and archive entries and
-continuous history through every snapshot. Interrupted compaction can leave
+Backup takes the journal's exclusive lock. Both backup and restore check
+the staged bytes against the source and validate every checkpoint. After
+an abrupt stop, redb can require recovery before it can read a checkpoint.
+In that case the verifier recovers a disposable copy of one store at a time.
+Allow additional space for the largest store and its recovery writes. The
+source, backup and restored files retain their original bytes. The first
+normal open of the restored node will perform recovery again. A failed
+recovery or a mismatched journal, partition or applied index stops publication.
+
+Backup requires decodable WAL and archive entries and continuous history
+through every snapshot. Interrupted compaction can leave
 a complete or partial append beyond an archive segment's required entries.
 Backup preserves these bytes only when they exactly match the subsequent
 segments or live journal. Missing required entries and conflicting bytes

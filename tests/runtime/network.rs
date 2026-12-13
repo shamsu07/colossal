@@ -264,6 +264,89 @@ fn a_lagging_peer_installs_a_multiblock_snapshot_before_confirming_new_writes() 
 }
 
 #[test]
+fn restoring_all_voters_preserves_authenticated_retries_and_mail() {
+    let relay = AgentId(1);
+    let counter = (2..100)
+        .map(AgentId)
+        .find(|&id| !Partition::of(relay, 1).holds(id))
+        .unwrap();
+    let mut nodes =
+        Nodes::with_tenants(1, &[(relay, &super::relay()), (counter, &tally())], 1, true);
+    let root = nodes.dir.path().to_owned();
+    let connect =
+        |nodes: &Nodes| Client::with_tls(nodes.cluster.clone(), &root.join("first")).unwrap();
+    let mut client = connect(&nodes);
+    let handle = client.grant_once(RequestId(1), relay, counter).unwrap();
+    let message = forward(handle, b"one");
+    client.send_once(RequestId(2), relay, &message).unwrap();
+    wait_for(&mut client, counter, 1);
+    drop(client);
+
+    // Stop every original voter before copying. Only the restored set may form a quorum.
+    for id in 1..=3 {
+        nodes.kill(id);
+    }
+    for id in 1..=3 {
+        let data = root.join(id.to_string());
+        let original = root.join(format!("original-{id}"));
+        let backup = root.join(format!("backup-{id}"));
+        fs::rename(&data, &original).unwrap();
+        let files = ["journal", "partition-0.store", "partition-1.store"];
+        let before = files.map(|name| fs::read(original.join(name)).unwrap());
+        colossal::backup(&original, &backup).unwrap();
+        colossal::restore(&backup, &data).unwrap();
+        for (name, bytes) in files.into_iter().zip(before) {
+            let archived = if name == "journal" {
+                "journal.backup"
+            } else {
+                name
+            };
+            for path in [original.join(name), backup.join(archived), data.join(name)] {
+                assert!(fs::read(&path).unwrap() == bytes, "changed {path:?}");
+            }
+        }
+    }
+    // Recovery must still check which partition owns a crashed store.
+    let swapped = root.join("swapped");
+    fs::create_dir(&swapped).unwrap();
+    let source = root.join("original-1");
+    fs::copy(source.join("journal"), swapped.join("journal")).unwrap();
+    for group in 0..2 {
+        fs::copy(
+            source.join(format!("partition-{group}.store")),
+            swapped.join(format!("partition-{}.store", 1 - group)),
+        )
+        .unwrap();
+    }
+    let rejected = root.join("rejected");
+    assert!(matches!(
+        colossal::backup(&swapped, &rejected),
+        Err(Error::Corrupt(reason)) if reason.contains("store for group")
+    ));
+    assert!(!rejected.exists());
+
+    for id in 1..=3 {
+        nodes.restart(id);
+    }
+
+    let mut client = connect(&nodes);
+    wait_for(&mut client, counter, 1);
+    assert_eq!(
+        client.grant_once(RequestId(1), relay, counter).unwrap(),
+        handle
+    );
+    assert!(matches!(
+        client.send_once(RequestId(2), relay, &forward(handle, b"other")),
+        Err(Error::Refused(_))
+    ));
+    client.send_once(RequestId(2), relay, &message).unwrap();
+    client
+        .send_once(RequestId(3), relay, &forward(handle, b"two"))
+        .unwrap();
+    wait_for(&mut client, counter, 2);
+}
+
+#[test]
 fn node_processes_carry_mail_and_outlast_their_leaders() {
     let relay = AgentId(1);
     let counter = (2..100)

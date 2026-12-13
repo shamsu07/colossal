@@ -34,6 +34,7 @@ pub fn backup(dir: &Path, copy: &Path) -> Result<()> {
         if staged.transfer(stage, true, None)? != digest {
             return Err(Error::Corrupt("backup: disk copy differs".into()));
         }
+        staged.verify_stores(stage)?;
         let mut file = File::create_new(stage.join(MANIFEST))?;
         file.write_all(FORMAT)?;
         file.write_all(&digest)?;
@@ -55,12 +56,14 @@ pub fn restore(copy: &Path, dir: &Path) -> Result<()> {
             return Err(Error::Unsupported("other backup formats"));
         }
         let files = Files::open(copy, true)?;
-        if files.transfer(copy, true, Some(stage))? != expected
-            || Files::open(stage, false)?.transfer(stage, false, None)? != expected
-        {
+        if files.transfer(copy, true, Some(stage))? != expected {
             return Err(Error::Corrupt("backup: checksum mismatch".into()));
         }
-        Ok(())
+        let staged = Files::open(stage, false)?;
+        if staged.transfer(stage, false, None)? != expected {
+            return Err(Error::Corrupt("backup: disk copy differs".into()));
+        }
+        staged.verify_stores(stage)
     })
 }
 
@@ -125,7 +128,7 @@ fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
 
 /// Relative file names are derived from the checked layout, never supplied by the manifest.
 struct Files {
-    _journal: Inspection,
+    journal: Inspection,
     paths: Vec<PathBuf>,
 }
 
@@ -145,8 +148,7 @@ impl Files {
         directory(&dir.join(archive))?;
         for group in 0..journal.partitions {
             let store = PathBuf::from(format!("partition-{group}.store"));
-            let (min, max, _) = journal.bounds(group);
-            store::verify(&regular(dir.join(&store))?, journal.id, group, min, max)?;
+            regular(dir.join(&store))?;
             paths.push(store);
             let prefix = archive.join(group.to_string());
             let files = segments(&dir.join(&prefix))?;
@@ -155,10 +157,18 @@ impl Files {
                 paths.push(prefix.join(format!("{start:020}")));
             }
         }
-        Ok(Self {
-            _journal: journal,
-            paths,
-        })
+        Ok(Self { journal, paths })
+    }
+
+    // Check the exact bytes about to be published. Only the private staging
+    // directory may contain scratch space for a crashed store's recovery.
+    fn verify_stores(&self, stage: &Path) -> Result<()> {
+        for group in 0..self.journal.partitions {
+            let path = stage.join(format!("partition-{group}.store"));
+            let (min, max, _) = self.journal.bounds(group);
+            store::verify_staged(&path, self.journal.id, group, min, max)?;
+        }
+        Ok(())
     }
 
     fn transfer(&self, from: &Path, backup: bool, to: Option<&Path>) -> Result<[u8; 32]> {
@@ -294,7 +304,7 @@ pub fn migrate_single(
                 )));
             }
         }
-        Files::open(stage, false)?;
+        Files::open(stage, false)?.verify_stores(stage)?;
         Ok(())
     })
 }

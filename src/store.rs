@@ -28,8 +28,7 @@ const STATE: TableDefinition<(u64, &str), &str> = TableDefinition::new("state");
 /// One row, in the same transaction as the last write.
 const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("position");
 
-/// How much of a partition's store stays in memory. A node of 64 partitions spends at most 1 GiB,
-/// redb's default for one store.
+/// Allow up to 256 MiB of cache across a node's 16 partitions.
 const CACHE: usize = 16 << 20;
 
 pub(crate) struct Store {
@@ -184,16 +183,34 @@ fn checkpoint(
     Ok(index)
 }
 
-/// A backup must have every checkpoint, including those a fresh node could rebuild.
-pub(crate) fn verify(
+/// Check every checkpoint, including those a fresh node could rebuild. After a
+/// process kill redb can require recovery even with a complete journal. Exercise
+/// normal recovery on a disposable copy and preserve the staged bytes exactly.
+pub(crate) fn verify_staged(
     path: &Path,
     journal: u128,
     group: u64,
     minimum: u64,
     maximum: u64,
 ) -> Result<()> {
-    let database = ReadOnlyDatabase::open(path).map_err(Error::from)?;
-    checkpoint(&database, journal, group, minimum, maximum)?;
+    match ReadOnlyDatabase::open(path).map_err(Error::from) {
+        Ok(database) => {
+            checkpoint(&database, journal, group, minimum, maximum)?;
+        }
+        Err(Error::RepairAborted) => {
+            let scratch = path.with_extension("recovery");
+            let mut copy = File::create_new(&scratch)?;
+            std::io::copy(&mut File::open(path)?, &mut copy)?;
+            drop(copy);
+            let mut builder = Database::builder();
+            builder.set_cache_size(CACHE);
+            let database = builder.open(&scratch).map_err(Error::from)?;
+            checkpoint(&database, journal, group, minimum, maximum)?;
+            drop(database);
+            std::fs::remove_file(scratch)?;
+        }
+        Err(err) => return Err(err.into()),
+    }
     Ok(())
 }
 
