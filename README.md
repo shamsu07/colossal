@@ -8,8 +8,8 @@
 <h1 align="center">Colossal</h1>
 
 <p align="center">
-  <strong>Durable execution for stateful AI agents</strong><br>
-  A Rust runtime that lets agents wait for tools, survive restarts, and resume their work.
+  <strong>Run more agents on fewer machines.</strong><br>
+  A Rust runtime for stateful AI agents with sandboxed workers per tenant and crash recovery.
 </p>
 
 <p align="center">
@@ -27,10 +27,10 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-An agent asks a tool for a result. While it waits, its worker can run another agent or shut
-down entirely. Colossal records each step in a journal replicated with Raft. When the answer
-arrives, a fresh WebAssembly instance replays the earlier steps of that invocation and
-continues from the recorded result.
+Colossal runs agents in short WebAssembly steps and records each step in a journal
+replicated with Raft. While one agent waits for a tool, its worker can discard the
+instance and run another agent. When the answer arrives, a fresh instance replays
+the earlier steps and continues from the recorded result, even after a restart.
 
 > [!IMPORTANT]
 > **Colossal is experimental.** The current development version is [`0.1.0`](Cargo.toml).
