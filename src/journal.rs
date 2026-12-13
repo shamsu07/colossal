@@ -489,7 +489,7 @@ impl Group {
 
 /// A stopped node held exclusively for copying. Inspection never creates or repairs a file.
 pub(crate) struct Inspection {
-    _lock: Locked,
+    lock: Locked,
     pub(crate) id: u128,
     pub(crate) partitions: u64,
     groups: BTreeMap<u64, Group>,
@@ -538,7 +538,7 @@ impl Inspection {
             groups.insert(group, spans);
         }
         Ok(Self {
-            _lock: lock,
+            lock,
             id: parsed.id,
             partitions,
             groups,
@@ -555,28 +555,73 @@ impl Inspection {
             )
         })
     }
-}
 
-pub(crate) fn check_segment(
-    path: &Path,
-    start: u64,
-    check: impl Fn(&[u8]) -> Result<()>,
-) -> Result<u64> {
-    let bytes = fs::read(path)?;
-    let mut rest = bytes.as_slice();
-    let mut next = start;
-    while let Some(body) = next_frame(&mut rest)? {
-        let entry: Entry = decode(body)?;
-        if entry.index != next || next == u64::MAX {
-            return Err(Error::Corrupt("archive: discontinuous segment".into()));
+    /// A crash can leave a whole or partial append ahead of the durable compaction.
+    /// A later segment starts again at the first index the WAL still owned after
+    /// that crash. Every surplus byte must match the next segment or the live WAL.
+    pub(crate) fn check_archive(
+        &self,
+        group: u64,
+        segments: &BTreeMap<u64, PathBuf>,
+        check: impl Fn(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let (_, last, covered) = self.bounds(group);
+        let mut segments = segments.iter().peekable();
+        let mut next = 1;
+        let mut surplus = Vec::new();
+        let invalid =
+            || Error::Corrupt(format!("archive: incomplete or conflicting group {group}"));
+        while let Some((&start, path)) = segments.next() {
+            let end = segments.peek().map_or(covered + 1, |&(&index, _)| index);
+            if start != next || start > last || end > covered + 1 {
+                return Err(invalid());
+            }
+            let bytes = fs::read(path)?;
+            let common = bytes.len().min(surplus.len());
+            if bytes[..common] != surplus[..common] {
+                return Err(invalid());
+            }
+            let mut rest = bytes.as_slice();
+            while next < end {
+                let body = next_frame(&mut rest)?.ok_or_else(invalid)?;
+                let entry: Entry = decode(body)?;
+                if entry.index != next {
+                    return Err(invalid());
+                }
+                check(&entry.data)?;
+                next += 1;
+            }
+            // Multiple crashes can leave a suffix reaching across several segments.
+            let consumed = bytes.len() - rest.len();
+            if bytes.len() > surplus.len() {
+                surplus = bytes;
+            }
+            surplus.drain(..consumed);
         }
-        check(&entry.data)?;
-        next += 1;
+        if next != covered + 1 {
+            return Err(invalid());
+        }
+        let mut rest = surplus.as_slice();
+        let entries = self.groups.get(&group).into_iter().flat_map(|g| &g.entries);
+        for &span in entries {
+            if rest.is_empty() {
+                break;
+            }
+            let frame = read_span(&self.lock, span)?;
+            let body = next_frame(&mut frame.as_slice())?.ok_or_else(invalid)?;
+            let mut expected = Vec::new();
+            push_frame(&mut expected, &body[HEADER..]);
+            let common = expected.len().min(rest.len());
+            if rest[..common] != expected[..common] {
+                return Err(invalid());
+            }
+            rest = &rest[common..];
+        }
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
+        Ok(())
     }
-    if !rest.is_empty() || next == start {
-        return Err(Error::Corrupt("archive: incomplete segment".into()));
-    }
-    Ok(next)
 }
 
 /// Import only a complete, small, single-voter history. Only a compacted snapshot
@@ -1285,6 +1330,45 @@ mod tests {
         journal.write(0, vec![entries(6..=6, 1)]).unwrap();
         journal.write(0, vec![Write::Compact(snapshot(5))]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5, 6], None));
+    }
+
+    #[test]
+    fn interrupted_archive_appends_must_match_the_remaining_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![entries(1..=5, 1)]).unwrap();
+        journal.write(0, vec![Write::Compact(snapshot(2))]).unwrap();
+        // Entries 3 and 4 reached the segment before their compaction reached the WAL.
+        let spans = journal.groups[&0].entries[..2].to_vec();
+        journal.archive(0, 3, &spans).unwrap();
+        drop(journal);
+        let segment = path
+            .with_extension("archive")
+            .join("0")
+            .join(format!("{:020}", 1));
+        let files = BTreeMap::from([(1, segment.clone())]);
+        let check = || Inspection::open(&path, 3, |_| Ok(()))?.check_archive(0, &files, |_| Ok(()));
+        let mut bytes = fs::read(&segment).unwrap();
+        check().unwrap();
+        bytes.pop(); // Torn frame at the end of the extra append.
+        fs::write(&segment, &bytes).unwrap();
+        check().unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&segment, &bytes).unwrap();
+        assert!(check().is_err(), "stray bytes disagree with the live log");
+        let mut conflict = Vec::new();
+        for i in 1..=3 {
+            let term = if i == 3 { 2 } else { 1 };
+            push_frame(&mut conflict, &entry(i, term).encode_to_vec());
+        }
+        fs::write(&segment, conflict).unwrap();
+        assert!(
+            check().is_err(),
+            "a valid checksum cannot excuse a different entry"
+        );
+        fs::write(&segment, &bytes[..16]).unwrap();
+        assert!(check().is_err(), "the required prefix is missing");
     }
 
     #[test]

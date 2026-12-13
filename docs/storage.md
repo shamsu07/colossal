@@ -69,8 +69,12 @@ replay evidence for its agents.
    Restore all members of one known recovery set together.
 
 The backup takes the journal's exclusive lock and reads checkpoints without
-repair. It requires matching stores, decodable WAL and archive frames and
-continuous history through every snapshot. A follower which installed a
+repair. It requires matching stores, decodable WAL and archive entries and
+continuous history through every snapshot. Interrupted compaction can leave
+a complete or partial append beyond an archive segment's required entries.
+Backup preserves these bytes only when they exactly match the subsequent
+segments or live journal. Missing required entries and conflicting bytes
+fail verification. A follower which installed a
 snapshot can lack earlier history and fail this check. Do not fabricate
 segments or silently drop such a voter from a recovery set. Preserve all
 original data and resolve the history gap before relying on this procedure.

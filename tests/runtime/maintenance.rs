@@ -94,6 +94,39 @@ fn a_backup_keeps_every_store_archive_and_retry_key() {
 }
 
 #[test]
+fn overlapping_archive_segments_recover_only_when_their_bytes_agree() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let copy = root.path().join("backup");
+    let target = root.path().join("restored");
+    let mut node = open(&source, 0);
+    for request in 1..=2 {
+        send(&mut node, request, &vec![1; 40 << 10]);
+    }
+    drop(node);
+
+    // The first compaction covered entry 1. A later append to that segment
+    // preceded its WAL compaction. Restart archived the same suffix from 2.
+    let first = source.join(ARCHIVE);
+    let second = first.with_file_name("00000000000000000002");
+    let mut bytes = fs::read(&first).unwrap();
+    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    let after_one = 16 + usize::try_from(length).unwrap();
+    assert!(after_one < bytes.len());
+    fs::write(second, &bytes[after_one..]).unwrap();
+    backup(&source, &copy).unwrap();
+    restore(&copy, &target).unwrap();
+    assert_eq!(open(&target, 0).state(AGENT).unwrap()["tally"], "xx");
+
+    bytes.pop();
+    fs::write(&first, &bytes).unwrap();
+    backup(&source, &root.path().join("torn")).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&first, &bytes).unwrap();
+    assert!(backup(&source, &root.path().join("conflict")).is_err());
+}
+
+#[test]
 fn damaged_or_incomplete_copies_never_publish() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");

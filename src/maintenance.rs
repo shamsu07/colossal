@@ -145,24 +145,14 @@ impl Files {
         directory(&dir.join(archive))?;
         for group in 0..journal.partitions {
             let store = PathBuf::from(format!("partition-{group}.store"));
-            let (min, max, covered) = journal.bounds(group);
+            let (min, max, _) = journal.bounds(group);
             store::verify(&regular(dir.join(&store))?, journal.id, group, min, max)?;
             paths.push(store);
             let prefix = archive.join(group.to_string());
-            let mut next = 1;
-            for (start, segment) in segments(&dir.join(&prefix))? {
-                if start != next {
-                    return Err(Error::Corrupt(format!(
-                        "archive: gap or overlap at index {next}"
-                    )));
-                }
-                next = journal::check_segment(&segment, start, decode)?;
+            let files = segments(&dir.join(&prefix))?;
+            journal.check_archive(group, &files, decode)?;
+            for start in files.keys() {
                 paths.push(prefix.join(format!("{start:020}")));
-            }
-            if next <= covered {
-                return Err(Error::Corrupt(format!(
-                    "archive: missing entry {next} in group {group}"
-                )));
             }
         }
         Ok(Self {
