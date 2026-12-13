@@ -46,6 +46,24 @@ pub(crate) struct Store {
     applied: u64,
 }
 
+/// A pinned table for one wave of steps. Drop it before applying more writes.
+pub(crate) struct StateView(redb::ReadOnlyTable<(u64, &'static str), &'static str>);
+
+impl StateView {
+    pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
+        let mut state = State::new();
+        for pair in self.0.range((id.0, "")..)? {
+            let (key, value) = pair?;
+            let (agent, key) = key.value();
+            if agent != id.0 {
+                break;
+            }
+            state.insert(key.to_owned(), value.value().to_owned());
+        }
+        Ok(state)
+    }
+}
+
 fn sync_parent(path: &Path) -> std::io::Result<()> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
     File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
@@ -88,18 +106,12 @@ impl Store {
 
     /// What agent `id`'s finished invocations wrote.
     pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
+        self.view()?.state(id)
+    }
+
+    pub(crate) fn view(&self) -> Result<StateView, Error> {
         let transaction = self.database.begin_read()?;
-        let table = transaction.open_table(STATE)?;
-        let mut state = State::new();
-        for pair in table.range((id.0, "")..)? {
-            let (key, value) = pair?;
-            let (agent, key) = key.value();
-            if agent != id.0 {
-                break;
-            }
-            state.insert(key.to_owned(), value.value().to_owned());
-        }
-        Ok(state)
+        Ok(StateView(transaction.open_table(STATE)?))
     }
 
     /// Calls `visit` with each agent that has state, and its state, in order of agent.

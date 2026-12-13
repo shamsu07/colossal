@@ -654,6 +654,8 @@ impl Runtime {
     fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
         use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
+        // No commits can race this wave. Open the table only if a job starts.
+        let mut view = None;
         while self.serving
             && jobs.len() < limit
             && self.usage.jobs < MAX_JOBS
@@ -668,7 +670,13 @@ impl Runtime {
             self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let (store, unstored) = (&self.store, &self.unstored);
-                if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
+                if let Some(job) = agent.start(|| {
+                    let state = match &view {
+                        Some(state) => state,
+                        None => view.insert(store.view()?),
+                    };
+                    read_state(state, unstored, id)
+                })? {
                     self.usage.job_bytes += agent.job_bytes();
                     self.bind(id);
                     self.usage.jobs += 1;
@@ -1448,7 +1456,7 @@ const MAX_BACKLOG: usize = 16 << 20;
 /// What agent `id`'s finished invocations wrote: the store's, with what the leader holds back from
 /// it laid over.
 fn read_state(
-    store: &Store,
+    store: &store::StateView,
     unstored: &HashMap<AgentId, (usize, State)>,
     id: AgentId,
 ) -> Result<State> {
@@ -1496,6 +1504,45 @@ fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) -> State {
 mod tests {
     use super::*;
     use crate::agent::Output;
+
+    #[test]
+    fn job_waves_overlay_only_their_own_agents_pending_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime =
+            Runtime::open(&dir.path().join("journal"), Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        let ids = [AgentId(1), AgentId(2)];
+        for id in ids {
+            runtime.add(id, TenantId(1), &Template::new(b"")).unwrap();
+            runtime.send(id, b"first").unwrap();
+        }
+        let put = |value| Output::Put {
+            key: "k".into(),
+            value,
+        };
+        for job in runtime.take_jobs().unwrap() {
+            let value = job.agent.to_string();
+            runtime.finish(job.answer(Status::Done, vec![put(value)]));
+        }
+        runtime.propose().unwrap();
+        runtime.send(ids[0], b"second").unwrap();
+        let job = runtime.take_jobs().unwrap().pop().unwrap();
+        runtime.finish(job.answer(Status::Done, vec![put("pending".into())]));
+        assert_eq!(runtime.committed_state(ids[0]).unwrap()["k"], "1");
+        for id in ids {
+            runtime.send(id, b"next").unwrap();
+        }
+        let jobs = runtime.take_jobs().unwrap();
+        assert_eq!(jobs.len(), 2);
+        for job in jobs {
+            assert_eq!(
+                job.state["k"],
+                if job.agent == ids[0] { "pending" } else { "2" }
+            );
+        }
+        runtime.propose().unwrap();
+        assert_eq!(runtime.committed_state(ids[0]).unwrap()["k"], "pending");
+    }
 
     #[test]
     fn full_results_leave_the_call_pending_until_the_same_result_fits() {
