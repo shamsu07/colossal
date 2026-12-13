@@ -31,7 +31,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use prost::Message;
-use raft::eraftpb::{Entry, HardState, Snapshot};
+use raft::eraftpb::{ConfState, Entry, EntryType, HardState, Snapshot};
 
 use crate::{Error, Result};
 
@@ -122,6 +122,17 @@ impl Locked {
         file.try_lock().map_err(io::Error::from)?;
         Ok(Self(file))
     }
+
+    fn at(file: File, path: &Path) -> io::Result<Self> {
+        let file = Self::new(file)?;
+        // A concurrent rewrite could have replaced this inode while we opened it.
+        let locked = file.metadata()?;
+        let current = fs::metadata(path)?;
+        if (locked.dev(), locked.ino()) != (current.dev(), current.ino()) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok(file)
+    }
 }
 
 impl std::ops::Deref for Locked {
@@ -211,13 +222,7 @@ impl Journal {
             }
             Err(err) => return Err(err.into()),
         };
-        let mut file = Locked::new(file)?;
-        // A concurrent rewrite could have replaced this inode while we opened it.
-        let locked = file.metadata()?;
-        let current = fs::metadata(path)?;
-        if (locked.dev(), locked.ino()) != (current.dev(), current.ino()) {
-            return Err(io::Error::from(ErrorKind::WouldBlock).into());
-        }
+        let mut file = Locked::at(file, path)?;
         let bytes = if new {
             let mut body = FORMAT.to_vec();
             let mut id = [0; 16];
@@ -480,6 +485,182 @@ impl Group {
     fn spans(&self) -> impl Iterator<Item = &Span> {
         self.snapshot.iter().chain(&self.entries).chain(&self.state)
     }
+}
+
+/// A stopped node held exclusively for copying. Inspection never creates or repairs a file.
+pub(crate) struct Inspection {
+    _lock: Locked,
+    pub(crate) id: u128,
+    pub(crate) partitions: u64,
+    groups: BTreeMap<u64, Group>,
+}
+
+impl Inspection {
+    pub(crate) fn open(
+        path: &Path,
+        max_depth: u8,
+        check: impl Fn(&[u8]) -> Result<()>,
+    ) -> Result<Self> {
+        let lock = Locked::at(File::open(path)?, path)?;
+        let bytes = fs::read(path)?;
+        let parsed = parse(&bytes)?;
+        if parsed.len != bytes.len() as u64 {
+            return Err(Error::Corrupt(
+                "journal: incomplete tail, reopen before backup".into(),
+            ));
+        }
+        let layout = parsed.layout;
+        if layout[1..10] != [0; 9] || layout[0] > max_depth {
+            return Err(Error::Unsupported("non-node backups"));
+        }
+        let (owner, nodes) = layout[10..].split_first_chunk::<8>().ok_or_else(short)?;
+        let members = nodes.as_chunks::<8>().0;
+        if !members.contains(owner)
+            || members[0] == [0; 8]
+            || !members
+                .iter()
+                .copied()
+                .map(u64::from_le_bytes)
+                .is_sorted_by(|a, b| a < b)
+        {
+            return Err(Error::Corrupt("journal: invalid node".into()));
+        }
+        let partitions = 1 << layout[0];
+        let mut groups = BTreeMap::new();
+        for (group, (saved, spans)) in parsed.groups {
+            if group >= partitions {
+                return Err(Error::WrongPartition);
+            }
+            check(&saved.snapshot.data)?;
+            for entry in saved.entries {
+                check(&entry.data)?;
+            }
+            groups.insert(group, spans);
+        }
+        Ok(Self {
+            _lock: lock,
+            id: parsed.id,
+            partitions,
+            groups,
+        })
+    }
+
+    /// The required checkpoint range and the last index trimmed into the archive.
+    pub(crate) fn bounds(&self, group: u64) -> (u64, u64, u64) {
+        self.groups.get(&group).map_or((0, 0, 0), |group| {
+            (
+                group.minimum,
+                group.covered + group.entries.len() as u64,
+                group.covered,
+            )
+        })
+    }
+}
+
+pub(crate) fn check_segment(
+    path: &Path,
+    start: u64,
+    check: impl Fn(&[u8]) -> Result<()>,
+) -> Result<u64> {
+    let bytes = fs::read(path)?;
+    let mut rest = bytes.as_slice();
+    let mut next = start;
+    while let Some(body) = next_frame(&mut rest)? {
+        let entry: Entry = decode(body)?;
+        if entry.index != next || next == u64::MAX {
+            return Err(Error::Corrupt("archive: discontinuous segment".into()));
+        }
+        check(&entry.data)?;
+        next += 1;
+    }
+    if !rest.is_empty() || next == start {
+        return Err(Error::Corrupt("archive: incomplete segment".into()));
+    }
+    Ok(next)
+}
+
+/// Import only a complete, small, single-voter history. Only a compacted snapshot
+/// carries the old membership. The old store and snapshot cannot establish the
+/// current retry digests or code bindings, so neither supplies any records.
+pub(crate) fn legacy_single(
+    path: &Path,
+    node: u64,
+    segments: &BTreeMap<u64, PathBuf>,
+) -> Result<(Vec<Entry>, HardState)> {
+    let invalid =
+        || Error::Corrupt("legacy journal: incomplete history or inconsistent term".into());
+    let mut budget = 64 << 20;
+    let mut read = |path: &Path| -> Result<Vec<u8>> {
+        let len = fs::metadata(path)?.len();
+        if len > budget {
+            return Err(Error::Unsupported("legacy partitions over 64 MiB"));
+        }
+        budget -= len;
+        Ok(fs::read(path)?)
+    };
+    let log = read(path)?;
+    let mut tail = log.as_slice();
+    let snapshot: Snapshot = decode(legacy_frame(&mut tail)?)?;
+    let meta = snapshot.get_metadata();
+    if meta.index == 0 || meta.conf_state != Some(ConfState::from((vec![node], vec![]))) {
+        return Err(Error::Unsupported(
+            "legacy partitions without a matching single-voter snapshot",
+        ));
+    }
+    let state: HardState = decode(&read(&path.with_extension("state"))?)?;
+    if state.vote != node || state.term == u64::MAX {
+        return Err(invalid());
+    }
+    let mut entries = Vec::new();
+    let mut term = 0;
+    for (&start, segment) in segments {
+        if start != entries.len() as u64 + 1 {
+            return Err(invalid());
+        }
+        let bytes = read(segment)?;
+        legacy_entries(&bytes, &mut entries, &mut term)?;
+    }
+    if entries.len() as u64 != meta.index || term != meta.term {
+        return Err(invalid());
+    }
+    legacy_entries(tail, &mut entries, &mut term)?;
+    if state.term < term || state.commit > entries.len() as u64 {
+        return Err(invalid());
+    }
+    Ok((entries, state))
+}
+
+fn legacy_entries(mut bytes: &[u8], entries: &mut Vec<Entry>, term: &mut u64) -> Result<()> {
+    while !bytes.is_empty() {
+        let entry: Entry = decode(legacy_frame(&mut bytes)?)?;
+        if entry.index != entries.len() as u64 + 1
+            || entry.term == 0
+            || entry.term < *term
+            || entry.entry_type != EntryType::EntryNormal as i32
+        {
+            return Err(Error::Corrupt("legacy journal: invalid entry".into()));
+        }
+        if entries.len() >= 100_000 {
+            return Err(Error::Unsupported("legacy partitions over 100,000 entries"));
+        }
+        *term = entry.term;
+        entries.push(entry);
+    }
+    Ok(())
+}
+
+fn legacy_frame<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let (crc, bytes) = rest.split_first_chunk().ok_or_else(short)?;
+    let (len, bytes) = bytes.split_first_chunk().ok_or_else(short)?;
+    let length = usize::try_from(u64::from_le_bytes(*len)).map_err(io::Error::other)?;
+    let (body, tail) = bytes.split_at_checked(length).ok_or_else(short)?;
+    if checksum(*len, body) != u32::from_le_bytes(*crc) {
+        return Err(Error::Corrupt(
+            "legacy journal: invalid frame checksum".into(),
+        ));
+    }
+    *rest = tail;
+    Ok(body)
 }
 
 /// The last known commit can lag the tail when a replica has not persisted a commit-only update.
@@ -803,6 +984,43 @@ mod tests {
         .unwrap()
         .gap;
         (indexes, gap)
+    }
+
+    #[test]
+    fn wal_v2_keeps_its_layout_across_rewrites() {
+        // An independent fixture. Voter 7, journal 123 and a committed no-op at term 3.
+        const V2: &[u8] = &[
+            0x69, 0x8b, 0xca, 0xa2, 0x0f, 0x4a, 0xc7, 0x23, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x43, 0x4f, 0x4c, 0x57, 0x41, 0x4c, 0x00, 0x02, 0x7b, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb8, 0xca, 0x27, 0xfe,
+            0xd1, 0x0a, 0x96, 0x4e, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x03, 0x18, 0x01, 0xc5, 0xcd, 0x02,
+            0xbc, 0x4c, 0x35, 0xe2, 0xb6, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x03, 0x10, 0x07, 0x18, 0x01,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        fs::write(&path, V2).unwrap();
+        let (mut journal, groups) = Journal::open_node(&path, 7, 0, &[7]).unwrap();
+        assert_eq!(journal.id(), 123);
+        assert_eq!(groups[&0].state.commit, 1);
+        assert_eq!(groups[&0].entries[0].term, 3);
+        journal.rewrite().unwrap();
+        drop(journal);
+        assert_eq!(fs::read(&path).unwrap(), V2);
+
+        let mut header = V2[16..66].to_vec();
+        header[7] = 3;
+        let mut future = Vec::new();
+        push_frame(&mut future, &header);
+        fs::write(&path, &future).unwrap();
+        assert!(matches!(
+            Journal::open_node(&path, 7, 0, &[7]),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), future);
     }
 
     #[test]

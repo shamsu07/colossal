@@ -4,6 +4,7 @@ mod admission;
 mod auth;
 mod gateway;
 mod isolation;
+mod maintenance;
 mod network;
 mod partitions;
 mod recovery;

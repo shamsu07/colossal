@@ -15,7 +15,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use redb::{Database, Durability, Error, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+    Database, Durability, Error, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
+};
 
 use crate::agent::{AgentId, State};
 use crate::{Error as RuntimeError, Result};
@@ -50,14 +52,7 @@ impl Store {
         builder.set_cache_size(CACHE);
         let (database, applied) = if path.try_exists()? {
             let database = builder.open(path).map_err(Error::from)?;
-            let (source, partition, index) = position(&database)?.ok_or_else(|| {
-                RuntimeError::Corrupt(format!("missing store position for group {group}"))
-            })?;
-            if (source, partition) != (journal, group) || !(minimum..=maximum).contains(&index) {
-                return Err(RuntimeError::Corrupt(format!(
-                    "store for group {group}: unexpected journal, group or index {index} (expected {minimum}..={maximum})"
-                )));
-            }
+            let index = checkpoint(&database, journal, group, minimum, maximum)?;
             (database, index)
         } else {
             if minimum > 0 {
@@ -160,12 +155,64 @@ fn initialize(database: &Database, journal: u128, group: u64) -> Result<(), Erro
     Ok(())
 }
 
-fn position(database: &Database) -> Result<Option<(u128, u64, u64)>, Error> {
+fn position(database: &impl ReadableDatabase) -> Result<Option<(u128, u64, u64)>, Error> {
     let transaction = database.begin_read()?;
     transaction.open_table(STATE)?;
     let table = transaction.open_table(POSITION)?;
     let position = table.get(())?;
     Ok(position.map(|value| value.value()))
+}
+
+fn checkpoint(
+    database: &impl ReadableDatabase,
+    journal: u128,
+    group: u64,
+    minimum: u64,
+    maximum: u64,
+) -> Result<u64> {
+    let (source, partition, index) = position(database)?.ok_or_else(|| {
+        RuntimeError::Corrupt(format!("missing store position for group {group}"))
+    })?;
+    if (source, partition) != (journal, group) || !(minimum..=maximum).contains(&index) {
+        return Err(RuntimeError::Corrupt(format!(
+            "store for group {group}: unexpected journal, group or index {index} (expected {minimum}..={maximum})"
+        )));
+    }
+    Ok(index)
+}
+
+/// A backup must have every checkpoint, including those a fresh node could rebuild.
+pub(crate) fn verify(
+    path: &Path,
+    journal: u128,
+    group: u64,
+    minimum: u64,
+    maximum: u64,
+) -> Result<()> {
+    let database = ReadOnlyDatabase::open(path).map_err(Error::from)?;
+    checkpoint(&database, journal, group, minimum, maximum)?;
+    Ok(())
+}
+
+/// The old store lacked a checkpoint position. Compare every row against a fresh reconstruction.
+pub(crate) fn same_state(previous: &Path, rebuilt: &Path) -> Result<bool, Error> {
+    let old = ReadOnlyDatabase::open(previous)?
+        .begin_read()?
+        .open_table(STATE)?;
+    let new = ReadOnlyDatabase::open(rebuilt)?
+        .begin_read()?
+        .open_table(STATE)?;
+    let mut rows = new.iter()?;
+    for pair in old.iter()? {
+        let (key, value) = pair?;
+        let Some((k, v)) = rows.next().transpose()? else {
+            return Ok(false);
+        };
+        if (key.value(), value.value()) != (k.value(), v.value()) {
+            return Ok(false);
+        }
+    }
+    Ok(rows.next().transpose()?.is_none())
 }
 
 #[cfg(test)]

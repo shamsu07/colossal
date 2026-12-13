@@ -29,6 +29,7 @@ use colossal::{
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] ID:TENANT:WASM... \
+    | backup DIR COPY | restore COPY DIR | migrate-single DIR NEW_DIR ID DEPTH ID:TENANT:WASM... \
     | replay JOURNAL DEPTH ID:TENANT:WASM... | gateway]";
 
 fn main() -> Result<()> {
@@ -64,6 +65,27 @@ fn main() -> Result<()> {
                 Some(dir) => node.serve_tls(&worker()?, gateways, dir),
                 None => node.serve(&worker()?, gateways),
             }
+        }
+        [command, from, to] if command == "backup" => {
+            colossal::backup(Path::new(from), Path::new(to))
+        }
+        [command, from, to] if command == "restore" => {
+            colossal::restore(Path::new(from), Path::new(to))
+        }
+        [command, from, to, id, depth, agents @ ..] if command == "migrate-single" => {
+            let mut templates = HashMap::new();
+            let agents = agents
+                .iter()
+                .map(|s| parse_agent(s, &mut templates))
+                .collect::<Result<Vec<_>>>()?;
+            colossal::migrate_single(
+                Path::new(from),
+                Path::new(to),
+                parse(id),
+                parse(depth),
+                &agents,
+                &mut Workers::new(&worker()?),
+            )
         }
         [command, journal, depth, agents @ ..] if command == "replay" => {
             replay(journal, parse(depth), agents)
