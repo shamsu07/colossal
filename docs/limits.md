@@ -9,7 +9,7 @@ eight partitions can hold 512 MiB of charged events and mail across all tenants.
 | One tenant in one partition | 16 MiB for inboxes and held mail, including 32 bytes per message | Client input gets `Busy`. An agent message can bounce. |
 | All inboxes, parked records and outbound mail in a partition | 64 MiB, including 128 bytes per message | New client input stops at 48 MiB. Incoming mail that cannot fit gets no acknowledgement and retries. |
 | Outstanding invocation histories in a partition | 64 MiB | A step asking to wait beyond this budget fails before its call is released. |
-| Delivered results awaiting continuation in a partition | 32 MiB | Retry the same result after running ready work. The server retains busy responses and pauses new gateway dispatch. |
+| Delivered results awaiting continuation in a partition | 32 MiB | Retry the same result after running ready work. The server retains busy responses and pauses new gateway dispatch for that partition. Retained calls count toward the shared 256 slots and 64 MiB request budget. |
 | Jobs handed out by a partition | 16 jobs and 128 MiB of charged inputs | Further jobs stay ready. A new job needs 64 MiB of headroom before loading state. |
 | Uncommitted records in a partition | 64 MiB admission threshold | New input and job starts pause. Already running steps, responses and reconciliation markers can add bytes beyond this threshold. |
 | Capability grants in a partition | 100,000 | A fresh grant gets `Busy`. Existing keyed retries keep their handles while in the retry window. There is no revocation yet. |

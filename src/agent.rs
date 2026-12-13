@@ -372,13 +372,19 @@ impl Agent {
         *self = Self::new(self.id, self.tenant, self.template.clone());
     }
 
-    pub(crate) fn deliver(&mut self, id: CallId, result: &[u8]) -> Result<()> {
-        let resumed = self.result.is_some() || self.out.is_some();
-        if resumed || self.pending_call().is_none_or(|call| call.id != id) {
+    pub(crate) fn deliver(&mut self, id: CallId, result: &[u8], room: usize) -> Result<()> {
+        // A late answer never needs space. Do not keep retrying it under pressure.
+        if self
+            .pending_request()
+            .is_none_or(|(pending, _)| pending != id)
+        {
             return Err(Error::NotWaiting {
                 agent: self.id,
                 call: id,
             });
+        }
+        if result.len() > room {
+            return Err(Error::Busy);
         }
         self.restore_response(result.to_vec());
         Ok(())
@@ -535,7 +541,17 @@ impl Agent {
     }
 
     pub(crate) fn pending_call(&self) -> Option<Call> {
-        if self.response().is_some() {
+        let (id, request) = self.pending_request()?;
+        Some(Call {
+            agent: self.id,
+            tenant: self.tenant,
+            id,
+            request: request.to_vec(),
+        })
+    }
+
+    fn pending_request(&self) -> Option<(CallId, &[u8])> {
+        if self.result.is_some() || self.out.is_some() {
             return None;
         }
         let step = self.in_flight.last()?;
@@ -543,12 +559,7 @@ impl Agent {
             Output::Call(request) => Some(request),
             Output::Put { .. } | Output::Send { .. } => None,
         })?;
-        Some(Call {
-            agent: self.id,
-            tenant: self.tenant,
-            id: call_id(step.seed),
-            request: request.clone(),
-        })
+        Some((call_id(step.seed), request))
     }
 
     /// Whether a step keeps the rules: a waiting step makes exactly one call and a finished one
@@ -614,7 +625,7 @@ mod tests {
         assert!(agent.fits_history(&step));
         agent.settle(step);
         let call = agent.pending_call().unwrap();
-        agent.deliver(call.id, &vec![0; 8 << 20]).unwrap();
+        agent.deliver(call.id, &vec![0; 8 << 20], 8 << 20).unwrap();
         let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
         let answer = job.answer(Status::Waiting, vec![Output::Call(vec![])]);
         let step = agent.finish(answer).unwrap();
@@ -699,14 +710,17 @@ mod tests {
         let step = agent.finish(calls_out).unwrap();
         agent.settle(step);
         let call = agent.pending_call().unwrap();
-        agent.deliver(call.id, b"1").unwrap();
+        agent.deliver(call.id, b"1", 1).unwrap();
 
         let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
         assert_eq!(job.event, Event::Message(b"go".to_vec()));
         assert_eq!(job.replay.len(), 1);
         assert_eq!(job.result.as_deref(), Some(&b"1"[..]));
         assert!(
-            agent.deliver(call.id, b"1").is_err(),
+            matches!(
+                agent.deliver(call.id, b"1", 0),
+                Err(Error::NotWaiting { .. })
+            ),
             "a repeated result can't run the step again"
         );
         let step = agent.finish(job.answer(Status::Done, Vec::new())).unwrap();

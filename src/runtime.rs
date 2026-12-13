@@ -575,10 +575,11 @@ impl Runtime {
                 "invalid call tenant or oversized result".into(),
             ));
         }
-        if self.usage.results + result.len() > MAX_RESULTS {
-            return Err(Error::Busy);
-        }
-        agent.deliver(call.id, result)?;
+        agent.deliver(
+            call.id,
+            result,
+            MAX_RESULTS.saturating_sub(self.usage.results),
+        )?;
         self.usage.results += result.len();
         self.batch.append_response(call.agent, result);
         self.ready.insert(call.agent);
@@ -1426,6 +1427,12 @@ mod tests {
         runtime.finish(job.answer(Status::Waiting, vec![Output::Call(vec![])]));
         let call = runtime.propose().unwrap().pop().unwrap();
         runtime.usage.results = MAX_RESULTS;
+        let mut stale = call.clone();
+        stale.id.0 ^= 1;
+        assert!(matches!(
+            runtime.resume(&stale, b"late"),
+            Err(Error::NotWaiting { .. })
+        ));
         assert!(matches!(runtime.resume(&call, b"ok"), Err(Error::Busy)));
         assert_eq!(runtime.releasable(id).as_ref(), Some(&call));
         assert!(runtime.batch.is_empty());

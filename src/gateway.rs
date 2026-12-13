@@ -95,6 +95,11 @@ impl Gateways {
     /// Sends or queues a call once until its result is collected. Busy means this call was
     /// not admitted. Calling again after collection can send the request again.
     pub fn start(&mut self, call: Call) -> Result<()> {
+        self.start_reserving(call, 0)
+    }
+
+    /// Completed calls waiting for partition space still own their request bytes.
+    pub(crate) fn start_reserving(&mut self, call: Call, retained_bytes: usize) -> Result<()> {
         if let Some(previous) = self.pending.get(&call.id) {
             if previous != &call {
                 return Err(Error::CallFailed("conflicting call id".into()));
@@ -105,7 +110,8 @@ impl Gateways {
         if bytes > MAX_BODY {
             return Err(Error::CallFailed("request exceeds 8 MiB".into()));
         }
-        if self.capacity() == 0 || bytes > MAX_PENDING_BYTES - self.pending_bytes {
+        let room = (MAX_PENDING_BYTES - self.pending_bytes).saturating_sub(retained_bytes);
+        if self.capacity() == 0 || bytes > room {
             return Err(Error::Busy);
         }
         let id = call.id;
@@ -410,4 +416,26 @@ impl Gateway {
         }
         Ok(bytes)
     }
+}
+
+#[test]
+fn retained_requests_and_pending_calls_share_one_byte_budget() {
+    use crate::AgentId;
+
+    let mut gateways = Gateways::new(Path::new("unused"));
+    let call = |id| Call {
+        agent: AgentId(1),
+        tenant: TenantId(1),
+        id: CallId(id),
+        request: vec![1],
+    };
+    let retained = MAX_PENDING_BYTES - 1;
+    gateways.start_reserving(call(1), retained).unwrap();
+    assert!(matches!(
+        gateways.start_reserving(call(2), retained),
+        Err(Error::Busy)
+    ));
+    assert_eq!(gateways.capacity(), MAX_PENDING - 1);
+    gateways.start_reserving(call(2), retained - 1).unwrap();
+    assert_eq!(gateways.capacity(), MAX_PENDING - 2);
 }
