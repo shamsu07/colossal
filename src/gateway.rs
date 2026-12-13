@@ -41,6 +41,9 @@ const CALL_TIME: Duration = Duration::from_secs(30);
 const ANSWER_TIME: Duration = CALL_TIME.saturating_add(Duration::from_secs(5));
 /// One thread per active call. A tenant can't occupy all of them.
 const MAX_ACTIVE: usize = 64;
+// Reserve the largest legal reply before sending. Completed bodies that have
+// not reached a partition use the same space as calls still on the wire.
+const MAX_REPLY_BYTES: usize = MAX_ACTIVE * MAX_BODY;
 const PER_TENANT: usize = 16;
 const MAX_PENDING: usize = 256;
 const MAX_PENDING_BYTES: usize = 64 << 20;
@@ -95,11 +98,16 @@ impl Gateways {
     /// Sends or queues a call once until its result is collected. Busy means this call was
     /// not admitted. Calling again after collection can send the request again.
     pub fn start(&mut self, call: Call) -> Result<()> {
-        self.start_reserving(call, 0)
+        self.start_reserving(call, 0, 0)
     }
 
-    /// Completed calls waiting for partition space still own their request bytes.
-    pub(crate) fn start_reserving(&mut self, call: Call, retained_bytes: usize) -> Result<()> {
+    /// Completed calls waiting for partition space still own both bodies.
+    pub(crate) fn start_reserving(
+        &mut self,
+        call: Call,
+        retained_requests: usize,
+        retained_replies: usize,
+    ) -> Result<()> {
         if let Some(previous) = self.pending.get(&call.id) {
             if previous != &call {
                 return Err(Error::CallFailed("conflicting call id".into()));
@@ -110,7 +118,7 @@ impl Gateways {
         if bytes > MAX_BODY {
             return Err(Error::CallFailed("request exceeds 8 MiB".into()));
         }
-        let room = (MAX_PENDING_BYTES - self.pending_bytes).saturating_sub(retained_bytes);
+        let room = (MAX_PENDING_BYTES - self.pending_bytes).saturating_sub(retained_requests);
         if self.capacity() == 0 || bytes > room {
             return Err(Error::Busy);
         }
@@ -123,7 +131,7 @@ impl Gateways {
         }
         self.queued.push_back(id);
         self.pending.insert(id, call);
-        if let Err(error) = self.dispatch() {
+        if let Err(error) = self.dispatch(retained_replies) {
             // The new call was last in the queue. A startup error leaves it undispatched.
             self.queued.retain(|queued| *queued != id);
             self.pending.remove(&id);
@@ -136,9 +144,11 @@ impl Gateways {
     /// Waits until a call out returns or its gateway stops answering, and returns the results so
     /// far. A failed call may still have run. Retry only while the provider honors its key.
     pub fn wait(&mut self) -> Result<Vec<(Call, Result<Vec<u8>>)>> {
-        while self.results.is_empty()
-            && let Some(deadline) = self.deadline()
-        {
+        while self.results.is_empty() {
+            self.dispatch(0)?;
+            let Some(deadline) = self.deadline() else {
+                break;
+            };
             let left = deadline.saturating_duration_since(Instant::now());
             let left = Timespec::try_from(left).map_err(io::Error::other)?;
             let mut pipes: Vec<_> = self.poll_fds().collect();
@@ -146,7 +156,7 @@ impl Gateways {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(err) => return Err(io::Error::from(err).into()),
             }
-            self.pump()?;
+            self.pump();
         }
         Ok(self.take_results())
     }
@@ -173,8 +183,8 @@ impl Gateways {
     }
 
     /// Moves calls along as far as their pipes allow now, and gives up on gateways that broke or
-    /// stopped answering. Fails as [`Gateways::start`] does.
-    pub(crate) fn pump(&mut self) -> Result<()> {
+    /// stopped answering. Collect replies before dispatching more work.
+    pub(crate) fn pump(&mut self) {
         let now = Instant::now();
         let mut broken = Vec::new();
         for (tenant, gateway) in &mut self.running {
@@ -205,11 +215,12 @@ impl Gateways {
                 failed.map(|(id, _)| (id, Err(Error::CallFailed("the gateway stopped".into())))),
             );
         }
-        self.dispatch()
     }
 
-    fn dispatch(&mut self) -> Result<()> {
-        if self.queued.is_empty() || self.out.len() == MAX_ACTIVE {
+    pub(crate) fn dispatch(&mut self, retained_replies: usize) -> Result<()> {
+        debug_assert!(self.results.iter().all(|(_, reply)| reply.is_err()));
+        let limit = MAX_REPLY_BYTES.saturating_sub(retained_replies) / MAX_BODY;
+        if self.queued.is_empty() || self.out.len() >= limit {
             return Ok(());
         }
         let mut active: HashMap<TenantId, usize> = HashMap::new();
@@ -217,7 +228,7 @@ impl Gateways {
             *active.entry(*tenant).or_default() += 1;
         }
         for _ in 0..self.queued.len() {
-            if self.out.len() == MAX_ACTIVE {
+            if self.out.len() >= limit {
                 break;
             }
             let id = self.queued[0];
@@ -430,12 +441,43 @@ fn retained_requests_and_pending_calls_share_one_byte_budget() {
         request: vec![1],
     };
     let retained = MAX_PENDING_BYTES - 1;
-    gateways.start_reserving(call(1), retained).unwrap();
+    gateways.start_reserving(call(1), retained, 0).unwrap();
     assert!(matches!(
-        gateways.start_reserving(call(2), retained),
+        gateways.start_reserving(call(2), retained, 0),
         Err(Error::Busy)
     ));
     assert_eq!(gateways.capacity(), MAX_PENDING - 1);
-    gateways.start_reserving(call(2), retained - 1).unwrap();
+    gateways.start_reserving(call(2), retained - 1, 0).unwrap();
     assert_eq!(gateways.capacity(), MAX_PENDING - 2);
+}
+
+#[test]
+fn a_queued_call_waits_for_room_for_its_largest_possible_reply() {
+    use crate::AgentId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut gateways = Gateways::new(&dir.path().join("missing-gateway"));
+    let tenant = TenantId(1);
+    gateways.add_endpoint(tenant, "lookup", "http://127.0.0.1/", "");
+    let call = Call {
+        agent: AgentId(1),
+        tenant,
+        id: CallId(2),
+        request: b"lookup".to_vec(),
+    };
+    gateways
+        .out
+        .insert(CallId(1), (tenant, Instant::now() + ANSWER_TIME));
+    let full = MAX_REPLY_BYTES - 2 * MAX_BODY + 1;
+    gateways.start_reserving(call, 0, full).unwrap();
+    assert_eq!(gateways.queued, [CallId(2)]);
+    gateways.dispatch(full).unwrap();
+    assert!(gateways.running.is_empty());
+    // Freeing one byte permits startup. The missing executable makes the
+    // attempt observable without issuing a provider request.
+    assert!(matches!(
+        gateways.dispatch(full - 1),
+        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound
+    ));
+    assert_eq!(gateways.queued, [CallId(2)]);
 }

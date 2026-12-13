@@ -80,7 +80,7 @@ impl Node {
                 deadline,
             )?;
             workers.pump()?;
-            gateways.pump()?;
+            gateways.pump();
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
@@ -165,15 +165,18 @@ impl Dispatch {
 
         use crate::Partition;
 
-        // A retained result still owns one gateway slot and its request bytes.
+        // A retained result still owns one gateway slot and both bodies.
         // Skip only the partitions that have not consumed their results yet.
         let depth = node.cluster.depth;
         let mut paused = BTreeSet::new();
-        let mut retained = 0;
-        for (call, _) in &self.results {
+        let mut requests = 0;
+        let mut replies = 0;
+        for (call, reply) in &self.results {
             paused.insert(Partition::of(call.agent, depth));
-            retained += call.request.len();
+            requests += call.request.len();
+            replies += reply.len();
         }
+        gateways.dispatch(replies)?;
         for _ in 0..self.queue.len() {
             if gateways.capacity() <= self.results.len() {
                 break;
@@ -186,7 +189,7 @@ impl Dispatch {
             if let Some(call) = node.runtime(id).releasable(id)
                 && call.id == self.ids[&id]
             {
-                match gateways.start_reserving(call, retained) {
+                match gateways.start_reserving(call, requests, replies) {
                     Ok(()) => {}
                     Err(Error::Busy) => {
                         self.queue.rotate_left(1);

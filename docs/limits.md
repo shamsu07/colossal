@@ -6,10 +6,10 @@ eight partitions can hold 512 MiB of charged events and mail across all tenants.
 
 | Scope | Allowance | At capacity |
 | --- | ---: | --- |
-| One tenant in one partition | 16 MiB for inboxes and held mail, including 32 bytes per message | Client input gets `Busy`. An agent message can bounce. |
+| One tenant in one partition | 16 MiB admission threshold for inboxes and held mail, including 32 bytes per message | Client input gets `Busy`. An agent message can bounce. Bounces and parked records assigned on registration can take a tenant over this threshold. |
 | All inboxes, parked records and outbound mail in a partition | 64 MiB, including 128 bytes per message | New client input stops at 48 MiB. Incoming mail that cannot fit gets no acknowledgement and retries. |
 | Outstanding invocation histories in a partition | 64 MiB | A step asking to wait beyond this budget fails before its call is released. |
-| Delivered results awaiting continuation in a partition | 32 MiB | Retry the same result after running ready work. The server retains busy responses and pauses new gateway dispatch for that partition. Retained calls count toward the shared 256 slots and 64 MiB request budget. |
+| Results accepted by a partition and awaiting continuation | 32 MiB | The server keeps excess replies and pauses new gateway admissions for that partition until it can retry them. Already queued calls can still start. |
 | Jobs handed out by a partition | 16 jobs and 128 MiB of charged inputs | Further jobs stay ready. A new job needs 64 MiB of headroom before loading state. |
 | Uncommitted records in a partition | 64 MiB admission threshold | New input and job starts pause. Already running steps, responses and reconciliation markers can add bytes beyond this threshold. |
 | Capability grants in a partition | 100,000 | A fresh grant gets `Busy`. Existing keyed retries keep their handles while in the retry window. There is no revocation yet. |
@@ -35,6 +35,29 @@ consumes its event and skips that step's effects. State overflow fails the invoc
 before accepting the final step. Calls or messages released by previous committed steps
 remain effective. A committed input receipt alone cannot establish that an invocation
 succeeded. A binary that predates kind 18 cannot read a log containing it.
+
+## Node and transfer budgets
+
+A node accepts depth 0 through 4, or 1 through 16 partitions. The 16 MiB redb cache
+per partition therefore has a 256 MiB combined allowance at maximum depth. Nodes
+previously created with greater depth need their original build and layout.
+
+| Scope | Limit | Pressure response |
+|---|---|---|
+| Pending write receipts | 4,096 per node, including duplicate retries | New sends and grants return `Busy`. |
+| Gateway calls | 256 slots and 64 MiB of requests per node, including calls with retained replies | Additional calls wait by ID. Shared capacity can fill across partitions. |
+| Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
+| Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
+| TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
+| Large snapshot streams | One incoming and one outgoing transfer per server, each up to 256 MiB | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
+
+A transfer over 128 KiB uses ordered 128 KiB blocks, including a final checksum over
+the header and data. The receiver verifies the entire message before handing it to
+Raft. The store scan stops when the next record would exceed the image limit.
+The node still assembles complete images and Raft can retain additional copies.
+A partition whose encoded image exceeds 256 MiB cannot catch up a lagging voter
+through this path. Monitor actual image size with room for inboxes, retry keys,
+open calls and stored values. Do not count on automatic recovery above this limit.
 
 ## Deployment boundary
 
