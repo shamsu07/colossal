@@ -77,6 +77,15 @@ impl Replica {
         } = saved;
         // The saved commit index can lag, and a snapshot holds only what has committed.
         state.commit = state.commit.max(snapshot.get_metadata().index);
+        // A process can die between a complete snapshot/entry and its HardState.
+        // A term observed in the durable log is a lower bound on our current term.
+        let last_term = entries
+            .last()
+            .map_or(snapshot.get_metadata().term, |entry| entry.term);
+        if last_term > state.term {
+            state.term = last_term;
+            state.vote = 0;
+        }
         let storage = Log {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
@@ -526,6 +535,46 @@ mod tests {
         let log = (covered, saved.entries.clone());
         let replica = Replica::new(saved, id, &MEMBERS, 0).unwrap();
         (replica, Disk { journal, log })
+    }
+
+    #[test]
+    fn recovery_uses_the_durable_log_term_without_committing_the_tail() {
+        // A crash can leave the snapshot or the next entry intact but lose
+        // the following HardState. A vote belongs only to its recorded term.
+        for (tail, saved_term, term, vote) in [
+            (&[][..], 3, 5, 0),
+            (&[5, 7], 5, 7, 0),
+            (&[5, 7], 7, 7, 2),
+            (&[5, 7], 8, 8, 2),
+        ] {
+            let saved = Saved {
+                snapshot: Snapshot {
+                    metadata: Some(SnapshotMetadata {
+                        index: 9,
+                        term: 5,
+                        ..SnapshotMetadata::default()
+                    }),
+                    ..Snapshot::default()
+                },
+                entries: (10..)
+                    .zip(tail)
+                    .map(|(index, &term)| Entry {
+                        index,
+                        term,
+                        ..Entry::default()
+                    })
+                    .collect(),
+                state: HardState {
+                    term: saved_term,
+                    vote: 2,
+                    commit: 4,
+                },
+            };
+            let replica = Replica::new(saved, 1, &MEMBERS, 0).unwrap();
+            assert_eq!(replica.term(), term);
+            assert_eq!(replica.node.raft.vote, vote);
+            assert_eq!(replica.commit_index(), 9);
+        }
     }
 
     #[test]
