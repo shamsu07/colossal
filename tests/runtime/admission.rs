@@ -3,6 +3,89 @@
 use super::*;
 
 #[test]
+fn an_invocation_that_never_finishes_releases_its_queue_and_replays() {
+    let wasm = wat::parse_str(
+        r#"(module
+          (import "rt" "call" (func $call (param i32 i32)))
+          (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "badgood")
+          (func (export "agent_buffer") (param i32) (result i32) (i32.const 16))
+          (func (export "agent_step") (result i32)
+            (if (i32.eq (i32.load8_u (i32.const 17)) (i32.const 42)) (then
+              (call $put (i32.const 3) (i32.const 4) (i32.const 3) (i32.const 4))
+              (return (i32.const 1))))
+            (call $put (i32.const 0) (i32.const 3) (i32.const 0) (i32.const 3))
+            (call $call (i32.const 0) (i32.const 3))
+            (i32.const 0)))"#,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let id = AgentId(1);
+    let mut runtime = open(&path, &[&wasm]);
+    runtime.send(id, b"loop").unwrap();
+    runtime.send(id, b"*").unwrap();
+    for step in 1..64 {
+        let mut calls = runtime.run().unwrap();
+        assert_eq!(calls.len(), 1, "step {step}");
+        runtime.resume(&calls.remove(0), b"again").unwrap();
+        if step == 32 {
+            runtime.propose().unwrap();
+            drop(runtime);
+            runtime = open(&path, &[&wasm]);
+        }
+    }
+    assert!(runtime.run().unwrap().is_empty());
+    drop(runtime);
+    let expected = BTreeMap::from([("good".into(), "good".into())]);
+    let mut restored = open(&path, &[&wasm]);
+    assert!(restored.run().unwrap().is_empty());
+    assert_eq!(restored.state(id).unwrap(), expected);
+    drop(restored);
+    let mut workers = Workers::new(Path::new(WORKER));
+    let agents = [(id, TENANT, Template::new(&wasm))];
+    let result = replay(&path, Partition::ALL, &agents, &mut workers).unwrap();
+    assert_eq!(result.steps, 65);
+    assert!(result.diverged.is_empty());
+}
+
+#[test]
+fn jobs_leave_in_bounded_waves_and_answers_free_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"), WORKER);
+    let template = Template::new(COUNTER);
+    for id in 1..=20 {
+        runtime.add(AgentId(id), TenantId(id), &template).unwrap();
+        runtime.send(AgentId(id), b"input").unwrap();
+    }
+    let mut jobs = runtime.take_jobs().unwrap();
+    assert_eq!(jobs.len(), 16);
+    assert!(runtime.take_jobs().unwrap().is_empty());
+    let answer = runtime.workers.run(jobs.pop().unwrap()).unwrap();
+    runtime.finish(answer);
+    assert_eq!(runtime.take_jobs().unwrap().len(), 1);
+}
+
+#[test]
+fn aggregate_admission_covers_parked_input_and_otherwise_empty_tenants() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = lone_node(&dir.path().join("journal"), WORKER);
+    let template = Template::new(COUNTER);
+    for id in 1..=3 {
+        runtime.add(AgentId(id), TenantId(id), &template).unwrap();
+    }
+    // Three full aggregate envelopes. The third agent has no owner yet.
+    let payload = vec![0; (16 << 20) - 128];
+    for id in [1, 2, 4] {
+        runtime.send(AgentId(id), &payload).unwrap();
+    }
+    assert!(matches!(runtime.send(AgentId(3), b""), Err(Error::Busy)));
+    runtime.add(AgentId(4), TenantId(4), &template).unwrap();
+    assert!(matches!(runtime.send(AgentId(3), b""), Err(Error::Busy)));
+}
+
+#[test]
 fn admission_charges_the_entire_event_across_agents_of_one_tenant() {
     let dir = tempfile::tempdir().unwrap();
     let mut runtime = open(&dir.path().join("journal"), &[COUNTER, COUNTER]);

@@ -119,7 +119,7 @@ pub fn replay(
             let Some((agent, state)) = agents.get_mut(&id) else {
                 continue;
             };
-            if let AgentRecord::Step(step) = &record {
+            if let AgentRecord::Step(step) | AgentRecord::Rejected(step) = &record {
                 let job = agent.redo(step, state.clone()).ok_or_else(|| {
                     Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
                 })?;

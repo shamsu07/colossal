@@ -122,6 +122,8 @@ const FIRST_CREDIT: u64 = 64 << 10;
 #[derive(Debug)]
 pub(crate) struct Channels {
     here: Partition,
+    /// All messages kept here, including bounces and unacknowledged sends.
+    bytes: usize,
     sent: BTreeMap<Partition, Outbox>,
     taken: BTreeMap<Partition, Inbox>,
     /// What each tenant's agents have sent that waits for credit, as [`footprint`] counts it.
@@ -221,10 +223,15 @@ impl Channels {
     pub(crate) fn new(here: Partition) -> Self {
         Self {
             here,
+            bytes: 0,
             sent: BTreeMap::new(),
             taken: BTreeMap::new(),
             held: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// Sends `letter`, which an agent of `tenant` sent to `agent`, an agent of `to_tenant` in
@@ -237,6 +244,7 @@ impl Channels {
         to_tenant: TenantId,
         letter: Letter,
     ) -> Option<Mail> {
+        self.bytes += envelope(letter.message());
         let to = Partition::of(agent, self.here.depth);
         let outbox = self.sent.entry(to).or_default();
         let credit = outbox.credits.entry(to_tenant).or_insert_with(Credit::new);
@@ -252,6 +260,7 @@ impl Channels {
     /// Sends `message` back to `agent`, who sent it through its `handle`, and keeps it until it is
     /// acknowledged. A bounce never waits for credit: its room was taken when it was sent.
     pub(crate) fn bounce(&mut self, agent: AgentId, handle: Handle, message: Vec<u8>) -> Mail {
+        self.bytes += envelope(&message);
         let to = Partition::of(agent, self.here.depth);
         let outbox = self.sent.entry(to).or_default();
         outbox.push(
@@ -310,6 +319,7 @@ impl Channels {
             .unacked
             .pop_front_if(|unacked| unacked.seq <= through)
         {
+            self.bytes -= envelope(unacked.letter.message());
             if let Some(tenant) = unacked.tenant {
                 let credit = outbox.credits.get_mut(&tenant);
                 credit
@@ -318,6 +328,9 @@ impl Channels {
             }
         }
         outbox.acked = outbox.acked.max(through);
+        if outbox.unacked.is_empty() && outbox.unacked.capacity() > 16 {
+            outbox.unacked = VecDeque::new();
+        }
         for &(tenant, room) in rooms {
             if let Some(credit) = outbox.credits.get_mut(&tenant) {
                 credit.limit = credit.limit.max(credit.acked.saturating_add(room));
@@ -332,6 +345,9 @@ impl Channels {
                 *held -= footprint(letter.message());
                 credit.sent += cost(&letter);
                 sendable.push((to_tenant, agent, letter));
+            }
+            if credit.held.is_empty() && credit.held.capacity() > 16 {
+                credit.held = VecDeque::new();
             }
         }
         sendable
@@ -486,6 +502,7 @@ impl Channels {
                 agent,
                 letter,
             } => {
+                self.bytes += envelope(letter.message());
                 let to = Partition::of(agent, self.here.depth);
                 let outbox = self.sent.entry(to).or_default();
                 outbox.push(self.here, to, agent, tenant, letter);
@@ -512,6 +529,7 @@ impl Channels {
                 to_tenant,
                 letter,
             } => {
+                self.bytes += envelope(letter.message());
                 *self.held.entry(tenant).or_default() += footprint(letter.message());
                 let to = Partition::of(agent, self.here.depth);
                 let credits = &mut self.sent.entry(to).or_default().credits;
@@ -548,6 +566,11 @@ impl Outbox {
     }
 }
 
+/// The partition budget includes routing metadata even when a message is still local.
+pub(crate) fn envelope(message: &[u8]) -> usize {
+    footprint(message) + crate::agent::ROUTING_BYTES
+}
+
 impl Unacked {
     fn mail(&self, from: Partition, to: Partition) -> Mail {
         Mail::Message {
@@ -578,7 +601,7 @@ impl Credit {
 }
 
 impl Letter {
-    fn message(&self) -> &[u8] {
+    pub(crate) fn message(&self) -> &[u8] {
         let (Self::Sent { message, .. } | Self::Bounced { message, .. }) = self;
         message
     }
@@ -592,6 +615,37 @@ fn cost(letter: &Letter) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_channel_charge_survives_a_snapshot_until_each_letter_is_retired() {
+        let here = Partition::of(AgentId(0), 1);
+        let agent = AgentId(2);
+        let there = Partition::of(agent, 1);
+        let mut channels = Channels::new(here);
+        let tenant = TenantId(1);
+        let letter = Letter::Sent {
+            sender: AgentId(0),
+            handle: Handle(1),
+            message: vec![0; 64 << 10],
+        };
+        let cost = envelope(letter.message());
+        assert!(
+            channels
+                .send(tenant, agent, tenant, letter.clone())
+                .is_some()
+        );
+        assert!(channels.send(tenant, agent, tenant, letter).is_none());
+        channels.bounce(agent, Handle(1), vec![1]);
+        let mut restored = Channels::new(here);
+        for record in channels.snapshot() {
+            restored.restore(record);
+        }
+        assert_eq!(restored.bytes(), cost * 2 + envelope(&[1]));
+        restored.acknowledge(there, 2, &[(tenant, FIRST_CREDIT)]);
+        assert_eq!(restored.bytes(), cost);
+        restored.acknowledge(there, 3, &[]);
+        assert_eq!(restored.bytes(), 0);
+    }
 
     #[test]
     fn partitions_split_consecutive_ids_evenly() {

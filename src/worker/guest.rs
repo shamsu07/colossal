@@ -18,7 +18,7 @@ use wasmtime::{
 };
 
 use super::MAX_ANSWER;
-use crate::agent::{Handle, Output, State, Status};
+use crate::agent::{Handle, MAX_OUTPUTS, Output, State, Status};
 
 mod wasi;
 
@@ -28,7 +28,6 @@ const MAX_MEMORY: usize = 64 << 20;
 const MAX_TABLE_ELEMENTS: usize = 64 << 10;
 /// Reserve the attempt id and status byte before charging for each encoded output.
 const OUTPUT_BYTES: usize = MAX_ANSWER - 9;
-const MAX_OUTPUTS: usize = 4096;
 
 /// A template, compiled once and shared by every agent that runs it.
 pub(super) struct Compiled(InstancePre<Context>);

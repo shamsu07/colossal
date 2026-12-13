@@ -38,6 +38,8 @@ use guest::{Compiled, Input, Live};
 
 const MAX_REQUEST: usize = 64 << 20;
 const MAX_ANSWER: usize = 8 << 20;
+// One running and one queued wave, each with its own copies of state and history.
+const MAX_CORES: usize = 16;
 const MAX_TEMPLATES: usize = 128;
 const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 const IDLE_TIME: Duration = Duration::from_secs(30);
@@ -107,7 +109,9 @@ impl Workers {
         Self {
             program: program.to_path_buf(),
             step_time: STEP_TIME,
-            cores: thread::available_parallelism().map_or(1, NonZeroUsize::get),
+            cores: thread::available_parallelism()
+                .map_or(1, NonZeroUsize::get)
+                .min(MAX_CORES),
             running: HashMap::new(),
             queue: Queue::default(),
             answers: Vec::new(),

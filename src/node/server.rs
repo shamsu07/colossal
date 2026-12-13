@@ -89,11 +89,12 @@ impl Node {
             }
             for (call, result) in gateways.take_results() {
                 match result {
-                    Ok(result) => self.resume(&call, &result)?,
+                    Ok(result) => dispatch.results.push_back((call, result)),
                     Err(Error::CallFailed(reason)) => self.pause_call(&call, &reason)?,
                     Err(err) => return Err(err),
                 }
             }
+            dispatch.resume(self)?;
             dispatch.enqueue(self.propose_with(|peer, request| {
                 // Never wait for a connect before syncing our own journal.
                 let Some(connection) = server.peers.get_mut(&peer) else {
@@ -132,6 +133,7 @@ impl Node {
 struct Dispatch {
     queue: VecDeque<AgentId>,
     ids: BTreeMap<AgentId, CallId>,
+    results: VecDeque<(Call, Vec<u8>)>,
 }
 
 impl Dispatch {
@@ -143,8 +145,23 @@ impl Dispatch {
         }
     }
 
+    /// A completed provider call must never be issued again just because its partition
+    /// is full. Keep its result and stop filling the gateway until the backlog drains.
+    fn resume(&mut self, node: &mut Node) -> Result<()> {
+        for _ in 0..self.results.len() {
+            let (call, result) = self.results.pop_front().expect("one turn per result");
+            match node.resume(&call, &result) {
+                Ok(()) => {}
+                Err(Error::Busy) => self.results.push_back((call, result)),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<()> {
-        while gateways.capacity() > 0
+        while self.results.is_empty()
+            && gateways.capacity() > 0
             && let Some(&id) = self.queue.front()
         {
             if let Some(call) = node.runtime(id).releasable(id)

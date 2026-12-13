@@ -23,10 +23,10 @@ use raft::eraftpb::Message;
 use sha2::{Digest, Sha256};
 
 use crate::agent::{
-    Agent, AgentId, Answer, Call, Event, Handle, Job, State, Step, Template, TenantId,
+    Agent, AgentId, Answer, Call, Event, Handle, Job, State, Status, Step, Template, TenantId,
 };
 use crate::journal::{Journal, Saved, Write};
-use crate::partition::{Admission, Channels, Letter, Mail, Partition};
+use crate::partition::{Admission, Channels, Letter, Mail, Partition, envelope};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
 use crate::store::Store;
@@ -36,6 +36,31 @@ use crate::{Error, Result};
 mod replay;
 
 pub use replay::{Divergence, Replay, replay};
+
+// Every partition has its own allowance. Leave room for at least one maximum
+// result and one incoming letter even when client traffic saturates admission.
+const MAX_QUEUE: usize = 64 << 20;
+const MAX_HISTORIES: usize = 64 << 20;
+const MAX_RESULTS: usize = 32 << 20;
+const MAX_GRANTS: usize = 100_000;
+const MAX_PENDING: usize = 64 << 20;
+const MAX_JOBS: usize = 16;
+const MAX_JOB_BYTES: usize = 128 << 20;
+// A single step appends its result, outputs, routed messages and bindings together.
+// Each payload is at most 8 MiB. Leave space for 4,096 routing envelopes as well.
+const SPLIT_AT: usize = 32 << 20;
+
+#[derive(Default)]
+struct Usage {
+    queued: usize,
+    histories: usize,
+    results: usize,
+    grants: usize,
+    /// Sealed entries until committed, in addition to the current batch.
+    pending: usize,
+    jobs: usize,
+    job_bytes: usize,
+}
 
 /// One node of the Raft group that holds a partition: its replica of the journal and the agents
 /// applied from it.
@@ -54,6 +79,8 @@ pub struct Runtime {
     serving: bool,
     /// The leader's next entry.
     batch: Batch,
+    sealed: Vec<(Vec<u8>, Vec<Release>)>,
+    usage: Usage,
     /// What the next entry releases once it commits.
     unproposed: Vec<Release>,
     /// Agents that may have a step to start.
@@ -120,6 +147,8 @@ impl Runtime {
             applied: 0,
             serving: false,
             batch: Batch::default(),
+            sealed: Vec::new(),
+            usage: Usage::default(),
             unproposed: Vec::new(),
             ready: BTreeSet::new(),
             backlog: HashMap::new(),
@@ -159,6 +188,10 @@ impl Runtime {
             let agent = Agent::new(id, tenant, template.clone());
             runtime.agents.insert(id, agent);
             for record in runtime.parked.remove(&id).unwrap_or_default() {
+                runtime.usage.queued -= parked_bytes(&record);
+                if matches!(record, AgentRecord::Grant { .. }) {
+                    runtime.usage.grants -= 1;
+                }
                 runtime.apply_to(id, record);
             }
             if runtime.serving {
@@ -237,10 +270,8 @@ impl Runtime {
     }
 
     /// Queues `event` for agent `id`, which may be added later. Fails with [`Error::Busy`] if the
-    /// agent's tenant has 16 MiB of input waiting on this partition, so that a tenant that sends
-    /// more than its share of the cores can run fills no more of the node's memory (L6-D5).
-    /// Messages from other agents are bounced instead (see [`Runtime::deliver`]). Call results
-    /// and bounces are never refused, so what is underway finishes and makes room.
+    /// agent's tenant has 16 MiB of input waiting on this partition or its aggregate budget
+    /// is full. Results have a separate allowance so they can clear a full input queue.
     pub fn send(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
         self.check_serving()?;
         if !self.partition.holds(id) {
@@ -294,6 +325,7 @@ impl Runtime {
         if mail.to() != self.partition {
             return Err(Error::WrongPartition);
         }
+        self.reserve_entry()?;
         match mail {
             Mail::Message {
                 from,
@@ -307,6 +339,11 @@ impl Runtime {
                 }
                 match self.channels.admit(from, seq) {
                     Admission::Take => {
+                        let size = envelope(letter.message());
+                        if size > MAX_BACKLOG || self.queued() + size > MAX_QUEUE {
+                            // No acknowledgement until the event or its bounce fits.
+                            return Err(Error::Busy);
+                        }
                         self.take(from, seq, agent, letter);
                         let ack = self.ack(from, seq, agent);
                         self.unproposed.push(Release::Mail(ack));
@@ -326,13 +363,16 @@ impl Runtime {
                 rooms,
                 ..
             } => {
-                if self.channels.is_new_ack(from, through, &rooms) {
+                if rooms.len() <= MAX_GRANTS && self.channels.is_new_ack(from, through, &rooms) {
                     self.batch.append_acked(from, through, &rooms);
                     let sent = self.channels.acknowledge(from, through, &rooms);
                     self.unproposed.extend(sent.into_iter().map(Release::Mail));
                 }
             }
             Mail::Blocked { from, tenants, .. } => {
+                if tenants.len() > MAX_GRANTS {
+                    return Err(Error::Busy);
+                }
                 let rooms = tenants
                     .into_iter()
                     .map(|tenant| (tenant, self.room(tenant)));
@@ -375,10 +415,12 @@ impl Runtime {
     pub fn receipt(&mut self, token: u64) {
         if !self.is_serving() {
             self.receipts.push(Receipt::Unknown(token));
-        } else if self.batch.is_empty() {
-            self.waiting.push((self.applied, Release::Receipt(token)));
-        } else {
+        } else if !self.batch.is_empty() {
             self.unproposed.push(Release::Receipt(token));
+        } else if let Some((_, releases)) = self.sealed.last_mut() {
+            releases.push(Release::Receipt(token));
+        } else {
+            self.waiting.push((self.applied, Release::Receipt(token)));
         }
     }
 
@@ -403,6 +445,12 @@ impl Runtime {
         if !self.partition.holds(holder) {
             return Err(Error::WrongPartition);
         }
+        if self.usage.grants >= MAX_GRANTS
+            || (!self.agents.contains_key(&holder) && self.queued() + 128 > MAX_QUEUE)
+        {
+            return Err(Error::Busy);
+        }
+        self.reserve_entry()?;
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         let handle = Handle(u64::from_le_bytes(bytes));
@@ -477,6 +525,7 @@ impl Runtime {
     /// on it. A crash before commitment still requires downstream idempotency.
     pub fn mark_uncertain(&mut self, call: &Call) -> Result<()> {
         self.check_serving()?;
+        self.split_entry();
         let agent = self
             .agents
             .get_mut(&call.agent)
@@ -512,9 +561,11 @@ impl Runtime {
     }
 
     /// Stages the result of `call` for the next proposal, independently of its continuation.
-    /// A late duplicate fails with [`Error::NotWaiting`].
+    /// A late duplicate fails with [`Error::NotWaiting`]. On [`Error::Busy`], retry the
+    /// same result after proposing and running ready continuations.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_serving()?;
+        self.split_entry();
         let agent = self
             .agents
             .get_mut(&call.agent)
@@ -524,14 +575,18 @@ impl Runtime {
                 "invalid call tenant or oversized result".into(),
             ));
         }
+        if self.usage.results + result.len() > MAX_RESULTS {
+            return Err(Error::Busy);
+        }
         agent.deliver(call.id, result)?;
+        self.usage.results += result.len();
         self.batch.append_response(call.agent, result);
         self.ready.insert(call.agent);
         Ok(())
     }
 
-    /// Starts a step for each agent with input and no step out, for the caller to run in a worker
-    /// and bring back to [`Runtime::finish`]. Only the serving leader runs agents.
+    /// Starts a bounded wave of ready steps for the caller to run and bring back to
+    /// [`Runtime::finish`]. Only the serving leader runs agents.
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
         self.take_up_to(usize::MAX)
     }
@@ -550,7 +605,12 @@ impl Runtime {
     fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
         use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
-        while self.serving && jobs.len() < limit {
+        while self.serving
+            && jobs.len() < limit
+            && self.usage.jobs < MAX_JOBS
+            && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
+            && self.usage.pending + self.batch.len() < MAX_PENDING
+        {
             let mut later = self.ready.range((Excluded(self.last_job), Unbounded));
             let Some(&id) = later.next().or_else(|| self.ready.first()) else {
                 break;
@@ -560,7 +620,9 @@ impl Runtime {
             if let Some(agent) = self.agents.get_mut(&id) {
                 let (store, unstored) = (&self.store, &self.unstored);
                 if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
+                    self.usage.job_bytes += agent.job_bytes();
                     self.bind(id);
+                    self.usage.jobs += 1;
                     jobs.push(job);
                 }
             }
@@ -576,16 +638,15 @@ impl Runtime {
         }
     }
 
-    /// Proposes what this node has taken and journaled since it last did, as one log entry, and
+    /// Proposes what this node has taken and journaled since it last did, in bounded entries, and
     /// returns the calls that have committed since.
     pub fn propose(&mut self) -> Result<Vec<Call>> {
         self.change(Self::propose_batch)?;
         Ok(mem::take(&mut self.released))
     }
 
-    /// Runs steps in `workers`, one at a time, until no agent has one to start, then proposes
-    /// them. For a partition run on its own; a node runs steps beside its loop instead. An agent
-    /// that keeps messaging itself keeps this running.
+    /// Runs steps in `workers`, one at a time, until no agent has one to start or the pending
+    /// byte budget fills, then proposes them. A node runs steps beside its loop instead.
     ///
     /// A worker that doesn't start leaves its step out for good, so the runtime stops.
     pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
@@ -708,12 +769,39 @@ impl Runtime {
         });
     }
 
-    /// Refuses new input for agent `id` while its tenant has a full backlog.
-    fn admit(&self, id: AgentId, event: &[u8]) -> Result<()> {
-        if !self.has_room(id, event) {
+    fn queued(&self) -> usize {
+        self.usage.queued + self.channels.bytes()
+    }
+
+    fn reserve_entry(&mut self) -> Result<()> {
+        if self.usage.pending + self.batch.len() >= MAX_PENDING {
             return Err(Error::Busy);
         }
+        self.split_entry();
         Ok(())
+    }
+
+    /// Never split a single operation or a step from the mail it emits. If only a
+    /// prefix commits, the next leader can recover each committed operation in full.
+    fn split_entry(&mut self) {
+        if self.batch.len() >= SPLIT_AT {
+            self.seal();
+        }
+    }
+
+    fn seal(&mut self) {
+        self.usage.pending += self.batch.len();
+        self.sealed.push((
+            mem::take(&mut self.batch).into_bytes(),
+            mem::take(&mut self.unproposed),
+        ));
+    }
+
+    fn admit(&mut self, id: AgentId, event: &[u8]) -> Result<()> {
+        if !self.has_room(id, event) || self.queued() + envelope(event) > MAX_QUEUE - MAX_BACKLOG {
+            return Err(Error::Busy);
+        }
+        self.reserve_entry()
     }
 
     /// Whether agent `id`'s tenant can have more waiting. An agent not added yet has no tenant to
@@ -741,13 +829,39 @@ impl Runtime {
 
     fn journal_step(&mut self, answer: Answer) {
         let id = answer.agent;
+        let queued = self.queued();
+        self.split_entry();
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
+        let bytes = agent.job_bytes();
         let Some(step) = agent.finish(answer) else {
             return;
         };
-        self.batch.append_step(id, &step);
+        self.usage.job_bytes -= bytes;
+        self.usage.jobs -= 1;
+        self.usage.results -= step.result.as_ref().map_or(0, Vec::len);
+        let messages: usize = step.messages().map(|(_, message)| envelope(message)).sum();
+        let waits = step.status == Status::Waiting;
+        let freed = if waits {
+            0
+        } else {
+            agent.inbox().next().map_or(0, Event::envelope)
+        };
+        let rejected = (waits
+            && (!agent.fits_history(&step)
+                || self.usage.histories + step.footprint() > MAX_HISTORIES))
+            || (messages > 0 && queued - freed + messages > MAX_QUEUE - MAX_BACKLOG);
+        let step = if rejected {
+            // The worker outcome still belongs to replay. Never publish an effect or
+            // commit writes from a step the partition lacked room to keep.
+            self.batch.append_rejected(id, &step);
+            step.abort()
+        } else {
+            self.batch.append_step(id, &step);
+            step
+        };
+        self.usage.step(agent, &step);
         let sender = (id, agent.tenant());
         let sent: Vec<_> = step
             .messages()
@@ -810,12 +924,15 @@ impl Runtime {
             return Err(Error::NotServing);
         }
         if !self.batch.is_empty() {
-            let index = self
-                .replica
-                .propose(mem::take(&mut self.batch).into_bytes())?;
+            self.seal();
+        }
+        for (entry, releases) in self.sealed.drain(..) {
+            let bytes = entry.len();
+            let index = self.replica.propose(entry)?;
             self.applied = index;
+            self.waiting.push((index, Release::Bytes(bytes)));
             self.waiting
-                .extend(self.unproposed.drain(..).map(|release| (index, release)));
+                .extend(releases.into_iter().map(|release| (index, release)));
         }
         self.catch_up()
     }
@@ -861,6 +978,7 @@ impl Runtime {
         let commit = self.replica.applied();
         for (_, release) in self.waiting.extract_if(.., |(index, _)| *index <= commit) {
             match release {
+                Release::Bytes(bytes) => self.usage.pending -= bytes,
                 Release::Call(call) => self.released.push(call),
                 Release::Receipt(token) => self.receipts.push(Receipt::Committed(token)),
                 Release::Mail(mail) => {
@@ -920,7 +1038,11 @@ impl Runtime {
     /// can snapshot what it has run ahead of the log and need not stop to let commits catch up.
     fn compact(&mut self) -> Result<()> {
         let ahead = self.applied > self.replica.snapshot().0;
-        if ahead && self.unsaved.is_none() && self.batch.is_empty() && self.replica.wants_snapshot()
+        if ahead
+            && self.unsaved.is_none()
+            && self.batch.is_empty()
+            && self.sealed.is_empty()
+            && self.replica.wants_snapshot()
         {
             self.unsaved = Some((self.applied, self.snapshot()));
         }
@@ -985,12 +1107,16 @@ impl Runtime {
         self.applied = 0;
         self.serving = false;
         self.batch = Batch::default();
+        self.usage = Usage::default();
         let held = self.unproposed.drain(..);
+        let held = held.chain(self.sealed.drain(..).flat_map(|(_, releases)| releases));
         let held = held.chain(self.waiting.drain(..).map(|(_, release)| release));
         self.receipts
             .extend(held.filter_map(|release| match release {
                 Release::Receipt(token) => Some(Receipt::Unknown(token)),
-                Release::Call(_) | Release::Mail(_) | Release::Store(..) => None,
+                Release::Call(_) | Release::Mail(_) | Release::Store(..) | Release::Bytes(_) => {
+                    None
+                }
             }));
         self.ready.clear();
         self.backlog.clear();
@@ -1100,16 +1226,57 @@ impl Runtime {
     }
 
     fn apply_to(&mut self, id: AgentId, record: AgentRecord) {
-        match self.agents.get_mut(&id) {
-            Some(agent) => {
-                let backlog = self.backlog.entry(agent.tenant()).or_default();
-                let writes = apply(agent, record, backlog);
-                if !writes.is_empty() {
-                    self.unwritten.push((id, writes));
+        let record = match record {
+            AgentRecord::Rejected(step) => AgentRecord::Step(step.abort()),
+            other => other,
+        };
+        if let Some(agent) = self.agents.get_mut(&id) {
+            match &record {
+                AgentRecord::Event(event) => self.usage.queued += event.envelope(),
+                AgentRecord::Response(result) => self.usage.results += result.len(),
+                AgentRecord::Step(step) => {
+                    // A snapshot contains all earlier waits but only the latest
+                    // outstanding response. Retire just what was delivered here.
+                    self.usage.results -= agent.response().map_or(0, <[u8]>::len);
+                    self.usage.step(agent, step);
                 }
+                AgentRecord::Grant { .. } => self.usage.grants += 1,
+                AgentRecord::Uncertain | AgentRecord::Rejected(_) | AgentRecord::State(_) => {}
             }
-            None => self.parked.entry(id).or_default().push(record),
+            let backlog = self.backlog.entry(agent.tenant()).or_default();
+            let writes = apply(agent, record, backlog);
+            if !writes.is_empty() {
+                self.unwritten.push((id, writes));
+            }
+        } else {
+            self.usage.queued += parked_bytes(&record);
+            if matches!(record, AgentRecord::Grant { .. }) {
+                self.usage.grants += 1;
+            }
+            self.parked.entry(id).or_default().push(record);
         }
+    }
+}
+
+impl Usage {
+    fn step(&mut self, agent: &Agent, step: &Step) {
+        if step.status == Status::Waiting {
+            self.histories += step.footprint();
+        } else {
+            self.histories -= agent.history_bytes();
+            if let Some(event) = agent.inbox().next() {
+                self.queued -= event.envelope();
+            }
+        }
+    }
+}
+
+fn parked_bytes(record: &AgentRecord) -> usize {
+    match record {
+        AgentRecord::Event(event) => event.envelope(),
+        AgentRecord::Response(result) => 128 + result.len(),
+        AgentRecord::Step(step) | AgentRecord::Rejected(step) => 128 + step.footprint(),
+        AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => 128,
     }
 }
 
@@ -1164,6 +1331,7 @@ fn digest_of(agent: AgentId, event: &[u8]) -> [u8; 32] {
 
 /// What a committed entry lets go.
 enum Release {
+    Bytes(usize),
     Call(Call),
     Mail(Mail),
     Receipt(u64),
@@ -1216,6 +1384,7 @@ fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) -> State {
             agent.queue(event);
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog),
+        AgentRecord::Rejected(step) => return settle(agent, step.abort(), backlog),
         AgentRecord::Response(result) => agent.restore_response(result),
         AgentRecord::Uncertain => agent.mark_uncertain(),
         AgentRecord::Grant {
@@ -1242,6 +1411,59 @@ fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Output;
+
+    #[test]
+    fn full_results_leave_the_call_pending_until_the_same_result_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = Runtime::open(&path, Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        let id = AgentId(1);
+        runtime.add(id, TenantId(1), &Template::new(b"")).unwrap();
+        runtime.send(id, b"first").unwrap();
+        let job = runtime.take_jobs().unwrap().pop().unwrap();
+        runtime.finish(job.answer(Status::Waiting, vec![Output::Call(vec![])]));
+        let call = runtime.propose().unwrap().pop().unwrap();
+        runtime.usage.results = MAX_RESULTS;
+        assert!(matches!(runtime.resume(&call, b"ok"), Err(Error::Busy)));
+        assert_eq!(runtime.releasable(id).as_ref(), Some(&call));
+        assert!(runtime.batch.is_empty());
+        runtime.usage.results = 0;
+        runtime.resume(&call, b"ok").unwrap();
+        assert_eq!(runtime.usage.results, 2);
+        let job = runtime.take_jobs().unwrap().pop().unwrap();
+        assert_eq!(job.result.as_deref(), Some(&b"ok"[..]));
+        runtime.finish(job.answer(Status::Done, vec![]));
+        assert_eq!(runtime.usage.results, 0);
+        assert_eq!(runtime.usage.histories, 0);
+        assert_eq!(runtime.usage.job_bytes, 0);
+        assert_eq!(runtime.queued(), 0);
+    }
+
+    #[test]
+    fn sealed_entries_commit_separately_and_return_their_receipts_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = Runtime::open(&path, Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        let before = runtime.applied;
+        runtime.send(AgentId(1), b"first").unwrap();
+        runtime.receipt(1);
+        runtime.seal();
+        runtime.receipt(2);
+        runtime.send(AgentId(1), b"second").unwrap();
+        runtime.receipt(3);
+        runtime.propose().unwrap();
+        assert_eq!(runtime.applied, before + 2);
+        assert_eq!(runtime.usage.pending, 0);
+        assert_eq!(runtime.take_receipts(), [1, 2, 3].map(Receipt::Committed));
+        runtime.send(AgentId(1), b"third").unwrap();
+        runtime.receipt(4);
+        runtime.seal();
+        runtime.reset();
+        assert_eq!(runtime.take_receipts(), [Receipt::Unknown(4)]);
+    }
 
     #[test]
     fn requests_forget_the_oldest_beyond_the_window() {

@@ -49,6 +49,12 @@ pub struct Handle(pub u64);
 
 pub type State = BTreeMap<String, String>;
 
+// Together with one event and one result, these fit a 64 MiB worker request.
+const MAX_STATE: usize = 16 << 20;
+const MAX_HISTORY: usize = 16 << 20;
+const MAX_STEPS: usize = 64;
+pub(crate) const MAX_OUTPUTS: usize = 4096;
+
 /// An external call an agent waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -88,11 +94,16 @@ impl Event {
         let (Self::Message(message) | Self::Bounced { message, .. }) = self;
         footprint(message)
     }
+
+    pub(crate) fn envelope(&self) -> usize {
+        self.footprint() + ROUTING_BYTES
+    }
 }
 
 /// A fixed charge for the envelope, so a compiler's enum layout cannot change a tenant's
 /// available credit across replicas. Covers the handle and a three-word byte buffer.
 const EVENT_OVERHEAD: usize = 32;
+pub(crate) const ROUTING_BYTES: usize = 96;
 
 /// The backlog charge for `message` while it waits as an event or as mail.
 pub(crate) fn footprint(message: &[u8]) -> usize {
@@ -148,6 +159,13 @@ pub struct Answer {
 
 impl Job {
     pub(crate) fn answer(&self, status: Status, outputs: Vec<Output>) -> Answer {
+        // The parent owns the job. A worker cannot claim a smaller starting state or
+        // omit an earlier write when the parent checks the size after the last step.
+        let (status, outputs) = if status == Status::Done && !self.fits_state(&outputs) {
+            (Status::Failed, Vec::new())
+        } else {
+            (status, outputs)
+        };
         Answer {
             agent: self.agent,
             seed: self.seed,
@@ -155,10 +173,42 @@ impl Job {
             outputs,
         }
     }
+
+    fn fits_state(&self, outputs: &[Output]) -> bool {
+        let changes = self
+            .replay
+            .iter()
+            .flat_map(|step| &step.outputs)
+            .chain(outputs)
+            .filter_map(|output| match output {
+                Output::Put { key, value } => Some((key, value)),
+                Output::Call(_) | Output::Send { .. } => None,
+            });
+        // Only build an overlay near the limit, where replacements can make room.
+        let upper: usize = self
+            .state
+            .iter()
+            .chain(changes.clone())
+            .map(|(key, value)| 64 + key.len() + value.len())
+            .sum();
+        if upper <= MAX_STATE {
+            return true;
+        }
+        let mut writes: BTreeMap<_, _> = changes.collect();
+        let mut size = 0;
+        for (key, value) in &self.state {
+            size += 64 + key.len() + writes.remove(key).unwrap_or(value).len();
+        }
+        for (key, value) in writes {
+            size += 64 + key.len() + value.len();
+        }
+        size <= MAX_STATE
+    }
 }
 
 /// The step an agent has out: what it will journal with the worker's answer.
 struct Out {
+    bytes: usize,
     result: Option<Vec<u8>>,
     time: i64,
     seed: [u8; 32],
@@ -234,6 +284,24 @@ impl fmt::Debug for Template {
 }
 
 impl Step {
+    pub(crate) fn footprint(&self) -> usize {
+        let mut bytes = 128 + self.result.as_ref().map_or(0, Vec::len);
+        for output in &self.outputs {
+            bytes += 64
+                + match output {
+                    Output::Put { key, value } => key.len() + value.len(),
+                    Output::Send { message, .. } | Output::Call(message) => message.len(),
+                };
+        }
+        bytes
+    }
+
+    pub(crate) fn abort(mut self) -> Self {
+        self.status = Status::Failed;
+        self.outputs = Vec::new();
+        self
+    }
+
     pub(crate) fn messages(&self) -> impl Iterator<Item = (Handle, &[u8])> {
         self.outputs.iter().filter_map(|output| match output {
             Output::Send { to, message } => Some((*to, message.as_slice())),
@@ -291,7 +359,12 @@ impl Agent {
             }
             Status::Failed => self.in_flight.clear(),
         }
-        self.inbox.pop_front().map(|event| (event, writes))
+        let event = self.inbox.pop_front()?;
+        // A single burst must not leave a large allocation on every idle agent.
+        if self.inbox.is_empty() && self.inbox.capacity() > 16 {
+            self.inbox = VecDeque::new();
+        }
+        Some((event, writes))
     }
 
     pub(crate) fn reset(&mut self) {
@@ -327,9 +400,29 @@ impl Agent {
         let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let job = self.job(state()?, result.clone(), time, seed);
-        self.out = Some(Box::new(Out { result, time, seed }));
-        Ok(Some(job.expect("an invocation has its event")))
+        let job = self
+            .job(state()?, result.clone(), time, seed)
+            .expect("an invocation has its event");
+        let state: usize = job
+            .state
+            .iter()
+            .map(|(key, value)| 64 + key.len() + value.len())
+            .sum();
+        let bytes = state
+            + job.event.envelope()
+            + self.history_bytes()
+            + result.as_ref().map_or(0, Vec::len);
+        self.out = Some(Box::new(Out {
+            bytes,
+            result,
+            time,
+            seed,
+        }));
+        Ok(Some(job))
+    }
+
+    pub(crate) fn job_bytes(&self) -> usize {
+        self.out.as_ref().map_or(0, |out| out.bytes)
     }
 
     /// The job that ran `step`, the agent's next step as journaled, for a worker to run again from
@@ -374,6 +467,17 @@ impl Agent {
         } else {
             (Status::Failed, Vec::new())
         }
+    }
+
+    /// A wait must leave one more step for the result. Replay uses the same limits
+    /// even when only this agent's history was requested.
+    pub(crate) fn fits_history(&self, step: &Step) -> bool {
+        self.in_flight.len() + 1 < MAX_STEPS
+            && self.history_bytes() + step.footprint() <= MAX_HISTORY
+    }
+
+    pub(crate) fn history_bytes(&self) -> usize {
+        self.in_flight.iter().map(Step::footprint).sum()
     }
 
     pub(crate) fn tenant(&self) -> TenantId {
@@ -484,6 +588,47 @@ mod tests {
         agent.grant(Handle(7), AgentId(2), TenantId(2));
         agent.queue(Event::Message(b"go".to_vec()));
         agent
+    }
+
+    #[test]
+    fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
+        let mut agent = agent();
+        let step = Step {
+            result: None,
+            time: 0,
+            seed: [0; 32],
+            status: Status::Waiting,
+            outputs: vec![Output::Call(vec![0; 8 << 20])],
+        };
+        assert!(agent.fits_history(&step));
+        agent.settle(step);
+        let call = agent.pending_call().unwrap();
+        agent.deliver(call.id, &vec![0; 8 << 20]).unwrap();
+        let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
+        let answer = job.answer(Status::Waiting, vec![Output::Call(vec![])]);
+        let step = agent.finish(answer).unwrap();
+        assert!(!agent.fits_history(&step));
+    }
+
+    #[test]
+    fn the_state_limit_counts_replacements_once() {
+        let mut agent = agent();
+        let value = "x".repeat(MAX_STATE - 65);
+        let job = agent
+            .start(|| Ok(State::from([("a".into(), value)])))
+            .unwrap()
+            .unwrap();
+        let put = |key: &str| Output::Put {
+            key: key.into(),
+            value: "ok".into(),
+        };
+        let rejected = job.answer(Status::Done, vec![put("b")]);
+        assert_eq!(rejected.status, Status::Failed);
+        assert!(rejected.outputs.is_empty());
+        assert_eq!(
+            job.answer(Status::Done, vec![put("a"), put("b")]).status,
+            Status::Done
+        );
     }
 
     #[test]

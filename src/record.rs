@@ -100,6 +100,8 @@ pub(crate) enum AgentRecord {
     /// The outcome of the sole outstanding call needs reconciliation.
     Uncertain,
     Step(Step),
+    /// A reproduced worker answer whose effects were refused by the leader's resource budget.
+    Rejected(Step),
     /// A capability to reach `target`, an agent of `tenant`.
     Grant {
         handle: Handle,
@@ -115,6 +117,10 @@ pub(crate) enum AgentRecord {
 pub(crate) struct Batch(Vec<u8>);
 
 impl Batch {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(crate) fn append_binding(&mut self, agent: AgentId, tenant: TenantId, revision: [u8; 32]) {
         let mut record = vec![15];
         record.extend(agent.0.to_le_bytes());
@@ -145,6 +151,13 @@ impl Batch {
 
     pub(crate) fn append_step(&mut self, agent: AgentId, step: &Step) {
         let mut record = vec![1];
+        record.extend(agent.0.to_le_bytes());
+        encode_step(&mut record, step);
+        put_bytes(&mut self.0, &record);
+    }
+
+    pub(crate) fn append_rejected(&mut self, agent: AgentId, step: &Step) {
+        let mut record = vec![18];
         record.extend(agent.0.to_le_bytes());
         encode_step(&mut record, step);
         put_bytes(&mut self.0, &record);
@@ -246,6 +259,7 @@ impl Batch {
             AgentRecord::Response(result) => self.append_response(agent, result),
             AgentRecord::Uncertain => self.append_uncertain(agent),
             AgentRecord::Step(step) => self.append_step(agent, step),
+            AgentRecord::Rejected(step) => self.append_rejected(agent, step),
             AgentRecord::Grant {
                 handle,
                 target,
@@ -427,6 +441,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 AgentRecord::Response(record.bytes()?.to_vec()),
             ),
             17 => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
+            18 => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Rejected(decode_step(record)?),
+            ),
             _ => return Err(corrupt("unknown record kind")),
         });
     }
@@ -559,6 +577,9 @@ pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Out
     };
     let mut outputs = Vec::new();
     while !outcome.0.is_empty() {
+        if outputs.len() == crate::agent::MAX_OUTPUTS {
+            return Err(corrupt("too many step outputs"));
+        }
         outputs.push(match outcome.byte()? {
             0 => Output::Put {
                 key: outcome.string()?,
