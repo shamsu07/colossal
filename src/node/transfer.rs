@@ -27,6 +27,7 @@ fn payload(request: &mut Request) -> Option<&mut Vec<u8>> {
 
 pub(super) struct Outgoing {
     pub(super) peer: u64,
+    updated: Instant,
     header: Vec<u8>,
     data: Vec<u8>,
     offset: usize,
@@ -44,6 +45,7 @@ impl Outgoing {
         digest.update(&header);
         Some(Self {
             peer,
+            updated: Instant::now(),
             header,
             data,
             offset: 0,
@@ -51,7 +53,12 @@ impl Outgoing {
         })
     }
 
+    pub(super) fn expired(&self) -> bool {
+        self.updated.elapsed() >= TIMEOUT
+    }
+
     pub(super) fn next(&mut self) -> (Vec<u8>, bool) {
+        self.updated = Instant::now();
         let mut frame = vec![BLOCK];
         frame.extend((self.offset as u64).to_le_bytes());
         if self.offset == 0 {
@@ -168,6 +175,21 @@ mod tests {
         };
         message.set_msg_type(MessageType::MsgSnapshot);
         Request::Raft(Partition::ALL, Box::new(message))
+    }
+
+    #[test]
+    fn a_stalled_peer_releases_both_transfer_slots() {
+        let mut sender = Outgoing::start(2, snapshot()).unwrap();
+        let mut receiver = Incoming::default();
+        let (first, _) = sender.next();
+        receiver.receive(1, &first).unwrap();
+        sender.updated -= TIMEOUT;
+        receiver.0.as_mut().unwrap().updated -= TIMEOUT;
+        assert!(sender.expired());
+        receiver.expire();
+        assert!(receiver.0.is_none());
+        receiver.receive(2, &first).unwrap();
+        assert_eq!(receiver.0.unwrap().connection, 2);
     }
 
     #[test]

@@ -388,6 +388,14 @@ impl Server {
 
     /// Sends what `node` has produced, and as much as the network takes now.
     fn send(&mut self, node: &mut Node) {
+        // A continuation on a replacement connection cannot complete an old image.
+        // Drop a stalled socket too, so the receiver discards its prefix immediately.
+        if let Some(old) = self
+            .outgoing
+            .take_if(|transfer| transfer.expired() || !self.peers.contains_key(&transfer.peer))
+        {
+            self.peers.remove(&old.peer);
+        }
         for (peer, request) in node.take_messages() {
             self.send_to(peer, request);
         }
@@ -397,7 +405,13 @@ impl Server {
                 connection.send(&reply.encode());
             }
         }
-        self.accepted.retain(|_, connection| connection.flush());
+        self.accepted.retain(|id, connection| {
+            let open = connection.flush();
+            if !open {
+                self.incoming.close(*id);
+            }
+            open
+        });
         self.peers.retain(|_, connection| connection.flush());
     }
 
