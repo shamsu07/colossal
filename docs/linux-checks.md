@@ -112,11 +112,13 @@ Use the client's final quorum reads for that. Missing samples leave the
 queue-growth check open. Leave sampling off in baseline trials because writes
 to the log can delay a tick.
 
-A separate recovery trial must use representative data close to the
-[256 MiB image limit](limits.md). Stop one follower, compact past its last
-index, bring it back and require it in a quorum for fresh writes. Record
-the encoded size, peak memory, recovery time and final state. The small
-counter workload alone cannot establish that a full partition can recover.
+Run separate recovery trials with stored values well above 256 MiB and with
+inboxes and histories near the [metadata limit](limits.md). Stop one follower,
+compact past its last index, bring it back and require it in a quorum for fresh
+writes. Restart the recovered voter and check every value. Record the encoded
+metadata and state sizes separately, peak RSS, disk use on both peers, recovery
+time and final state. The [local trial](measurements.md#large-state-recovery)
+covers one host. Repeat with the deployment's actual disks and network.
 
 ## Loss of a machine
 

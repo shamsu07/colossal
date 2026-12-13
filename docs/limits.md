@@ -49,15 +49,19 @@ previously created with greater depth need their original build and layout.
 | Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
 | TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
-| Large snapshot streams | One incoming and one outgoing transfer per server, each up to 256 MiB | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
+| TCP snapshot streams | One incoming and one outgoing transfer per server. Each allows 256 MiB of Raft metadata plus streamed state rows. | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
 
-A transfer over 128 KiB uses ordered 128 KiB blocks, including a final checksum over
-the header and data. The receiver verifies the entire message before handing it to
-Raft. The store scan stops when the next record would exceed the image limit.
-The node still assembles complete images and Raft can retain additional copies.
-A partition whose encoded image exceeds 256 MiB cannot catch up a lagging voter
-through this path. Monitor actual image size with room for inboxes, retry keys,
-open calls and stored values. Do not count on automatic recovery above this limit.
+TCP sends a pinned view of committed state in ordered blocks of at most 128 KiB.
+The receiver checks row order, partition, UTF-8, the 16 MiB per-agent budget and
+the final checksum before handing the snapshot to Raft. A [staged store](storage.md#peer-snapshot-recovery)
+adds a 16 MiB cache and needs disk space alongside the live store. On the sender,
+writes during a long transfer can retain old pages until the scan ends.
+
+The 256 MiB metadata budget covers inboxes, bindings, retry keys, histories,
+mail and open calls. Raft can keep several copies. A lagging voter still cannot
+recover from a snapshot over that metadata limit. Embedded callers of
+`Runtime::take_messages` or `Node::take_messages` receive self-contained messages
+and retain the 256 MiB limit **including** stored values.
 
 ## Deployment boundary
 

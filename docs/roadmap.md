@@ -9,7 +9,7 @@ the remaining [Linux host trials](linux-checks.md).
 | Gate | Checked locally | Required before freeze |
 |---|---|---|
 | Commit latency | Compared replication timing, connection warm-up and compaction thresholds. | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
-| Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Confirm that the largest supported partitions can recover within the image limit. |
+| Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Recover representative large partitions while measuring metadata size and disk headroom. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
 | Data compatibility | [Backup and restore](storage.md) of three stopped voters, plus a compacted single-voter legacy import. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
@@ -49,6 +49,8 @@ A leader serves after committing an entry in its term. The server ticks every 10
 requests retransmission every ten ticks. The node batches each partition's writes into one
 versioned write-ahead log. Partitions share a disk sync. Raft responses that depend on durability,
 client receipts and external effects wait for the required persistence and application.
+The server flushes receipts released by an earlier commit before syncing the next batch.
+Flushes on one socket share a 256 KiB application write budget per poll turn.
 
 - A successful send acknowledges the input. The agent can still be waiting to execute it.
 - `Client::state` waits for a fresh Raft quorum and local application through the read index.
@@ -75,8 +77,12 @@ fuel exhaustion ends that invocation.
 
 The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
 through partitions and ready agents. The worker queue accounts for time used per tenant.
-Workers retire after 30 seconds idle. A startup handshake can block the node for up to two
-seconds. Each run or replay step has a ten-second host deadline in addition to guest fuel.
+Before proposing, the server can reuse idle workers with the tenant's module already loaded.
+It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. It never
+waits for an answer to fill the batch. The time check cannot interrupt an individual pass.
+Cold starts and retries run after persistence and network dispatch. Workers retire after 30
+seconds idle. Each startup handshake can still block the next turn for up to two seconds.
+Each run or replay step has a ten-second host deadline in addition to guest fuel.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
 an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
 each and requires an invocation to finish by step 64. A budget rejection terminates that
@@ -152,11 +158,11 @@ write failure stops the node.
 
 Compaction syncs the store and archives trimmed entries before recording the snapshot.
 A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice
-its live size. A snapshot sent to a lagging follower carries the state once, including when
-forwarded by a new leader. Node groups start compaction at 1 MiB of entries and standalone
-runtimes at 64 KiB. Images over 128 KiB travel in ordered, checksummed blocks. Raft
-installs the complete image in memory. Above 256 MiB the transfer fails and the lagging
-follower cannot use that snapshot to rejoin.
+its live size. Node groups start compaction at 1 MiB of entries and standalone runtimes
+at 64 KiB. TCP streams stored values from a pinned read view into a replacement store.
+The [installation protocol](storage.md#peer-snapshot-recovery) keeps those values out of
+the Raft snapshot and journal. The [256 MiB limit](limits.md) still applies to metadata
+and to self-contained snapshots used by embedded callers.
 
 ### 6. Offline replay
 

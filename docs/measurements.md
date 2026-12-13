@@ -1,6 +1,7 @@
 # Measurements
 
-For the current kernel, see [shared journal and verified execution](#shared-journal-and-verified-execution).
+For current results, see [commit and execution timing](#commit-and-execution-timing)
+and [large state recovery](#large-state-recovery).
 The earlier cost study below used the same counter in [Rust](../agents/counter) and
 [Go](../agents/counter-go). Each increment reads the count, makes one external call and
 writes the sum. Those timings predate the shared journal and the current execution profile.
@@ -285,12 +286,104 @@ between compactions. The short experiment can move sync work past a measurement
 window. It cannot isolate every source of tail latency. Do not extrapolate it to
 independent devices or use it as evidence of G3.2.
 
+### Commit and execution timing
+
+Two changes shortened the path through the node loop. The server flushes receipts
+as soon as the previous input is durable and applied on a quorum-confirmed leader.
+It also lets already-running workers complete more steps in a single journal batch.
+The runtime continues to hold uncommitted receipts and external effects.
+
+The table compares `b7b2372` with `aaf05b7` on the same Mac. Each fresh cluster
+ran three consecutive five-second batches at 64 clients with one tenant. We ran
+two clusters per configuration, plus two more baseline clusters at eight partitions.
+All sequences and values verified. **Verified inputs/s** divides total timed inputs
+by total seconds from each batch start through its final successful quorum reads.
+It includes execution and drain time. The latency columns are medians across the
+batches' individual acknowledgement percentiles. The last column gives the worst
+batch p99.
+
+| Partitions | Build | Batches | Inputs | Verified seconds | Verified inputs/s | p50 ms | p99 ms | Worst p99 ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Baseline | 6 | 60,626 | 39.743 | 1,526 | 32.92 | 66.01 | 80.38 |
+| 1 | Updated | 6 | 76,885 | 33.905 | 2,268 | 26.84 | 44.99 | 67.10 |
+| 8 | Baseline | 12 | 124,068 | 61.482 | 2,018 | 30.09 | 47.91 | 101.64 |
+| 8 | Updated | 6 | 76,409 | 30.762 | 2,484 | 24.77 | 34.87 | 78.71 |
+
+The rate through verification rose 49% with one partition and 23% with eight.
+One partition still accumulated work during the timed window. Its slowest drain
+took 885 ms. Eight partitions took at most 112 ms to drain and verify.
+Tail latency remains above G3.2 on this host. These short, closed-loop tests do
+not establish a sustainable arrival rate or measure real model or tool calls.
+
+In separate local microbenchmarks, encoding a 4 KiB entry into the journal batch
+fell from 259 ns to 102 ns per frame across 16 paired trials. Checking 1,024 pending
+releases with no new commits fell from 232 ns to 2.8 ns across 12 paired trials.
+Full queue drains were roughly flat. Both measurements exclude I/O. Before
+the scheduling changes, median eight-partition acknowledgements stayed near
+2,060/s. Flushing receipts earlier brought that median above 2,500/s, but one
+partition then took up to 9.74 seconds through verification for a five-second
+batch. Including ready steps in the same sync reduced that backlog.
+
+Run each cluster on fresh local storage. Repeat with depth 3 for eight partitions.
+
+```sh
+mkdir -p target/test-tmp
+TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_DEPTH=0 \
+  COLOSSAL_LOAD_ROUNDS=3 COLOSSAL_LOAD_SECONDS=5 \
+  cargo test --release --offline --locked --test runtime network::load -- --ignored --exact --nocapture
+```
+
+### Large state recovery
+
+The [large-state test](../tests/runtime/network.rs) writes a different 1 MiB
+value for each agent while one voter is down. After compaction it stops the
+healthy follower and requires a new write with the lagging voter. It then kills
+all processes, restarts only the two followers and checks that the recovered
+voter leads and returns every byte. The final test also checks that this
+workload leaves the follower's live journal below 2 MiB.
+
+These are one-host release trials with the same workload on `b7b2372` and
+`7fa8690`. The test harness landed separately in `5944676`. Each row is one run
+per build. Times include reconnection and a fresh committed write. RSS is
+the largest sample for each node process during
+that phase, polled with `ps` and a 20 ms sleep. Short peaks can be missed.
+The samples exclude worker processes and filesystem cache.
+
+| Stored values | Previous catch-up | Streamed catch-up | Previous leader / follower KiB | Streamed leader / follower KiB |
+|---:|---:|---:|---:|---:|
+| 64 MiB | 0.406 s | 0.309 s | 110,224 / 341,136 | 44,512 / 16,960 |
+| 128 MiB | 0.699 s | 1.283 s | 166,752 / 669,840 | 53,200 / 17,184 |
+| 240 MiB | 1.791 s | 1.251 s | 535,328 / 1,244,320 | 45,376 / 17,264 |
+| 272 MiB | Rejected | 1.348 s | Interrupted | 55,008 / 16,976 |
+
+The previous build repeatedly rejected 272 MiB and the trial was interrupted.
+At 240 MiB the follower's sampled RSS fell by 98.6%. The 128 MiB run took
+longer with streaming. These samples support the memory reduction, with too
+few repetitions to estimate latency percentiles. The [remaining limits](limits.md)
+include Raft metadata, per-agent state and staging space on disk.
+
+A separate 1,024 MiB run on `aaf05b7` passed while other tests ran on the same
+machine. The recovered voter served all 1,024 values after restart. Its live
+journal remained below 2 MiB before restart. Sampled RSS during catch-up peaked
+at 56,800 KiB on the leader and 17,792 KiB on the follower. This was a capacity
+check with concurrent disk activity, so it is excluded from the timing table.
+
+Run on a machine with several GiB free. Set `COLOSSAL_SNAPSHOT_MIB` to a value
+from 1 to 1,024 to change the default 272 MiB.
+
+```sh
+mkdir -p target/test-tmp
+TMPDIR="$PWD/target/test-tmp" cargo test --release --offline --locked --test runtime \
+  network::large_state_snapshot -- --ignored --exact --nocapture
+```
+
 ### Faults and recovery
 
 - The release simulation completed seeds 0–99 with 1,500 fault ticks per seed,
   40 KiB messages and a 3,000-tick recovery deadline. It checked agreement,
   execution counts and replay up to any history gap. All 100 seeds passed on
-  `9a7f75f` and again on `13ab89b` after the log-copy and transfer-timeout changes.
+  `9a7f75f`, `13ab89b` and `aaf05b7`. The simulator uses embedded replication.
+  Separate TCP tests cover disk-backed snapshot transfer and recovery.
 - The authenticated restart drill in `04c08b0` ran two tenants and eight partitions
   for 60 seconds with 64 clients. It acknowledged 85,124 timed inputs in 60.037 s
   (1,418/s, p50 43.49 ms, p99 86.03 ms) and verified by 60.155 s. After stopping all

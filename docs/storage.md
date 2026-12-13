@@ -37,6 +37,26 @@ incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
 replay evidence for its agents.
 
+## Peer snapshot recovery
+
+Upgrade all voters together. The TCP snapshot protocol now streams store rows
+separately from Raft metadata. Older peer frames cannot install a snapshot on
+this server. The on-disk journal still uses the existing checkpoint format.
+
+A follower writes an incoming snapshot to a fresh `.colossal-*.receiving`
+file in the node directory. Only after verification and Raft acceptance does it
+sync the checkpoint, rename it to `.ready` and sync the directory. The journal
+then records a base requiring that checkpoint. After journal sync, the node
+atomically replaces the live store and syncs its directory before acknowledging.
+
+On restart the node locks and syncs the recovered journal and directory first.
+It discards incomplete transfers and prepared checkpoints ahead of the journal.
+It promotes a prepared checkpoint matching the journal identity, group and
+required index. Invalid checkpoints stop recovery. Preserve these files with
+the node directory after a crash. A pending replacement blocks offline backup
+until normal recovery finishes. A snapshot restores current state and cannot
+fill gaps in the replay archive.
+
 ## Recovery drill
 
 1. Stop new requests and external dispatch. Resolve outstanding provider
