@@ -318,10 +318,11 @@ impl Journal {
     /// Adds a frame to `frames`, which go at the end of the file, and returns where it will be.
     fn frame(&self, frames: &mut Vec<u8>, kind: u8, id: u64, message: &impl Message) -> Span {
         let at = self.len + frames.len() as u64;
-        let mut body = vec![kind];
-        body.extend(id.to_le_bytes());
-        message.encode(&mut body).expect("a Vec grows to fit");
-        push_frame(frames, &body);
+        encode_frame(frames, HEADER + message.encoded_len(), |out| {
+            out.push(kind);
+            out.extend(id.to_le_bytes());
+            message.encode(out).expect("a Vec grows to fit");
+        });
         let len = self.len + frames.len() as u64 - at;
         Span { at, len }
     }
@@ -935,11 +936,22 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 
 fn push_frame(out: &mut Vec<u8>, body: &[u8]) {
-    let len = (body.len() as u64).to_le_bytes();
-    out.extend(crc32fast::hash(&len).to_le_bytes());
-    out.extend(checksum(len, body).to_le_bytes());
-    out.extend(len);
-    out.extend(body);
+    encode_frame(out, body.len(), |out| out.extend_from_slice(body));
+}
+
+/// Encode directly into the batch, then checksum the contiguous length and body.
+fn encode_frame(out: &mut Vec<u8>, size: usize, encode: impl FnOnce(&mut Vec<u8>)) {
+    let start = out.len();
+    out.reserve(16 + size);
+    out.extend([0; 16]);
+    encode(out);
+    let frame = &mut out[start..];
+    debug_assert_eq!(frame.len(), 16 + size);
+    let len = (size as u64).to_le_bytes();
+    frame[..4].copy_from_slice(&crc32fast::hash(&len).to_le_bytes());
+    frame[8..16].copy_from_slice(&len);
+    let crc = crc32fast::hash(&frame[8..]);
+    frame[4..8].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// A length damaged in the middle must never be mistaken for an unfinished last frame.
@@ -1053,6 +1065,10 @@ mod tests {
         assert_eq!(journal.id(), 123);
         assert_eq!(groups[&0].state.commit, 1);
         assert_eq!(groups[&0].entries[0].term, 3);
+        let mut encoded = journal.header.clone();
+        journal.frame(&mut encoded, ENTRY, 0, &groups[&0].entries[0]);
+        journal.frame(&mut encoded, STATE, 0, &groups[&0].state);
+        assert_eq!(encoded, V2);
         journal.rewrite().unwrap();
         drop(journal);
         assert_eq!(fs::read(&path).unwrap(), V2);
