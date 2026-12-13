@@ -799,16 +799,20 @@ fn load_with(
         latencies.extend(each);
     }
     after_send(expected);
-    verify(cluster.clone(), expected.clone());
-    let verified = started.elapsed();
+    // Keep acknowledgement measurements even when the subsequent drain times out.
     latencies.sort_unstable();
     let count = latencies.len();
     println!(
         "  clients {clients:>2}: {count} input commits in {elapsed:.3?}, {:.0} commits/s, \
-         ack p50 {:.2?}, p99 {:.2?}, {verified:.3?} through verification",
+         ack p50 {:.2?}, p99 {:.2?}",
         f64::from(u32::try_from(count).unwrap()) / elapsed.as_secs_f64(),
         latencies[count.div_ceil(2) - 1],
         latencies[(count * 99).div_ceil(100) - 1],
+    );
+    verify(cluster.clone(), expected.clone());
+    println!(
+        "  clients {clients:>2}: {:.3?} through verification",
+        started.elapsed()
     );
 }
 

@@ -65,6 +65,9 @@ preflight() {
     done
     runtime_test auth:: 2>&1 | tee "$trial/auth.log"
     grep -Fq 'auth::authenticated_nodes_restrict_tenants_and_scope_retries ... ok' "$trial/auth.log"
+    local restore_test=network::restoring_all_voters_preserves_authenticated_retries_and_mail
+    runtime_test "$restore_test" -- --exact 2>&1 | tee "$trial/restore.log"
+    grep -Fq "$restore_test ... ok" "$trial/restore.log" || fail "Missing successful three-voter restore."
     export COLOSSAL_SEEDS=${COLOSSAL_SEEDS:-20}
     [[ $COLOSSAL_SEEDS =~ ^[1-9][0-9]*$ ]] || fail "Set a positive simulation seed count."
     printf 'simulation seeds 0 through %d\n' "$((COLOSSAL_SEEDS - 1))" | tee -a "$trial/host.log"

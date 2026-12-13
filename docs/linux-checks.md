@@ -35,7 +35,9 @@ scripts/v1-linux.sh preflight "$RUN"
 
 Preflight records hostname, boot time, CPU, memory, kernel, filesystem, storage
 and build metadata. It runs the isolation, authentication and seeded fault
-tests, builds the release binaries and exports the workload. The runner checks
+tests, builds the release binaries and exports the workload. A separate
+three-voter test restores local copies on this filesystem and checks
+authenticated retries and mail across partitions. The runner checks
 for changes to tracked sources and verifies the same hostname, revision and
 artifact hashes before each operation. Compare the revisions, hardware
 descriptions, clean Git status and generated Wasm hashes across hosts. Keep all
@@ -67,7 +69,11 @@ Use three fresh trials at depth 0 and three at depth 3, representing one and
 eight partitions. Leave `COLOSSAL_LOAD_CLIENTS`, `COLOSSAL_LOAD_SECONDS`,
 `COLOSSAL_LOAD_ROUNDS` and `COLOSSAL_LOAD_WARM` unset for the baseline. This
 runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
-acknowledgement rates, p50, p99 and elapsed time through verification. Compare
+acknowledgement rates, p50, p99 and elapsed time through verification. The
+client prints the acknowledgement statistics before it verifies execution.
+A missing verification line means the batch is incomplete. Total elapsed
+time includes reporting and, for the final batch, syncing the client's
+count manifest. The acknowledgement timer excludes both costs. Compare
 against G3.2 in the design. For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
 
@@ -82,6 +88,27 @@ export COLOSSAL_LOAD_TLS=target/tls/client-1,target/tls/client-2
 export COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_SECONDS=60 COLOSSAL_LOAD_ROUNDS=10
 scripts/v1-linux.sh load "$RUN" "$DEPTH" "$TENANTS"
 ```
+
+## Memory under load
+
+Run the server and its children in a dedicated cgroup v2 on each test machine.
+Record the configured memory ceiling, the initial and final `memory.events`,
+and `memory.peak` for that cgroup. Sample `memory.current` during each batch and
+after drain. Keep the load generator in a separate cgroup. Include worker and gateway
+processes in the server group. Report the test as incomplete if those measurements
+are unavailable. The cgroup totals include filesystem cache. Sample the resident
+set size of each process in the group separately, keeping timestamps and
+process IDs. Summing RSS can count shared pages more than once. Check for
+OOM kills, growing post-drain usage, client timeouts or unexplained stalls.
+
+During the sustained run, record queue bytes and the difference between
+acknowledged and applied work over time. The current client only verifies
+the end state. Without these samples leave the queue-growth check open.
+A separate recovery trial must use representative data close to the
+[256 MiB image limit](limits.md). Stop one follower, compact past its last
+index, bring it back and require it in a quorum for fresh writes. Record
+the encoded size, peak memory, recovery time and final state. The small
+counter workload alone cannot establish that a full partition can recover.
 
 ## Loss of a machine
 
