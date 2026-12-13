@@ -148,6 +148,7 @@ impl Files {
         directory(&dir.join(archive))?;
         for group in 0..journal.partitions {
             let store = PathBuf::from(format!("partition-{group}.store"));
+            store::require_settled(&dir.join(&store), journal.id, group)?;
             regular(dir.join(&store))?;
             paths.push(store);
             let prefix = archive.join(group.to_string());

@@ -29,7 +29,7 @@ use crate::journal::{Journal, Saved, Write};
 use crate::partition::{Admission, Channels, Letter, Mail, Partition, envelope};
 use crate::record::{self, AgentRecord, Batch, Record, RequestId};
 use crate::replica::Replica;
-use crate::store::Store;
+use crate::store::{self, Stage, Store};
 use crate::worker::Workers;
 use crate::{Error, Result};
 
@@ -70,6 +70,10 @@ pub struct Runtime {
     /// Shared-journal groups amortize store and archive syncs over a larger batch.
     compaction_floor: usize,
     store: Store,
+    /// TCP transfers the store separately. Embedded callers take a self-contained message.
+    streaming: bool,
+    /// The next journal sync makes this staged checkpoint authoritative.
+    pending_install: Option<u64>,
     agents: HashMap<AgentId, Agent>,
     bindings: BTreeMap<AgentId, (TenantId, [u8; 32])>,
     /// Records for agents not added yet.
@@ -136,12 +140,15 @@ impl Runtime {
         journal: &Journal,
     ) -> Result<Self> {
         let (minimum, maximum) = journal.store_range(partition.prefix);
+        store::recover(store, journal.id(), partition.prefix, minimum)?;
         let store = Store::open(store, journal.id(), partition.prefix, minimum, maximum)?;
         Ok(Self {
             partition,
             replica: Replica::new(saved, node, members, partition.prefix)?,
             compaction_floor: 1 << 20,
             store,
+            streaming: false,
+            pending_install: None,
             bindings: BTreeMap::new(),
             last_job: AgentId(0),
             agents: HashMap::new(),
@@ -236,7 +243,43 @@ impl Runtime {
         if self.stopped {
             return Vec::new();
         }
-        self.replica.take_messages()
+        self.replica.take_messages(self.streaming)
+    }
+
+    pub(crate) fn stream_snapshots(&mut self) {
+        self.streaming = true;
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// A new leader may need a snapshot to commit the first entry of its term.
+    pub(crate) fn leads(&self, term: u64) -> bool {
+        !self.stopped && self.replica.is_leader() && self.term() == term
+    }
+
+    pub(crate) fn snapshot_sent(&mut self, peer: u64, term: u64, success: bool) {
+        self.replica.snapshot_sent(peer, term, success);
+    }
+
+    /// Only a fresh snapshot that Raft actually installs may replace the store.
+    /// A stale snapshot can still trigger an ordinary Raft response.
+    pub(crate) fn receive_staged(&mut self, message: Message, stage: Stage) -> Result<()> {
+        self.change(|runtime| {
+            if runtime.replica.restoring() {
+                return Ok(());
+            }
+            let index = message.get_snapshot().get_metadata().index;
+            runtime.replica.receive(message)?;
+            runtime.catch_up()?;
+            if runtime.replica.restoring() {
+                assert_eq!(runtime.replica.snapshot().0, index);
+                stage.prepare(index)?;
+                runtime.pending_install = Some(index);
+            }
+            Ok(())
+        })
     }
 
     /// Only the serving leader takes input and runs agents. Elsewhere they fail with
@@ -688,7 +731,18 @@ impl Runtime {
     /// What this runtime's log has to write, for a node that shares its journal. The node makes it
     /// durable, then calls [`Runtime::persisted`] before it changes this runtime again.
     pub(crate) fn take_writes(&mut self) -> Vec<Write> {
-        self.replica.take_writes()
+        let mut writes = self.replica.take_writes();
+        if let Some(index) = self.pending_install {
+            let restore = writes
+                .iter_mut()
+                .find(|write| matches!(write, Write::Restore(_)))
+                .expect("Raft queued a snapshot before preparing its store");
+            if let Write::Restore(snapshot) = restore {
+                assert_eq!(snapshot.get_metadata().index, index);
+                *restore = Write::Install(mem::take(snapshot));
+            }
+        }
+        writes
     }
 
     pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
@@ -699,6 +753,9 @@ impl Runtime {
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
         self.change(|runtime| {
+            if let Some(index) = runtime.pending_install.take() {
+                runtime.store.activate(index)?;
+            }
             runtime.replica.persisted();
             runtime.catch_up()
         })?;
@@ -1026,9 +1083,14 @@ impl Runtime {
         // may also hold what later entries wrote, which the follower then writes again.
         let store = &self.store;
         self.replica.fill_snapshots(|data| {
-            if data.len() > record::MAX_SNAPSHOT
-                || (!record::has_store(data)?
-                    && !store.each(|id, state| record::append_snapshot_state(data, id, &state))?)
+            let metadata = record::metadata_len(data)?;
+            if metadata > record::MAX_SNAPSHOT {
+                return Err(Error::Busy);
+            }
+            if self.streaming {
+                data.truncate(metadata);
+            } else if metadata == data.len()
+                && !store.each(|id, state| record::append_snapshot_state(data, id, &state))?
             {
                 return Err(Error::Busy);
             }

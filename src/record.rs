@@ -345,7 +345,7 @@ impl Batch {
     }
 }
 
-/// Raft installs one contiguous image. The TCP layer streams it in smaller blocks.
+/// Bounds the contiguous Raft image. TCP carries key/value rows separately.
 pub(crate) const MAX_SNAPSHOT: usize = 256 << 20;
 
 fn state_size(state: &State) -> usize {
@@ -374,16 +374,17 @@ pub(crate) fn append_snapshot_state(out: &mut Vec<u8>, agent: AgentId, state: &S
     true
 }
 
-/// Store records are appended only for transmission. A received snapshot already carries
-/// this suffix, so forwarding it must not append another copy.
-pub(crate) fn has_store(bytes: &[u8]) -> Result<bool> {
+/// Embedded peers and older journals can carry an inline suffix of state records.
+/// The network server replaces that suffix with a fresh, pinned store scan.
+pub(crate) fn metadata_len(bytes: &[u8]) -> Result<usize> {
     let mut entry = Reader(bytes);
     while !entry.0.is_empty() {
+        let offset = bytes.len() - entry.0.len();
         if Reader(entry.bytes()?).byte()? == 8 {
-            return Ok(true);
+            return Ok(offset);
         }
     }
-    Ok(false)
+    Ok(bytes.len())
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {

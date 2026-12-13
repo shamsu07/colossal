@@ -1,5 +1,6 @@
 //! Agents' state on disk: what their finished invocations wrote, as far as the log has committed.
-//! Knows nothing of the log. Memory holds only what the store caches (L6-D4).
+//! The log supplies checkpoint bounds. Transfers scan a pinned view and build the replacement
+//! on disk in bounded batches (L6-D4).
 //!
 //! A write is durable once a later [`Store::sync`] returns. Each commit binds the values to a
 //! journal, partition, and applied index. Each write sets keys to what the log says and none
@@ -12,8 +13,14 @@
 //! long values are written about once (L2-D4). A B-tree also writes each value once per put, but
 //! rewrites a whole page for a small one; gate G2.4 will tell whether that is too much.
 
+mod rows;
+mod stage;
+
+pub(crate) use rows::Rows;
+pub(crate) use stage::{Stage, recover, require_settled};
+
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use redb::{
     Database, Durability, Error, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
@@ -28,14 +35,20 @@ const STATE: TableDefinition<(u64, &str), &str> = TableDefinition::new("state");
 /// One row, in the same transaction as the last write.
 const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("position");
 
-/// Allow up to 256 MiB of cache across a node's 16 partitions.
+/// Cache per store. A node with 16 partitions allows 256 MiB plus one receiving store.
 const CACHE: usize = 16 << 20;
 
 pub(crate) struct Store {
     database: Database,
+    path: PathBuf,
     journal: u128,
     group: u64,
     applied: u64,
+}
+
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
 }
 
 impl Store {
@@ -61,12 +74,12 @@ impl Store {
             }
             let database = builder.create(path).map_err(Error::from)?;
             initialize(&database, journal, group)?;
-            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-            File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
+            sync_parent(path)?;
             (database, 0)
         };
         Ok(Self {
             database,
+            path: path.to_owned(),
             journal,
             group,
             applied,

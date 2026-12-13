@@ -10,6 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use raft::eraftpb::MessageType;
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
@@ -68,6 +69,9 @@ impl Node {
         worker: &Path,
         mut gateways: Gateways,
     ) -> Result<()> {
+        for runtime in self.partitions.values_mut() {
+            runtime.stream_snapshots();
+        }
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
         let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
@@ -116,7 +120,7 @@ impl Node {
             for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
             }
-            server.send(self);
+            server.send(self)?;
         }
     }
 
@@ -411,18 +415,35 @@ impl Server {
                     open = false;
                     break;
                 }
-                let decoded = if frame.first() == Some(&transfer::BLOCK) {
-                    self.incoming.receive(id, &frame)
+                if frame.first() == Some(&transfer::BLOCK) {
+                    let sender = connection.tls.as_ref().and_then(|tls| tls.principal());
+                    match self.incoming.receive(id, &frame, node, sender) {
+                        Ok(Some((partition, message, stage))) => {
+                            let runtime = node
+                                .partitions
+                                .get_mut(&partition)
+                                .expect("checked at start");
+                            runtime.receive_staged(message, stage)?;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("snapshot transfer dropped: {err}");
+                            open = false;
+                            break;
+                        }
+                    }
                 } else {
-                    Request::decode(&frame).map(Some)
-                };
-                match decoded {
-                    Ok(Some(request)) => connection.dispatch(id, node, request)?,
-                    Ok(None) => {}
-                    Err(_) => {
+                    let Ok(request) = Request::decode(&frame) else {
+                        open = false;
+                        break;
+                    };
+                    // TCP snapshots must pass through the verified store installer.
+                    if matches!(&request, Request::Raft(_, m) if m.msg_type() == MessageType::MsgSnapshot || m.snapshot.is_some())
+                    {
                         open = false;
                         break;
                     }
+                    connection.dispatch(id, node, request)?;
                 }
             }
             if !open {
@@ -442,19 +463,45 @@ impl Server {
     }
 
     /// Sends what `node` has produced, and as much as the network takes now.
-    fn send(&mut self, node: &mut Node) {
+    fn send(&mut self, node: &mut Node) -> Result<()> {
         // A continuation on a replacement connection cannot complete an old image.
         // Drop a stalled socket too, so the receiver discards its prefix immediately.
-        if let Some(old) = self
-            .outgoing
-            .take_if(|transfer| transfer.expired() || !self.peers.contains_key(&transfer.peer))
-        {
+        if let Some(old) = self.outgoing.take_if(|transfer| {
+            transfer.expired()
+                || !self.peers.contains_key(&transfer.peer)
+                || !node.partitions[&transfer.partition].leads(transfer.term)
+        }) {
             self.peers.remove(&old.peer);
+            node.partitions
+                .get_mut(&old.partition)
+                .expect("local group")
+                .snapshot_sent(old.peer, old.term, false);
         }
         for (peer, request) in node.take_messages() {
-            self.send_to(peer, request);
+            self.connect(peer);
+            match request {
+                Request::Raft(partition, message)
+                    if message.msg_type() == MessageType::MsgSnapshot =>
+                {
+                    let runtime = node.partitions.get_mut(&partition).expect("local group");
+                    if self.outgoing.is_none()
+                        && self.peers.contains_key(&peer)
+                        && runtime.leads(message.term)
+                    {
+                        let rows = runtime.store().rows()?;
+                        self.outgoing = Some(Outgoing::start(partition, message, rows)?);
+                    } else {
+                        runtime.snapshot_sent(peer, message.term, false);
+                    }
+                }
+                request => {
+                    if let Some(connection) = self.peers.get_mut(&peer) {
+                        connection.send(&request.encode());
+                    }
+                }
+            }
         }
-        self.send_block();
+        self.send_block(node)?;
         for (connection, reply) in node.take_replies() {
             if let Some(connection) = self.accepted.get_mut(&connection) {
                 connection.send(&reply.encode());
@@ -468,55 +515,48 @@ impl Server {
             open
         });
         self.peers.retain(|_, connection| connection.flush());
+        Ok(())
     }
 
     /// Send at most one block per turn. Heartbeats and append responses take priority.
-    fn send_block(&mut self) {
+    fn send_block(&mut self, node: &mut Node) -> Result<()> {
         let Some(transfer) = &mut self.outgoing else {
-            return;
+            return Ok(());
         };
-        let Some(connection) = self.peers.get_mut(&transfer.peer) else {
-            self.outgoing = None;
-            return;
-        };
+        let connection = self.peers.get_mut(&transfer.peer).expect("checked above");
         if connection.unsent.bytes().len() < transfer::CHUNK {
-            let (block, done) = transfer.next();
+            let (block, done) = transfer.next()?;
             connection.send(&block);
             if done {
+                node.partitions
+                    .get_mut(&transfer.partition)
+                    .expect("local group")
+                    .snapshot_sent(transfer.peer, transfer.term, true);
                 self.outgoing = None;
             }
         }
+        Ok(())
     }
 
-    /// Drops `request` if the peer can't be reached; Raft and resent mail make up for it.
-    fn send_to(&mut self, peer: u64, request: Request) {
-        if !self.peers.contains_key(&peer) {
-            if self
+    fn connect(&mut self, peer: u64) {
+        if self.peers.contains_key(&peer)
+            || self
                 .refused
                 .get(&peer)
                 .is_some_and(|at| at.elapsed() < RECONNECT)
-            {
-                return;
-            }
-            let Some(address) = self.nodes.get(&peer) else {
-                return;
-            };
-            let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
-                .and_then(|stream| Connection::new(stream, self, Some(peer)));
-            let Ok(connection) = connected else {
-                self.refused.insert(peer, Instant::now());
-                return;
-            };
-            self.peers.insert(peer, connection);
-        }
-        if matches!(&request, Request::Raft(_, message) if message.snapshot.as_ref().is_some_and(|snap| snap.data.len() > transfer::CHUNK))
         {
-            if self.outgoing.is_none() {
-                self.outgoing = Outgoing::start(peer, request);
-            }
-        } else if let Some(connection) = self.peers.get_mut(&peer) {
-            connection.send(&request.encode());
+            return;
         }
+        let Some(address) = self.nodes.get(&peer) else {
+            return;
+        };
+        let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
+            .and_then(|stream| Connection::new(stream, self, Some(peer)));
+        let Ok(connection) = connected else {
+            self.refused.insert(peer, Instant::now());
+            return;
+        };
+        self.peers.insert(peer, connection);
     }
 }
 

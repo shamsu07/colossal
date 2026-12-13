@@ -47,8 +47,8 @@ const ENTRY: u8 = 0;
 const STATE: u8 = 1;
 const COMPACT: u8 = 2;
 const RESTORE: u8 = 3;
-/// A local snapshot moved to the beginning of the file by a rewrite. Unlike a snapshot that
-/// arrived from a peer, this one depends on the local store.
+/// A snapshot that replaces the log and requires a local store checkpoint.
+/// Used by rewrites and by peer transfers with a separately synced store.
 const BASE: u8 = 4;
 
 const FORMAT: &[u8; 8] = b"COLWAL\0\x02";
@@ -89,6 +89,8 @@ pub(crate) enum Write {
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
     Restore(Snapshot),
+    /// As Restore, with the peer's state in a durable checkpoint instead of the frame.
+    Install(Snapshot),
 }
 
 /// Where one group's live frames are.
@@ -232,8 +234,6 @@ impl Journal {
             let mut bytes = Vec::new();
             push_frame(&mut bytes, &body);
             file.write_all(&bytes)?;
-            file.sync_all()?;
-            sync_dir(path)?;
             bytes
         } else {
             fs::read(path)?
@@ -252,8 +252,11 @@ impl Journal {
         }
         if len < bytes.len() as u64 {
             file.set_len(len)?;
-            file.sync_all()?;
         }
+        // A process kill can leave a complete append or a rewrite rename only in
+        // the OS cache. Make the recovered log durable before promoting any store.
+        file.sync_all()?;
+        sync_dir(path)?;
         let (saved, groups) = groups
             .into_iter()
             .map(|(id, (saved, group))| ((id, saved), (id, group)))
@@ -308,6 +311,13 @@ impl Journal {
                 let span = self.frame(&mut frames, RESTORE, id, &snapshot);
                 let group = self.groups.entry(id).or_default();
                 group.restore(snapshot.get_metadata().index, span);
+            }
+            Write::Install(snapshot) => {
+                let span = self.frame(&mut frames, BASE, id, &snapshot);
+                let group = self.groups.entry(id).or_default();
+                let index = snapshot.get_metadata().index;
+                group.restore(index, span);
+                group.minimum = index;
             }
         }
         self.file.write_all(&frames)?;
@@ -908,10 +918,11 @@ fn check_fresh(path: &Path, standalone: bool) -> Result<()> {
     if !standalone {
         let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         for entry in fs::read_dir(dir.unwrap_or(Path::new(".")))? {
-            if entry?
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(b"partition-")
+            let name = entry?.file_name();
+            let name = name.as_encoded_bytes();
+            if name.starts_with(b"partition-")
+                || (name.starts_with(b".colossal-")
+                    && (name.ends_with(b".ready") || name.ends_with(b".receiving")))
             {
                 return Err(Error::Corrupt(
                     "journal: existing partition files require migration or a complete restore"
@@ -1148,6 +1159,8 @@ mod tests {
         for previous in [
             "partition-0",
             "partition-0.store",
+            ".colossal-abcd-0.ready",
+            ".colossal-abcd-0.receiving",
             "journal.archive",
             "journal.store",
         ] {
@@ -1185,6 +1198,22 @@ mod tests {
             (0, 7),
             "a peer snapshot includes state"
         );
+    }
+
+    #[test]
+    fn a_streamed_checkpoint_is_required_before_and_after_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![Write::Install(snapshot(9))]).unwrap();
+        journal.sync().unwrap();
+        assert_eq!(journal.store_range(0), (9, 9));
+        drop(journal);
+        let mut journal = open(&path);
+        assert_eq!(journal.store_range(0), (9, 9));
+        journal.rewrite().unwrap();
+        drop(journal);
+        assert_eq!(open(&path).store_range(0), (9, 9));
     }
 
     #[test]

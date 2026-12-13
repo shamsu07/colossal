@@ -209,8 +209,12 @@ impl Replica {
         Ok(self.node.step(message)?)
     }
 
-    pub(crate) fn take_messages(&mut self) -> Vec<Message> {
+    pub(crate) fn take_messages(&mut self, streaming: bool) -> Vec<Message> {
         let messages = mem::take(&mut self.outbox);
+        if streaming {
+            // The server reports completion when it queues the last block.
+            return messages;
+        }
         for message in &messages {
             if message.msg_type() == MessageType::MsgSnapshot {
                 // The caller may lose it. If it does, the follower turns down the entries after
@@ -220,6 +224,17 @@ impl Replica {
             }
         }
         messages
+    }
+
+    pub(crate) fn snapshot_sent(&mut self, peer: u64, term: u64, success: bool) {
+        if self.is_leader() && self.term() == term {
+            let status = if success {
+                SnapshotStatus::Finish
+            } else {
+                SnapshotStatus::Failure
+            };
+            self.node.report_snapshot(peer, status);
+        }
     }
 
     /// Runs raft-rs's ready loop and returns the newly committed entries that are durable here,
@@ -743,7 +758,7 @@ mod tests {
                 node.advance();
             }
             node.fill_snapshots(|_| Ok(())).unwrap();
-            network.extend(node.take_messages());
+            network.extend(node.take_messages(false));
         }
     }
 
