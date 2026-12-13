@@ -84,6 +84,19 @@ impl Node {
                 workers.poll_fds().chain(gateways.poll_fds()),
                 deadline,
             )?;
+            // A quorum reply can commit an already durable input. Flush its
+            // receipt before the next batch can block on a different disk sync.
+            let start = self.replies.len();
+            self.collect_receipts();
+            for (id, reply) in self.replies.drain(start..) {
+                if let Some(connection) = server.accepted.get_mut(&id) {
+                    connection.send(&reply.encode());
+                    if !connection.flush() {
+                        server.accepted.remove(&id);
+                        server.incoming.close(id);
+                    }
+                }
+            }
             workers.pump()?;
             gateways.pump();
             if Instant::now() >= next {

@@ -444,11 +444,32 @@ impl Node {
         }
     }
 
+    /// Only receipts released by an applied commit or by loss of leadership.
+    /// Requests held for a future commit stay in their runtime.
+    fn collect_receipts(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        for receipt in self
+            .partitions
+            .values_mut()
+            .flat_map(Runtime::take_receipts)
+        {
+            let (token, committed) = match receipt {
+                Receipt::Committed(token) => (token, true),
+                Receipt::Unknown(token) => (token, false),
+            };
+            if let Some((connection, reply)) = self.held.remove(&token) {
+                let reply = if committed { reply } else { Reply::Unknown };
+                self.replies.push((connection, reply));
+            }
+        }
+    }
+
     /// Gathers what the partitions have produced: Raft messages, mail for each partition's leader,
     /// and replies whose input has committed.
     fn collect(&mut self) {
         let mut mail = Vec::new();
-        let mut receipts = Vec::new();
         for (&partition, runtime) in &mut self.partitions {
             for message in runtime.take_messages() {
                 let to = message.to;
@@ -456,7 +477,6 @@ impl Node {
                     .push((to, Request::Raft(partition, Box::new(message))));
             }
             mail.extend(runtime.take_mail());
-            receipts.extend(runtime.take_receipts());
         }
         for (partition, reads) in &mut self.reads {
             let runtime = &self.partitions[partition];
@@ -485,16 +505,7 @@ impl Node {
                 reads.queue.pop_front();
             }
         }
-        for receipt in receipts {
-            let (token, committed) = match receipt {
-                Receipt::Committed(token) => (token, true),
-                Receipt::Unknown(token) => (token, false),
-            };
-            if let Some((connection, reply)) = self.held.remove(&token) {
-                let reply = if committed { reply } else { Reply::Unknown };
-                self.replies.push((connection, reply));
-            }
-        }
+        self.collect_receipts();
         for mail in mail {
             match self.partitions.get(&mail.to()).and_then(Runtime::leader) {
                 Some(leader) if leader == self.id => self.deliver(mail),
@@ -610,14 +621,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_leader_can_replicate_before_sync_but_cannot_ack_a_failed_write() {
-        let dir = tempfile::tempdir().unwrap();
+    fn elected_nodes(path: &Path) -> BTreeMap<u64, Node> {
         let mut nodes: BTreeMap<_, _> = (1..=3)
             .map(|id| {
                 let mut node =
-                    Node::open(&dir.path().join(id.to_string()), id, cluster(0, &[1, 2, 3]))
-                        .unwrap();
+                    Node::open(&path.join(id.to_string()), id, cluster(0, &[1, 2, 3])).unwrap();
                 node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
                     .unwrap();
                 (id, node)
@@ -634,6 +642,57 @@ mod tests {
                 nodes.get_mut(&to).unwrap().receive(0, request).unwrap();
             }
         }
+        nodes
+    }
+
+    #[test]
+    fn only_durable_receipts_can_leave_before_the_next_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut nodes = elected_nodes(dir.path());
+        let id = nodes
+            .values()
+            .find(|n| n.serves(Partition::ALL).is_some())
+            .unwrap()
+            .id;
+        let mut leader = nodes.remove(&id).unwrap();
+        let send = |id| Request::Send {
+            request: RequestId(id),
+            agent: AgentId(1),
+            event: vec![],
+        };
+        leader.receive(1, send(1)).unwrap();
+        leader.propose().unwrap();
+        leader.collect_receipts();
+        assert!(
+            leader.replies.is_empty(),
+            "local sync alone is insufficient"
+        );
+
+        let (peer, append) = leader.take_messages().into_iter().find(|(_, request)| {
+            matches!(request, Request::Raft(_, message) if !message.entries.is_empty())
+        }).unwrap();
+        let follower = nodes.get_mut(&peer).unwrap();
+        follower.receive(0, append).unwrap();
+        follower.propose().unwrap();
+        for (to, reply) in follower.take_messages() {
+            if to == id {
+                leader.receive(0, reply).unwrap();
+            }
+        }
+
+        leader.receive(2, send(2)).unwrap();
+        leader.collect_receipts();
+        assert_eq!(mem::take(&mut leader.replies), [(1, Reply::Done)]);
+        assert_eq!(leader.held.len(), 1);
+        leader.journal.fail_next_write();
+        assert!(leader.propose().is_err());
+        assert!(leader.take_replies().is_empty());
+    }
+
+    #[test]
+    fn a_leader_can_replicate_before_sync_but_cannot_ack_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut nodes = elected_nodes(dir.path());
         let leader = nodes
             .values_mut()
             .find(|node| node.serves(Partition::ALL).is_some())
