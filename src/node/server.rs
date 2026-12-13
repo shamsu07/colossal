@@ -91,6 +91,8 @@ impl Node {
                 server.send_replies(self.replies.drain(..));
             }
             workers.pump()?;
+            let until = Instant::now() + Duration::from_micros(500);
+            workers.dispatch_warm(until)?;
             gateways.pump();
             if Instant::now() >= next {
                 next += TICK;
@@ -111,6 +113,7 @@ impl Node {
                 }
             }
             dispatch.resume(self)?;
+            self.fill_batch(&mut workers, until)?;
             dispatch.enqueue(self.propose_with(|peer, request| {
                 // Never wait for a connect before syncing our own journal.
                 let Some(connection) = server.peers.get_mut(&peer) else {
@@ -122,12 +125,37 @@ impl Node {
                 }
                 true
             })?);
+            server.send(self)?;
             dispatch.start(self, &mut gateways)?;
+            workers.dispatch()?;
             for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
             }
-            server.send(self)?;
         }
+    }
+
+    /// Fast steps can join this batch without waiting for another disk sync.
+    /// Never wait for a worker or keep a busy group in the loop indefinitely.
+    fn fill_batch(&mut self, workers: &mut Workers, until: Instant) -> Result<()> {
+        for _ in 0..8 {
+            if Instant::now() >= until {
+                break;
+            }
+            for job in self.take_up_to(workers.capacity())? {
+                workers.enqueue(job)?;
+                workers.dispatch_warm(until)?;
+            }
+            workers.pump()?;
+            workers.dispatch_warm(until)?;
+            let answers = workers.take_answers();
+            if answers.is_empty() {
+                break;
+            }
+            for answer in answers {
+                self.finish(answer);
+            }
+        }
+        Ok(())
     }
 
     fn write_queues(&self, out: &mut impl Write) -> io::Result<()> {

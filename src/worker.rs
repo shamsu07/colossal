@@ -66,6 +66,8 @@ pub struct Workers {
     running: HashMap<TenantId, Vec<Worker>>,
     queue: Queue,
     answers: Vec<Answer>,
+    /// A retry needs a fresh process. Keep its slot until after the journal sync.
+    retry: Vec<Job>,
     attempt: u64,
 }
 
@@ -115,6 +117,7 @@ impl Workers {
             running: HashMap::new(),
             queue: Queue::default(),
             answers: Vec::new(),
+            retry: Vec::new(),
             attempt: 0,
         }
     }
@@ -140,16 +143,23 @@ impl Workers {
     /// Keep at most one wave of jobs waiting behind the running wave. Until there is room
     /// the runtime can leave the agent's state on disk.
     pub(crate) fn capacity(&self) -> usize {
-        (2 * self.cores).saturating_sub(self.busy().count() + self.queue.len() + self.answers.len())
+        (2 * self.cores).saturating_sub(
+            self.busy().count() + self.queue.len() + self.answers.len() + self.retry.len(),
+        )
     }
 
     /// Hands `job` to a worker, or queues it until one is free. Fails as [`Workers::run`] does.
     pub(crate) fn start(&mut self, job: Job) -> Result<()> {
+        self.enqueue(job)?;
+        self.dispatch()
+    }
+
+    pub(crate) fn enqueue(&mut self, job: Job) -> Result<()> {
         if self.capacity() == 0 {
             return Err(Error::Busy);
         }
         self.queue.push(job);
-        self.dispatch()
+        Ok(())
     }
 
     pub(crate) fn take_answers(&mut self) -> Vec<Answer> {
@@ -172,7 +182,6 @@ impl Workers {
     /// Advances the pipes without waiting. An overdue worker cannot publish a guest failure.
     pub(crate) fn pump(&mut self) -> Result<()> {
         let now = Instant::now();
-        let mut retry = Vec::new();
         let mut fault = None;
         for (tenant, workers) in &mut self.running {
             workers.retain_mut(|worker| {
@@ -195,7 +204,7 @@ impl Workers {
                     Ok(Some(Reply::Diverged)) => {
                         fault = Some(Error::Diverged(out.job.agent));
                     }
-                    Ok(None) | Err(_) if !out.retry => retry.push(out.job),
+                    Ok(None) | Err(_) if !out.retry => self.retry.push(out.job),
                     Ok(None) | Err(_) => {
                         fault = Some(Error::Worker {
                             agent: out.job.agent,
@@ -210,10 +219,7 @@ impl Workers {
         if let Some(err) = fault {
             return Err(err);
         }
-        for job in retry {
-            self.launch(job, true)?;
-        }
-        self.dispatch()
+        Ok(())
     }
 
     fn busy(&self) -> impl Iterator<Item = &Worker> {
@@ -233,15 +239,41 @@ impl Workers {
                 Err(err) => return Err(io::Error::from(err).into()),
             }
         }
-        self.pump()
+        self.pump()?;
+        self.dispatch()
+    }
+
+    /// Before a sync, reuse only an idle worker already holding the next
+    /// tenant's template. Never bypass a cold tenant to run a warm one.
+    pub(crate) fn dispatch_warm(&mut self, until: Instant) -> Result<()> {
+        if !self.retry.is_empty() {
+            return Ok(());
+        }
+        let mut busy = self.busy().count();
+        while busy < self.cores && Instant::now() < until {
+            let Some(job) = self.queue.pop_if(|job| {
+                self.running
+                    .get(&job.tenant)
+                    .and_then(|workers| workers.iter().find(|w| w.out.is_none()))
+                    .is_some_and(|worker| worker.templates.iter().any(|t| t.is(&job.template)))
+            }) else {
+                break;
+            };
+            self.launch(job, false)?;
+            busy += 1;
+        }
+        Ok(())
     }
 
     /// Starts waiting steps on the cores that are free. A tenant gets a new worker only when its
     /// others are busy, so it never has more than there are cores.
-    fn dispatch(&mut self) -> Result<()> {
+    pub(crate) fn dispatch(&mut self) -> Result<()> {
+        for job in mem::take(&mut self.retry) {
+            self.launch(job, true)?;
+        }
         let mut busy = self.busy().count();
         while busy < self.cores
-            && let Some(job) = self.queue.pop()
+            && let Some(job) = self.queue.pop_if(|_| true)
         {
             self.launch(job, false)?;
             busy += 1;
@@ -404,11 +436,14 @@ impl Queue {
         self.waiting.entry(job.tenant).or_default().push_back(job);
     }
 
-    fn pop(&mut self) -> Option<Job> {
-        let (&tenant, _) = self
+    fn pop_if(&mut self, ready: impl FnOnce(&Job) -> bool) -> Option<Job> {
+        let (&tenant, jobs) = self
             .waiting
             .iter()
             .min_by_key(|(tenant, _)| self.used(**tenant))?;
+        if !ready(jobs.front()?) {
+            return None;
+        }
         self.clock = self.used(tenant);
         let jobs = self.waiting.get_mut(&tenant)?;
         let job = jobs.pop_front();
@@ -676,6 +711,54 @@ mod tests {
     }
 
     #[test]
+    fn warm_dispatch_respects_the_tenant_order_and_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_worker(dir.path(), "exec sleep 60");
+        let mut workers = Workers::new(&program);
+        workers.cores = 1;
+        let warm = step_for(2, 2);
+        let mut idle = Worker::start(&program).unwrap();
+        idle.templates.push(warm.template.clone());
+        workers.running.insert(warm.tenant, vec![idle]);
+        workers.enqueue(step_for(1, 1)).unwrap();
+        workers.enqueue(warm).unwrap();
+        workers.dispatch_warm(Instant::now() + SECOND).unwrap();
+        assert_eq!(workers.queue.len(), 2, "cold tenant must go first");
+        assert_eq!(take(&mut workers.queue, SECOND), 1);
+        workers.dispatch_warm(Instant::now()).unwrap();
+        assert_eq!(workers.queue.len(), 1);
+        workers.dispatch_warm(Instant::now() + SECOND).unwrap();
+        assert_eq!(workers.queue.len(), 0);
+        assert_eq!(workers.busy().count(), 1);
+    }
+
+    #[test]
+    fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+        workers.cores = 1;
+        workers.enqueue(step_for(1, 1)).unwrap();
+        workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
+        assert_eq!(workers.attempt, 0);
+        assert_eq!(workers.capacity(), 1);
+
+        workers.step_time = Duration::ZERO;
+        workers.dispatch().unwrap();
+        workers.pump().unwrap();
+        assert_eq!(workers.retry.len(), 1);
+        assert_eq!(workers.capacity(), 1);
+        workers.enqueue(step_for(2, 2)).unwrap();
+        workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
+        assert_eq!(workers.attempt, 1);
+        assert_eq!(workers.capacity(), 0);
+
+        workers.dispatch().unwrap();
+        assert_eq!(workers.attempt, 2);
+        assert!(workers.busy().next().unwrap().out.as_ref().unwrap().retry);
+        assert_eq!(workers.queue.len(), 1);
+    }
+
+    #[test]
     fn a_step_waits_for_a_free_core_whichever_tenant_it_is_for() {
         let dir = tempfile::tempdir().unwrap();
         let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
@@ -700,7 +783,7 @@ mod tests {
 
     /// Takes the next step from `queue` and runs it for `time` on the only core. Returns its agent.
     fn take(queue: &mut Queue, time: Duration) -> u64 {
-        let job = queue.pop().unwrap();
+        let job = queue.pop_if(|_| true).unwrap();
         queue.charge(job.tenant, time);
         job.agent.0
     }
