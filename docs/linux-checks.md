@@ -1,0 +1,134 @@
+# Linux v1 checks
+
+The [runner](../scripts/v1-linux.sh) executes on the current host only. Use three
+disposable Linux machines with independent durable storage and a private network.
+Use a fourth load host or place the client on node 3 and keep it online throughout
+the crash drill. Use the same placement across trials. Separate IP addresses
+alone cannot establish independent failure domains.
+
+Use a clean checkout of the same commit on each host. Install Bash, the pinned
+Rust toolchain and Wasm target, the cached locked dependencies, protoc, OpenSSL,
+Git, coreutils, util-linux and procps. The test account must be unprivileged and
+able to run workers with Landlock ABI 3, seccomp and loopback sockets. Run
+commands from the repository root. Keep the checkout on the drive being measured.
+Use a short absolute checkout path so the Unix socket isolation drill fits.
+
+Provision [mutual TLS](transport.md) before testing. Place the node identity on
+each node under `target/tls/node`. On the load host, give each tenant its own
+client principal and directory. The wrapper accepts IPv4 addresses in node ID
+order and checks for distinct addresses. Replace the example addresses and
+network description below.
+
+## One trial
+
+Choose a **fresh RUN on every trial**, including repeats and depth changes.
+Use the same name on all participating hosts. Run the following on each,
+including the client. A colocated client shares that node's preflight.
+
+```bash
+export RUN=d0-trial1 DEPTH=0 TENANTS=1
+export COLOSSAL_LOAD_NODES=192.0.2.10:9000,192.0.2.11:9000,192.0.2.12:9000
+export COLOSSAL_TEST_NETWORK='10 GbE on one switch, load client on node 3'
+export COLOSSAL_SEEDS=20
+scripts/v1-linux.sh preflight "$RUN"
+```
+
+Preflight records hostname, boot time, CPU, memory, kernel, filesystem, storage
+and build metadata. It runs the isolation, authentication and seeded fault
+tests, builds the release binaries and exports the workload. The runner checks
+for changes to tracked sources and verifies the same hostname, revision and
+artifact hashes before each operation. Compare the revisions, hardware
+descriptions, clean Git status and generated Wasm hashes across hosts. Keep all
+failed attempts. A failed drill or unavailable sandbox is a failed preflight.
+The simulation uses consecutive seeds starting at zero. Increase
+`COLOSSAL_SEEDS` to 200 for the extended run. The load harness uses consecutive
+per-agent sequences and a wall-clock deadline.
+
+On each node, set its own `NODE_ID` to 1, 2 or 3 and run the server in the
+foreground. Preserve the same ID, keys, topology and storage for recovery.
+
+```bash
+export NODE_ID=1 COLOSSAL_NODE_TLS=target/tls/node
+scripts/v1-linux.sh start "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
+```
+
+On the load host, in a shell with the same trial environment, run the following
+once all three servers are up. The first 64 inputs prepare agents before the
+timed batches. The harness verifies the sequences, counts and final values.
+
+```bash
+export COLOSSAL_LOAD_TLS=target/tls/client-1
+scripts/v1-linux.sh load "$RUN" "$DEPTH" "$TENANTS"
+```
+
+## Matrix and sustained load
+
+Use three fresh trials at depth 0 and three at depth 3, representing one and
+eight partitions. Leave `COLOSSAL_LOAD_CLIENTS`, `COLOSSAL_LOAD_SECONDS`,
+`COLOSSAL_LOAD_ROUNDS` and `COLOSSAL_LOAD_WARM` unset for the baseline. This
+runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
+acknowledgement rates, p50, p99 and elapsed time through verification. Compare
+against G3.2 in the design. For separate warm-connection trials, set
+`COLOSSAL_LOAD_WARM=1` on the client and label those results.
+
+For a mixed-tenant run, repeat preflight and start on fresh storage with
+`RUN=mixed-d3-trial1`, `DEPTH=3` and `TENANTS=2`. The 1,000 agent IDs alternate
+between tenants 1 and 2. On the load host use the following settings for ten
+one-minute batches. Each batch drains and verifies before the next begins.
+A steady stream without intervening drains needs one longer batch.
+
+```bash
+export COLOSSAL_LOAD_TLS=target/tls/client-1,target/tls/client-2
+export COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_SECONDS=60 COLOSSAL_LOAD_ROUNDS=10
+scripts/v1-linux.sh load "$RUN" "$DEPTH" "$TENANTS"
+```
+
+## Loss of a machine
+
+Use a separate fresh trial. Keep a timestamped operator log of host identity,
+quorum availability, fault injection, fencing, restart and verification.
+The runner never controls power or replaces a disk.
+
+1. Keep the client's `target/v1-linux/$RUN/client` on storage independent of
+   the victim. After the final batch the harness syncs a manifest of all 1,000
+   counts, including idle agents, before its final quorum verification. Wait for
+   `load` to finish and check that `counts` and `counts.sha256` exist. Stop
+   sending new work so the expected values remain meaningful.
+2. With the test operator's authorization, abruptly power off one disposable
+   node through the lab's management plane. Fence it and confirm it cannot
+   write or contact peers. Keep the other two running. Record the actual
+   power-loss method. A process kill exercises a different failure mode.
+3. Run the following on the client while the machine is down.
+
+   ```bash
+   scripts/v1-linux.sh verify "$RUN" "$DEPTH" "$TENANTS"
+   ```
+
+4. Bring back the same machine and disk. Confirm there is no second process
+   with this identity. Restore its original environment and rejoin with
+   `restart`. This requires its original journal and unchanged topology. Retain
+   the original trial directory and skip preflight on the recovered node.
+
+   ```bash
+   scripts/v1-linux.sh restart "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
+   ```
+
+   Compare the start and restart boot times in `node-$NODE_ID.log` with the
+   management plane's power events. Boot times alone cannot prove a power cut.
+
+5. Verify again. Then, once the recovered machine is available, fence the
+   other non-client host and repeat verification. This quorum must include
+   the recovered node. Restore the second host with its own original ID and
+   verify with all three online. Never deliberately remove both peers at once.
+
+The standard drill checks committed, drained work. In a separate trial, inject
+a loss during the sustained run while the client and a quorum remain online.
+Preserve failures and any captured manifest. A missing or truncated manifest
+does not establish recovery. A successful later verification does not erase
+an earlier timeout. This drill tests recovery with the original disk. Exercise
+[backup restoration](storage.md) separately for permanent disk loss.
+
+Archive each host's logs from `target/v1-linux/$RUN` with the operator timeline.
+Include the client topology, counts, checksums and every verification log.
+Exclude private keys, data directories and sensitive host details from public
+reports. Report all trials, including failures and placement differences.

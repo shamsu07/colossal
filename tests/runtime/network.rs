@@ -116,16 +116,25 @@ struct Nodes {
     /// `colossal node`'s arguments after the node's id.
     args: Vec<String>,
     running: BTreeMap<u64, Child>,
+    authenticated: bool,
 }
 
 impl Nodes {
     /// Starts a cluster whose partitions have depth `depth`.
     fn start(depth: u8, agents: &[(AgentId, &[u8])]) -> Self {
-        Self::with_tenants(depth, agents, 1)
+        Self::with_tenants(depth, agents, 1, false)
     }
 
-    fn with_tenants(depth: u8, agents: &[(AgentId, &[u8])], tenants: u64) -> Self {
+    fn with_tenants(
+        depth: u8,
+        agents: &[(AgentId, &[u8])],
+        tenants: u64,
+        authenticated: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        if authenticated {
+            super::auth::certificates(dir.path());
+        }
         // Ports the system chose a moment ago, which nothing else on localhost should take first.
         let listeners: Vec<_> = (0..3)
             .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
@@ -166,6 +175,7 @@ impl Nodes {
             cluster,
             args,
             running: BTreeMap::new(),
+            authenticated,
         };
         for id in 1..=3 {
             nodes.restart(id);
@@ -176,13 +186,18 @@ impl Nodes {
     /// Starts node `id`, or starts it again from its journal.
     fn restart(&mut self, id: u64) {
         let dir = self.dir.path().join(id.to_string());
-        let child = Command::new(NODE)
+        let mut command = Command::new(NODE);
+        command
             .arg("node")
             .arg(dir)
             .arg(id.to_string())
-            .args(&self.args)
-            .spawn()
-            .unwrap();
+            .args(&self.args[..2]);
+        if self.authenticated {
+            command
+                .arg("--tls")
+                .arg(self.dir.path().join(format!("node-{id}")));
+        }
+        let child = command.args(&self.args[2..]).spawn().unwrap();
         self.running.insert(id, child);
     }
 
@@ -446,9 +461,58 @@ fn load() {
         env::var("COLOSSAL_LOAD_DEPTH").map_or_else(|_| vec![0, 3], |s| vec![s.parse().unwrap()]);
     for depth in depths {
         assert!(matches!(depth, 0 | 3));
-        let mut nodes = Nodes::with_tenants(depth, &agents, tenants);
+        let mut nodes = Nodes::with_tenants(depth, &agents, tenants, false);
         run_load(&nodes.cluster.clone(), Some(&mut nodes));
     }
+}
+
+/// Exercise the same TLS client and recovery manifest as the Linux runner. This
+/// kills processes after drain. The separate restart setting tests an undrained stop.
+#[test]
+#[ignore = "an authenticated load and restart drill, run with --release"]
+fn authenticated_restart() {
+    let wasm = load_agent();
+    let agents: Vec<_> = (1..=LOAD_AGENTS)
+        .map(|id| (AgentId(id), wasm.as_slice()))
+        .collect();
+    let mut nodes = Nodes::with_tenants(3, &agents, 2, true);
+    let addresses = nodes
+        .cluster
+        .nodes
+        .values()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let root = nodes.dir.path().to_owned();
+    let principals = format!(
+        "{},{}",
+        root.join("first").display(),
+        root.join("other").display()
+    );
+    let run = |action: &str| {
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["network::load", "--ignored", "--exact", "--nocapture"])
+            .env_remove("COLOSSAL_LOAD_EXPORT")
+            .env_remove("COLOSSAL_LOAD_SAVE")
+            .env_remove("COLOSSAL_LOAD_VERIFY")
+            .env_remove("COLOSSAL_LOAD_RESTART")
+            .env("COLOSSAL_LOAD_NODES", &addresses)
+            .env("COLOSSAL_LOAD_TLS", &principals)
+            .env("COLOSSAL_LOAD_DEPTH", "3")
+            .env("COLOSSAL_LOAD_TENANTS", "2")
+            .env(action, root.join("counts"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "load subprocess failed during {action}");
+    };
+    run("COLOSSAL_LOAD_SAVE");
+    for id in 1..=3 {
+        nodes.kill(id);
+    }
+    for id in 1..=3 {
+        nodes.restart(id);
+    }
+    run("COLOSSAL_LOAD_VERIFY");
 }
 
 /// Capture every agent, including those with no acknowledged inputs. A partial

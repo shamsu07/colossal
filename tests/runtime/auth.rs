@@ -18,6 +18,7 @@ node 2 node-2.pem
 node 3 node-3.pem
 client 10 1 first.pem
 client 11 1 second.pem
+client 13 2 other.pem
 ";
 
 fn openssl(root: &Path, args: &str) {
@@ -36,7 +37,7 @@ fn openssl(root: &Path, args: &str) {
     );
 }
 
-fn certificates(root: &Path) {
+pub(super) fn certificates(root: &Path) {
     fs::write(
         root.join("test.cnf"),
         "[req]
@@ -53,7 +54,9 @@ keyUsage = critical,keyCertSign
         root,
         "req -new -x509 -key ca.key -subj /CN=Test -extensions ca -days 1 -out ca.pem",
     );
-    let names = ["node-1", "node-2", "node-3", "first", "second", "unlisted"];
+    let names = [
+        "node-1", "node-2", "node-3", "first", "second", "other", "unlisted",
+    ];
     for (serial, name) in (1..).zip(names) {
         let dir = root.join(name);
         fs::create_dir(&dir).unwrap();
