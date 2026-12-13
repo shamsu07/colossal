@@ -101,9 +101,17 @@ set size of each process in the group separately, keeping timestamps and
 process IDs. Summing RSS can count shared pages more than once. Check for
 OOM kills, growing post-drain usage, client timeouts or unexplained stalls.
 
-During the sustained run, record queue bytes and the difference between
-acknowledged and applied work over time. The current client only verifies
-the end state. Without these samples leave the queue-growth check open.
+For a separate instrumented trial, set `export COLOSSAL_QUEUE_SAMPLES=1` on each
+node before `start` and `restart`. The TCP server samples once per ten 100 ms
+ticks. Each `queue` line in the node log includes Unix milliseconds, node ID,
+partition, serving status and charged bytes for inboxes, parked records and
+mail. Keep clocks synchronized. Compare each partition's serving replica over
+time, including after drain. Do not add replicas together. Leaders can include
+speculative work, so these samples cannot establish exact committed counts.
+Use the client's final quorum reads for that. Missing samples leave the
+queue-growth check open. Leave sampling off in baseline trials because writes
+to the log can delay a tick.
+
 A separate recovery trial must use representative data close to the
 [256 MiB image limit](limits.md). Stop one follower, compact past its last
 index, bring it back and require it in a quorum for fresh writes. Record

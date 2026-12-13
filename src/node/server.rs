@@ -70,6 +70,7 @@ impl Node {
     ) -> Result<()> {
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
+        let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
         let mut next = Instant::now() + TICK;
         loop {
             let deadlines = [workers.deadline(), gateways.deadline()];
@@ -84,6 +85,10 @@ impl Node {
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
+                if sample_queues && self.ticks.is_multiple_of(10) {
+                    // Trial diagnostics must not turn a full log disk into a node error.
+                    let _ = self.write_queues(&mut io::stderr().lock());
+                }
             }
             for answer in workers.take_answers() {
                 self.finish(answer);
@@ -113,6 +118,26 @@ impl Node {
             }
             server.send(self);
         }
+    }
+
+    fn write_queues(&self, out: &mut impl Write) -> io::Result<()> {
+        // Keep each sample together when several nodes share the same log.
+        let mut out = io::BufWriter::new(out);
+        let now = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map_err(io::Error::other)?;
+        for (partition, runtime) in &self.partitions {
+            writeln!(
+                out,
+                "queue unix_ms={} node={} partition={} serving={} bytes={}",
+                now.as_millis(),
+                self.id,
+                partition.prefix,
+                runtime.is_serving(),
+                runtime.queued()
+            )?;
+        }
+        out.flush()
     }
 
     fn pause_call(&mut self, call: &Call, reason: &str) -> Result<()> {
@@ -203,6 +228,33 @@ impl Dispatch {
         }
         Ok(())
     }
+}
+
+#[test]
+fn queue_samples_report_the_charged_bytes_without_the_event() {
+    use crate::{Cluster, Template, TenantId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 0,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+    let id = AgentId(1);
+    node.add(id, TenantId(1), &Template::new(b"")).unwrap();
+    node.runtime(id).campaign().unwrap();
+    node.propose().unwrap();
+    node.runtime(id).send(id, b"private").unwrap();
+    let mut sample = Vec::new();
+    node.write_queues(&mut sample).unwrap();
+    let sample = String::from_utf8(sample).unwrap();
+    let (timestamp, fields) = sample
+        .strip_prefix("queue unix_ms=")
+        .unwrap()
+        .split_once(' ')
+        .unwrap();
+    assert!(timestamp.parse::<u64>().is_ok());
+    assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
 }
 
 #[test]

@@ -778,7 +778,8 @@ impl Runtime {
         });
     }
 
-    fn queued(&self) -> usize {
+    /// Logical bytes charged to this replica's inboxes, parked records and mail.
+    pub(crate) fn queued(&self) -> usize {
         self.usage.queued + self.channels.bytes()
     }
 
