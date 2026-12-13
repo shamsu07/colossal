@@ -251,9 +251,10 @@ impl fmt::Display for Handle {
 
 impl Template {
     pub fn new(wasm: &[u8]) -> Self {
-        // Bump the profile for changes to the ABI, engine, host calls or fuel rules.
+        // Profile 2 adds final state and invocation history ceilings.
+        // A previous binding must never execute under these changed rules.
         let revision = Sha256::new()
-            .chain_update(b"colossal/wasmtime-51.0.1/profile-1\0")
+            .chain_update(b"colossal/wasmtime-51.0.1/profile-2\0")
             .chain_update(wasm)
             .finalize()
             .into();
@@ -582,6 +583,16 @@ fn call_id(seed: [u8; 32]) -> CallId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_one_binding_cannot_run_with_different_limits() {
+        let old: [u8; 32] = Sha256::new()
+            .chain_update(b"colossal/wasmtime-51.0.1/profile-1\0")
+            .chain_update(b"module")
+            .finalize()
+            .into();
+        assert_ne!(Template::new(b"module").revision(), old);
+    }
 
     fn agent() -> Agent {
         let mut agent = Agent::new(AgentId(1), TenantId(1), Template::new(b""));

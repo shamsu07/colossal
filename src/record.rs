@@ -571,7 +571,12 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
 
 pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
     let (result, time, seed) = decode_inputs(&mut step)?;
-    let (status, outputs) = decode_outcome(step)?;
+    // Unbound, pre-shared journals can predate the count limit. Decode those
+    // steps for migration checks without relaxing the worker response limit.
+    if step.0.len() > 8 << 20 {
+        return Err(corrupt("oversized step outcome"));
+    }
+    let (status, outputs) = read_outcome(step, usize::MAX)?;
     Ok(Step {
         result,
         time,
@@ -591,7 +596,11 @@ pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Vec<u8>>, i
     Ok((result, time, step.array()?))
 }
 
-pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
+pub(crate) fn decode_outcome(outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
+    read_outcome(outcome, crate::agent::MAX_OUTPUTS)
+}
+
+fn read_outcome(mut outcome: Reader<'_>, limit: usize) -> Result<(Status, Vec<Output>)> {
     let status = match outcome.byte()? {
         0 => Status::Waiting,
         1 => Status::Done,
@@ -600,7 +609,7 @@ pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Out
     };
     let mut outputs = Vec::new();
     while !outcome.0.is_empty() {
-        if outputs.len() == crate::agent::MAX_OUTPUTS {
+        if outputs.len() == limit {
             return Err(corrupt("too many step outputs"));
         }
         outputs.push(match outcome.byte()? {
@@ -772,6 +781,23 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_steps_remain_readable_beyond_the_worker_output_limit() {
+        let mut bytes = Vec::new();
+        encode_inputs(&mut bytes, None, 0, [0; 32]);
+        let start = bytes.len();
+        let outputs = vec![
+            Output::Put {
+                key: "k".into(),
+                value: "v".into()
+            };
+            crate::agent::MAX_OUTPUTS + 1
+        ];
+        encode_outcome(&mut bytes, Status::Done, &outputs);
+        assert!(decode_outcome(Reader(&bytes[start..])).is_err());
+        assert_eq!(decode_step(Reader(&bytes)).unwrap().outputs, outputs);
+    }
 
     fn sample() -> Vec<Record> {
         let waiting = Step {

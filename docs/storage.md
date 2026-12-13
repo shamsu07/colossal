@@ -11,6 +11,7 @@ provider records until recovery is verified.
 | Source | Supported operation |
 | --- | --- |
 | Shared journal `COLWAL\0\x02`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
+| Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
 | Per-partition journals from `ea1b801` | Import a compacted single-voter deployment under the conditions below. |
 | Shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
@@ -22,6 +23,13 @@ and applied index in the transaction that wrote its data. Unknown record
 tags fail decoding. A newer writer can introduce a tag an older reader
 doesn't know. Do not mix releases, downgrade a live directory or change
 depth, members or agent code as part of a restore.
+
+The journal format version and execution profile are independent. A copy of
+a profile 1 journal retains its original bindings. Replay that copy with the
+original build. Moving bound histories to profile 2 requires an explicit
+offline migration and replay checks before accepting traffic. This release's
+`migrate-single` only imports the unbound per-partition format. Never replace
+a revision digest to force an upgrade.
 
 For future changes, keep the [v2 fixture](../src/journal.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
