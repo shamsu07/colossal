@@ -113,6 +113,12 @@ tail, a readable old store and at least one reproducible step. The importer
 accepts up to 100,000 entries and 64 MiB of log, hard state and archives per
 partition. It refuses inter-partition traffic and unresolved calls.
 
+The importer runs an election in the isolated single-voter copy. Once every
+partition has committed in its new term, the importer syncs Raft's pending
+commit index. It rereads each journal and refuses publication if any entry
+remains unconfirmed. This check uses the new voter's actual commit. Replay
+alone cannot establish the previous deployment's acknowledgement history.
+
 The old snapshot lacks revision bindings and strong request digests.
 The importer rebuilds them from the original log and the operator's tenant
 and module mapping. Replay checks all recorded steps without contacting

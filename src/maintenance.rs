@@ -283,6 +283,10 @@ pub fn migrate_single(
         }
         rebuild(stage, node, depth, agents)?;
         for partition in Partition::all(depth) {
+            let history = journal::history(&path, depth, partition.prefix, |_| Ok(()))?;
+            if history.gap.is_some() || history.last != history.committed {
+                return Err(Error::Corrupt("import: unconfirmed journal tail".into()));
+            }
             let name = format!("partition-{}.store", partition.prefix);
             if !store::same_state(&from.join(&name), &stage.join(&name))? {
                 return Err(Error::Corrupt(format!(
@@ -381,7 +385,7 @@ fn rebuild(
             return Err(Error::Unsupported("legacy calls with unknown outcome"));
         }
         if Partition::all(depth).all(|p| node.serves(p).is_some()) {
-            return Ok(());
+            return node.finish_import();
         }
     }
     Err(Error::NotServing)

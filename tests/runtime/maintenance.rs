@@ -257,7 +257,21 @@ fn legacy_import_requires_single_voter_history_and_reproduced_state() {
         assert_eq!(fs::read(source.join("partition-0.store")).unwrap(), before);
         assert!(!source.join("journal").exists());
     }
-    let mut node = open(&imported, 0);
+    // The old HardState persisted commit zero. A small import never compacts,
+    // so the final election must persist its own confirmed commit for replay.
+    let copy = root.path().join("backup");
+    let restored = root.path().join("restored");
+    backup(&imported, &copy).unwrap();
+    restore(&copy, &restored).unwrap();
+    let replayed = Command::new(CLI)
+        .arg("replay")
+        .arg(restored.join("journal"))
+        .arg("0")
+        .arg(format!("1:1:{}", wasm.display()))
+        .output()
+        .unwrap();
+    assert!(replayed.status.success(), "{replayed:?}");
+    let mut node = open(&restored, 0);
     send(&mut node, 91, b"one");
     assert_eq!(node.state(AGENT).unwrap()["tally"], "x");
     send(&mut node, 92, b"another");

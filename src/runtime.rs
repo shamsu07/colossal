@@ -690,6 +690,10 @@ impl Runtime {
         self.replica.take_writes()
     }
 
+    pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
+        self.replica.final_commit()
+    }
+
     /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
