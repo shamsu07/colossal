@@ -18,11 +18,16 @@ jobs:
           persist-credentials: false
       # Installs the toolchain, components and Wasm target that rust-toolchain.toml pins.
       - run: rustup toolchain install --no-self-update
-      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler openssl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Check authenticated recovery across a full process restart
+        env:
+          COLOSSAL_LOAD_CLIENTS: "4"
+          COLOSSAL_LOAD_SECONDS: "2"
+        run: cargo test --locked --test runtime network::authenticated_restart -- --ignored --exact --nocapture
       - name: Check the counter agent
         working-directory: agents/counter
         run: |
