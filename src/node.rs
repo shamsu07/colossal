@@ -621,7 +621,7 @@ mod tests {
         }
     }
 
-    fn elected_nodes(path: &Path) -> BTreeMap<u64, Node> {
+    pub(super) fn elected_nodes(path: &Path) -> BTreeMap<u64, Node> {
         let mut nodes: BTreeMap<_, _> = (1..=3)
             .map(|id| {
                 let mut node =

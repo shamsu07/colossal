@@ -234,10 +234,23 @@ fn wait_for(client: &mut Client, agent: AgentId, count: usize) {
 
 #[test]
 fn a_lagging_peer_installs_a_multiblock_snapshot_before_confirming_new_writes() {
+    multiblock_snapshot(false);
+}
+
+#[test]
+fn an_elected_leader_can_stream_over_tls_before_its_first_commit() {
+    multiblock_snapshot(true);
+}
+
+fn multiblock_snapshot(cold: bool) {
     let blocked = AgentId(1);
     let counter = AgentId(2);
-    let mut nodes = Nodes::start(0, &[(blocked, COUNTER), (counter, &tally())]);
-    let mut client = Client::new(nodes.cluster.clone());
+    let mut nodes = Nodes::with_tenants(0, &[(blocked, COUNTER), (counter, &tally())], 1, cold);
+    let mut client = if cold {
+        Client::with_tls(nodes.cluster.clone(), &nodes.dir.path().join("first")).unwrap()
+    } else {
+        Client::new(nodes.cluster.clone())
+    };
     client.send(blocked, b"increment").unwrap();
     let leader = client.leader(blocked).unwrap();
     let mut others = (1..=3).filter(|id| *id != leader);
@@ -254,13 +267,171 @@ fn a_lagging_peer_installs_a_multiblock_snapshot_before_confirming_new_writes() 
         .join(leader.to_string())
         .join("journal.archive/0");
     assert!(archive.is_dir(), "compacted past the missing event");
-    nodes.restart(lagging);
     nodes.kill(healthy);
+    if cold {
+        // The first entry of the new term cannot commit until the voter catches up.
+        nodes.kill(leader);
+        nodes.restart(leader);
+    }
+    nodes.restart(lagging);
     // The only other possible voter must now have the snapshot and later entries.
     client.send(counter, b"two").unwrap();
     wait_for(&mut client, counter, 2);
     let journal = nodes.dir.path().join(lagging.to_string()).join("journal");
     assert!(journal.metadata().unwrap().len() >= 2 << 20);
+}
+
+/// The event contains eight ASCII digits. Double them in guest memory until
+/// the value is exactly 1 MiB. Swapping two agents' rows must fail verification.
+fn large_state_agent() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+            (memory (export "memory") 17)
+            (data (i32.const 0) "value")
+            (func (export "agent_buffer") (param i32) (result i32) (i32.const 7))
+            (func (export "agent_step") (result i32)
+                (local $size i32)
+                (local.set $size (i32.const 8))
+                (loop $double
+                    (memory.copy (i32.add (i32.const 8) (local.get $size))
+                        (i32.const 8) (local.get $size))
+                    (local.set $size (i32.mul (local.get $size) (i32.const 2)))
+                    (br_if $double (i32.lt_u (local.get $size) (i32.const 1048576))))
+                (call $put (i32.const 0) (i32.const 5) (i32.const 8) (local.get $size))
+                (i32.const 1)))"#,
+    )
+    .unwrap()
+}
+
+fn check_large_state(client: &mut Client, leader: u64, mib: u64, populate: bool) {
+    for id in 1..=mib {
+        let digits = format!("{id:08}");
+        let agent = AgentId(id);
+        if populate {
+            client.send(agent, digits.as_bytes()).unwrap();
+        }
+        loop {
+            let state = client.state(agent).unwrap();
+            assert_eq!(client.leader(agent), Some(leader), "agent {id}");
+            if populate && state.is_empty() {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            assert_eq!(state.len(), 1, "agent {id}");
+            assert!(
+                state["value"] == digits.repeat(1 << 17),
+                "bad value for agent {id}"
+            );
+            break;
+        }
+    }
+}
+
+/// Keep ownership of the node processes on the test thread, so a timed-out
+/// client cannot leave a cluster running.
+fn timed_phase<T: Send + 'static>(
+    name: &str,
+    seconds: u64,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let started = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = thread::spawn(move || {
+        let result = work();
+        let _ = tx.send(());
+        result
+    });
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        rx.recv_timeout(Duration::from_secs(seconds))
+    {
+        panic!("{name} timed out after {seconds} seconds");
+    }
+    let result = task
+        .join()
+        .unwrap_or_else(|error| std::panic::resume_unwind(error));
+    println!("snapshot {name}: {:.3?}", started.elapsed());
+    result
+}
+
+/// `COLOSSAL_SNAPSHOT_MIB` controls the number of 1 MiB values. The default
+/// exceeds the previous whole-image ceiling, and needs several GiB of disk.
+#[test]
+#[ignore = "large replicated state and recovery measurement, run with --release"]
+fn large_state_snapshot() {
+    let mib = setting("COLOSSAL_SNAPSHOT_MIB", 272, 1024);
+    let wasm = large_state_agent();
+    let mut agents: Vec<_> = (1..=mib).map(|id| (AgentId(id), wasm.as_slice())).collect();
+    let marker = AgentId(mib + 1);
+    let counter = tally();
+    agents.push((marker, &counter));
+    let mut nodes = Nodes::start(0, &agents);
+    let cluster = nodes.cluster.clone();
+    let leader = timed_phase("initial election", 30, move || {
+        let mut client = Client::new(cluster);
+        client.send(marker, b"before").unwrap();
+        wait_for(&mut client, marker, 1);
+        client.leader(marker).unwrap()
+    });
+    let mut others = (1..=3).filter(|id| *id != leader);
+    let lagging = others.next().unwrap();
+    let healthy = others.next().unwrap();
+    nodes.kill(lagging);
+    println!(
+        "snapshot {mib} MiB, leader pid={}",
+        nodes.running[&leader].id()
+    );
+    let cluster = nodes.cluster.clone();
+    timed_phase("populate and verify", 60 + mib, move || {
+        let mut client = Client::new(cluster);
+        check_large_state(&mut client, leader, mib, true);
+    });
+    let archive = nodes
+        .dir
+        .path()
+        .join(leader.to_string())
+        .join("journal.archive/0");
+    let archived: u64 = fs::read_dir(archive)
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(archived >= mib << 20, "only {archived} bytes archived");
+
+    // No other voter can form a quorum with the leader. A new committed
+    // marker proves the missing replica accepted the compacted prefix.
+    nodes.kill(healthy);
+    nodes.restart(lagging);
+    println!(
+        "snapshot restored peer pid={}",
+        nodes.running[&lagging].id()
+    );
+    let cluster = nodes.cluster.clone();
+    timed_phase("catch-up and fresh write", 120, move || {
+        let mut client = Client::new(cluster);
+        client.send(marker, b"after").unwrap();
+        wait_for(&mut client, marker, 2);
+    });
+
+    let wal = nodes.dir.path().join(lagging.to_string()).join("journal");
+    let wal_bytes = wal.metadata().unwrap().len();
+    assert!(
+        wal_bytes < 2 << 20,
+        "store copied into a {wal_bytes} byte WAL"
+    );
+
+    // Kill every process. Only the restored peer has the second marker
+    // among the two we now start, so it must lead and serve the state.
+    nodes.kill(leader);
+    nodes.kill(lagging);
+    nodes.restart(lagging);
+    nodes.restart(healthy);
+    let cluster = nodes.cluster.clone();
+    timed_phase("restart and verify", 60 + mib, move || {
+        let mut client = Client::new(cluster);
+        wait_for(&mut client, marker, 2);
+        assert_eq!(client.leader(marker), Some(lagging));
+        check_large_state(&mut client, lagging, mib, false);
+    });
 }
 
 #[test]

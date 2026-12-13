@@ -745,6 +745,66 @@ mod tests {
     use crate::record::put_bytes;
 
     #[test]
+    fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
+        use crate::Partition;
+        use raft::eraftpb::{ConfState, Message, Snapshot, SnapshotMetadata};
+
+        let dir = tempfile::tempdir().unwrap();
+        let group = Partition::ALL;
+        let mut node = crate::node::tests::elected_nodes(dir.path())
+            .into_values()
+            .find(|n| n.serves(group).is_some())
+            .unwrap();
+        let term = node.serves(group).unwrap();
+        let peer = (1..=3).find(|id| *id != node.id).unwrap();
+        let mut server = Server::bind(node.id, &node.cluster.nodes, None).unwrap();
+        let socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+        let (mut reader, _) = server.listener.accept().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        server
+            .peers
+            .insert(peer, Connection::new(socket, &server, Some(peer)).unwrap());
+
+        let mut message = Message {
+            from: node.id,
+            to: peer,
+            term,
+            snapshot: Some(Snapshot {
+                data: Vec::new(),
+                metadata: Some(SnapshotMetadata {
+                    conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
+                    index: 1000,
+                    term,
+                }),
+            }),
+            ..Message::default()
+        };
+        message.set_msg_type(MessageType::MsgSnapshot);
+        let runtime = node.partitions.get_mut(&group).unwrap();
+        let mut scan = Outgoing::start(
+            group,
+            Box::new(message.clone()),
+            runtime.store().rows().unwrap(),
+        )
+        .unwrap();
+        scan.next().unwrap();
+        server.outgoing = Some(scan);
+
+        message.term += 1;
+        message.from = peer;
+        message.to = node.id;
+        let stage = runtime.store().stage().unwrap();
+        runtime.receive_staged(message, stage).unwrap();
+        node.propose().unwrap();
+        assert_eq!(node.journal.store_range(0), (1000, 1000));
+        server.send(&mut node).unwrap();
+        assert!(server.outgoing.is_none());
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0, "sent an obsolete block");
+    }
+
+    #[test]
     fn repeated_flushes_share_one_turns_write_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

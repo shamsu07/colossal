@@ -28,6 +28,8 @@ jobs:
           COLOSSAL_LOAD_CLIENTS: "4"
           COLOSSAL_LOAD_SECONDS: "2"
         run: cargo test --locked --test runtime network::authenticated_restart -- --ignored --exact --nocapture
+      - name: Recover a voter with more than 256 MiB of stored values
+        run: cargo test --locked --test runtime network::large_state_snapshot -- --ignored --exact --nocapture
       - name: Check the counter agent
         working-directory: agents/counter
         run: |
