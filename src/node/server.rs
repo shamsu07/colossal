@@ -86,16 +86,9 @@ impl Node {
             )?;
             // A quorum reply can commit an already durable input. Flush its
             // receipt before the next batch can block on a different disk sync.
-            let start = self.replies.len();
             self.collect_receipts();
-            for (id, reply) in self.replies.drain(start..) {
-                if let Some(connection) = server.accepted.get_mut(&id) {
-                    connection.send(&reply.encode());
-                    if !connection.flush() {
-                        server.accepted.remove(&id);
-                        server.incoming.close(id);
-                    }
-                }
+            if !self.replies.is_empty() {
+                server.send_replies(self.replies.drain(..));
             }
             workers.pump()?;
             gateways.pump();
@@ -341,6 +334,7 @@ struct Connection {
     stream: TcpStream,
     received: Buffer,
     unsent: Buffer,
+    write_budget: usize,
     overflow: bool,
 }
 
@@ -515,7 +509,13 @@ impl Server {
             }
         }
         self.send_block(node)?;
-        for (connection, reply) in node.take_replies() {
+        self.send_replies(node.take_replies());
+        self.peers.retain(|_, connection| connection.flush());
+        Ok(())
+    }
+
+    fn send_replies(&mut self, replies: impl IntoIterator<Item = (u64, Reply)>) {
+        for (connection, reply) in replies {
             if let Some(connection) = self.accepted.get_mut(&connection) {
                 connection.send(&reply.encode());
             }
@@ -527,8 +527,6 @@ impl Server {
             }
             open
         });
-        self.peers.retain(|_, connection| connection.flush());
-        Ok(())
     }
 
     /// Send at most one block per turn. Heartbeats and append responses take priority.
@@ -596,6 +594,7 @@ impl Connection {
             tls: tls.map(Box::new),
             received: input.buffer(),
             unsent: output.buffer(),
+            write_budget: READ_BUDGET,
             overflow: false,
         })
     }
@@ -627,6 +626,7 @@ impl Connection {
 
     /// Reads what has arrived. False once the other end has closed or the connection broke.
     fn receive(&mut self) -> bool {
+        self.write_budget = READ_BUDGET;
         let mut encrypted = READ_BUDGET;
         let mut buffer = [0; 16 << 10];
         let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
@@ -690,7 +690,7 @@ impl Connection {
             return false;
         }
         let mut sent = 0;
-        let end = READ_BUDGET.min(self.unsent.bytes().len());
+        let end = self.write_budget.min(self.unsent.bytes().len());
         while sent < end || self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
             let bytes = &self.unsent.bytes()[sent..end];
             let write = match &mut self.tls {
@@ -705,6 +705,7 @@ impl Connection {
                 Err(_) => return false,
             }
         }
+        self.write_budget -= sent;
         self.unsent.consume(sent);
         true
     }
@@ -714,6 +715,33 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::record::put_bytes;
+
+    #[test]
+    fn repeated_flushes_share_one_turns_write_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut writer = Connection::open(
+            listener.accept().unwrap().0,
+            &Pool::new(),
+            &Pool::new(),
+            None,
+        )
+        .unwrap();
+        writer.write_budget = 9;
+        writer.send(&[1]);
+        writer.send(&[2]);
+        assert!(writer.flush());
+        assert!(writer.flush());
+        assert_eq!(writer.unsent.bytes().len(), 9);
+        assert!(writer.receive());
+        assert!(writer.flush());
+        let mut replies = [0; 18];
+        reader.read_exact(&mut replies).unwrap();
+        assert_eq!((replies[8], replies[17]), (1, 2));
+    }
 
     #[test]
     fn frames_larger_than_a_read_budget_span_turns() {
