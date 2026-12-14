@@ -153,9 +153,8 @@ impl Node {
             }
             let jobs = self.take_up_to(workers.capacity())?;
             let lone_input = pass == 0
-                && jobs.len() == 1
-                && self.held.len() == 1
-                && matches!(self.held.first_key_value(), Some((&token, (_, Reply::Done))) if token > previous);
+                && matches!(jobs.as_slice(), [job] if job.result.is_none()
+                    && self.lone_input_since(previous) == Some(job.agent));
             for job in jobs {
                 workers.enqueue(job)?;
                 workers.dispatch_warm(until)?;

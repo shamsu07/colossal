@@ -66,8 +66,8 @@ pub struct Node {
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
     ticks: u64,
-    /// Replies waiting on a receipt, by its token, and the connection they go to.
-    held: BTreeMap<u64, (u64, Reply)>,
+    /// Receipt token to connection, agent and pending reply.
+    held: BTreeMap<u64, (u64, AgentId, Reply)>,
     reads: BTreeMap<Partition, Reads>,
     tokens: u64,
     messages: Vec<(u64, Request)>,
@@ -424,7 +424,7 @@ impl Node {
                 self.tokens += 1;
                 let token = self.tokens;
                 self.runtime(agent).receipt(token);
-                self.held.insert(token, (connection, reply));
+                self.held.insert(token, (connection, agent, reply));
             }
             Err(err) => {
                 let reply = self.reply_or_refuse(agent, Err(err));
@@ -449,6 +449,18 @@ impl Node {
         }
     }
 
+    /// A fresh send can share a sync with a fast step on the same agent.
+    /// The agent may still be processing an older event in its inbox.
+    fn lone_input_since(&self, previous: u64) -> Option<AgentId> {
+        if self.held.len() == 1
+            && let Some((&token, (_, agent, Reply::Done))) = self.held.first_key_value()
+            && token > previous
+        {
+            return Some(*agent);
+        }
+        None
+    }
+
     /// Only receipts released by an applied commit or by loss of leadership.
     /// Requests held for a future commit stay in their runtime.
     fn collect_receipts(&mut self) {
@@ -464,7 +476,7 @@ impl Node {
                 Receipt::Committed(token) => (token, true),
                 Receipt::Unknown(token) => (token, false),
             };
-            if let Some((connection, reply)) = self.held.remove(&token) {
+            if let Some((connection, _, reply)) = self.held.remove(&token) {
                 let reply = if committed { reply } else { Reply::Unknown };
                 self.replies.push((connection, reply));
             }
@@ -572,6 +584,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(Node::open(dir.path(), 1, cluster(MAX_DEPTH + 1, &[1])).is_err());
         assert!(!dir.path().join("journal").exists());
+    }
+
+    #[test]
+    fn a_lone_input_excludes_old_receipts_grants_and_multiple_senders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
+        let id = AgentId(1);
+        node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
+        node.runtime(id).campaign().unwrap();
+        node.propose().unwrap();
+        node.receive(
+            1,
+            Request::Grant {
+                holder: id,
+                target: id,
+            },
+        )
+        .unwrap();
+        assert_eq!(node.held.len(), 1);
+        assert_eq!(node.lone_input_since(0), None);
+        node.propose().unwrap();
+        node.take_replies();
+        let previous = node.tokens;
+        let send = |request| Request::Send {
+            agent: id,
+            request: RequestId(request),
+            event: vec![7],
+        };
+        node.receive(1, send(1)).unwrap();
+        assert_eq!(node.lone_input_since(previous), Some(id));
+        assert_eq!(node.lone_input_since(node.tokens), None);
+        node.receive(2, send(2)).unwrap();
+        assert_eq!(node.lone_input_since(previous), None);
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! Worker processes, which run agents' code apart from the node (L1-D7).
 //!
 //! A node starts workers from the `colossal-worker` program, each for one tenant, and sends each
-//! one step at a time over its stdin and stdout, with no more steps out than there are cores. It never waits on a worker: it
-//! polls their pipes beside its sockets. Before it reads a request, a worker locks itself down: it
+//! one step at a time over its stdin and stdout, with no more steps out than there are cores.
+//! It polls their pipes beside its sockets. A single warm step can get one extra poll before
+//! journal sync, requesting at most 50 µs. The OS can wake the node later.
+//! Before it reads a request, a worker locks itself down. It
 //! can open no file and no socket, and its environment is empty. So an agent that breaks out of
 //! Wasm holds only its own tenant's code and the inputs it was sent, never the journal, the network
 //! or the gateway's credentials.
