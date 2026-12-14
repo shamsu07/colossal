@@ -973,17 +973,21 @@ fn load_with(
     // Keep acknowledgement measurements even when the subsequent drain times out.
     latencies.sort_unstable();
     let count = latencies.len();
+    let inputs = f64::from(u32::try_from(count).unwrap());
     println!(
         "  clients {clients:>2}: {count} input commits in {elapsed:.3?}, {:.0} commits/s, \
          ack p50 {:.2?}, p99 {:.2?}",
-        f64::from(u32::try_from(count).unwrap()) / elapsed.as_secs_f64(),
+        inputs / elapsed.as_secs_f64(),
         latencies[count.div_ceil(2) - 1],
         latencies[(count * 99).div_ceil(100) - 1],
     );
     verify(cluster.clone(), expected.clone());
+    let verified = started.elapsed();
     println!(
-        "  clients {clients:>2}: {:.3?} through verification",
-        started.elapsed()
+        "  clients {clients:>2}: {verified:.3?} through verification, {:.1} verified inputs/s, \
+         {:.3?} after acknowledgements",
+        inputs / verified.as_secs_f64(),
+        verified.saturating_sub(elapsed),
     );
 }
 

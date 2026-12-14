@@ -71,9 +71,11 @@ eight partitions. Leave `COLOSSAL_LOAD_CLIENTS`, `COLOSSAL_LOAD_SECONDS`,
 runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
 acknowledgement rates, p50, p99 and elapsed time through verification. The
 client prints the acknowledgement statistics before it verifies execution.
-A missing verification line means the batch is incomplete. Total elapsed
-time includes reporting and, for the final batch, syncing the client's
-count manifest. The acknowledgement timer excludes both costs. Compare
+A missing verification line means the batch is incomplete. The second line
+reports verified inputs per second and time after the acknowledgements.
+This interval includes reporting, drain, quorum reads and, for the final
+batch, syncing the client's count manifest. For a combined rate, divide
+total timed inputs by total seconds through verification. Compare
 against G3.2 in the design. For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
 
