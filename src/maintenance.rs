@@ -14,6 +14,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 
 use crate::agent::Status;
+use crate::journal::archive::{directory, segments};
 use crate::journal::{self, Inspection};
 use crate::node::MAX_DEPTH;
 use crate::record::{self, AgentRecord, Batch, Record};
@@ -99,31 +100,6 @@ fn regular(path: PathBuf) -> Result<PathBuf> {
         return Err(Error::Corrupt("expected regular storage file".into()));
     }
     Ok(path)
-}
-
-fn directory(path: &Path) -> Result<bool> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        _ => Err(Error::Corrupt("expected archive directory".into())),
-    }
-}
-
-fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
-    let mut segments = BTreeMap::new();
-    if directory(dir)? {
-        for file in fs::read_dir(dir)? {
-            let file = file?;
-            let name = file.file_name();
-            let first = name.to_str().and_then(|s| s.parse::<u64>().ok());
-            let Some(first) = first.filter(|&n| n != 0 && name == format!("{n:020}").as_str())
-            else {
-                return Err(Error::Corrupt("archive: invalid segment name".into()));
-            };
-            segments.insert(first, regular(file.path())?);
-        }
-    }
-    Ok(segments)
 }
 
 /// Relative file names are derived from the checked layout, never supplied by the manifest.

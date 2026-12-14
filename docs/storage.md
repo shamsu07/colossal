@@ -100,9 +100,10 @@ recovery or a mismatched journal, partition or applied index stops publication.
 Backup requires decodable WAL and archive entries and continuous history
 through every snapshot. Interrupted compaction can leave
 a complete or partial append beyond an archive segment's required entries.
-Backup preserves these bytes only when they exactly match the subsequent
-segments or live journal. Missing required entries and conflicting bytes
-fail verification. A follower which installed a
+Backup and replay accept these bytes only when they exactly match the
+subsequent segments or live journal. Both reject conflicting overlaps,
+even when each frame passes its own checksum. Missing required entries stop
+replay at the first gap and prevent a backup. A follower which installed a
 snapshot can lack earlier history and fail this check. Do not fabricate
 segments or silently drop such a voter from a recovery set. Preserve all
 original data and resolve the history gap before relying on this procedure.

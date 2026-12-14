@@ -24,9 +24,11 @@
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.
 
+pub(crate) mod archive;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -650,69 +652,19 @@ impl Inspection {
         })
     }
 
-    /// A crash can leave a whole or partial append ahead of the durable compaction.
-    /// A later segment starts again at the first index the WAL still owned after
-    /// that crash. Every surplus byte must match the next segment or the live WAL.
     pub(crate) fn check_archive(
         &self,
         group: u64,
         segments: &BTreeMap<u64, PathBuf>,
         check: impl Fn(&[u8]) -> Result<()>,
     ) -> Result<()> {
-        let (_, last, covered) = self.bounds(group);
-        let mut segments = segments.iter().peekable();
-        let mut next = 1;
-        let mut surplus = Vec::new();
-        let invalid =
-            || Error::Corrupt(format!("archive: incomplete or conflicting group {group}"));
-        while let Some((&start, path)) = segments.next() {
-            let end = segments.peek().map_or(covered + 1, |&(&index, _)| index);
-            if start != next || start > last || end > covered + 1 {
-                return Err(invalid());
-            }
-            let bytes = fs::read(path)?;
-            let common = bytes.len().min(surplus.len());
-            if bytes[..common] != surplus[..common] {
-                return Err(invalid());
-            }
-            let mut rest = bytes.as_slice();
-            while next < end {
-                let body = next_frame(&mut rest)?.ok_or_else(invalid)?;
-                let entry: Entry = decode(body)?;
-                if entry.index != next {
-                    return Err(invalid());
-                }
-                check(&entry.data)?;
-                next += 1;
-            }
-            // Multiple crashes can leave a suffix reaching across several segments.
-            let consumed = bytes.len() - rest.len();
-            if bytes.len() > surplus.len() {
-                surplus = bytes;
-            }
-            surplus.drain(..consumed);
-        }
-        if next != covered + 1 {
-            return Err(invalid());
-        }
-        let mut rest = surplus.as_slice();
-        let entries = self.groups.get(&group).into_iter().flat_map(|g| &g.entries);
-        for &span in entries {
-            if rest.is_empty() {
-                break;
-            }
-            let frame = read_span(&self.lock, span)?;
-            let body = next_frame(&mut frame.as_slice())?.ok_or_else(invalid)?;
-            let mut expected = Vec::new();
-            push_frame(&mut expected, &body[HEADER..]);
-            let common = expected.len().min(rest.len());
-            if rest[..common] != expected[..common] {
-                return Err(invalid());
-            }
-            rest = &rest[common..];
-        }
-        if !rest.is_empty() {
-            return Err(invalid());
+        let empty = Group::default();
+        let spans = self.groups.get(&group).unwrap_or(&empty);
+        let gap = spans.visit_archive(group, &self.lock, segments, |entry| check(&entry.data))?;
+        if let Some(index) = gap {
+            return Err(Error::Corrupt(format!(
+                "archive: group {group} missing index {index}"
+            )));
         }
         Ok(())
     }
@@ -821,7 +773,9 @@ pub(crate) fn history(
     id: u64,
     mut visit: impl FnMut(Entry) -> Result<()>,
 ) -> Result<History> {
-    let bytes = fs::read(path)?;
+    let mut wal = File::open(path)?;
+    let mut bytes = Vec::new();
+    wal.read_to_end(&mut bytes)?;
     let mut journal = parse(&bytes)?;
     if journal.len != bytes.len() as u64 {
         return Err(Error::Corrupt(
@@ -834,7 +788,9 @@ pub(crate) fn history(
     {
         return Err(Error::WrongPartition);
     }
-    let (saved, _) = journal.groups.remove(&id).unwrap_or_default();
+    let (saved, group) = journal.groups.remove(&id).unwrap_or_default();
+    drop(journal);
+    drop(bytes);
     let covered = saved.snapshot.get_metadata().index;
     let last = saved.entries.last().map_or(covered, |entry| entry.index);
     let committed = covered.max(saved.state.commit);
@@ -843,58 +799,17 @@ pub(crate) fn history(
         committed,
         last,
     };
-    let mut segments = Vec::new();
-    match fs::read_dir(path.with_extension("archive").join(id.to_string())) {
-        Ok(dir) => {
-            for segment in dir {
-                segments.push(segment?.path());
-            }
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+    let archive = path.with_extension("archive");
+    archive::directory(&archive)?;
+    let segments = archive::segments(&archive.join(id.to_string()))?;
+    if let Some(gap) = group.visit_archive(id, &wal, &segments, &mut visit)? {
+        return Ok(report(Some(gap)));
     }
-    // Their names are zero-padded indexes, so they sort in the order of their entries.
-    segments.sort();
-    let mut next = 1;
-    for segment in segments {
-        let bytes = fs::read(segment)?;
-        let mut rest = bytes.as_slice();
-        while let Some(frame) = next_frame(&mut rest)? {
-            // A crash may leave the archive ahead of the compaction. The live log owns that tail.
-            if next > covered {
-                break;
-            }
-            if let Some(gap) = take(decode(frame)?, &mut next, &mut visit)? {
-                return Ok(report(Some(gap)));
-            }
-        }
-    }
-    if covered >= next {
-        return Ok(report(Some(next)));
-    }
+    // parse() checked the live suffix is contiguous from covered + 1.
     for entry in saved.entries {
-        if let Some(gap) = take(entry, &mut next, &mut visit)? {
-            return Ok(report(Some(gap)));
-        }
-    }
-    Ok(report(None))
-}
-
-/// Visits `entry` if it is the `next` the history needs, and skips it if the history has it
-/// already. Returns `next` if `entry` comes after it, leaving a gap.
-fn take(
-    entry: Entry,
-    next: &mut u64,
-    visit: &mut impl FnMut(Entry) -> Result<()>,
-) -> Result<Option<u64>> {
-    if entry.index > *next {
-        return Ok(Some(*next));
-    }
-    if entry.index == *next {
-        *next += 1;
         visit(entry)?;
     }
-    Ok(None)
+    Ok(report(None))
 }
 
 /// A journal as its file holds it, excluding any unfinished final frame.
@@ -1505,17 +1420,60 @@ mod tests {
         // A crash leaves half a frame at the end of the segment, and the next opening starts
         // another.
         let segment = archive.join("0").join(format!("{:020}", 4));
+        let mut next = Vec::new();
+        push_frame(&mut next, &entry(5, 1).encode_to_vec());
         OpenOptions::new()
             .append(true)
             .open(&segment)
             .unwrap()
-            .write_all(&[7; 10])
+            .write_all(&next[..10])
             .unwrap();
         drop(journal);
         let mut journal = open(&path);
         journal.write(0, vec![entries(6..=6, 1)]).unwrap();
         journal.write(0, vec![Write::Compact(snapshot(5))]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5, 6], None));
+    }
+
+    #[test]
+    fn replay_checks_the_overlap_before_visiting_a_repeated_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal
+            .write(0, vec![entries(1..=3, 1), Write::Compact(snapshot(3))])
+            .unwrap();
+        drop(journal);
+
+        let archive = path.with_extension("archive").join("0");
+        let second = archive.join(format!("{:020}", 2));
+        let mut suffix = Vec::new();
+        for i in 2..=3 {
+            push_frame(&mut suffix, &entry(i, 1).encode_to_vec());
+        }
+        fs::write(&second, &suffix).unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3], None));
+
+        // The older append has a valid checksum but disagrees with the restart.
+        let first = archive.join(format!("{:020}", 1));
+        let mut conflict = Vec::new();
+        push_frame(&mut conflict, &entry(1, 1).encode_to_vec());
+        let mut bad_header = conflict.clone();
+        push_frame(&mut conflict, &entry(2, 2).encode_to_vec());
+        bad_header.extend([7; 10]);
+        fs::write(&first, bad_header).unwrap();
+        assert!(matches!(
+            history(&path, 3, 0, |_| Ok(())),
+            Err(Error::Corrupt(_))
+        ));
+        fs::write(&first, &conflict).unwrap();
+        let mut visited = Vec::new();
+        let result = history(&path, 3, 0, |entry| {
+            visited.push(entry.index);
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Corrupt(_))));
+        assert_eq!(visited, [1]);
     }
 
     #[test]
@@ -1540,15 +1498,24 @@ mod tests {
         bytes.pop(); // Torn frame at the end of the extra append.
         fs::write(&segment, &bytes).unwrap();
         check().unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&segment, &bytes).unwrap();
         assert!(check().is_err(), "stray bytes disagree with the live log");
+        assert!(matches!(
+            history(&path, 3, 0, |_| Ok(())),
+            Err(Error::Corrupt(_))
+        ));
         let mut conflict = Vec::new();
         for i in 1..=3 {
             let term = if i == 3 { 2 } else { 1 };
             push_frame(&mut conflict, &entry(i, term).encode_to_vec());
         }
         fs::write(&segment, conflict).unwrap();
+        assert!(matches!(
+            history(&path, 3, 0, |_| Ok(())),
+            Err(Error::Corrupt(_))
+        ));
         assert!(
             check().is_err(),
             "a valid checksum cannot excuse a different entry"
