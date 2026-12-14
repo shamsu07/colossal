@@ -736,8 +736,7 @@ impl Runtime {
         Ok(self.store.state(id)?)
     }
 
-    /// What this runtime's log has to write, for a node that shares its journal. The node makes it
-    /// durable, then calls [`Runtime::persisted`] before it changes this runtime again.
+    /// A shared journal must complete this batch before taking another one.
     pub(crate) fn take_writes(&mut self) -> Vec<Write> {
         let mut writes = self.replica.take_writes();
         if let Some(index) = self.pending_install {
@@ -761,7 +760,9 @@ impl Runtime {
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
         self.change(|runtime| {
-            if let Some(index) = runtime.pending_install.take() {
+            if runtime.replica.installing()
+                && let Some(index) = runtime.pending_install.take()
+            {
                 runtime.store.activate(index)?;
             }
             runtime.replica.persisted();

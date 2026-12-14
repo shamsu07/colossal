@@ -38,6 +38,14 @@ use crate::{Error, Result};
 
 const ELECTION_TICKS: usize = 10;
 
+/// The exact boundary handed to the journal. Later Ready records can arrive
+/// before the disk reports success, including a replacement snapshot.
+struct Submitted {
+    number: Option<u64>,
+    replies: usize,
+    snapshot: bool,
+}
+
 pub(crate) struct Replica {
     node: RawNode<Log>,
     /// For the caller to make durable.
@@ -49,6 +57,7 @@ pub(crate) struct Replica {
     confirmed: u64,
     /// The last ready whose writes aren't durable yet, if any.
     unpersisted: Option<u64>,
+    submitted: Option<Submitted>,
     /// Whether those writes start the log from a leader's snapshot. raft-rs counts the snapshot
     /// applied only once it is durable, and until then an election would read entries before it,
     /// which the log no longer holds. So the replica doesn't tick, campaign or take messages
@@ -112,6 +121,7 @@ impl Replica {
             reads: VecDeque::new(),
             confirmed: 0,
             unpersisted: None,
+            submitted: None,
             restoring: false,
             held: Vec::new(),
             outbox: Vec::new(),
@@ -137,7 +147,11 @@ impl Replica {
     /// Leads, and has committed an entry of its own term, so its log holds everything earlier
     /// leaders committed (review 2.2).
     pub(crate) fn can_serve(&self) -> bool {
-        self.is_leader() && self.node.raft.commit_to_current_term()
+        // Two peers can form a quorum before the new leader's disk finishes.
+        // Do not resume agents until the current term is applied here too.
+        self.is_leader()
+            && self.node.raft.commit_to_current_term()
+            && self.node.store().term(self.applied()) == Ok(self.term())
     }
 
     #[cfg(test)]
@@ -294,21 +308,32 @@ impl Replica {
         committed
     }
 
-    /// What the log has to write since this was last taken. The caller makes it durable, in
-    /// order, then calls [`Replica::persisted`] before anything else advances the replica.
+    /// Take one batch. Advance may keep collecting writes, but the caller must
+    /// complete this batch before it takes another one.
     pub(crate) fn take_writes(&mut self) -> Vec<Write> {
-        if !self.writes.is_empty()
-            && let Some(state) = self.commit.take()
-        {
+        assert!(self.submitted.is_none());
+        if self.writes.is_empty() {
+            return Vec::new();
+        }
+        if let Some(state) = self.commit.take() {
             self.writes.push(Write::State(state));
         }
+        self.submitted = Some(Submitted {
+            number: self.unpersisted,
+            replies: self.held.len(),
+            snapshot: self.restoring,
+        });
         mem::take(&mut self.writes)
+    }
+
+    pub(crate) fn installing(&self) -> bool {
+        self.submitted.as_ref().is_some_and(|batch| batch.snapshot)
     }
 
     /// A commit-only update normally waits for the next entry. A stopped import
     /// has no next entry, so save Raft's actual hard state after its last sync.
     pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
-        if self.unpersisted.is_some() || !self.writes.is_empty() {
+        if self.submitted.is_some() || self.unpersisted.is_some() || !self.writes.is_empty() {
             return Err(Error::Busy);
         }
         Ok(self.commit.take().map(Write::State))
@@ -316,12 +341,27 @@ impl Replica {
 
     /// What [`Replica::take_writes`] returned is durable.
     pub(crate) fn persisted(&mut self) {
-        if let Some(number) = self.unpersisted.take() {
+        let batch = self
+            .submitted
+            .take()
+            .expect("one completion per journal batch");
+        if let Some(number) = batch.number {
             self.node.on_persist_ready(number);
+        }
+        if batch.snapshot {
+            // advance_apply() would also apply a snapshot received *after*
+            // submission. Only call it for the batch carrying that snapshot.
             self.node.advance_apply();
             self.restoring = false;
         }
-        let held = mem::take(&mut self.held);
+        let held = if self.unpersisted == batch.number {
+            // Replies to later no-write Ready records share this barrier.
+            self.unpersisted = None;
+            mem::take(&mut self.held)
+        } else {
+            // A later batch has its own barrier, even for a higher term.
+            self.held.drain(..batch.replies).collect()
+        };
         self.send(held);
     }
 
@@ -521,6 +561,9 @@ impl Storage for Log {
         Ok(self.snapshot.clone())
     }
 }
+
+#[cfg(test)]
+mod persistence_tests;
 
 #[cfg(test)]
 mod tests {
