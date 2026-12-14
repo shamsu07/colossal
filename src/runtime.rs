@@ -736,6 +736,14 @@ impl Runtime {
         Ok(self.store.state(id)?)
     }
 
+    pub(crate) fn submitted(&self) -> bool {
+        self.replica.submitted()
+    }
+
+    pub(crate) fn queued_for_disk(&self) -> bool {
+        self.replica.queued_for_disk()
+    }
+
     /// A shared journal must complete this batch before taking another one.
     pub(crate) fn take_writes(&mut self) -> Vec<Write> {
         let mut writes = self.replica.take_writes();

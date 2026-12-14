@@ -1,4 +1,5 @@
-//! Serves a [`Node`] over TCP, on one thread. It waits on its sockets and its workers' pipes until
+//! One thread drives Raft and TCP, and a writer persists one shared batch at a time.
+//! The event loop polls its sockets, the writer and its workers' pipes until
 //! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
 //! sends what it produces, framed as in `record`. External addresses require mutual TLS.
 //! Plaintext mode trusts every local caller, including peers.
@@ -19,8 +20,9 @@ use super::auth::{Channel, Principal, Tls, require_loopback};
 use super::buffer::{Buffer, Pool};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
+use super::writer::Writer;
 use crate::gateway::Gateways;
-use crate::journal::JournalSample;
+use crate::journal::{Journal, JournalSample};
 use crate::worker::Workers;
 use crate::{AgentId, Call, CallId, Error, Result};
 
@@ -58,7 +60,9 @@ impl Node {
     fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
         let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
-        let result = self.run_server(server, worker, gateways);
+        let result = Writer::run(Journal::sync, |writer| {
+            self.run_server(server, worker, gateways, writer)
+        });
         // Losing the worker pool can strand jobs already handed to it.
         self.stopped = true;
         result
@@ -69,6 +73,7 @@ impl Node {
         mut server: Server,
         worker: &Path,
         mut gateways: Gateways,
+        writer: &Writer,
     ) -> Result<()> {
         for runtime in self.partitions.values_mut() {
             runtime.stream_snapshots();
@@ -76,19 +81,25 @@ impl Node {
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
         let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
-        if std::env::var("COLOSSAL_SYNC_SAMPLES").as_deref() == Ok("1") {
-            self.journal.sample = Some(JournalSample::default());
+        let sample_syncs = std::env::var("COLOSSAL_SYNC_SAMPLES").as_deref() == Ok("1");
+        if sample_syncs {
+            self.journal.as_mut().ok_or(Error::Stopped)?.sample = Some(JournalSample::default());
         }
+        let mut report_syncs = false;
         let mut next = Instant::now() + TICK;
         loop {
             let deadlines = [workers.deadline(), gateways.deadline()];
             let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
             let previous = self.tokens;
             server.wait(
-                self,
-                workers.poll_fds().chain(gateways.poll_fds()),
+                workers
+                    .poll_fds()
+                    .chain(gateways.poll_fds())
+                    .chain(self.journal.is_none().then(|| writer.poll_fd())),
                 deadline,
             )?;
+            dispatch.enqueue(self.complete_sync(writer)?);
+            server.receive(self)?;
             // A quorum reply can commit an already durable input. Flush its
             // receipt before the next batch can block on a different disk sync.
             self.collect_receipts();
@@ -107,10 +118,12 @@ impl Node {
                     if sample_queues {
                         let _ = self.write_queues(&mut io::stderr().lock());
                     }
-                    if self.journal.sample.is_some() {
-                        let _ = self.write_syncs(&mut io::stderr().lock());
-                    }
+                    report_syncs = sample_syncs;
                 }
+            }
+            if report_syncs && self.journal.is_some() {
+                let _ = self.write_syncs(&mut io::stderr().lock());
+                report_syncs = false;
             }
             for answer in workers.take_answers() {
                 self.finish(answer);
@@ -124,17 +137,9 @@ impl Node {
             }
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
-            dispatch.enqueue(self.propose_with(|peer, request| {
-                // Never wait for a connect before syncing our own journal.
-                let Some(connection) = server.peers.get_mut(&peer) else {
-                    return false;
-                };
-                connection.send(&request.encode());
-                if !connection.flush() {
-                    server.peers.remove(&peer);
-                }
-                true
-            })?);
+            if self.journal.is_some() {
+                dispatch.enqueue(self.start_sync(writer, &mut server)?);
+            }
             server.send(self)?;
             dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;
@@ -142,6 +147,46 @@ impl Node {
                 workers.start(job)?;
             }
         }
+    }
+
+    fn start_sync(&mut self, writer: &Writer, server: &mut Server) -> Result<Vec<Call>> {
+        self.check_running()?;
+        self.stopped = true;
+        let calls = self.prepare_batch(|peer, request| {
+            // Never wait for a connect before submitting our own journal.
+            let Some(connection) = server.peers.get_mut(&peer) else {
+                return false;
+            };
+            connection.send(&request.encode());
+            if !connection.flush() {
+                server.peers.remove(&peer);
+            }
+            true
+        })?;
+        let batch = self.take_batch();
+        if !batch.is_empty() {
+            server.read_ahead.fill(0);
+            writer.submit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
+        }
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    fn complete_sync(&mut self, writer: &Writer) -> Result<Vec<Call>> {
+        self.check_running()?;
+        if self.journal.is_some() {
+            return Ok(Vec::new());
+        }
+        self.stopped = true;
+        let calls = if let Some((journal, result)) = writer.completion()? {
+            self.journal = Some(journal);
+            result?;
+            self.persisted()?
+        } else {
+            Vec::new()
+        };
+        self.stopped = false;
+        Ok(calls)
     }
 
     /// Fast steps can join this batch without waiting for another disk sync.
@@ -152,7 +197,8 @@ impl Node {
                 break;
             }
             let jobs = self.take_up_to(workers.capacity())?;
-            let lone_input = pass == 0
+            let lone_input = self.journal.is_some()
+                && pass == 0
                 && matches!(jobs.as_slice(), [job] if job.result.is_none()
                     && self.lone_input_since(previous) == Some(job.agent));
             for job in jobs {
@@ -176,7 +222,11 @@ impl Node {
     }
 
     fn write_syncs(&mut self, out: &mut impl Write) -> io::Result<()> {
-        let Some(sample) = self.journal.sample.as_mut() else {
+        let Some(sample) = self
+            .journal
+            .as_mut()
+            .and_then(|journal| journal.sample.as_mut())
+        else {
             return Ok(());
         };
         let sample = std::mem::take(sample);
@@ -351,7 +401,7 @@ fn journal_samples_count_shared_syncs_and_reset() {
     let mut log = Vec::new();
     node.write_syncs(&mut log).unwrap();
     assert!(log.is_empty());
-    node.journal.sample = Some(JournalSample::default());
+    node.journal.as_mut().unwrap().sample = Some(JournalSample::default());
     for runtime in node.partitions.values_mut() {
         runtime.campaign().unwrap();
     }
@@ -419,6 +469,8 @@ fn a_busy_partition_keeps_its_result_without_blocking_other_gateways() {
 }
 
 struct Server {
+    /// Raft frame bytes accepted per group while the previous batch syncs.
+    read_ahead: [usize; 1 << super::MAX_DEPTH],
     incoming: Incoming,
     outgoing: Option<Outgoing>,
     tls: Option<Rc<Tls>>,
@@ -449,6 +501,7 @@ impl Server {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
+            read_ahead: [0; 1 << super::MAX_DEPTH],
             incoming: Incoming::default(),
             outgoing: None,
             tls: tls.map(Rc::new),
@@ -463,15 +516,26 @@ impl Server {
         })
     }
 
-    /// Waits until something arrives, from the network or on `pipes`, or `deadline` passes, then
-    /// hands `node` what has arrived from the network.
-    fn wait<'a>(
-        &mut self,
-        node: &mut Node,
-        pipes: impl Iterator<Item = PollFd<'a>>,
-        deadline: Instant,
-    ) -> Result<()> {
-        // Keep sending on an empty socket, otherwise poll until it drains.
+    fn accept(&mut self) {
+        for _ in 0..ACCEPT_BUDGET {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if self.accepted.len() < MAX_CONNECTIONS
+                        && let Ok(connection) = Connection::new(stream, self, None)
+                    {
+                        self.connections += 1;
+                        self.accepted.insert(self.connections, connection);
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                // Out of descriptors, say: the peer will try again.
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Give disk errors priority over new admissions after the poll.
+    fn wait<'a>(&self, pipes: impl Iterator<Item = PollFd<'a>>, deadline: Instant) -> Result<()> {
         let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
             self.peers
                 .get(&transfer.peer)
@@ -496,23 +560,11 @@ impl Server {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err).into()),
         }
-        drop(fds);
+        Ok(())
+    }
 
-        for _ in 0..ACCEPT_BUDGET {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    if self.accepted.len() < MAX_CONNECTIONS
-                        && let Ok(connection) = Connection::new(stream, self, None)
-                    {
-                        self.connections += 1;
-                        self.accepted.insert(self.connections, connection);
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                // Out of descriptors, say: the peer will try again.
-                Err(_) => break,
-            }
-        }
+    fn receive(&mut self, node: &mut Node) -> Result<()> {
+        self.accept();
         self.incoming.expire();
         let ids: Vec<u64> = self.accepted.keys().copied().collect();
         for id in ids {
@@ -554,6 +606,21 @@ impl Server {
                     {
                         open = false;
                         break;
+                    }
+                    // Multiplexed peers can be carrying heartbeats for healthy groups.
+                    // Limit each follower to one read budget (plus a final whole frame)
+                    // behind the writer. Raft retries excess messages on its own.
+                    if node.journal.is_none()
+                        && let Request::Raft(group, message) = &request
+                        && let Some(runtime) = node.partitions.get(group)
+                        && !runtime.leads(message.term)
+                    {
+                        let index = usize::try_from(group.prefix).expect("local partition");
+                        let bytes = &mut self.read_ahead[index];
+                        if *bytes >= READ_BUDGET {
+                            continue;
+                        }
+                        *bytes += frame.len();
                     }
                     connection.dispatch(id, node, request)?;
                 }
@@ -875,7 +942,7 @@ mod tests {
         let stage = runtime.store().stage().unwrap();
         runtime.receive_staged(message, stage).unwrap();
         node.propose().unwrap();
-        assert_eq!(node.journal.store_range(0), (1000, 1000));
+        assert_eq!(node.journal.as_ref().unwrap().store_range(0), (1000, 1000));
         server.send(&mut node).unwrap();
         assert!(server.outgoing.is_none());
         assert_eq!(reader.read(&mut [0]).unwrap(), 0, "sent an obsolete block");
@@ -944,3 +1011,6 @@ mod tests {
         assert_eq!(frames, [Some(payload), None]);
     }
 }
+
+#[cfg(test)]
+mod persistence_tests;

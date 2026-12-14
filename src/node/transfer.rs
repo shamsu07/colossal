@@ -430,6 +430,50 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_sync_cannot_activate_or_acknowledge_a_staged_snapshot() {
+        for finish_install in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut node = open(dir.path());
+            node.partitions
+                .get_mut(&Partition::ALL)
+                .unwrap()
+                .campaign()
+                .unwrap();
+            let vote = node.take_batch();
+            assert!(!vote.is_empty());
+            let journal = node.journal.as_mut().unwrap();
+            journal.write_batch(vote).unwrap();
+            journal.sync().unwrap();
+
+            // The transfer finishes before the event loop observes the vote's sync.
+            let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
+            let id = AgentId(1);
+            let mut stage = runtime.store().stage().unwrap();
+            stage.insert(id, "key", "new").unwrap();
+            runtime.receive_staged(snapshot(), stage).unwrap();
+            node.persisted().unwrap();
+            let state = |node: &Node| node.partitions[&Partition::ALL].store().state(id).unwrap();
+            let acknowledged = |node: &mut Node| {
+                node.take_messages().iter().any(|(_, request)| {
+                    matches!(request, Request::Raft(_, msg)
+                        if msg.msg_type() == MessageType::MsgAppendResponse
+                            && !msg.reject && msg.index == 31)
+                })
+            };
+            assert!(state(&node).is_empty());
+            assert!(!acknowledged(&mut node));
+            if finish_install {
+                node.propose().unwrap();
+                assert_eq!(state(&node)["key"], "new");
+                assert!(acknowledged(&mut node));
+            }
+            let expected = state(&node);
+            drop(node);
+            assert_eq!(state(&open(dir.path())), expected);
+        }
+    }
+
+    #[test]
     fn a_complete_base_selects_the_store_even_if_hard_state_is_torn() {
         for durable_base in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -445,8 +489,9 @@ mod tests {
             ));
             let wal = dir.path().join("journal");
             let before = wal.metadata().unwrap().len();
-            node.journal.write(0, writes).unwrap();
-            node.journal.sync().unwrap();
+            let journal = node.journal.as_mut().unwrap();
+            journal.write(0, writes).unwrap();
+            journal.sync().unwrap();
             let after = wal.metadata().unwrap().len();
             drop(node);
             // Tear one shared append inside BASE or its following HardState.

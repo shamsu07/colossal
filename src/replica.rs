@@ -330,6 +330,15 @@ impl Replica {
         self.submitted.as_ref().is_some_and(|batch| batch.snapshot)
     }
 
+    pub(crate) fn submitted(&self) -> bool {
+        self.submitted.is_some()
+    }
+
+    pub(crate) fn queued_for_disk(&self) -> bool {
+        !self.writes.is_empty()
+            || self.held.len() > self.submitted.as_ref().map_or(0, |batch| batch.replies)
+    }
+
     /// A commit-only update normally waits for the next entry. A stopped import
     /// has no next entry, so save Raft's actual hard state after its last sync.
     pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {

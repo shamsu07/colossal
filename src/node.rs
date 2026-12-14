@@ -36,6 +36,7 @@ mod client;
 mod server;
 mod transfer;
 mod wire;
+mod writer;
 
 pub use client::Client;
 pub use wire::{Reply, Request};
@@ -61,7 +62,8 @@ pub struct Cluster {
 pub struct Node {
     id: u64,
     cluster: Cluster,
-    journal: Journal,
+    /// The TCP writer owns the journal while a batch is in flight.
+    journal: Option<Box<Journal>>,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
@@ -113,7 +115,7 @@ impl Node {
         Ok(Self {
             id,
             cluster,
-            journal,
+            journal: Some(Box::new(journal)),
             stopped: false,
             partitions,
             next_partition: 0,
@@ -139,6 +141,11 @@ impl Node {
         self.stopped = true;
         self.ticks += 1;
         for runtime in self.partitions.values_mut() {
+            // A stalled follower must not accumulate elections behind a
+            // second unsynced Ready. Leaders still check their quorum.
+            if self.journal.is_none() && !runtime.is_serving() && runtime.queued_for_disk() {
+                continue;
+            }
             runtime.tick()?;
             if self.ticks.is_multiple_of(RESEND) {
                 runtime.resend();
@@ -283,7 +290,18 @@ impl Node {
         // take_writes drains per-partition queues. Once a shared write fails no replica
         // can safely continue with a partial batch.
         self.stopped = true;
-        let calls = self.persist_batch(replicate)?;
+        let mut calls = self.prepare_batch(replicate)?;
+        // The embedded API stays synchronous, including follow-up compactions.
+        loop {
+            let batch = self.take_batch();
+            if batch.is_empty() {
+                break;
+            }
+            let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+            journal.write_batch(batch)?;
+            journal.sync()?;
+            calls.extend(self.persisted()?);
+        }
         self.stopped = false;
         Ok(calls)
     }
@@ -299,15 +317,16 @@ impl Node {
     /// committed in its current term. Consume the node so no further work can race.
     pub(crate) fn finish_import(mut self) -> Result<()> {
         self.check_running()?;
+        let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
         for (partition, runtime) in &mut self.partitions {
             if let Some(state) = runtime.final_commit()? {
-                self.journal.write(partition.prefix, vec![state])?;
+                journal.write(partition.prefix, vec![state])?;
             }
         }
-        self.journal.sync()
+        journal.sync()
     }
 
-    fn persist_batch(
+    fn prepare_batch(
         &mut self,
         mut replicate: impl FnMut(u64, &Request) -> bool,
     ) -> Result<Vec<Call>> {
@@ -336,29 +355,27 @@ impl Node {
                 }
             }
         }
-        // What commits once synced may let partitions compact, which writes again.
-        loop {
-            let mut written = Vec::new();
-            let batches = self
-                .partitions
-                .iter_mut()
-                .filter_map(|(partition, runtime)| {
-                    let writes = runtime.take_writes();
-                    if writes.is_empty() {
-                        return None;
-                    }
-                    written.push(runtime);
-                    Some((partition.prefix, writes))
-                });
-            self.journal.write_batch(batches)?;
-            if written.is_empty() {
-                return Ok(calls);
-            }
-            self.journal.sync()?;
-            for runtime in written {
+        Ok(calls)
+    }
+
+    fn take_batch(&mut self) -> writer::Batch {
+        self.partitions
+            .iter_mut()
+            .filter_map(|(partition, runtime)| {
+                let writes = runtime.take_writes();
+                (!writes.is_empty()).then_some((partition.prefix, writes))
+            })
+            .collect()
+    }
+
+    fn persisted(&mut self) -> Result<Vec<Call>> {
+        let mut calls = Vec::new();
+        for runtime in self.partitions.values_mut() {
+            if runtime.submitted() {
                 calls.extend(runtime.persisted()?);
             }
         }
+        Ok(calls)
     }
 
     /// Inspect a call that needs reconciliation on the serving replica. This diagnostic is
@@ -734,7 +751,7 @@ mod tests {
         leader.collect_receipts();
         assert_eq!(mem::take(&mut leader.replies), [(1, Reply::Done)]);
         assert_eq!(leader.held.len(), 1);
-        leader.journal.fail_next_write();
+        leader.journal.as_mut().unwrap().fail_next_write();
         assert!(leader.propose().is_err());
         assert!(leader.take_replies().is_empty());
     }
@@ -757,7 +774,7 @@ mod tests {
                 },
             )
             .unwrap();
-        leader.journal.fail_next_write();
+        leader.journal.as_mut().unwrap().fail_next_write();
         let mut early = Vec::new();
         let result = leader.propose_with(|_, request| {
             let Request::Raft(_, message) = request else {
@@ -777,7 +794,7 @@ mod tests {
     fn a_failed_write_stops_every_partition() {
         let dir = tempfile::tempdir().unwrap();
         let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
-        node.journal.fail_next_write();
+        node.journal.as_mut().unwrap().fail_next_write();
         for _ in 0..40 {
             node.tick().unwrap();
             if node.propose().is_err() {

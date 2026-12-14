@@ -1,0 +1,216 @@
+//! Drive the TCP loop with the journal deliberately stopped just before sync.
+
+use std::sync::mpsc::{Sender, channel};
+
+use super::*;
+use crate::record::{RequestId, put_bytes};
+use crate::testing::COUNTER;
+use crate::{Cluster, Partition, Template, TenantId};
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+fn stalled(run: impl FnOnce(&Writer, Sender<()>) -> Result<()>) {
+    let (release, resume) = channel();
+    Writer::run(
+        move |journal| {
+            resume.recv_timeout(LIMIT).unwrap();
+            journal.sync()
+        },
+        |writer| run(writer, release),
+    )
+    .unwrap();
+}
+
+fn finish(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("writer stalled");
+        let timeout = Timespec::try_from(left).unwrap();
+        match event::poll(&mut [writer.poll_fd()], Some(&timeout)) {
+            Ok(1) => return node.complete_sync(writer),
+            Err(Errno::INTR) => {}
+            other => panic!("missing journal wakeup: {other:?}"),
+        }
+    }
+}
+
+fn send(id: u128) -> Request {
+    Request::Send {
+        request: RequestId(id),
+        agent: AgentId(1),
+        event: vec![1],
+    }
+}
+
+#[test]
+fn quorum_and_client_traffic_continue_during_a_stalled_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = crate::node::tests::elected_nodes(dir.path());
+    let group = Partition::ALL;
+    let id = nodes
+        .values()
+        .find(|n| n.serves(group).is_some())
+        .unwrap()
+        .id;
+    let mut leader = nodes.remove(&id).unwrap();
+    let term = leader.serves(group).unwrap();
+    let mut server = Server::bind(id, &leader.cluster.nodes, None).unwrap();
+    let mut socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    stalled(|writer, release| {
+        leader.receive(11, send(1))?;
+        assert!(leader.start_sync(writer, &mut server)?.is_empty());
+        assert!(leader.journal.is_none());
+        let mut frame = Vec::new();
+        put_bytes(&mut frame, &send(2).encode());
+        socket.write_all(&frame)?;
+        let deadline = Instant::now() + LIMIT;
+        while leader.tokens < 2 {
+            assert!(Instant::now() < deadline);
+            server.wait(std::iter::once(writer.poll_fd()), deadline)?;
+            server.receive(&mut leader)?;
+        }
+        assert_eq!(leader.held.len(), 2);
+        assert_eq!(leader.take_jobs()?.len(), 1);
+        // More than two election periods. Both followers actually persist
+        // and acknowledge the entry before the leader's disk finishes.
+        let mut acknowledgements = std::collections::BTreeSet::new();
+        for _ in 0..25 {
+            leader.tick()?;
+            for (peer, request) in leader.take_messages() {
+                let follower = nodes.get_mut(&peer).unwrap();
+                follower.receive(0, request)?;
+                follower.propose()?;
+                for (to, reply) in follower.take_messages() {
+                    if to == id {
+                        if matches!(&reply, Request::Raft(_, m)
+                            if m.msg_type() == MessageType::MsgAppendResponse && !m.reject)
+                        {
+                            acknowledgements.insert(peer);
+                        }
+                        leader.receive(0, reply)?;
+                    }
+                }
+            }
+            assert_eq!(leader.serves(group), Some(term));
+            assert!(leader.complete_sync(writer)?.is_empty());
+            assert!(leader.take_replies().is_empty());
+        }
+        assert_eq!(acknowledgements.len(), 2);
+        release.send(()).unwrap();
+        assert!(finish(&mut leader, writer)?.is_empty());
+        assert_eq!(leader.take_replies(), [(11, Reply::Done)]);
+        assert_eq!(leader.held.len(), 1);
+        assert!(leader.complete_sync(writer)?.is_empty());
+        assert!(leader.take_replies().is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn a_sync_error_stops_the_node_without_an_acknowledgement() {
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 1,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+    node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
+        .unwrap();
+    for runtime in node.partitions.values_mut() {
+        runtime.campaign().unwrap();
+    }
+    node.propose().unwrap();
+    let mut server = Server::bind(node.id, &node.cluster.nodes, None).unwrap();
+    Writer::run(
+        |_| Err(io::Error::other("injected sync failure").into()),
+        |writer| {
+            node.receive(1, send(1))?;
+            assert!(node.start_sync(writer, &mut server)?.is_empty());
+            assert!(
+                finish(&mut node, writer)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected sync failure")
+            );
+            assert!(matches!(node.complete_sync(writer), Err(Error::Stopped)));
+            assert!(matches!(node.propose(), Err(Error::Stopped)));
+            assert!(node.take_replies().is_empty());
+            assert!(node.take_messages().is_empty());
+            assert!(node.partitions.keys().all(|&p| node.serves(p).is_none()));
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
+    use raft::eraftpb::{Entry, Message};
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 1,
+        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
+    };
+    let mut node = Node::open(dir.path(), 2, cluster).unwrap();
+    let mut server = Server::bind(2, &node.cluster.nodes, None).unwrap();
+    let mut socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    let groups: Vec<_> = Partition::all(1).collect();
+    let append = |group, index| {
+        let mut msg = Message {
+            from: 1,
+            to: 2,
+            term: 1,
+            index: index - 1,
+            log_term: u64::from(index > 1),
+            entries: vec![Entry {
+                index,
+                term: 1,
+                ..Entry::default()
+            }],
+            ..Message::default()
+        };
+        msg.set_msg_type(MessageType::MsgAppend);
+        Request::Raft(group, Box::new(msg))
+    };
+    stalled(|writer, release| {
+        node.receive(0, append(groups[0], 1))?;
+        node.start_sync(writer, &mut server)?;
+        node.receive(0, append(groups[0], 2))?;
+        server.read_ahead[0] = READ_BUDGET;
+        let mut frames = Vec::new();
+        put_bytes(&mut frames, &append(groups[0], 3).encode());
+        put_bytes(&mut frames, &append(groups[1], 1).encode());
+        socket.write_all(&frames)?;
+        let deadline = Instant::now() + LIMIT;
+        while !node.partitions[&groups[1]].queued_for_disk() {
+            assert!(Instant::now() < deadline);
+            server.wait(std::iter::once(writer.poll_fd()), deadline)?;
+            server.receive(&mut node)?;
+        }
+        assert!(node.take_messages().is_empty());
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        let acks = |node: &mut Node| {
+            node.take_messages()
+                .into_iter()
+                .map(|(_, request)| {
+                    let Request::Raft(group, msg) = request else {
+                        panic!()
+                    };
+                    assert_eq!(msg.msg_type(), MessageType::MsgAppendResponse);
+                    assert!(!msg.reject);
+                    (group, msg.index)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(acks(&mut node), [(groups[0], 1)]);
+        node.start_sync(writer, &mut server)?;
+        assert_eq!(server.read_ahead[0], 0);
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        assert_eq!(acks(&mut node), [(groups[0], 2), (groups[1], 1)]);
+        Ok(())
+    });
+}

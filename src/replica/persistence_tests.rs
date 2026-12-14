@@ -185,3 +185,26 @@ fn a_new_leader_waits_for_local_application_even_if_both_peers_ack() {
     assert_eq!(leader.applied(), 1);
     assert!(leader.can_serve());
 }
+
+#[test]
+fn an_earlier_append_sync_cannot_grant_a_later_vote() {
+    let mut replica = follower();
+    append(&mut replica, 1, 1, 0);
+    submit(&mut replica);
+    let mut vote = message(MessageType::MsgRequestVote, 2);
+    vote.index = 1;
+    vote.log_term = 1;
+    vote.context = b"CampaignTransfer".to_vec();
+    replica.receive(vote).unwrap();
+    assert!(replica.advance().is_empty());
+    assert!(replica.take_messages(false).is_empty());
+    assert!(finish(&mut replica).iter().all(|&(term, _)| term == 1));
+    submit(&mut replica);
+    replica.persisted();
+    replica.advance();
+    let replies = replica.take_messages(false);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].msg_type(), MessageType::MsgRequestVoteResponse);
+    assert_eq!(replies[0].term, 2);
+    assert!(!replies[0].reject);
+}
