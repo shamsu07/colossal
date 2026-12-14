@@ -8,7 +8,7 @@ the remaining [Linux host trials](linux-checks.md).
 
 | Gate | Checked locally | Required before freeze |
 |---|---|---|
-| Commit latency | Compared replication timing, connection warm-up and compaction thresholds. | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
+| Commit latency | Compared replication timing, warm-up, compaction and [journal batching](measurements.md#journal-batching-and-state-reads). | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Recover representative large partitions while measuring metadata size and disk headroom. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
@@ -150,7 +150,8 @@ binary and data for rollback. The [storage guide](storage.md) describes which le
 single-voter histories can use `migrate-single`. Earlier bound execution profiles and legacy
 multi-voter histories require the matching binary. Never delete a store to force an upgrade.
 
-The journal checks frame lengths and contents. It can discard an incomplete final frame.
+The journal batches small appends across partitions. It checks frame lengths and contents
+and can discard an incomplete final frame.
 A checksum failure requires repair from a known-good copy. A store records the journal identity,
 group and applied index in the same redb transaction as the writes. The store must cover the
 last local compaction and cannot lead the log. A missing required store fails startup. A shared
@@ -172,6 +173,8 @@ the outcomes without invoking providers. Mismatched revisions are reported witho
 the replacement. A missing history, gap, divergence, unproven tail or zero executed steps gives
 a nonzero exit. A persisted commit index can lag a live quorum. An unverified tail needs
 independent evidence. A follower that installed a peer snapshot can lack earlier history.
+Replay and backup both check interrupted archive appends against later segments and
+the live journal. A conflicting overlap fails verification.
 
 ### 7. Load and failure testing
 

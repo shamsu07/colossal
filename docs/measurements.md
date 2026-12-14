@@ -1,7 +1,8 @@
 # Measurements
 
-For current results, see [commit and execution timing](#commit-and-execution-timing)
-and [large state recovery](#large-state-recovery).
+For current results, see [journal batching and state reads](#journal-batching-and-state-reads),
+[commit and execution timing](#commit-and-execution-timing) and
+[large state recovery](#large-state-recovery).
 The earlier cost study below used the same counter in [Rust](../agents/counter) and
 [Go](../agents/counter-go). Each increment reads the count, makes one external call and
 writes the sum. Those timings predate the shared journal and the current execution profile.
@@ -333,6 +334,81 @@ TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_DEPTH=0 \
   cargo test --release --offline --locked --test runtime network::load -- --ignored --exact --nocapture
 ```
 
+### Journal batching and state reads
+
+A single counter input often took two journal syncs. The worker could finish
+just after the leader sealed the input, putting the step in the next batch.
+The server now makes one extra pipe poll when a fresh send is the only pending
+receipt and its agent has the only running step. The poll requests at most
+50 µs within the existing 500 µs scheduling window. The OS can wake the node
+later. A slow step still runs separately. Grants, retries of failed workers,
+cold starts and busy batches skip this poll. Receipt and effect release still
+require commitment.
+
+In separate five-second trials with journal timing enabled, the original
+scheduler acknowledged 57 inputs/s while each replica reported roughly
+110–118 syncs per second under load. The updated scheduler acknowledged
+121 inputs/s at roughly 115–133 syncs per second. The samples span ten
+ticks each and their boundaries differ from the client's timing window.
+
+The journal packs small writes across groups into a buffer with a 64 KiB
+target. Large frames stay intact. Compaction first appends any buffered
+entries so the archive can read them, then syncs the archive before the
+compaction frame reaches the journal. Each partition also shares one read
+view across a wave of ready jobs and overlays each agent's pending writes.
+
+We compared `4e732c5` and `fa8cc3f` in baseline, updated, updated, baseline
+order. Each pass used fresh three-process clusters on one Mac with loopback,
+one tenant, 1,000 registered agents, cold client connections and sampling off.
+Each cluster ran three consecutive batches. A batch lasted three seconds
+at one client and five seconds at 64. Every batch verified the sequences,
+counts and last values for all touched agents. The rates below include
+time through verification. The p50 and p99 columns are medians of six batch
+percentiles. The last column is the highest batch p99.
+
+| Clients | Partitions | Build | Inputs | Verified seconds | Verified inputs/s | p50 ms | p99 ms | Worst p99 ms |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | Baseline | 1,180 | 18.262 | 64.6 | 16.42 | 26.03 | 31.91 |
+| 1 | 1 | Updated | 2,149 | 18.307 | 117.4 | 8.96 | 11.48 | 12.04 |
+| 64 | 1 | Baseline | 73,435 | 31.397 | 2,339 | 27.04 | 42.40 | 98.84 |
+| 64 | 1 | Updated | 75,450 | 31.127 | 2,424 | 27.00 | 54.32 | 78.48 |
+| 64 | 8 | Baseline | 75,751 | 30.739 | 2,464 | 26.59 | 37.48 | 73.02 |
+| 64 | 8 | Updated | 77,433 | 30.742 | 2,519 | 24.54 | 35.80 | 66.58 |
+
+The single-client gain held across clusters. The two baseline clusters
+verified 56 and 73 inputs/s. The updated clusters verified 119 and 116. At 64 clients,
+the combined rates rose 3.6% and 2.2%. Those differences are small relative
+to variation between runs. With one partition, median batch p99 rose 28% even
+though the worst batch improved. The longest time after acknowledgements
+was 461 ms, compared with 408 ms before. Eight partitions took at most
+98 ms after acknowledgements, compared with 104 ms before.
+
+We discarded two scheduling experiments. A short run with a worker
+poll on busy batches saw higher p99. Processing ready sockets before
+checking the others also reduced the one-partition rate in a short trial.
+
+We repeated the 64-client, single-partition case with one 15-second batch
+per fresh cluster in the same order. The updated harness also printed the
+verified rate after the last quorum read. Baseline p99 was 53.20 and 40.92 ms.
+Updated p99 was 45.76 and 49.94 ms. Baseline throughput was 2,521 verified
+inputs/s (76,308 in 30.268 s). Updated throughput was 2,502 (75,945 in
+30.354 s). These runs show no clear improvement at high load. G3.2 remains open.
+
+A separate [state-read benchmark](../src/store.rs) ran 1,000 waves of
+16 agents against a warm store of 1,000 agents, fetching one key per agent.
+Opening one table view per wave reduced the median from 524.5 to 242 ns
+per lookup across 16 paired trials after warm-up. This excludes worker
+execution, replication and syncs.
+
+```sh
+mkdir -p target/test-tmp
+TMPDIR="$PWD/target/test-tmp" cargo test --release --offline --locked --lib \
+  store::tests::measure_wave_reads -- --exact --ignored --nocapture
+```
+
+Use the load command above with the listed client count and duration.
+For a separate timing run, enable [journal samples](linux-checks.md#memory-under-load).
+
 ### Large state recovery
 
 The [large-state test](../tests/runtime/network.rs) writes a different 1 MiB
@@ -382,8 +458,15 @@ TMPDIR="$PWD/target/test-tmp" cargo test --release --offline --locked --test run
 - The release simulation completed seeds 0–99 with 1,500 fault ticks per seed,
   40 KiB messages and a 3,000-tick recovery deadline. It checked agreement,
   execution counts and replay up to any history gap. All 100 seeds passed on
-  `9a7f75f`, `13ab89b` and `aaf05b7`. The simulator uses embedded replication.
+  `9a7f75f`, `13ab89b`, `aaf05b7` and `eedba32`. The simulator uses embedded replication.
   Separate TCP tests cover disk-backed snapshot transfer and recovery.
+- On `eedba32`, two mixed-tenant runs with 64 clients killed all three
+  processes after the last acknowledgement and before verification.
+  After restart, sequence, count and last-value checks passed for 15,458
+  timed inputs at one partition and 12,822 at eight. Both runs shared the
+  machine with the simulator and had queue and journal sampling enabled.
+  A separate authenticated restart verified 391 inputs including warm-up.
+  The 272 MiB test also passed after the journal batching change.
 - The authenticated restart drill in `04c08b0` ran two tenants and eight partitions
   for 60 seconds with 64 clients. It acknowledged 85,124 timed inputs in 60.037 s
   (1,418/s, p50 43.49 ms, p99 86.03 ms) and verified by 60.155 s. After stopping all
