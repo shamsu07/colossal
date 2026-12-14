@@ -439,24 +439,23 @@ mod tests {
             stage.insert(AgentId(1), "key", "new").unwrap();
             runtime.receive_staged(snapshot(), stage).unwrap();
             let writes = runtime.take_writes();
-            let mut iter = writes.into_iter();
-            let base = iter.next().unwrap();
-            assert!(matches!(base, Write::Install(_)));
+            assert!(matches!(
+                writes.as_slice(),
+                [Write::Install(_), Write::State(_)]
+            ));
             let wal = dir.path().join("journal");
             let before = wal.metadata().unwrap().len();
-            node.journal.write(0, vec![base]).unwrap();
-            let after = wal.metadata().unwrap().len();
-            node.journal.write(0, iter.collect()).unwrap();
+            node.journal.write(0, writes).unwrap();
             node.journal.sync().unwrap();
-            assert!(wal.metadata().unwrap().len() > after + 1);
+            let after = wal.metadata().unwrap().len();
             drop(node);
-            // Leave just a prefix of either the BASE or its following HardState.
-            let cut = if durable_base { after } else { before };
+            // Tear one shared append inside BASE or its following HardState.
+            let cut = if durable_base { after - 1 } else { before + 1 };
             std::fs::OpenOptions::new()
                 .write(true)
                 .open(&wal)
                 .unwrap()
-                .set_len(cut + 1)
+                .set_len(cut)
                 .unwrap();
             let node = open(dir.path());
             let runtime = &node.partitions[&Partition::ALL];
