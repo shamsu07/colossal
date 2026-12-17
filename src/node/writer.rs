@@ -9,10 +9,35 @@ use std::thread;
 use rustix::event::{PollFd, PollFlags};
 
 use crate::journal::{Journal, Write};
-use crate::{Error, Result};
+use crate::runtime::Checkpoint;
+use crate::{Error, Partition, Result};
 
-pub(super) type Batch = Vec<(u64, Vec<Write>)>;
-type Completion = (Box<Journal>, Result<()>);
+pub(super) type Checkpoints = Vec<(Partition, Checkpoint)>;
+type Completion = (Box<Journal>, Result<Checkpoints>);
+
+#[derive(Default)]
+pub(super) struct Batch {
+    pub(super) writes: Vec<(u64, Vec<Write>)>,
+    pub(super) checkpoints: Checkpoints,
+}
+
+impl Batch {
+    pub(super) fn commit(
+        mut self,
+        journal: &mut Journal,
+        sync: impl FnOnce(&mut Journal) -> Result<()>,
+    ) -> Result<Checkpoints> {
+        for (_, checkpoint) in &mut self.checkpoints {
+            checkpoint.prepare()?;
+        }
+        journal.write_batch(self.writes)?;
+        sync(journal)?;
+        for (_, checkpoint) in &mut self.checkpoints {
+            checkpoint.activate()?;
+        }
+        Ok(self.checkpoints)
+    }
+}
 
 pub(super) struct Writer {
     submit: SyncSender<(Box<Journal>, Batch)>,
@@ -37,8 +62,7 @@ impl Writer {
                     .name("journal".into())
                     .spawn_scoped(scope, move || {
                         for (mut journal, batch) in batches {
-                            let result =
-                                journal.write_batch(batch).and_then(|()| sync(&mut journal));
+                            let result = batch.commit(&mut journal, &sync);
                             let failed = result.is_err();
                             // The result is visible before the pollable wakeup. Neither
                             // channel can fill with a second batch while we own the log.

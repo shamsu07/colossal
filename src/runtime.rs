@@ -69,11 +69,14 @@ pub struct Runtime {
     replica: Replica,
     /// Shared-journal groups amortize store and archive syncs over a larger batch.
     compaction_floor: usize,
-    store: Store,
+    /// A checkpoint temporarily lends the store to the journal writer.
+    store: Option<Box<Store>>,
+    /// Bounded by the TCP read-ahead budget for this partition.
+    deferred: Vec<Message>,
     /// TCP transfers the store separately. Embedded callers take a self-contained message.
     streaming: bool,
     /// The next journal sync makes this staged checkpoint authoritative.
-    pending_install: Option<u64>,
+    pending_install: Option<(u64, Box<Stage>)>,
     agents: HashMap<AgentId, Agent>,
     bindings: BTreeMap<AgentId, (TenantId, [u8; 32])>,
     /// Records for agents not added yet.
@@ -114,6 +117,35 @@ pub struct Runtime {
     journal: Option<Journal>,
 }
 
+/// A batch can trim earlier entries and install a newer snapshot. Both
+/// checkpoints must be recoverable before either journal frame reaches disk.
+pub(crate) struct Checkpoint {
+    store: Box<Store>,
+    compact: Option<u64>,
+    install: Option<u64>,
+    stage: Option<Box<Stage>>,
+}
+
+impl Checkpoint {
+    pub(crate) fn prepare(&mut self) -> Result<()> {
+        if let Some(index) = self.compact {
+            self.store.sync(index)?;
+        }
+        if let Some(stage) = self.stage.take() {
+            stage.prepare(self.install.expect("staged snapshot"))?;
+        }
+        Ok(())
+    }
+
+    /// Only a durable BASE can select a new live store.
+    pub(crate) fn activate(&mut self) -> Result<()> {
+        if let Some(index) = self.install {
+            self.store.activate(index)?;
+        }
+        Ok(())
+    }
+}
+
 impl Runtime {
     /// Opens node `node` of the group `members` that holds `partition`, with its journal at
     /// `path` and its store beside it, at `path` with the extension `store`. Recorded agents come
@@ -146,7 +178,8 @@ impl Runtime {
             partition,
             replica: Replica::new(saved, node, members, partition.prefix)?,
             compaction_floor: 1 << 20,
-            store,
+            store: Some(Box::new(store)),
+            deferred: Vec::new(),
             streaming: false,
             pending_install: None,
             bindings: BTreeMap::new(),
@@ -233,6 +266,10 @@ impl Runtime {
 
     pub fn receive(&mut self, message: Message) -> Result<()> {
         self.change(|node| {
+            if node.store.is_none() {
+                node.deferred.push(message);
+                return Ok(());
+            }
             node.replica.receive(message)?;
             node.catch_up()
         })
@@ -250,8 +287,12 @@ impl Runtime {
         self.streaming = true;
     }
 
-    pub(crate) fn store(&self) -> &Store {
-        &self.store
+    pub(crate) fn installing_snapshot(&self) -> bool {
+        self.replica.restoring()
+    }
+
+    pub(crate) fn store(&self) -> Option<&Store> {
+        self.store.as_deref()
     }
 
     /// A new leader may need a snapshot to commit the first entry of its term.
@@ -267,7 +308,7 @@ impl Runtime {
     /// A stale snapshot can still trigger an ordinary Raft response.
     pub(crate) fn receive_staged(&mut self, message: Message, stage: Stage) -> Result<()> {
         self.change(|runtime| {
-            if runtime.replica.restoring() {
+            if runtime.store.is_none() || runtime.replica.restoring() {
                 return Ok(());
             }
             let index = message.get_snapshot().get_metadata().index;
@@ -275,8 +316,7 @@ impl Runtime {
             runtime.catch_up()?;
             if runtime.replica.restoring() {
                 assert_eq!(runtime.replica.snapshot().0, index);
-                stage.prepare(index)?;
-                runtime.pending_install = Some(index);
+                runtime.pending_install = Some((index, Box::new(stage)));
             }
             Ok(())
         })
@@ -657,6 +697,7 @@ impl Runtime {
         // No commits can race this wave. Open the table only if a job starts.
         let mut view = None;
         while self.serving
+            && let Some(store) = self.store.as_deref()
             && jobs.len() < limit
             && self.usage.jobs < MAX_JOBS
             && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
@@ -669,7 +710,7 @@ impl Runtime {
             self.last_job = id;
             self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
-                let (store, unstored) = (&self.store, &self.unstored);
+                let unstored = &self.unstored;
                 if let Some(job) = agent.start(|| {
                     let state = match &view {
                         Some(state) => state,
@@ -733,7 +774,7 @@ impl Runtime {
         if !self.agents.contains_key(&id) {
             return Err(Error::NoAgent(id));
         }
-        Ok(self.store.state(id)?)
+        Ok(self.store().ok_or(Error::Busy)?.state(id)?)
     }
 
     pub(crate) fn submitted(&self) -> bool {
@@ -745,19 +786,45 @@ impl Runtime {
     }
 
     /// A shared journal must complete this batch before taking another one.
-    pub(crate) fn take_writes(&mut self) -> Vec<Write> {
+    pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Checkpoint>) {
         let mut writes = self.replica.take_writes();
-        if let Some(index) = self.pending_install {
+        if let Some((index, _)) = &self.pending_install {
             let restore = writes
                 .iter_mut()
                 .find(|write| matches!(write, Write::Restore(_)))
                 .expect("Raft queued a snapshot before preparing its store");
             if let Write::Restore(snapshot) = restore {
-                assert_eq!(snapshot.get_metadata().index, index);
+                assert_eq!(snapshot.get_metadata().index, *index);
                 *restore = Write::Install(mem::take(snapshot));
             }
         }
-        writes
+        let checkpoint = self.take_checkpoint(&writes);
+        (writes, checkpoint)
+    }
+
+    /// Only groups with a store barrier need to suspend application. Ordinary
+    /// appends keep the store on the event loop, including during journal sync.
+    fn take_checkpoint(&mut self, writes: &[Write]) -> Option<Checkpoint> {
+        let compact = writes.iter().rev().find_map(|write| match write {
+            Write::Compact(snapshot) => Some(snapshot.get_metadata().index),
+            _ => None,
+        });
+        if compact.is_none() && self.pending_install.is_none() {
+            return None;
+        }
+        let (install, stage) = self.pending_install.take().unzip();
+        assert!(install.is_none() || self.replica.installing());
+        Some(Checkpoint {
+            store: self.store.take().expect("one outstanding batch"),
+            compact,
+            install,
+            stage,
+        })
+    }
+
+    pub(crate) fn return_store(&mut self, checkpoint: Checkpoint) {
+        assert!(self.store.is_none());
+        self.store = Some(checkpoint.store);
     }
 
     pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
@@ -768,13 +835,13 @@ impl Runtime {
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
         self.change(|runtime| {
-            if runtime.replica.installing()
-                && let Some(index) = runtime.pending_install.take()
-            {
-                runtime.store.activate(index)?;
-            }
             runtime.replica.persisted();
-            runtime.catch_up()
+            runtime.catch_up()?;
+            for message in mem::take(&mut runtime.deferred) {
+                runtime.replica.receive(message)?;
+                runtime.catch_up()?;
+            }
+            Ok(())
         })?;
         Ok(mem::take(&mut self.released))
     }
@@ -800,12 +867,19 @@ impl Runtime {
     /// Writes and syncs what the log has to write until catching up leaves nothing more.
     fn persist(&mut self, journal: &mut Journal) -> Result<()> {
         loop {
-            let writes = self.replica.take_writes();
+            let (writes, mut checkpoint) = self.take_writes();
             if writes.is_empty() {
                 return Ok(());
             }
+            if let Some(barrier) = &mut checkpoint {
+                barrier.prepare()?;
+            }
             journal.write(self.partition.prefix, writes)?;
             journal.sync()?;
+            if let Some(mut barrier) = checkpoint {
+                barrier.activate()?;
+                self.return_store(barrier);
+            }
             self.replica.persisted();
             self.catch_up()?;
         }
@@ -1098,7 +1172,7 @@ impl Runtime {
         self.flush()?;
         // A follower that installs a snapshot lacks what the entries it covers wrote. The store
         // may also hold what later entries wrote, which the follower then writes again.
-        let store = &self.store;
+        let store = self.store.as_deref().ok_or(Error::Stopped)?;
         self.replica.fill_snapshots(|data| {
             let metadata = record::metadata_len(data)?;
             if metadata > record::MAX_SNAPSHOT {
@@ -1118,6 +1192,8 @@ impl Runtime {
 
     fn flush(&mut self) -> Result<()> {
         self.store
+            .as_mut()
+            .ok_or(Error::Stopped)?
             .write(self.replica.applied(), &mem::take(&mut self.unwritten))?;
         Ok(())
     }
@@ -1149,8 +1225,7 @@ impl Runtime {
         }
         let applied = self.replica.applied();
         if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
-            // What the trimmed entries wrote must be on disk before they go.
-            self.store.sync(index)?;
+            // The writer syncs the store before this COMPACT frame can reach disk.
             self.replica.compact(index, snapshot)?;
         }
         Ok(())

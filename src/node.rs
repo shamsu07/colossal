@@ -143,7 +143,9 @@ impl Node {
         for runtime in self.partitions.values_mut() {
             // A stalled follower must not accumulate elections behind a
             // second unsynced Ready. Leaders still check their quorum.
-            if self.journal.is_none() && !runtime.is_serving() && runtime.queued_for_disk() {
+            if runtime.store().is_none()
+                || (self.journal.is_none() && !runtime.is_serving() && runtime.queued_for_disk())
+            {
                 continue;
             }
             runtime.tick()?;
@@ -294,13 +296,12 @@ impl Node {
         // The embedded API stays synchronous, including follow-up compactions.
         loop {
             let batch = self.take_batch();
-            if batch.is_empty() {
+            if batch.writes.is_empty() {
                 break;
             }
             let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
-            journal.write_batch(batch)?;
-            journal.sync()?;
-            calls.extend(self.persisted()?);
+            let checkpoints = batch.commit(journal, Journal::sync)?;
+            calls.extend(self.persisted(checkpoints)?);
         }
         self.stopped = false;
         Ok(calls)
@@ -359,16 +360,26 @@ impl Node {
     }
 
     fn take_batch(&mut self) -> writer::Batch {
-        self.partitions
-            .iter_mut()
-            .filter_map(|(partition, runtime)| {
-                let writes = runtime.take_writes();
-                (!writes.is_empty()).then_some((partition.prefix, writes))
-            })
-            .collect()
+        let mut batch = writer::Batch::default();
+        for (&partition, runtime) in &mut self.partitions {
+            let (writes, checkpoint) = runtime.take_writes();
+            if !writes.is_empty() {
+                if let Some(checkpoint) = checkpoint {
+                    batch.checkpoints.push((partition, checkpoint));
+                }
+                batch.writes.push((partition.prefix, writes));
+            }
+        }
+        batch
     }
 
-    fn persisted(&mut self) -> Result<Vec<Call>> {
+    fn persisted(&mut self, checkpoints: writer::Checkpoints) -> Result<Vec<Call>> {
+        for (partition, checkpoint) in checkpoints {
+            self.partitions
+                .get_mut(&partition)
+                .expect("local group")
+                .return_store(checkpoint);
+        }
         let mut calls = Vec::new();
         for runtime in self.partitions.values_mut() {
             if runtime.submitted() {
@@ -514,6 +525,9 @@ impl Node {
         }
         for (partition, reads) in &mut self.reads {
             let runtime = &self.partitions[partition];
+            if runtime.store().is_none() {
+                continue;
+            }
             while let Some(read) = reads.queue.front() {
                 let reply = if !runtime.is_serving() || runtime.term() != read.term {
                     Reply::NotLeader(runtime.leader())

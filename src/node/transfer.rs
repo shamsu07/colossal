@@ -181,7 +181,17 @@ impl Incoming {
             {
                 return Err(invalid());
             }
-            if message.term < runtime.term() {
+            // The single receiving slot covers the final store commit and
+            // activation too, even after the last block left this decoder.
+            let Some(store) = runtime.store() else {
+                return Ok(None);
+            };
+            if message.term < runtime.term()
+                || node
+                    .partitions
+                    .values()
+                    .any(crate::Runtime::installing_snapshot)
+            {
                 return Ok(None);
             }
             let mut digest = crc32fast::Hasher::new();
@@ -192,7 +202,7 @@ impl Incoming {
                 partition,
                 message,
                 metadata: usize::try_from(number).map_err(|_| invalid())?,
-                stage: runtime.store().stage()?,
+                stage: store.stage()?,
                 decoder: Decoder::default(),
                 offset: 0,
                 digest,
@@ -353,7 +363,7 @@ mod tests {
     fn a_stalled_peer_releases_both_transfer_slots() {
         let dir = tempfile::tempdir().unwrap();
         let node = open(dir.path());
-        let mut sender = sender(node.partitions[&Partition::ALL].store());
+        let mut sender = sender(node.partitions[&Partition::ALL].store().unwrap());
         let mut receiver = Incoming::default();
         let first = sender.next().unwrap().0;
         receiver.receive(1, &first, &node, None).unwrap();
@@ -398,15 +408,28 @@ mod tests {
         let mut node = node;
         let runtime = node.partitions.get_mut(&partition).unwrap();
         runtime.receive_staged(message, stage).unwrap();
-        assert!(runtime.store().state(AgentId(9)).unwrap().is_empty());
+        assert!(
+            runtime
+                .store()
+                .unwrap()
+                .state(AgentId(9))
+                .unwrap()
+                .is_empty()
+        );
         assert!(runtime.take_messages().is_empty(), "ack before durability");
         // A second transfer in the same poll must not replace the pending checkpoint.
-        let empty = runtime.store().stage().unwrap();
-        runtime.receive_staged(snapshot(), empty).unwrap();
+        assert!(
+            receiver
+                .receive(3, &frames[0], &node, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(receiver.0.is_none());
         node.propose().unwrap();
         assert_eq!(
             node.partitions[&partition]
                 .store()
+                .unwrap()
                 .state(AgentId(9))
                 .unwrap(),
             state
@@ -414,7 +437,7 @@ mod tests {
         assert!(!node.take_messages().is_empty());
         // A stale snapshot after sync cannot erase already installed rows either.
         let runtime = node.partitions.get_mut(&partition).unwrap();
-        let empty = runtime.store().stage().unwrap();
+        let empty = runtime.store().unwrap().stage().unwrap();
         runtime.receive_staged(snapshot(), empty).unwrap();
         node.propose().unwrap();
         drop(node);
@@ -423,6 +446,7 @@ mod tests {
         assert_eq!(
             node.partitions[&partition]
                 .store()
+                .unwrap()
                 .state(AgentId(9))
                 .unwrap(),
             state
@@ -440,19 +464,24 @@ mod tests {
                 .campaign()
                 .unwrap();
             let vote = node.take_batch();
-            assert!(!vote.is_empty());
+            assert!(!vote.writes.is_empty());
             let journal = node.journal.as_mut().unwrap();
-            journal.write_batch(vote).unwrap();
-            journal.sync().unwrap();
+            let checkpoints = vote.commit(journal, crate::journal::Journal::sync).unwrap();
 
             // The transfer finishes before the event loop observes the vote's sync.
             let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
             let id = AgentId(1);
-            let mut stage = runtime.store().stage().unwrap();
+            let mut stage = runtime.store().unwrap().stage().unwrap();
             stage.insert(id, "key", "new").unwrap();
             runtime.receive_staged(snapshot(), stage).unwrap();
-            node.persisted().unwrap();
-            let state = |node: &Node| node.partitions[&Partition::ALL].store().state(id).unwrap();
+            node.persisted(checkpoints).unwrap();
+            let state = |node: &Node| {
+                node.partitions[&Partition::ALL]
+                    .store()
+                    .unwrap()
+                    .state(id)
+                    .unwrap()
+            };
             let acknowledged = |node: &mut Node| {
                 node.take_messages().iter().any(|(_, request)| {
                     matches!(request, Request::Raft(_, msg)
@@ -479,10 +508,13 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut node = open(dir.path());
             let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
-            let mut stage = runtime.store().stage().unwrap();
+            let mut stage = runtime.store().unwrap().stage().unwrap();
             stage.insert(AgentId(1), "key", "new").unwrap();
             runtime.receive_staged(snapshot(), stage).unwrap();
-            let writes = runtime.take_writes();
+            let (writes, checkpoint) = runtime.take_writes();
+            let mut checkpoint = checkpoint.unwrap();
+            checkpoint.prepare().unwrap();
+            drop(checkpoint);
             assert!(matches!(
                 writes.as_slice(),
                 [Write::Install(_), Write::State(_)]
@@ -504,7 +536,7 @@ mod tests {
                 .unwrap();
             let node = open(dir.path());
             let runtime = &node.partitions[&Partition::ALL];
-            let state = runtime.store().state(AgentId(1)).unwrap();
+            let state = runtime.store().unwrap().state(AgentId(1)).unwrap();
             if durable_base {
                 assert_eq!(state["key"], "new");
                 assert_eq!(runtime.term(), 7);
@@ -516,6 +548,7 @@ mod tests {
             assert_eq!(
                 node.partitions[&Partition::ALL]
                     .store()
+                    .unwrap()
                     .state(AgentId(1))
                     .unwrap(),
                 state
@@ -527,7 +560,7 @@ mod tests {
     fn reject_bad_lengths_identity_and_checksums_before_raft() {
         let dir = tempfile::tempdir().unwrap();
         let node = open(dir.path());
-        let mut sender = sender(node.partitions[&Partition::ALL].store());
+        let mut sender = sender(node.partitions[&Partition::ALL].store().unwrap());
         let mut receiver = Incoming::default();
         let first = sender.next().unwrap().0;
         assert!(
@@ -554,7 +587,11 @@ mod tests {
     fn check_split_headers_order_partition_utf8_and_agent_budget() {
         let dir = tempfile::tempdir().unwrap();
         let node = open(dir.path());
-        let mut stage = node.partitions[&Partition::ALL].store().stage().unwrap();
+        let mut stage = node.partitions[&Partition::ALL]
+            .store()
+            .unwrap()
+            .stage()
+            .unwrap();
         let mut decoder = Decoder::default();
         let mut row = vec![0; 24];
         row[8] = 1;

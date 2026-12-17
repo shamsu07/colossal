@@ -164,7 +164,7 @@ impl Node {
             true
         })?;
         let batch = self.take_batch();
-        if !batch.is_empty() {
+        if !batch.writes.is_empty() {
             server.read_ahead.fill(0);
             writer.submit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
         }
@@ -180,8 +180,7 @@ impl Node {
         self.stopped = true;
         let calls = if let Some((journal, result)) = writer.completion()? {
             self.journal = Some(journal);
-            result?;
-            self.persisted()?
+            self.persisted(result?)?
         } else {
             Vec::new()
         };
@@ -613,7 +612,7 @@ impl Server {
                     if node.journal.is_none()
                         && let Request::Raft(group, message) = &request
                         && let Some(runtime) = node.partitions.get(group)
-                        && !runtime.leads(message.term)
+                        && (runtime.store().is_none() || !runtime.leads(message.term))
                     {
                         let index = usize::try_from(group.prefix).expect("local partition");
                         let bytes = &mut self.read_ahead[index];
@@ -666,8 +665,9 @@ impl Server {
                     if self.outgoing.is_none()
                         && self.peers.contains_key(&peer)
                         && runtime.leads(message.term)
+                        && let Some(store) = runtime.store()
                     {
-                        let rows = runtime.store().rows()?;
+                        let rows = store.rows()?;
                         self.outgoing = Some(Outgoing::start(partition, message, rows)?);
                     } else {
                         runtime.snapshot_sent(peer, message.term, false);
@@ -903,6 +903,7 @@ mod tests {
         let peer = (1..=3).find(|id| *id != node.id).unwrap();
         let mut server = Server::bind(node.id, &node.cluster.nodes, None).unwrap();
         let socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+        server.listener.set_nonblocking(false).unwrap();
         let (mut reader, _) = server.listener.accept().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -930,7 +931,7 @@ mod tests {
         let mut scan = Outgoing::start(
             group,
             Box::new(message.clone()),
-            runtime.store().rows().unwrap(),
+            runtime.store().unwrap().rows().unwrap(),
         )
         .unwrap();
         scan.next().unwrap();
@@ -939,7 +940,7 @@ mod tests {
         message.term += 1;
         message.from = peer;
         message.to = node.id;
-        let stage = runtime.store().stage().unwrap();
+        let stage = runtime.store().unwrap().stage().unwrap();
         runtime.receive_staged(message, stage).unwrap();
         node.propose().unwrap();
         assert_eq!(node.journal.as_ref().unwrap().store_range(0), (1000, 1000));

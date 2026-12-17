@@ -214,3 +214,121 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
         Ok(())
     });
 }
+
+#[test]
+fn a_checkpoint_lends_only_its_own_store_to_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 1,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
+    let first = AgentId(1);
+    let group = Partition::of(first, 1);
+    let second = (2..100).map(AgentId).find(|&id| !group.holds(id)).unwrap();
+    for id in [first, second] {
+        node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
+        node.runtime(id).campaign().unwrap();
+    }
+    node.propose().unwrap();
+    let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
+    stalled(|writer, release| {
+        node.runtime(first).send(first, &vec![0; 1 << 20])?;
+        node.start_sync(writer, &mut server)?;
+        assert!(node.runtime(first).store().is_some(), "ordinary append");
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        node.start_sync(writer, &mut server)?;
+        assert!(node.runtime(first).store().is_none(), "compaction");
+        node.tick()?;
+        node.runtime(second).send(second, b"still available")?;
+        let jobs = node.take_jobs()?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].agent, second);
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        assert!(node.runtime(first).store().is_some());
+        let jobs = node.take_jobs()?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].agent, first);
+        Ok(())
+    });
+    drop(node);
+    Node::open(dir.path(), 1, cluster).unwrap();
+}
+
+#[test]
+fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
+    use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 0,
+        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
+    };
+    let mut node = Node::open(dir.path(), 2, cluster.clone()).unwrap();
+    let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
+    let group = Partition::ALL;
+    let id = AgentId(1);
+    let runtime = node.runtime(id);
+    runtime.stream_snapshots();
+    let mut stage = runtime.store().unwrap().stage().unwrap();
+    stage.insert(id, "key", "new").unwrap();
+    let mut snapshot = Message {
+        from: 1,
+        to: 2,
+        term: 7,
+        snapshot: Some(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
+                index: 31,
+                term: 7,
+            }),
+        }),
+        ..Message::default()
+    };
+    snapshot.set_msg_type(MessageType::MsgSnapshot);
+    runtime.receive_staged(snapshot, stage).unwrap();
+    let ack = |node: &mut Node, index| {
+        let replies = node.take_messages();
+        assert!(matches!(replies.as_slice(), [(1, Request::Raft(_, m))]
+            if m.msg_type() == MessageType::MsgAppendResponse && !m.reject && m.index == index));
+    };
+    stalled(|writer, release| {
+        node.start_sync(writer, &mut server)?;
+        assert!(node.runtime(id).store().is_none());
+        let mut append = Message {
+            from: 1,
+            to: 2,
+            term: 7,
+            index: 31,
+            log_term: 7,
+            entries: vec![Entry {
+                index: 32,
+                term: 7,
+                ..Entry::default()
+            }],
+            ..Message::default()
+        };
+        append.set_msg_type(MessageType::MsgAppend);
+        node.receive(0, Request::Raft(group, Box::new(append)))?;
+        node.tick()?;
+        assert!(node.take_messages().is_empty());
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        assert_eq!(node.runtime(id).store().unwrap().state(id)?["key"], "new");
+        ack(&mut node, 31);
+        node.start_sync(writer, &mut server)?;
+        assert!(node.take_messages().is_empty());
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        ack(&mut node, 32);
+        Ok(())
+    });
+    drop(node);
+    let mut reopened = Node::open(dir.path(), 2, cluster).unwrap();
+    assert_eq!(
+        reopened.runtime(id).store().unwrap().state(id).unwrap()["key"],
+        "new"
+    );
+}
