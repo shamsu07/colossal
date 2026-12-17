@@ -332,3 +332,82 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
         "new"
     );
 }
+
+#[test]
+fn a_checkpoint_holds_new_gateway_calls_only_for_its_partition() {
+    use crate::agent::{Output, Status};
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 1,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
+    let first = AgentId(0);
+    let second = AgentId(2);
+    assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
+    for id in [first, second] {
+        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
+        node.runtime(id).campaign().unwrap();
+    }
+    node.propose().unwrap();
+    node.runtime(first).send(first, &vec![1; 1 << 20]).unwrap();
+    node.runtime(second).send(second, b"small").unwrap();
+    for job in node.take_jobs().unwrap() {
+        node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
+    }
+    let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
+    let mut dispatch = Dispatch::default();
+    let mut gateways = Gateways::new(dir.path());
+    stalled(|writer, release| {
+        dispatch.enqueue(node.start_sync(writer, &mut server)?);
+        dispatch.start(&mut node, &mut gateways)?;
+        assert!(gateways.take_results().is_empty());
+        release.send(()).unwrap();
+        dispatch.enqueue(finish(&mut node, writer)?);
+        dispatch.enqueue(node.start_sync(writer, &mut server)?);
+        assert!(node.runtime(first).store().is_none());
+        dispatch.start(&mut node, &mut gateways)?;
+        assert_eq!(dispatch.queue, [first]);
+        let sent = gateways.take_results();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.agent, second);
+        release.send(()).unwrap();
+        dispatch.enqueue(finish(&mut node, writer)?);
+        dispatch.start(&mut node, &mut gateways)?;
+        assert!(dispatch.queue.is_empty());
+        let sent = gateways.take_results();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.agent, first);
+        Ok(())
+    });
+}
+
+#[test]
+fn server_exit_joins_the_writer_even_without_reading_its_completion() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let cluster = Cluster {
+        depth: 0,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
+    let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
+    node.runtime(AgentId(0)).campaign().unwrap();
+    let synced = AtomicBool::new(false);
+    let result = Writer::run(
+        |journal| {
+            journal.sync()?;
+            synced.store(true, Ordering::Release);
+            Ok(())
+        },
+        |writer| {
+            node.start_sync(writer, &mut server)?;
+            Err::<(), _>(Error::Stopped)
+        },
+    );
+    assert!(matches!(result, Err(Error::Stopped)));
+    assert!(synced.load(Ordering::Acquire));
+    drop(node);
+    let mut reopened = Node::open(dir.path(), 1, cluster).unwrap();
+    assert!(reopened.runtime(AgentId(0)).term() > 0);
+}
