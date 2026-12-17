@@ -115,7 +115,8 @@ queue-growth check open. Leave sampling off in baseline trials because writes
 to the log can delay a tick.
 
 Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
-logs totals for the preceding ten ticks, then resets its counters. `bytes`
+requests a report every ten ticks. If a batch is still in flight, the report
+waits for the writer to return. Totals reset after each report. `bytes`
 counts new journal bytes and `appends` counts journal buffers written.
 `append_us` includes encoding, appends and any
 archive work for `compactions`. `syncs` counts shared durability operations
@@ -124,6 +125,24 @@ elapsed times, including any `rewrites`. These timings exclude the state store.
 Use the actual interval between timestamps when comparing busy time. Compare
 sync counts per node against verified inputs over the same window. A quorum
 commit can involve a sync on every replica.
+
+The accompanying `progress` line counts poll turns that found the writer still
+busy (`pending_polls`). `max_writer_us` measures the longest interval from
+submission through observing completion. It includes checkpoint work, journal
+I/O and scheduling delay. The TCP loop can process other events during that
+interval.
+
+For sends and grants, the server times accepted requests from the moment it
+registers a receipt to collection of the committed reply. This includes waiting
+for earlier batches and local application. It excludes network round trips,
+request decoding, admission checks and delivery of the reply. Retry hits can
+share an earlier commit. `committed` counts timed receipts, with ambiguous
+outcomes counted separately under `unknown`. The four `le_*us` fields count
+committed receipts at or below each design threshold. Sum each field over the
+same windows and nodes before dividing by the total committed count. For
+example, a cloud trial needs at least 50% within 1,500 µs and 99% within 4,000 µs.
+Use this diagnostic alongside the uninstrumented client percentiles. Keep
+warm-up, faults and drain separate when comparing windows.
 
 Run separate recovery trials with stored values well above 256 MiB and with
 inboxes and histories near the [metadata limit](limits.md). Stop one follower,

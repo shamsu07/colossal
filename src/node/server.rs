@@ -83,6 +83,7 @@ impl Node {
         let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
         let sample_syncs = std::env::var("COLOSSAL_SYNC_SAMPLES").as_deref() == Ok("1");
         if sample_syncs {
+            self.timing = Some(Box::default());
             self.journal.as_mut().ok_or(Error::Stopped)?.sample = Some(JournalSample::default());
         }
         let mut report_syncs = false;
@@ -166,6 +167,9 @@ impl Node {
         let batch = self.take_batch();
         if !batch.writes.is_empty() {
             server.read_ahead.fill(0);
+            if let Some(timing) = &mut self.timing {
+                timing.submit();
+            }
             writer.submit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
         }
         self.stopped = false;
@@ -178,7 +182,11 @@ impl Node {
             return Ok(Vec::new());
         }
         self.stopped = true;
-        let calls = if let Some((journal, result)) = writer.completion()? {
+        let completion = writer.completion()?;
+        if let Some(timing) = &mut self.timing {
+            timing.poll(completion.is_some());
+        }
+        let calls = if let Some((journal, result)) = completion {
             self.journal = Some(journal);
             self.persisted(result?)?
         } else {
@@ -247,6 +255,9 @@ impl Node {
             sample.longest.as_micros(),
             sample.rewrites
         )?;
+        if let Some(timing) = &mut self.timing {
+            timing.write(&mut out, now.as_millis(), self.id)?;
+        }
         out.flush()
     }
 

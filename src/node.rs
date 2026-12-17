@@ -34,6 +34,7 @@ mod auth;
 mod buffer;
 mod client;
 mod server;
+mod timing;
 mod transfer;
 mod wire;
 mod writer;
@@ -70,6 +71,7 @@ pub struct Node {
     ticks: u64,
     /// Receipt token to connection, agent and pending reply.
     held: BTreeMap<u64, (u64, AgentId, Reply)>,
+    timing: Option<Box<timing::Timing>>,
     reads: BTreeMap<Partition, Reads>,
     tokens: u64,
     messages: Vec<(u64, Request)>,
@@ -121,6 +123,7 @@ impl Node {
             next_partition: 0,
             ticks: 0,
             held: BTreeMap::new(),
+            timing: None,
             reads: BTreeMap::new(),
             tokens: 0,
             messages: Vec::new(),
@@ -451,6 +454,9 @@ impl Node {
             Ok(reply) => {
                 self.tokens += 1;
                 let token = self.tokens;
+                if let Some(timing) = &mut self.timing {
+                    timing.admit(token);
+                }
                 self.runtime(agent).receipt(token);
                 self.held.insert(token, (connection, agent, reply));
             }
@@ -505,6 +511,9 @@ impl Node {
                 Receipt::Unknown(token) => (token, false),
             };
             if let Some((connection, _, reply)) = self.held.remove(&token) {
+                if let Some(timing) = &mut self.timing {
+                    timing.release(token, committed);
+                }
                 let reply = if committed { reply } else { Reply::Unknown };
                 self.replies.push((connection, reply));
             }
