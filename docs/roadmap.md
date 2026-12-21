@@ -1,14 +1,15 @@
 # Roadmap
 
-**v1 remains open.** The [architecture](design/architecture.md) defines the targets.
-The [measurements](measurements.md#kernel-validation) separate local process tests from
-the remaining [Linux host trials](linux-checks.md).
+**Stage 10 is in progress. All five freeze gates are open.** The [architecture](design/architecture.md)
+defines the targets. The [production checklist](#before-production) also covers the operator
+work needed for 1.0.0. The [measurements](measurements.md#kernel-validation) separate local
+process tests from the remaining [Linux host trials](linux-checks.md).
 
 ## Freeze criteria
 
 | Gate | Checked locally | Required before freeze |
 |---|---|---|
-| Commit latency | Compared replication timing, warm-up, compaction and [journal batching](measurements.md#journal-batching-and-state-reads). | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
+| Commit latency | Compared replication timing, warm-up, compaction, journal batching and the [dedicated writer](measurements.md#dedicated-journal-writer). | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Recover representative large partitions while measuring metadata size and disk headroom. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
@@ -45,11 +46,13 @@ A new leader reconstructs the committed outbox and resends pending mail.
 
 ### 2. Network and retries
 
-A leader serves after committing an entry in its term. The server ticks every 100 ms and
-requests retransmission every ten ticks. The node batches each partition's writes into one
+A leader serves after committing and locally applying an entry in its term. The server ticks
+every 100 ms and requests retransmission every ten ticks. It batches partition writes into one
 versioned write-ahead log. Partitions share a disk sync. Raft responses that depend on durability,
 client receipts and external effects wait for the required persistence and application.
-The server flushes receipts released by an earlier commit before syncing the next batch.
+A [dedicated writer](storage.md#journal-writer) handles one batch at a time. The TCP loop
+can still handle heartbeats, workers and receipts for already durable entries during a sync.
+A checkpoint temporarily pauses Raft, new jobs and new gateway admissions for that partition.
 Flushes on one socket share a 256 KiB application write budget per poll turn.
 
 - A successful send acknowledges the input. The agent can still be waiting to execute it.
@@ -78,10 +81,11 @@ fuel exhaustion ends that invocation.
 The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
 through partitions and ready agents. The worker queue accounts for time used per tenant.
 Before proposing, the server can reuse idle workers with the tenant's module already loaded.
-It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. It never
-waits for an answer to fill the batch. The time check cannot interrupt an individual pass.
-Cold starts and retries run after persistence and network dispatch. Workers retire after 30
-seconds idle. Each startup handshake can still block the next turn for up to two seconds.
+It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. If the
+writer is free, one new input and its only warm step can share a sync via an extra pipe poll
+of up to 50 µs. The OS can wake the node later. The time check cannot interrupt an individual
+pass. Cold starts and retries can overlap a pending sync. Workers retire after 30 seconds idle.
+Each startup handshake can still block the next turn for up to two seconds.
 Each run or replay step has a ten-second host deadline in addition to guest fuel.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
 an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
@@ -193,7 +197,9 @@ COLOSSAL_SEEDS=100 cargo test --release --offline --locked
 The hardware trial requires **three named machines with separate storage**. Record each
 CPU, memory, OS, filesystem, drive, network, build revision, client placement and seed. Run
 one and eight partitions at 1, 4, 16 and 64 clients. Publish every trial, including failures.
-Compare acknowledgement latency against G3.2 in the design. Investigate growing drain time
+Report client acknowledgement percentiles and run the [server timing trial](linux-checks.md#memory-under-load)
+separately to locate delays. G3.2 requires p50/p99 within 1.5/4 ms on cloud hardware
+or 100/250 µs on bare metal under light and heavy load. Investigate growing drain time
 before quoting sustainable throughput.
 
 ## Before production

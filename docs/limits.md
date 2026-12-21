@@ -48,12 +48,14 @@ previously created with greater depth need their original build and layout.
 | Gateway calls | 256 slots and 64 MiB of requests per node, including calls with retained replies | Additional calls wait by ID. Shared capacity can fill across partitions. |
 | Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
+| Raft read-ahead during journal sync | 256 KiB of encoded messages per follower or checkpointing group, plus the last whole frame (up to 64 MiB) | Drop excess messages for that group until the writer returns. Raft retries. Other groups on the same socket can still receive messages. |
 | TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
 | TCP snapshot streams | One incoming and one outgoing transfer per server. Each allows 256 MiB of Raft metadata plus streamed state rows. | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
 
 TCP sends a pinned view of committed state in ordered blocks of at most 128 KiB.
 The receiver checks row order, partition, UTF-8, the 16 MiB per-agent budget and
-the final checksum before handing the snapshot to Raft. A [staged store](storage.md#peer-snapshot-recovery)
+the final checksum before handing the snapshot to Raft. The receiving slot stays
+occupied through durable installation. A [staged store](storage.md#peer-snapshot-recovery)
 adds a 16 MiB cache and needs disk space alongside the live store. On the sender,
 writes during a long transfer can retain old pages until the scan ends.
 

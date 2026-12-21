@@ -37,6 +37,29 @@ incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
 replay evidence for its agents.
 
+## Journal writer
+
+The TCP server gives one writer thread exclusive ownership of the locked journal
+for each batch. The writer syncs any required store checkpoints, archives trimmed
+entries, writes the journal and completes its sync or rewrite. It activates any
+newly installed store before returning the batch. A failure stops the whole node.
+The embedded APIs still complete these operations synchronously.
+
+The event loop polls the writer alongside sockets and worker pipes. It tracks
+the Raft updates and replies submitted by each group. A completion cannot
+release a later vote or append that still needs a write. Even if both followers
+acknowledge first, the leader waits for local durability and application before
+acknowledging that input. Tests [hold the writer at sync](../src/node/server/persistence_tests.rs)
+to exercise this ordering.
+
+Ordinary appends leave each store available. During compaction or installation,
+the writer also owns the affected store. That group defers incoming Raft
+messages within its [read budget](limits.md), ticks, state reads and new work
+until its store returns. Other groups keep running. New durable batches still
+share one writer. A stalled device can therefore delay commits across the node.
+Normal store reads, buffered updates and decoding incoming snapshot blocks
+still run on the TCP thread.
+
 ## Peer snapshot recovery
 
 Upgrade all voters together. The TCP snapshot protocol now streams store rows

@@ -1,7 +1,7 @@
 # Measurements
 
-For current results, see [journal batching and state reads](#journal-batching-and-state-reads),
-[commit and execution timing](#commit-and-execution-timing) and
+For current results, see the [dedicated journal writer](#dedicated-journal-writer),
+[journal batching and state reads](#journal-batching-and-state-reads) and
 [large state recovery](#large-state-recovery).
 The earlier cost study below used the same counter in [Rust](../agents/counter) and
 [Go](../agents/counter-go). Each increment reads the count, makes one external call and
@@ -409,6 +409,114 @@ TMPDIR="$PWD/target/test-tmp" cargo test --release --offline --locked --lib \
 Use the load command above with the listed client count and duration.
 For a separate timing run, enable [journal samples](linux-checks.md#memory-under-load).
 
+### Dedicated journal writer
+
+The [TCP writer](storage.md#journal-writer) lets the event loop handle worker
+answers and replication while the disk syncs. It keeps one batch in flight.
+A faster disk can still shorten a single request's wait. Moving the wait to a
+different thread helps most when other work is ready.
+
+We compared `474581d` with `a04f054` in baseline, writer, writer, baseline order.
+The [same counter workload](#journal-batching-and-state-reads) used three local
+processes on one Mac, one tenant, 1,000 agents and cold client connections.
+Each pass used fresh storage per configuration and three consecutive timed
+batches of three seconds at one client or five seconds at 64. Sampling was off.
+All 36 batches verified. Rates divide total inputs by total time through the
+last quorum reads. Latency columns show the medians of the six batch
+acknowledgement percentiles, followed by the highest batch p99.
+
+| Clients | Partitions | Build | Inputs | Verified seconds | Verified inputs/s | p50 ms | p99 ms | Worst p99 ms |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | Baseline | 2,257 | 18.323 | 123.2 | 8.890 | 11.165 | 11.88 |
+| 1 | 1 | Writer | 2,331 | 18.308 | 127.3 | 7.985 | 11.175 | 12.67 |
+| 64 | 1 | Baseline | 74,634 | 32.670 | 2,284.5 | 26.915 | 47.165 | 74.43 |
+| 64 | 1 | Writer | 111,779 | 30.642 | 3,647.9 | 17.765 | 29.855 | 40.89 |
+| 64 | 8 | Baseline | 76,806 | 30.760 | 2,496.9 | 24.485 | 35.375 | 60.33 |
+| 64 | 8 | Writer | 102,067 | 30.698 | 3,324.9 | 18.020 | 38.825 | 64.78 |
+
+With 64 clients, verified throughput rose 59.7% on one partition and 33.2%
+on eight. The longest interval after acknowledgements on one partition fell
+from 622 to 96 ms. On eight partitions, median batch p99 **rose** by 3.45 ms.
+At one client the 3.4% change was small relative to run-to-run variation.
+The earlier single-client gain came from sharing the input and step sync.
+
+We repeated both 64-client configurations with one 15-second batch per
+cluster, using the same order. The writer build was `6fe5b85`, which also
+defers new gateway calls for a group while its checkpoint is in flight.
+Both runs per build and partition count passed verification.
+
+| Partitions | Build | Inputs | Verified seconds | Verified inputs/s | Batch p99 ms | Time after acknowledgements ms |
+|---:|---|---:|---:|---:|---|---|
+| 1 | Baseline | 92,935 | 34.662 | 2,681.2 | 38.44, 42.69 | 3,698, 952 |
+| 1 | Writer | 108,990 | 30.214 | 3,607.3 | 33.67, 35.04 | 96, 91 |
+| 8 | Baseline | 75,654 | 30.262 | 2,500.0 | 37.68, 36.05 | 101, 102 |
+| 8 | Writer | 98,514 | 30.226 | 3,259.2 | 53.24, 51.35 | 85, 102 |
+
+The longer runs gained 34.5% and 30.4% respectively. Both eight-partition
+writer runs had worse p99 than either baseline run. The closed-loop clients
+also offered more work as replies sped up. These trials cannot isolate the
+cause of the regression or predict independent disks. The cloud target is
+1.5 ms p50 and 4 ms p99 at both light and heavy load. The local client
+acknowledgements are well above those numbers. G3.2 remains open.
+
+To reproduce a single configuration, use a fresh cluster at each revision.
+Set depth to 0 or 3. For short batches set rounds to 3 and seconds to 3 at
+one client or 5 at 64 clients.
+
+```sh
+mkdir -p target/test-tmp
+TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_DEPTH=3 \
+  COLOSSAL_LOAD_ROUNDS=1 COLOSSAL_LOAD_SECONDS=15 \
+  cargo test --release --offline --locked --test runtime network::load -- --ignored --exact --nocapture
+```
+
+#### Progress during sync
+
+In a separate five-second trial of `7070c33` with 64 clients and one partition,
+we enabled [journal and receipt timing](linux-checks.md#memory-under-load).
+The leader returned to the event loop 2,733 times while a batch was still in
+flight. Among the 16,761 committed receipts in its reports, four took at most
+4 ms and none took at most 1.5 ms. These server timings run from receipt
+registration to collection after commit. The reporting windows include
+warm-up and omit the last partial window. The client verified 17,532 timed
+inputs over 5.114 seconds with p50 17.94 ms and p99 36.95 ms.
+
+The longest submission-to-completion interval observed by the loop was
+486 ms during warm-up. The longest journal sync reported in that window
+was 8.3 ms. The former includes scheduling and event-loop delay. During the
+last four full reporting windows, the longest observed writer interval was
+28.1 ms. More throughput does not establish low commit latency.
+
+We also ran one 25-second, 64-client, eight-partition trial per build
+with journal sampling enabled. The baseline (`474581d`) verified 62,449
+inputs in 25.136 s at 2,484.5/s. The writer (`7070c33`) verified 84,466
+in 25.134 s at 3,360.6/s. Each node reported eight compactions in both
+runs. Client p99 fell from 56.45 to 37.37 ms in this pair, reversing the
+direction in the shorter uninstrumented trials. Keep these results separate.
+
+Across all three writer nodes, 12 reporting windows included compaction
+and 67 had syncs without compaction. The median of each window's longest
+submission-to-completion interval was 51.8 ms with compaction and 12.8 ms
+without. That association warrants measuring store and archive time separately.
+It cannot establish what caused an individual request to wait. Only seven
+of 83,622 reported committed receipts finished within 4 ms.
+
+#### Restart and catch-up
+
+The debug and release suites on `7070c33` each passed 192 tests. The release
+suite ran 100 simulation seeds. The [writer tests](../src/node/server/persistence_tests.rs)
+hold sync open while both followers acknowledge, exercise 25 leader ticks,
+inject a sync error and check recovery after shutdown. The
+[Raft tests](../src/replica/persistence_tests.rs) separately delay completion
+across votes, conflicting appends, compactions and snapshots.
+
+A separate two-tenant run killed and restarted all three processes immediately
+after the five-second send phase. It verified 17,226 timed inputs on one
+partition and 16,348 on eight. A mutual TLS restart test on eight partitions
+verified 16,518 inputs including warm-up. A 272 MiB snapshot test required
+the recovered peer for a fresh write, then checked the data after restart.
+These exercises used one host and did not simulate loss of device power.
+
 ### Large state recovery
 
 The [large-state test](../tests/runtime/network.rs) writes a different 1 MiB
@@ -511,7 +619,7 @@ publishing. Migration, backup and restoration then produced identical journal
 and store bytes between the migrated and restored copies. The CLI replayed
 one step across four entries with zero divergences and a confirmed tail.
 
-### Final local matrix
+### Earlier local matrix
 
 On 13 December 2026, `e6b9d55` completed three release-mode trials using the
 [local command above](#shared-journal-and-verified-execution). Each trial used
