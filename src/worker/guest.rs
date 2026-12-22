@@ -13,8 +13,9 @@ use std::mem;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use wasmtime::{
-    Caller, Config, Engine, Extern, Instance, InstancePre, Linker, Memory, Module, Result, Store,
-    StoreLimits, StoreLimitsBuilder, bail, format_err,
+    Caller, Config, Engine, Extern, Instance, InstanceAllocationStrategy, InstancePre, Linker,
+    Memory, Module, PoolingAllocationConfig, Result, Store, StoreLimits, StoreLimitsBuilder, bail,
+    format_err,
 };
 
 use super::protocol::MAX_ANSWER;
@@ -26,6 +27,8 @@ mod wasi;
 const STEP_FUEL: u64 = 100_000_000;
 const MAX_MEMORY: usize = 64 << 20;
 const MAX_TABLE_ELEMENTS: usize = 64 << 10;
+/// Cheaper to clear than to give back to the kernel and fault in again.
+const KEEP_RESIDENT: usize = 64 << 10;
 /// Reserve the attempt id and status byte before charging for each encoded output.
 const OUTPUT_BYTES: usize = MAX_ANSWER - 9;
 
@@ -57,7 +60,8 @@ pub(super) struct Context {
 }
 
 impl Compiled {
-    pub(super) fn new(wasm: &[u8]) -> Result<Self> {
+    /// At most `instances` can be live at once.
+    pub(super) fn new(wasm: &[u8], instances: u32) -> Result<Self> {
         let mut config = Config::new();
         config
             .consume_fuel(true)
@@ -65,6 +69,18 @@ impl Compiled {
             .wasm_relaxed_simd(false)
             .wasm_multi_memory(false)
             .wasm_memory64(false);
+        // Instances take turns in memory that stays mapped. Mapping it anew takes longer than most
+        // steps.
+        let mut pool = PoolingAllocationConfig::new();
+        pool.total_core_instances(instances)
+            .total_memories(instances)
+            .total_tables(instances)
+            .max_core_instance_size(usize::MAX)
+            .max_memory_size(MAX_MEMORY)
+            .table_elements(MAX_TABLE_ELEMENTS)
+            .linear_memory_keep_resident(KEEP_RESIDENT)
+            .table_keep_resident(KEEP_RESIDENT);
+        config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         let engine = Engine::new(&config)?;
         let module = Module::new(&engine, wasm)?;
         let mut linker = Linker::new(&engine);

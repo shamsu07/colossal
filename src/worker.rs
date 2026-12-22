@@ -443,7 +443,7 @@ pub fn serve_worker() -> Result<()> {
 
 /// `None` if the template doesn't compile, which fails each of its steps.
 fn compile(wasm: &[u8]) -> Option<Compiled> {
-    Compiled::new(wasm)
+    Compiled::new(wasm, 1)
         .inspect_err(|err| eprintln!("a template does not compile, so its steps fail: {err:#}"))
         .ok()
 }

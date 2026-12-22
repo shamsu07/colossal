@@ -22,7 +22,7 @@ sha2 = { version = "0.10.9", default-features = false }
 slog = "2.8.2"
 thiserror = "2.0.21"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
-wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "pooling-allocator", "runtime", "std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

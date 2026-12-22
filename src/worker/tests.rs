@@ -25,7 +25,7 @@ fn job(template: &[u8], event: &[u8], replay: Vec<Step>, result: Option<&[u8]>) 
 fn resume(first: Step) -> Reply {
     let job = job(COUNTER, b"increment", vec![first], Some(b"1"));
     let request = encode_run(1, 0, &job).unwrap();
-    let templates = [Some(Compiled::new(COUNTER).unwrap())];
+    let templates = [Some(Compiled::new(COUNTER, 1).unwrap())];
     run(&templates, Reader(&request[9..])).unwrap()
 }
 
@@ -54,6 +54,31 @@ fn a_step_runs_after_its_invocation_replays() {
 #[test]
 fn replay_that_diverges_from_the_journal_is_not_a_guest_failure() {
     assert_eq!(resume(first_step(b"something else")), Reply::Diverged);
+}
+
+#[test]
+fn an_instance_sees_nothing_of_the_one_before_it() {
+    // Traps if its memory isn't as the template has it, in the part that is cleared or beyond.
+    let wasm = wat::parse_str(
+        r#"(module
+        (memory (export "memory") 3)
+        (func (export "agent_buffer") (param i32) (result i32) (i32.const 0))
+        (func (export "agent_step") (result i32)
+            (if (i32.or (i32.load (i32.const 1024)) (i32.load (i32.const 131072)))
+                (then (unreachable)))
+            (i32.store (i32.const 1024) (i32.const 1))
+            (i32.store (i32.const 131072) (i32.const 1))
+            (i32.const 1)))"#,
+    )
+    .unwrap();
+    let request = encode_run(1, 0, &job(&wasm, b"go", vec![], None)).unwrap();
+    let templates = [Some(Compiled::new(&wasm, 1).unwrap())];
+    for _ in 0..2 {
+        assert_eq!(
+            run(&templates, Reader(&request[9..])).unwrap(),
+            Reply::Outcome(Status::Done, vec![])
+        );
+    }
 }
 
 /// A stand-in for the worker program, which runs `script` after saying it is ready.

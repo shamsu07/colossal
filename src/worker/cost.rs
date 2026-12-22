@@ -28,7 +28,7 @@ fn cost() {
 
 fn measure(name: &str, wasm: &[u8]) {
     let started = Instant::now();
-    let compiled = Compiled::new(wasm).unwrap();
+    let compiled = Compiled::new(wasm, 1 + u32::try_from(RUNS).unwrap()).unwrap();
     println!(
         "{name} counter: {} KiB of Wasm, compiled in {:.0?}",
         wasm.len() / 1024,
