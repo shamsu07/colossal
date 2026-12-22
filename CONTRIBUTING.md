@@ -52,7 +52,7 @@ record the same confirmation from the contributor in the review.
 | `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: running each tenant's steps in its own, sharing the cores fairly between tenants, and the protocol. |
-| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
+| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it once it has started. |
 | `sandbox` | Locking a worker or gateway process down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups. No I/O. |
@@ -69,7 +69,7 @@ Files that aren't in the table say what they own in their first lines.
 
 `maintenance` uses `journal`, `node`, `record` and `store`.
 `node` uses `agent`, `gateway`, `journal`, `partition`, `record`,
-`runtime` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
+`runtime`, `store` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
 and `worker`; `worker` and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses
 `record`; `record` uses `agent` and `partition`; `partition` and `store` use `agent`; `replica`
 uses `journal`. A lower module never reaches up.
@@ -80,7 +80,8 @@ change needs an arrow pointing up, discuss the design first.
 
 - **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`
   and `store`, the network to `gateway`, worker processes to `worker`, and time, transport and
-  elections to the caller. The logic in between is tested without mocks.
+  elections to the caller. `agent` draws each step's time and seed, which the journal records. The
+  logic in between is tested without mocks.
 - **Agents' code runs only in locked-down workers,** and the node checks everything a worker
   returns. Retry interrupted work once on a fresh worker. Stop on repeated host failure or
   replay divergence so the accepted event survives.
@@ -201,7 +202,7 @@ the release. If it includes the rhino, include the [logo terms](README.md#licens
 
 ## Workflow
 
-Building needs the toolchain that `rust-toolchain.toml` pins and `protoc`.
+Building needs the toolchain that `rust-toolchain.toml` pins, a C/C++ toolchain and `protoc`.
 The authentication tests use the `openssl` command to generate disposable certificates.
 Run these checks before pushing.
 
@@ -211,7 +212,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same checks on every push and pull request.
+CI runs these on pull requests and pushes to `main`, along with checks of the counter agent and
+longer recovery and simulation tests.
 
 - **One logical change per commit.** The tree builds and passes at every commit.
 - **Commit messages:** subjects are `type: summary` (`feat`, `fix`, `refactor`, `docs`, `test`,

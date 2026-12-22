@@ -1,3 +1,5 @@
+//! A client of a cluster: finds each partition's leader, and retries what is safe to repeat.
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::{self, Read, Write};

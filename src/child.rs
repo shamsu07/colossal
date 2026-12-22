@@ -1,5 +1,5 @@
-//! A child process the node speaks to in frames over its stdin and stdout, without ever waiting on
-//! it: the caller polls its pipes and moves bytes along when they are ready.
+//! A child process the node speaks to in frames over its stdin and stdout, without waiting on it
+//! once it has started: the caller polls its pipes and moves bytes along when they are ready.
 //!
 //! A child says it is ready with an empty frame once it has locked itself down. Until then it runs
 //! only our code. Bound the wait even if the process stalls before sending the complete header.

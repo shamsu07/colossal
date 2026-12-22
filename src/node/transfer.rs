@@ -13,7 +13,7 @@ use crate::record::{self, MAX_SNAPSHOT, Reader};
 use crate::store::{Rows, Stage};
 use crate::{AgentId, Error, Partition, Result};
 
-// Deliberately distinct from the old whole-image format (8).
+// Kind 8 stays unused, so that a peer which sends whole images is refused.
 pub(super) const BLOCK: u8 = 9;
 const BEGIN: u8 = 0;
 const DATA: u8 = 1;

@@ -127,9 +127,9 @@ binary and data for rollback. Older journal
 formats and execution profiles need the binary that wrote them. The [storage guide](storage.md)
 lists what this build can open. Never delete a store to force an upgrade.
 
-The journal batches small appends across partitions. It checks frame lengths and contents
-and can discard an incomplete final frame.
-A checksum failure requires repair from a known-good copy. A store records the journal identity,
+The journal batches small appends across partitions, and checks frame lengths and contents.
+Opening drops a last batch that a power cut left unfinished. Any other damage requires repair
+from a known-good copy. A store records the journal identity,
 group and applied index in the same redb transaction as the writes. The store must cover the
 last local compaction and cannot lead the log. A missing required store fails startup. A shared
 write failure stops the node.

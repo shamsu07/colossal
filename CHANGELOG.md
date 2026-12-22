@@ -17,6 +17,8 @@ release will list what changed for operators and for agent authors.
 
 - A follower that is briefly behind catches up from the leader's log. It used to need a copy of the
   whole store after any compaction.
+- The journal ends in zeros and marks each batch. This build opens the version 2 journals that
+  earlier builds wrote, but those builds refuse a journal this one has opened.
 - Commits are faster under load: ready sockets only, buffered store writes, and compaction that no
   longer reads the journal back. The [measurements](docs/measurements.md) have the numbers.
 - `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a

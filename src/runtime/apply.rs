@@ -54,7 +54,6 @@ impl Runtime {
             self.ready.extend(self.agents.keys());
         }
         let commit = self.replica.applied();
-        // A full commit needs one index check. Otherwise stop at the first pending entry.
         let waiting = &mut self.waiting;
         let ready = if waiting.back().is_some_and(|(index, _)| *index <= commit) {
             waiting.len()
