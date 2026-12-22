@@ -100,7 +100,7 @@ impl Replica {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
             snapshot: Arc::new(snapshot),
-            trimmed: Arc::default(),
+            trimmed: Vec::new(),
             entries,
         };
         let config = Config {
@@ -430,6 +430,12 @@ impl Replica {
         log.bytes >= log.snapshot.data.len().max(floor)
     }
 
+    /// The entries that a snapshot through `index` covers.
+    pub(crate) fn covered(&self, index: u64) -> Vec<Entry> {
+        let log = self.node.store();
+        log.entries[..log.position(index + 1)].to_vec()
+    }
+
     /// Replaces the entries through `index`, which this replica has applied, with `state`: what
     /// they built. raft-rs may read entries after what it has applied again, so they stay.
     pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
@@ -442,10 +448,8 @@ impl Replica {
                 term: log.term(index)?,
             }),
         });
-        let log = self.node.mut_store();
-        log.compact(snapshot.clone());
-        let trimmed = log.trimmed.clone();
-        self.writes.push(Write::Compact(snapshot, trimmed));
+        self.node.mut_store().compact(snapshot.clone());
+        self.writes.push(Write::Compact(snapshot));
         Ok(())
     }
 }
@@ -457,9 +461,9 @@ struct Log {
     state: RaftState,
     /// Shared with the journal's writer, since it can be megabytes.
     snapshot: Arc<Snapshot>,
-    /// What the last compaction trimmed, shared with the journal's writer. A follower that is
-    /// behind by less catches up from these rather than from a copy of the whole store.
-    trimmed: Arc<Vec<Entry>>,
+    /// What the last compaction trimmed. A follower that is behind by less catches up from these
+    /// rather than from a copy of the whole store.
+    trimmed: Vec<Entry>,
     entries: Vec<Entry>,
     /// What the entries' data adds up to.
     bytes: usize,
@@ -489,9 +493,9 @@ impl Log {
 
     fn compact(&mut self, snapshot: Arc<Snapshot>) {
         let covered = self.position(snapshot.get_metadata().index + 1);
-        let trimmed: Vec<_> = self.entries.drain(..covered).collect();
-        self.bytes -= trimmed.iter().map(|entry| entry.data.len()).sum::<usize>();
-        self.trimmed = Arc::new(trimmed);
+        self.trimmed = self.entries.drain(..covered).collect();
+        let trimmed = self.trimmed.iter().map(|entry| entry.data.len());
+        self.bytes -= trimmed.sum::<usize>();
         self.snapshot = snapshot;
     }
 
@@ -511,7 +515,7 @@ impl Log {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
-        self.trimmed = Arc::default();
+        self.trimmed.clear();
         self.entries.clear();
         self.bytes = 0;
         self.snapshot = Arc::new(snapshot);

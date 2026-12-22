@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use super::requests::{Requests, digest_of};
-use super::{Receipt, Release, Runtime, Usage};
+use super::{Checkpoint, Receipt, Release, Runtime, Usage};
 use crate::agent::{Agent, AgentId, Event, State, Status, Step, envelope};
 use crate::partition::{Channels, Letter, Mail};
 use crate::record::{self, AgentRecord, Batch, Record};
@@ -126,8 +126,8 @@ impl Runtime {
         Ok(())
     }
 
-    /// Snapshots the state once the log has outgrown its last snapshot, and saves the snapshot,
-    /// trimming the log behind it, once the replica has applied the entries it holds (see
+    /// Snapshots the state once the log has outgrown its last snapshot, and takes a checkpoint, to
+    /// trim the log behind it, once the replica has applied the entries it holds (see
     /// [`Replica::applied`]). The state is that of
     /// the entries through `applied` only while the leader has nothing unproposed, so a leader
     /// can snapshot what it has run ahead of the log and need not stop to let commits catch up.
@@ -135,6 +135,7 @@ impl Runtime {
         let ahead = self.applied > self.replica.snapshot().0;
         if ahead
             && self.unsaved.is_none()
+            && self.archive.is_some()
             && self.batch.is_empty()
             && self.sealed.is_empty()
             && self.replica.wants_snapshot(self.compaction_floor)
@@ -143,8 +144,14 @@ impl Runtime {
         }
         let applied = self.replica.applied();
         if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
-            // The writer syncs the store before this COMPACT frame can reach disk.
-            self.replica.compact(index, snapshot)?;
+            let store = self.store.as_mut().ok_or(Error::Stopped)?;
+            self.checkpoint = Some(Checkpoint {
+                index,
+                snapshot,
+                entries: self.replica.covered(index),
+                store: store.checkpoint(index)?,
+                archive: self.archive.take().expect("one checkpoint at a time"),
+            });
         }
         Ok(())
     }

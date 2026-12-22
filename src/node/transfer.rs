@@ -520,10 +520,8 @@ mod tests {
             let mut stage = runtime.store().unwrap().stage().unwrap();
             stage.insert(AgentId(1), "key", "new").unwrap();
             runtime.receive_staged(snapshot(), stage).unwrap();
-            let (writes, checkpoint) = runtime.take_writes();
-            let mut checkpoint = checkpoint.unwrap();
-            checkpoint.prepare().unwrap();
-            drop(checkpoint);
+            let (writes, install) = runtime.take_writes();
+            install.unwrap().prepare().unwrap();
             assert!(matches!(
                 writes.as_slice(),
                 [Write::Install(_), Write::State(_)]

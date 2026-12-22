@@ -21,7 +21,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
 use std::{fmt, mem};
 
 use raft::eraftpb::{Entry, Message};
@@ -31,7 +30,7 @@ use crate::journal::{Archive, Journal, Saved, Write};
 use crate::partition::{Channels, Mail, Partition};
 use crate::record::{AgentRecord, Batch};
 use crate::replica::Replica;
-use crate::store::{self, Stage, Store};
+use crate::store::{self, Stage, Store, Unsynced};
 use crate::{Error, Result};
 
 mod admission;
@@ -81,9 +80,10 @@ pub struct Runtime {
     replica: Replica,
     /// Shared-journal groups amortize store and archive syncs over a larger batch.
     compaction_floor: usize,
-    /// A checkpoint temporarily lends the store and the archive to the node's writer threads.
+    /// Lent to the node's writer threads while a leader's store takes its place.
     store: Option<Box<Store>>,
-    archive: Archive,
+    /// A checkpoint takes it along, so there is one checkpoint at a time.
+    archive: Option<Archive>,
     /// Bounded by the TCP read-ahead budget for this partition.
     deferred: Vec<Message>,
     /// TCP transfers the store separately. Embedded callers take a self-contained message.
@@ -118,6 +118,8 @@ pub struct Runtime {
     /// A snapshot of the state through the entry at its index, saved once the replica has applied
     /// that entry.
     unsaved: Option<(u64, Vec<u8>)>,
+    /// For the caller to sync and give back (see [`Runtime::take_checkpoint`]).
+    checkpoint: Option<Checkpoint>,
     /// What the leader's steps wrote that the store won't hold until their entries commit: each
     /// agent's latest values, and how many entries they come from.
     unstored: HashMap<AgentId, (usize, State)>,
@@ -130,38 +132,41 @@ pub struct Runtime {
     journal: Option<Journal>,
 }
 
-/// A batch can trim earlier entries and install a newer snapshot. Both
-/// checkpoints must be recoverable before either journal frame reaches disk.
+/// What must be durable before the log is trimmed. The partition goes on while it is synced.
 pub(crate) struct Checkpoint {
-    store: Box<Store>,
+    index: u64,
+    snapshot: Vec<u8>,
+    /// What the snapshot covers.
+    entries: Vec<Entry>,
+    store: Unsynced,
     archive: Archive,
-    compact: Option<u64>,
-    /// What the batch's compactions trim, in order.
-    trimmed: Vec<Arc<Vec<Entry>>>,
-    install: Option<u64>,
-    stage: Option<Box<Stage>>,
 }
 
 impl Checkpoint {
+    pub(crate) fn sync(&mut self) -> Result<()> {
+        self.store.sync()?;
+        self.archive.append(&self.entries)
+    }
+}
+
+/// A store that a leader sent, to take the live one's place. The partition can't apply entries
+/// until it has.
+pub(crate) struct Install {
+    index: u64,
+    store: Box<Store>,
+    stage: Option<Box<Stage>>,
+}
+
+impl Install {
+    /// The new store must be recoverable before the journal's frame reaches disk.
     pub(crate) fn prepare(&mut self) -> Result<()> {
-        if let Some(index) = self.compact {
-            self.store.sync(index)?;
-        }
-        for entries in self.trimmed.drain(..) {
-            self.archive.append(&entries)?;
-        }
-        if let Some(stage) = self.stage.take() {
-            stage.prepare(self.install.expect("staged snapshot"))?;
-        }
-        Ok(())
+        let stage = self.stage.take().expect("prepared once");
+        stage.prepare(self.index)
     }
 
     /// Only a durable BASE can select a new live store.
     pub(crate) fn activate(&mut self) -> Result<()> {
-        if let Some(index) = self.install {
-            self.store.activate(index)?;
-        }
-        Ok(())
+        self.store.activate(self.index)
     }
 }
 
@@ -198,7 +203,7 @@ impl Runtime {
             replica: Replica::new(saved, node, members, partition.prefix)?,
             compaction_floor: 1 << 20,
             store: Some(Box::new(store)),
-            archive: journal.archive(partition.prefix),
+            archive: Some(journal.archive(partition.prefix)),
             deferred: Vec::new(),
             streaming: false,
             pending_install: None,
@@ -221,6 +226,7 @@ impl Runtime {
             mail: Vec::new(),
             receipts: Vec::new(),
             unsaved: None,
+            checkpoint: None,
             unstored: HashMap::new(),
             unwritten: Vec::new(),
             stopped: false,
@@ -398,55 +404,61 @@ impl Runtime {
         self.replica.queued_for_disk()
     }
 
+    /// A checkpoint for the caller to sync and hand to [`Runtime::checkpointed`].
+    pub(crate) fn take_checkpoint(&mut self) -> Option<Checkpoint> {
+        self.checkpoint.take()
+    }
+
+    /// `checkpoint` is durable, so the log can start from it.
+    pub(crate) fn checkpointed(&mut self, checkpoint: Checkpoint) -> Result<()> {
+        self.archive = Some(checkpoint.archive);
+        // A leader's snapshot may have replaced the log meanwhile.
+        if checkpoint.index > self.replica.snapshot().0 {
+            self.replica
+                .compact(checkpoint.index, checkpoint.snapshot)?;
+        }
+        Ok(())
+    }
+
+    /// Finishes a checkpoint that is due, for callers that sync on their own thread.
+    pub(crate) fn finish_checkpoint(&mut self) -> Result<()> {
+        if let Some(mut checkpoint) = self.take_checkpoint() {
+            checkpoint.sync()?;
+            self.checkpointed(checkpoint)?;
+        }
+        Ok(())
+    }
+
     /// A shared journal must complete this batch before taking another one.
     ///
-    /// Only groups with a store barrier need to suspend application. Ordinary
-    /// appends keep the store on the event loop, including during journal sync.
-    pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Checkpoint>) {
+    /// Only a group that installs a snapshot lends its store with the batch.
+    pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Install>) {
         let mut writes = self.replica.take_writes();
-        let mut compact = None;
-        let mut trimmed = Vec::new();
-        let mut staged = None;
+        let mut install = None;
         for write in &mut writes {
-            match write {
-                Write::Compact(snapshot, entries) => {
-                    compact = Some(snapshot.get_metadata().index);
-                    trimmed.push(entries.clone());
-                }
-                Write::Restore(snapshot) => {
-                    // Without a staged store, the snapshot carries the agents' state itself.
-                    if let Some((index, stage)) = self.pending_install.take() {
-                        assert_eq!(snapshot.get_metadata().index, index);
-                        *write = Write::Install(mem::take(snapshot));
-                        staged = Some((index, stage));
-                    }
-                }
-                Write::Entries(_) | Write::State(_) | Write::Install(_) => {}
+            // Without a staged store, the snapshot carries the agents' state itself.
+            if let Write::Restore(snapshot) = write
+                && let Some((index, stage)) = self.pending_install.take()
+            {
+                assert_eq!(snapshot.get_metadata().index, index);
+                *write = Write::Install(mem::take(snapshot));
+                install = Some(Install {
+                    index,
+                    store: self.store.take().expect("one outstanding batch"),
+                    stage: Some(stage),
+                });
             }
         }
         assert!(
             self.pending_install.is_none(),
             "Raft queued a snapshot before preparing its store"
         );
-        if compact.is_none() && staged.is_none() {
-            return (writes, None);
-        }
-        let (install, stage) = staged.unzip();
-        let checkpoint = Checkpoint {
-            store: self.store.take().expect("one outstanding batch"),
-            archive: mem::take(&mut self.archive),
-            compact,
-            trimmed,
-            install,
-            stage,
-        };
-        (writes, Some(checkpoint))
+        (writes, install)
     }
 
-    pub(crate) fn return_store(&mut self, checkpoint: Checkpoint) {
+    pub(crate) fn return_store(&mut self, install: Install) {
         assert!(self.store.is_none());
-        self.store = Some(checkpoint.store);
-        self.archive = checkpoint.archive;
+        self.store = Some(install.store);
     }
 
     /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
@@ -485,19 +497,14 @@ impl Runtime {
     /// Writes and syncs what the log has to write until catching up leaves nothing more.
     fn persist(&mut self, journal: &mut Journal) -> Result<()> {
         loop {
-            let (writes, mut checkpoint) = self.take_writes();
+            self.finish_checkpoint()?;
+            let (writes, install) = self.take_writes();
             if writes.is_empty() {
                 return Ok(());
             }
-            if let Some(barrier) = &mut checkpoint {
-                barrier.prepare()?;
-            }
+            assert!(install.is_none(), "only a node stages stores");
             journal.write(self.partition.prefix, writes)?;
             journal.sync()?;
-            if let Some(mut barrier) = checkpoint {
-                barrier.activate()?;
-                self.return_store(barrier);
-            }
             self.replica.persisted();
             self.catch_up()?;
         }

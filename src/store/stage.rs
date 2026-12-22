@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use redb::{Database, Durability, Error, ReadOnlyDatabase, WriteTransaction};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -63,7 +64,7 @@ impl Store {
             text: String::new(),
             offsets: Vec::new(),
             store: Self {
-                database,
+                database: Arc::new(database),
                 path: receiving.path.clone(),
                 journal: self.journal,
                 group: self.group,
@@ -141,7 +142,8 @@ impl Stage {
         let transaction = self.flush(None)?;
         self.store.applied = index;
         self.store.commit(transaction)?;
-        self.store.database.close().map_err(Error::from)?;
+        let database = Arc::into_inner(self.store.database).expect("a stage takes no checkpoints");
+        database.close().map_err(Error::from)?;
         let path = &self.receiving.path;
         File::open(path)?.sync_all()?;
         let ready = path.with_extension("ready");
@@ -213,7 +215,7 @@ mod tests {
         let mut store = Store::open(path, 5, 0, 0, 0).unwrap();
         let old = State::from([("old".into(), "value".into())]);
         store.write(4, vec![(AgentId(1), old)]).unwrap();
-        store.sync(4).unwrap();
+        store.checkpoint(4).unwrap().sync().unwrap();
         store
     }
 
@@ -339,7 +341,7 @@ mod tests {
         drop(outbound);
         let expected = State::from([("new".into(), "value".into())]);
         assert_eq!(store.state(AgentId(1)).unwrap(), expected);
-        store.sync(9).unwrap();
+        store.checkpoint(9).unwrap().sync().unwrap();
         drop(store);
         let store = Store::open(&path, 5, 0, 9, 9).unwrap();
         assert_eq!(store.state(AgentId(1)).unwrap(), expected);
@@ -353,7 +355,7 @@ mod tests {
             drop(original(&path));
             let ready = scratch(&path, 5, 0).with_extension("ready");
             let mut wrong = Store::open(&ready, journal, group, 0, 0).unwrap();
-            wrong.sync(index).unwrap();
+            wrong.checkpoint(index).unwrap().sync().unwrap();
             drop(wrong);
             assert!(matches!(
                 recover(&path, 5, 0, 8),

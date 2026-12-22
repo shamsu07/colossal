@@ -24,7 +24,7 @@ pub(super) fn compact(
     let snapshot = Arc::new(snapshot(*range.end()));
     let trimmed: Vec<_> = range.map(|index| entry(index, term)).collect();
     archive.append(&trimmed).unwrap();
-    Write::Compact(snapshot, Arc::new(trimmed))
+    Write::Compact(snapshot)
 }
 
 pub(super) fn snapshot(index: u64) -> Snapshot {
@@ -498,12 +498,8 @@ fn a_compacted_log_starts_from_its_snapshot() {
     // Compacting again, through the last entry, leaves only the snapshot.
     drop(journal);
     let mut journal = open(&path);
-    let trimmed = vec![entry(4, 1), entry(5, 2), entry(6, 2)];
     journal
-        .write(
-            0,
-            vec![Write::Compact(Arc::new(snapshot(6)), Arc::new(trimmed))],
-        )
+        .write(0, vec![Write::Compact(Arc::new(snapshot(6)))])
         .unwrap();
     let saved = saved(&path, 0);
     assert_eq!((saved.snapshot, saved.entries), (snapshot(6), Vec::new()));

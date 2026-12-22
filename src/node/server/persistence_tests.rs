@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Sender, channel};
 
 use super::*;
+use crate::journal::history;
 use crate::record::{RequestId, put_bytes};
 use crate::testing::COUNTER;
 use crate::{AgentId, Cluster, Partition, Template, TenantId};
@@ -26,7 +27,7 @@ fn finish(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
     wait(node, writer, |node| node.journal.is_some())
 }
 
-/// Waits for a compaction's store and archive.
+/// Waits for a leader's store to be ready to take the live one's place.
 fn prepare(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
     wait(node, writer, |node| !node.prepared.is_empty())
 }
@@ -228,62 +229,66 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
 }
 
 #[test]
-fn a_checkpoint_lends_only_its_own_store_to_the_writer() {
+fn a_partition_goes_on_while_its_checkpoint_syncs() {
     let dir = tempfile::tempdir().unwrap();
+    let crashed = tempfile::tempdir().unwrap();
     let cluster = Cluster {
-        depth: 1,
+        depth: 0,
         nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
     };
     let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
-    let first = AgentId(1);
-    let group = Partition::of(first, 1);
-    let second = (2..100).map(AgentId).find(|&id| !group.holds(id)).unwrap();
-    for id in [first, second] {
-        node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
-        node.runtime(id).campaign().unwrap();
-    }
+    let id = AgentId(1);
+    node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
+    node.runtime(id).campaign().unwrap();
     node.propose().unwrap();
     let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
+    let journal = dir.path().join("journal");
+    let archived = |node: &Node| {
+        let mut through = 0;
+        let history = history(&journal, node.cluster.depth, 0, |entry| {
+            through = entry.index;
+            Ok(())
+        });
+        assert_eq!(history.unwrap().gap, None);
+        through
+    };
     stalled(|writer, release| {
-        node.runtime(first).send(first, &vec![0; 1 << 20])?;
+        node.runtime(id).send(id, &vec![0; 1 << 20])?;
         node.start_sync(writer, &mut server)?;
-        assert!(node.runtime(first).store().is_some(), "ordinary append");
         release.send(()).unwrap();
         finish(&mut node, writer)?;
-        node.start_sync(writer, &mut server)?;
-        assert!(node.runtime(first).store().is_none(), "compaction");
-        node.tick()?;
-        // The other group's commits don't wait for the compaction's syncs.
-        node.receive(
-            1,
-            Request::Send {
-                request: RequestId(1),
-                agent: second,
-                event: b"still available".to_vec(),
-            },
-        )?;
+        let mut checkpoint = node.runtime(id).take_checkpoint().expect("a full log");
+
+        // Commits, steps and reads all go on, and the log stays as it was.
+        node.receive(1, send(1))?;
         node.start_sync(writer, &mut server)?;
         release.send(()).unwrap();
         finish(&mut node, writer)?;
         assert_eq!(node.take_replies(), [(1, Reply::Done)]);
-        assert!(node.runtime(first).store().is_none());
-        let jobs = node.take_jobs()?;
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].agent, second);
+        assert_eq!(node.take_jobs()?.len(), 1);
+        node.runtime(id).state(id)?;
+        assert_eq!(node.journal.as_ref().unwrap().store_range(0).0, 0);
+        assert!(
+            node.runtime(id).take_checkpoint().is_none(),
+            "one at a time"
+        );
 
-        prepare(&mut node, writer)?;
+        checkpoint.sync()?;
+        node.runtime(id).checkpointed(checkpoint)?;
         node.start_sync(writer, &mut server)?;
-        assert!(node.runtime(first).store().is_none(), "not in the journal");
         release.send(()).unwrap();
         finish(&mut node, writer)?;
-        assert!(node.runtime(first).store().is_some());
-        let jobs = node.take_jobs()?;
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].agent, first);
+        let (covered, last) = node.journal.as_ref().unwrap().store_range(0);
+        assert!(0 < covered && covered < last, "later entries stay");
+        assert_eq!(archived(&node), last);
+
+        // A crash leaves the files as they are now, and the log needs what it trimmed.
+        for file in ["journal", "partition-0.store"] {
+            std::fs::copy(dir.path().join(file), crashed.path().join(file))?;
+        }
         Ok(())
     });
-    drop(node);
-    Node::open(dir.path(), 1, cluster).unwrap();
+    Node::open(crashed.path(), 1, cluster).unwrap();
 }
 
 #[test]
@@ -367,54 +372,68 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
 }
 
 #[test]
-fn a_checkpoint_holds_new_gateway_calls_only_for_its_partition() {
-    use crate::agent::{Output, Status};
+fn a_leaders_snapshot_overtakes_a_checkpoint() {
+    use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
     let dir = tempfile::tempdir().unwrap();
     let cluster = Cluster {
-        depth: 1,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+        depth: 0,
+        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
     };
-    let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
-    let first = AgentId(0);
-    let second = AgentId(2);
-    assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
-    for id in [first, second] {
-        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-        node.runtime(id).campaign().unwrap();
-    }
-    node.propose().unwrap();
-    node.runtime(first).send(first, &vec![1; 1 << 20]).unwrap();
-    node.runtime(second).send(second, b"small").unwrap();
-    for job in node.take_jobs().unwrap() {
-        node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
-    }
-    let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
-    let mut dispatch = Dispatch::default();
-    let mut gateways = Gateways::new(dir.path());
+    let mut node = Node::open(dir.path(), 2, cluster.clone()).unwrap();
+    let id = AgentId(1);
+    let mut large = crate::record::Batch::default();
+    large.append_event(id, &crate::agent::Event::Message(vec![0; 1 << 20]));
+    let message = |kind, index| {
+        let mut message = Message {
+            from: 1,
+            to: 2,
+            term: 7,
+            commit: index,
+            ..Message::default()
+        };
+        message.set_msg_type(kind);
+        message
+    };
+    let mut append = message(MessageType::MsgAppend, 1);
+    append.entries.push(Entry {
+        index: 1,
+        term: 7,
+        data: large.into_bytes(),
+        ..Entry::default()
+    });
+    node.runtime(id).receive(append).unwrap();
+    let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
     stalled(|writer, release| {
-        dispatch.enqueue(node.start_sync(writer, &mut server)?);
-        dispatch.start(&mut node, &mut gateways)?;
-        assert!(gateways.take_results().is_empty());
+        node.start_sync(writer, &mut server)?;
         release.send(()).unwrap();
-        dispatch.enqueue(finish(&mut node, writer)?);
-        dispatch.enqueue(node.start_sync(writer, &mut server)?);
-        assert!(node.runtime(first).store().is_none());
-        dispatch.start(&mut node, &mut gateways)?;
-        assert_eq!(dispatch.queue, [first]);
-        let sent = gateways.take_results();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0.agent, second);
-        dispatch.enqueue(prepare(&mut node, writer)?);
-        dispatch.enqueue(node.start_sync(writer, &mut server)?);
+        finish(&mut node, writer)?;
+        let mut checkpoint = node.runtime(id).take_checkpoint().expect("a full log");
+
+        let mut stage = node.runtime(id).store().unwrap().stage()?;
+        stage.insert(id, "key", "new")?;
+        let mut install = message(MessageType::MsgSnapshot, 0);
+        install.snapshot = Some(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
+                index: 31,
+                term: 7,
+            }),
+        });
+        node.runtime(id).receive_staged(install, stage)?;
+        checkpoint.sync()?;
+        node.runtime(id).checkpointed(checkpoint)?;
+        node.start_sync(writer, &mut server)?;
+        prepare(&mut node, writer)?;
+        node.start_sync(writer, &mut server)?;
         release.send(()).unwrap();
-        dispatch.enqueue(finish(&mut node, writer)?);
-        dispatch.start(&mut node, &mut gateways)?;
-        assert!(dispatch.queue.is_empty());
-        let sent = gateways.take_results();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0.agent, first);
+        finish(&mut node, writer)?;
+        assert_eq!(node.runtime(id).store().unwrap().state(id)?["key"], "new");
         Ok(())
     });
+    drop(node);
+    let node = Node::open(dir.path(), 2, cluster).unwrap();
+    assert_eq!(node.journal.as_ref().unwrap().store_range(0), (31, 31));
 }
 
 #[test]

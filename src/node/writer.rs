@@ -1,8 +1,8 @@
 //! The threads that write for the TCP loop, which lends them what they write to.
 //!
 //! One takes the node's only journal for each group commit. Returning ownership after the sync also
-//! covers rewrites that swap the inode. The other takes a compacting group's store and archive, whose
-//! syncs are long, so that the other groups' commits don't wait for them.
+//! covers rewrites that swap the inode. The other syncs stores and archives, which takes longer, so
+//! that commits don't wait for it.
 
 use std::io::{self, Read, Write as _};
 use std::mem;
@@ -13,24 +13,34 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use rustix::event::{PollFd, PollFlags};
 
 use crate::journal::{Journal, Write};
-use crate::runtime::Checkpoint;
+use crate::runtime::{Checkpoint, Install};
 use crate::{Error, Partition, Result};
 
 /// What one group writes in a batch.
 pub(super) struct Group {
     pub(super) partition: Partition,
     pub(super) writes: Vec<Write>,
-    pub(super) checkpoint: Option<Checkpoint>,
+    pub(super) install: Option<Install>,
 }
 
-impl Group {
-    /// Makes durable what the group's writes rely on. They may not reach the journal before.
-    pub(super) fn prepare(&mut self) -> Result<()> {
-        self.checkpoint.as_mut().map_or(Ok(()), Checkpoint::prepare)
+/// What must be durable before the journal may rely on it.
+pub(super) enum Barrier {
+    /// The group goes on, and trims its log once it has this back.
+    Checkpoint(Partition, Checkpoint),
+    /// The group's writes wait for its new store.
+    Install(Group),
+}
+
+impl Barrier {
+    pub(super) fn sync(&mut self) -> Result<()> {
+        match self {
+            Self::Checkpoint(_, checkpoint) => checkpoint.sync(),
+            Self::Install(group) => group.install.as_mut().map_or(Ok(()), Install::prepare),
+        }
     }
 }
 
-/// Makes the writes of prepared groups durable.
+/// Makes a batch durable. A group that installs a store must have prepared it.
 pub(super) fn commit(
     batch: &mut [Group],
     journal: &mut Journal,
@@ -40,18 +50,15 @@ pub(super) fn commit(
     journal
         .write_batch(writes.map(|group| (group.partition.prefix, mem::take(&mut group.writes))))?;
     sync(journal)?;
-    for checkpoint in batch
-        .iter_mut()
-        .filter_map(|group| group.checkpoint.as_mut())
-    {
-        checkpoint.activate()?;
+    for install in batch.iter_mut().filter_map(|group| group.install.as_mut()) {
+        install.activate()?;
     }
     Ok(())
 }
 
 pub(super) struct Writer {
     commits: Lane<(Box<Journal>, Vec<Group>)>,
-    checkpoints: Lane<Group>,
+    barriers: Lane<Barrier>,
 }
 
 impl Writer {
@@ -66,13 +73,10 @@ impl Writer {
                 let (journal, batch): &mut (Box<Journal>, Vec<Group>) = job;
                 commit(batch, journal, &sync)
             })?;
-            let (checkpoints, checkpoint) = Lane::spawn(scope, "checkpoint", Group::prepare)?;
-            let result = serve(&Self {
-                commits,
-                checkpoints,
-            });
+            let (barriers, barrier) = Lane::spawn(scope, "checkpoint", Barrier::sync)?;
+            let result = serve(&Self { commits, barriers });
             journal.join().map_err(|_| Error::Stopped)?;
-            checkpoint.join().map_err(|_| Error::Stopped)?;
+            barrier.join().map_err(|_| Error::Stopped)?;
             result
         })
     }
@@ -85,16 +89,16 @@ impl Writer {
         self.commits.completion()
     }
 
-    pub(super) fn prepare(&self, group: Group) -> Result<()> {
-        self.checkpoints.submit(group)
+    pub(super) fn sync(&self, barrier: Barrier) -> Result<()> {
+        self.barriers.submit(barrier)
     }
 
-    pub(super) fn prepared(&self) -> Result<Option<Group>> {
-        self.checkpoints.completion()
+    pub(super) fn synced(&self) -> Result<Option<Barrier>> {
+        self.barriers.completion()
     }
 
     pub(super) fn poll_fds(&self) -> [PollFd<'_>; 2] {
-        [&self.commits.wake, &self.checkpoints.wake].map(|wake| PollFd::new(wake, PollFlags::IN))
+        [&self.commits.wake, &self.barriers.wake].map(|wake| PollFd::new(wake, PollFlags::IN))
     }
 }
 

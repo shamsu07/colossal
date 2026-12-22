@@ -41,11 +41,11 @@ The TCP server gives one writer thread exclusive ownership of the locked journal
 for each batch. The writer writes the journal and completes its sync or rewrite, and
 activates any newly installed store before returning the batch.
 
-A group that compacts or installs a snapshot goes to a second thread first. It syncs the
-group's store, archives the trimmed entries and syncs those too. Only then can the
-group's writes join a journal batch. Those syncs took about 10 ms on a cloud disk, and
-the other groups commit meanwhile. A failure on either thread stops the whole node.
-The embedded APIs complete these operations one after the other.
+A second thread syncs what a compaction relies on: the group's store, and the entries it
+will trim, which go to the archive. The group goes on committing, applying and serving
+meanwhile. Once both are durable, the group trims its log in its next journal batch. The
+same thread prepares the store of an incoming snapshot. A failure on either thread stops
+the whole node. The embedded APIs complete these operations one after the other.
 
 The journal's file ends in up to 4 MiB of zeros, which later batches overwrite. A sync then
 has only data to write, except when a batch uses up the zeros and writes the next 4 MiB.
@@ -66,13 +66,12 @@ acknowledge first, the leader waits for local durability and application before
 acknowledging that input. Tests [hold the writer at sync](../src/node/server/persistence_tests.rs)
 to exercise this ordering.
 
-Ordinary appends leave each store available. A compacting or installing group lends
-its store until its journal batch is durable. That group defers incoming Raft
-messages within its [read budget](limits.md), ticks, state reads and new work
-until its store returns. Other groups keep running. New durable batches still
-share one writer. A stalled device can therefore delay commits across the node.
-Normal store reads, buffered updates and decoding incoming snapshot blocks
-still run on the TCP thread.
+A follower that installs a snapshot lends its store until its journal batch is durable.
+It defers incoming Raft messages within its [read budget](limits.md), and its ticks,
+until the new store is live. Other groups keep running. New durable batches still
+share one writer, and both threads share the drive. A stalled device can therefore
+delay commits across the node. Normal store reads, buffered updates and decoding
+incoming snapshot blocks still run on the TCP thread.
 
 ## Peer snapshot recovery
 

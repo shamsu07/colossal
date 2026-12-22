@@ -66,7 +66,7 @@ pub struct Node {
     cluster: Cluster,
     /// The TCP writer owns the journal while a batch is in flight.
     journal: Option<Box<Journal>>,
-    /// Compactions whose store and archive are durable, for the next batch.
+    /// Groups whose new store is durable, for the next batch.
     prepared: Vec<writer::Group>,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
@@ -302,12 +302,15 @@ impl Node {
         let mut calls = self.prepare_batch(replicate)?;
         // The embedded API stays synchronous, including follow-up compactions.
         loop {
+            for runtime in self.partitions.values_mut() {
+                runtime.finish_checkpoint()?;
+            }
             let mut batch = self.take_batch();
             if batch.is_empty() {
                 break;
             }
-            for group in &mut batch {
-                group.prepare()?;
+            for install in batch.iter_mut().filter_map(|group| group.install.as_mut()) {
+                install.prepare()?;
             }
             let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
             writer::commit(&mut batch, journal, Journal::sync)?;
@@ -330,7 +333,7 @@ impl Node {
     ) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
         for (partition, runtime) in &mut self.partitions {
-            if runtime.is_serving() && runtime.store().is_some() {
+            if runtime.is_serving() {
                 if let Some(reads) = self.reads.get_mut(partition)
                     && let Some(last) = reads.queue.back()
                     && last.term == runtime.term()
@@ -363,12 +366,12 @@ impl Node {
             if runtime.submitted() {
                 continue;
             }
-            let (writes, checkpoint) = runtime.take_writes();
+            let (writes, install) = runtime.take_writes();
             if !writes.is_empty() {
                 batch.push(writer::Group {
                     partition,
                     writes,
-                    checkpoint,
+                    install,
                 });
             }
         }
@@ -380,8 +383,8 @@ impl Node {
         for group in batch {
             let runtime = self.partitions.get_mut(&group.partition);
             let runtime = runtime.expect("local group");
-            if let Some(checkpoint) = group.checkpoint {
-                runtime.return_store(checkpoint);
+            if let Some(install) = group.install {
+                runtime.return_store(install);
             }
             calls.extend(runtime.persisted()?);
         }
@@ -530,9 +533,6 @@ impl Node {
         }
         for (partition, reads) in &mut self.reads {
             let runtime = &self.partitions[partition];
-            if runtime.store().is_none() {
-                continue;
-            }
             while let Some(read) = reads.queue.front() {
                 let reply = if !runtime.is_serving() || runtime.term() != read.term {
                     Reply::NotLeader(runtime.leader())

@@ -26,7 +26,6 @@ use crate::{Error, Result};
 const SEGMENT: u64 = 64 << 20;
 
 /// One group's archive, for appending.
-#[derive(Default)]
 pub(crate) struct Archive {
     dir: PathBuf,
     /// The segment entries go to, and its length, once an append since opening has started one.

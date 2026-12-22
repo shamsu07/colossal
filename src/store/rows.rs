@@ -1,6 +1,6 @@
 //! Stream one consistent view of the state table while the replica keeps applying writes.
 
-use redb::{Durability, Error, OwnedAccessGuard, ReadableDatabase};
+use redb::{Error, OwnedAccessGuard, ReadableDatabase};
 
 use super::{STATE, Store};
 use crate::Result;
@@ -17,7 +17,7 @@ pub(crate) struct Rows {
 
 impl Store {
     pub(crate) fn rows(&mut self) -> Result<Rows> {
-        self.flush(Durability::None)?;
+        self.flush()?;
         let transaction = self.database.begin_read().map_err(Error::from)?;
         let table = transaction.open_table(STATE).map_err(Error::from)?;
         let entries = table.range_owned(..).map_err(Error::from)?;

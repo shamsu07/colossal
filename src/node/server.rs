@@ -1,5 +1,5 @@
-//! One thread drives Raft and TCP, and a writer persists one shared batch at a time.
-//! The event loop polls its sockets, the writer and its workers' pipes until
+//! One thread drives Raft and TCP, while writer threads persist one shared batch at a time and sync
+//! checkpoints. The event loop polls its sockets, the writers and its workers' pipes until
 //! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
 //! sends what it produces, framed as in `record`. External addresses require mutual TLS.
 //! Plaintext mode trusts every local caller, including peers.
@@ -23,7 +23,7 @@ use super::buffer::Pool;
 use super::connection::{Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
-use super::writer::Writer;
+use super::writer::{Barrier, Writer};
 use crate::gateway::Gateways;
 use crate::journal::{Journal, JournalSample};
 use crate::worker::Workers;
@@ -167,9 +167,14 @@ impl Node {
             }
         }
         let mut batch = mem::take(&mut self.prepared);
+        for (&partition, runtime) in &mut self.partitions {
+            if let Some(checkpoint) = runtime.take_checkpoint() {
+                writer.sync(Barrier::Checkpoint(partition, checkpoint))?;
+            }
+        }
         for group in self.take_batch() {
-            if group.checkpoint.is_some() {
-                writer.prepare(group)?;
+            if group.install.is_some() {
+                writer.sync(Barrier::Install(group))?;
             } else {
                 batch.push(group);
             }
@@ -187,8 +192,14 @@ impl Node {
     fn complete_sync(&mut self, writer: &Writer) -> Result<Vec<Call>> {
         self.check_running()?;
         self.stopped = true;
-        while let Some(group) = writer.prepared()? {
-            self.prepared.push(group);
+        while let Some(barrier) = writer.synced()? {
+            match barrier {
+                Barrier::Checkpoint(partition, checkpoint) => {
+                    let runtime = self.partitions.get_mut(&partition).expect("local group");
+                    runtime.checkpointed(checkpoint)?;
+                }
+                Barrier::Install(group) => self.prepared.push(group),
+            }
         }
         let mut calls = Vec::new();
         if self.journal.is_none() {

@@ -57,9 +57,7 @@ impl Dispatch {
                 break;
             }
             let id = self.queue[0];
-            // A checkpoint defers this group's Raft messages, including
-            // higher terms. Recheck the call after applying those messages.
-            if paused.contains(&Partition::of(id, depth)) || node.runtime(id).store().is_none() {
+            if paused.contains(&Partition::of(id, depth)) {
                 self.queue.rotate_left(1);
                 continue;
             }

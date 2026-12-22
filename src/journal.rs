@@ -131,7 +131,7 @@ pub(crate) enum Write {
     State(HardState),
     /// Starts the log from a snapshot of what the entries it covers built. The entries are all that
     /// the log holds through the snapshot, and the group's [`Archive`] already has them.
-    Compact(Arc<Snapshot>, Arc<Vec<Entry>>),
+    Compact(Arc<Snapshot>),
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
     Restore(Snapshot),
@@ -364,12 +364,11 @@ impl Journal {
                 let span = self.frame(frames, STATE, id, &state);
                 self.groups.entry(id).or_default().state = Some(span);
             }
-            Write::Compact(snapshot, trimmed) => {
+            Write::Compact(snapshot) => {
                 let span = self.frame(frames, COMPACT, id, &*snapshot);
                 let group = self.groups.entry(id).or_default();
                 let covered = group.compact(snapshot.get_metadata().index, span);
-                let covered = covered.expect("the log holds what a snapshot covers");
-                assert_eq!(covered, trimmed.len(), "every trimmed entry is archived");
+                covered.expect("the log holds what a snapshot covers");
                 if let Some(sample) = &mut self.sample {
                     sample.compactions += 1;
                 }

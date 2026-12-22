@@ -2,7 +2,7 @@
 //! The log supplies checkpoint bounds. Transfers scan a pinned view and build the replacement
 //! on disk in bounded batches (L6-D4).
 //!
-//! A write is durable once a later [`Store::sync`] returns. Each commit binds the values to a
+//! A write is durable once a later [`Unsynced::sync`] returns. Each commit binds the values to a
 //! journal, partition, and applied index. Each write sets keys to what the log says and none
 //! removes one, so applying the log again from any entry the store already holds ends in the same
 //! state: what the caller must not do is trim the log past the last sync, just as etcd trims its
@@ -22,6 +22,7 @@ pub(crate) use stage::{Stage, recover, require_settled};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use redb::{
     Database, Durability, Error, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
@@ -44,7 +45,7 @@ const CACHE: usize = 16 << 20;
 const BUFFER: usize = 1 << 20;
 
 pub(crate) struct Store {
-    database: Database,
+    database: Arc<Database>,
     path: PathBuf,
     journal: u128,
     group: u64,
@@ -53,6 +54,17 @@ pub(crate) struct Store {
     recent: BTreeMap<AgentId, State>,
     /// At least what `recent` takes: overwritten values count until the next flush.
     bytes: usize,
+}
+
+/// What a store held when its checkpoint was taken, and maybe later writes. The store can be used
+/// while this is made durable.
+pub(crate) struct Unsynced(Arc<Database>);
+
+impl Unsynced {
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        // A durable commit covers the ones before it.
+        Ok(self.0.begin_write()?.commit()?)
+    }
 }
 
 /// A pinned table for one wave of steps, under the store's recent values.
@@ -111,7 +123,7 @@ impl Store {
             (database, 0)
         };
         Ok(Self {
-            database,
+            database: Arc::new(database),
             path: path.to_owned(),
             journal,
             group,
@@ -140,7 +152,7 @@ impl Store {
         &mut self,
         mut visit: impl FnMut(AgentId, State) -> bool,
     ) -> Result<bool, Error> {
-        self.flush(Durability::None)?;
+        self.flush()?;
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(STATE)?;
         let mut current: Option<(AgentId, State)> = None;
@@ -170,22 +182,24 @@ impl Store {
             self.bytes += bytes.sum::<usize>();
             self.recent.entry(id).or_default().extend(state);
         }
-        if self.bytes < BUFFER {
+        // redb has one writer, so a flush during a sync would wait for the disk.
+        if self.bytes < BUFFER || Arc::strong_count(&self.database) > 1 {
             return Ok(());
         }
-        self.flush(Durability::None)
+        self.flush()
     }
 
-    /// Makes every write so far durable.
-    pub(crate) fn sync(&mut self, index: u64) -> Result<(), Error> {
+    /// Takes every write so far, through entry `index`, to be made durable.
+    pub(crate) fn checkpoint(&mut self, index: u64) -> Result<Unsynced, Error> {
         self.applied = self.applied.max(index);
-        self.flush(Durability::Immediate)
+        self.flush()?;
+        Ok(Unsynced(self.database.clone()))
     }
 
-    /// Moves the recent values to the database.
-    fn flush(&mut self, durability: Durability) -> Result<(), Error> {
+    /// Moves the recent values to the database, where the next durable commit covers them.
+    fn flush(&mut self) -> Result<(), Error> {
         let mut transaction = self.database.begin_write()?;
-        transaction.set_durability(durability)?;
+        transaction.set_durability(Durability::None)?;
         {
             let mut table = transaction.open_table(STATE)?;
             for (id, state) in &self.recent {
@@ -328,6 +342,33 @@ mod tests {
     }
 
     #[test]
+    fn a_store_takes_writes_while_its_checkpoint_syncs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
+        let write = |store: &mut Store, index, value: &str| {
+            let writes = vec![(AgentId(1), state(&[("a", value)]))];
+            store.write(index, writes).unwrap();
+        };
+        write(&mut store, 1, "1");
+        let checkpoint = store.checkpoint(1).unwrap();
+        let large = "2".repeat(BUFFER);
+        write(&mut store, 2, &large);
+        assert!(store.bytes >= BUFFER, "waits for the disk");
+        assert_eq!(store.state(AgentId(1)).unwrap()["a"], large);
+        checkpoint.sync().unwrap();
+        let crashed = dir.path().join("crashed");
+        std::fs::copy(&path, &crashed).unwrap();
+        let crashed = Store::open(&crashed, 5, 0, 1, 1).unwrap();
+        assert_eq!(crashed.state(AgentId(1)).unwrap()["a"], "1");
+
+        drop(checkpoint);
+        write(&mut store, 3, "3");
+        assert_eq!(store.bytes, 0);
+        assert_eq!(store.state(AgentId(1)).unwrap()["a"], "3");
+    }
+
+    #[test]
     fn writes_survive_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
@@ -335,7 +376,7 @@ mod tests {
         store
             .write(4, vec![(AgentId(u64::MAX), state(&[("a", "1")]))])
             .unwrap();
-        store.sync(3).unwrap();
+        store.checkpoint(3).unwrap().sync().unwrap();
         drop(store);
         let store = Store::open(&path, 5, 0, 4, 4).unwrap();
         assert_eq!(
@@ -350,7 +391,12 @@ mod tests {
         let path = dir.path().join("store");
         assert!(Store::open(&path, 5, 0, 1, 1).is_err());
         assert!(!path.exists());
-        Store::open(&path, 5, 0, 0, 0).unwrap().sync(4).unwrap();
+        Store::open(&path, 5, 0, 0, 0)
+            .unwrap()
+            .checkpoint(4)
+            .unwrap()
+            .sync()
+            .unwrap();
         for (id, group, lo, hi) in [(6, 0, 4, 4), (5, 1, 4, 4), (5, 0, 5, 6), (5, 0, 0, 3)] {
             assert!(matches!(
                 Store::open(&path, id, group, lo, hi),
