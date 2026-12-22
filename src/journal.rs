@@ -31,6 +31,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use prost::Message;
@@ -71,6 +72,8 @@ pub(crate) struct Journal {
     /// The file's length.
     len: u64,
     groups: BTreeMap<u64, Group>,
+    /// The length at which the file may be mostly dead: twice what was live when last counted.
+    rewrite_at: u64,
     /// Set while a change may write, and left set if it fails.
     stopped: bool,
     pub(crate) sample: Option<JournalSample>,
@@ -104,9 +107,9 @@ pub(crate) enum Write {
     /// Replaces the entries from the first one's index on.
     Entries(Vec<Entry>),
     State(HardState),
-    /// Starts the log from a snapshot of what the entries it covers built, which go to the
-    /// archive.
-    Compact(Snapshot),
+    /// Starts the log from a snapshot of what the entries it covers built. The entries, all that the
+    /// log holds through the snapshot, go to the archive.
+    Compact(Arc<Snapshot>, Vec<Entry>),
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
     Restore(Snapshot),
@@ -289,6 +292,7 @@ impl Journal {
             header: header.to_vec(),
             len,
             groups,
+            rewrite_at: MIN_REWRITE,
             stopped: false,
             sample: None,
         };
@@ -343,17 +347,14 @@ impl Journal {
                 let span = self.frame(frames, STATE, id, &state);
                 self.groups.entry(id).or_default().state = Some(span);
             }
-            Write::Compact(snapshot) => {
-                // archive() reads the covered entries back by offset, including
-                // any earlier in this batch. It must sync before COMPACT leaves.
-                self.append(frames)?;
-                let span = self.frame(frames, COMPACT, id, &snapshot);
+            Write::Compact(snapshot, trimmed) => {
+                // The archive must be durable before any of this frame reaches the file.
+                self.archive(id, &trimmed)?;
+                let span = self.frame(frames, COMPACT, id, &*snapshot);
                 let group = self.groups.entry(id).or_default();
-                let first = group.covered + 1;
-                let index = snapshot.get_metadata().index;
-                let trimmed = group.compact(index, span);
-                let trimmed = trimmed.expect("the log holds what a snapshot covers");
-                self.archive(id, first, &trimmed)?;
+                let covered = group.compact(snapshot.get_metadata().index, span);
+                let covered = covered.expect("the log holds what a snapshot covers");
+                assert_eq!(covered, trimmed.len(), "every trimmed entry is archived");
                 if let Some(sample) = &mut self.sample {
                     sample.compactions += 1;
                 }
@@ -407,17 +408,16 @@ impl Journal {
         Span { at, len }
     }
 
-    /// Durably appends the entries in `trimmed`, from index `first` on, to group `id`'s archive.
-    fn archive(&mut self, id: u64, first: u64, trimmed: &[Span]) -> Result<()> {
-        if trimmed.is_empty() {
+    /// Durably appends `trimmed` to group `id`'s archive.
+    fn archive(&mut self, id: u64, trimmed: &[Entry]) -> Result<()> {
+        let Some(first) = trimmed.first().map(|entry| entry.index) else {
             return Ok(());
-        }
+        };
         let mut frames = Vec::new();
-        for &span in trimmed {
-            let frame = read_span(&self.file, span)?;
-            let body = next_frame(&mut frame.as_slice())?
-                .ok_or_else(|| Error::Corrupt("journal: a live frame changed".into()))?;
-            push_frame(&mut frames, &body[HEADER..]);
+        for entry in trimmed {
+            encode_frame(&mut frames, entry.encoded_len(), |out| {
+                entry.encode(out).expect("a Vec grows to fit");
+            });
         }
         let dir = self.path.with_extension("archive").join(id.to_string());
         let group = self.groups.get_mut(&id).expect("a group with entries");
@@ -466,9 +466,10 @@ impl Journal {
     }
 
     fn sync_or_rewrite(&mut self) -> Result<()> {
-        if self.len >= MIN_REWRITE {
+        if self.len >= self.rewrite_at {
             let spans = self.groups.values().flat_map(Group::spans);
             let live: u64 = spans.map(|span| span.len).sum();
+            self.rewrite_at = MIN_REWRITE.max(2 * live);
             if live <= self.len / 2 {
                 self.rewrite()?;
                 if let Some(sample) = &mut self.sample {
@@ -556,9 +557,9 @@ impl Group {
         Ok(())
     }
 
-    /// Starts the log from a snapshot through entry `index`, and returns where the entries it
-    /// covers were. Fails if the log doesn't hold them.
-    fn compact(&mut self, index: u64, span: Span) -> Result<Vec<Span>> {
+    /// Starts the log from a snapshot through entry `index`, and returns how many entries it covers.
+    /// Fails if the log doesn't hold them.
+    fn compact(&mut self, index: u64, span: Span) -> Result<usize> {
         let covered = index.checked_sub(self.covered);
         let covered = covered.and_then(|covered| usize::try_from(covered).ok());
         let covered = covered
@@ -567,7 +568,8 @@ impl Group {
         self.covered = index;
         self.minimum = index;
         self.snapshot = Some(span);
-        Ok(self.entries.drain(..covered).collect())
+        self.entries.drain(..covered);
+        Ok(covered)
     }
 
     /// Starts the log from a snapshot through entry `index`, in place of every entry.
@@ -877,7 +879,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
                     return Err(Error::Corrupt("journal: invalid snapshot index".into()));
                 }
                 if kind == COMPACT {
-                    let covered = group.compact(index, span)?.len();
+                    let covered = group.compact(index, span)?;
                     saved.entries.drain(..covered);
                 } else {
                     group.restore(index, span);
@@ -1015,6 +1017,11 @@ mod tests {
         Write::Entries(range.map(|index| entry(index, term)).collect())
     }
 
+    fn compact(range: std::ops::RangeInclusive<u64>, term: u64) -> Write {
+        let snapshot = Arc::new(snapshot(*range.end()));
+        Write::Compact(snapshot, range.map(|index| entry(index, term)).collect())
+    }
+
     fn snapshot(index: u64) -> Snapshot {
         Snapshot {
             data: format!("the state through entry {index}").into_bytes(),
@@ -1130,8 +1137,7 @@ mod tests {
             .write_batch([
                 (0, vec![entries(1..=2, 1)]),
                 (7, vec![entries(1..=1, 2)]),
-                // Archive reads entries in the still-buffered prefix.
-                (0, vec![Write::Compact(snapshot(1)), entries(3..=3, 1)]),
+                (0, vec![compact(1..=1, 1), entries(3..=3, 1)]),
                 (7, vec![Write::Entries(vec![large.clone(), entry(3, 2)])]),
                 (0, vec![entries(4..=4, 1)]),
             ])
@@ -1140,7 +1146,7 @@ mod tests {
         let sample = journal.sample.as_ref().unwrap();
         assert_eq!(
             (sample.appends, sample.compactions, sample.syncs),
-            (3, 1, 1)
+            (2, 1, 1)
         );
         assert_eq!(sample.bytes, journal.len - journal.header.len() as u64);
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], None));
@@ -1352,7 +1358,7 @@ mod tests {
         let path = dir.path().join("journal");
         let mut journal = open(&path);
         journal.write(0, vec![entries(1..=5, 1)]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(3))]).unwrap();
+        journal.write(0, vec![compact(1..=3, 1)]).unwrap();
         journal.write(0, vec![entries(5..=6, 2)]).unwrap();
 
         let Saved {
@@ -1366,7 +1372,10 @@ mod tests {
         // Compacting again, through the last entry, leaves only the snapshot.
         drop(journal);
         let mut journal = open(&path);
-        journal.write(0, vec![Write::Compact(snapshot(6))]).unwrap();
+        let trimmed = vec![entry(4, 1), entry(5, 2), entry(6, 2)];
+        journal
+            .write(0, vec![Write::Compact(Arc::new(snapshot(6)), trimmed)])
+            .unwrap();
         let saved = saved(&path, 0);
         assert_eq!((saved.snapshot, saved.entries), (snapshot(6), Vec::new()));
     }
@@ -1399,9 +1408,9 @@ mod tests {
         let mut journal = open(&path);
         journal.write(0, vec![entries(1..=5, 1)]).unwrap();
         journal.write(3, vec![entries(1..=2, 1)]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(2))]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(3))]).unwrap();
-        journal.write(3, vec![Write::Compact(snapshot(2))]).unwrap();
+        journal.write(0, vec![compact(1..=2, 1)]).unwrap();
+        journal.write(0, vec![compact(3..=3, 1)]).unwrap();
+        journal.write(3, vec![compact(1..=2, 1)]).unwrap();
         // A full segment is followed by a new one.
         journal
             .groups
@@ -1411,7 +1420,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .1 = SEGMENT;
-        journal.write(0, vec![Write::Compact(snapshot(4))]).unwrap();
+        journal.write(0, vec![compact(4..=4, 1)]).unwrap();
         let archive = path.with_extension("archive");
         assert_eq!(fs::read_dir(archive.join("0")).unwrap().count(), 2);
         assert_eq!(fs::read_dir(archive.join("3")).unwrap().count(), 1);
@@ -1431,7 +1440,7 @@ mod tests {
         drop(journal);
         let mut journal = open(&path);
         journal.write(0, vec![entries(6..=6, 1)]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(5))]).unwrap();
+        journal.write(0, vec![compact(5..=5, 1)]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5, 6], None));
     }
 
@@ -1441,7 +1450,7 @@ mod tests {
         let path = dir.path().join("journal");
         let mut journal = open(&path);
         journal
-            .write(0, vec![entries(1..=3, 1), Write::Compact(snapshot(3))])
+            .write(0, vec![entries(1..=3, 1), compact(1..=3, 1)])
             .unwrap();
         drop(journal);
 
@@ -1482,10 +1491,9 @@ mod tests {
         let path = dir.path().join("journal");
         let mut journal = open(&path);
         journal.write(0, vec![entries(1..=5, 1)]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(2))]).unwrap();
+        journal.write(0, vec![compact(1..=2, 1)]).unwrap();
         // Entries 3 and 4 reached the segment before their compaction reached the WAL.
-        let spans = journal.groups[&0].entries[..2].to_vec();
-        journal.archive(0, 3, &spans).unwrap();
+        journal.archive(0, &[entry(3, 1), entry(4, 1)]).unwrap();
         drop(journal);
         let segment = path
             .with_extension("archive")
@@ -1532,8 +1540,8 @@ mod tests {
         journal.write(0, vec![entries(1..=5, 1)]).unwrap();
         // A crash while archiving, before the log recorded the compaction, leaves part of the last
         // frame.
-        let spans = journal.groups[&0].entries[..3].to_vec();
-        journal.archive(0, 1, &spans).unwrap();
+        let trimmed: Vec<_> = (1..=3).map(|index| entry(index, 1)).collect();
+        journal.archive(0, &trimmed).unwrap();
         let segment = path
             .with_extension("archive")
             .join("0")
@@ -1544,16 +1552,14 @@ mod tests {
 
         drop(journal);
         let mut journal = open(&path);
-        journal.write(0, vec![Write::Compact(snapshot(4))]).unwrap();
+        journal.write(0, vec![compact(1..=4, 1)]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
 
         // A leader's snapshot in place of entries 5 to 9.
         journal.write(0, vec![Write::Restore(snapshot(9))]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
         journal.write(0, vec![entries(10..=10, 2)]).unwrap();
-        journal
-            .write(0, vec![Write::Compact(snapshot(10))])
-            .unwrap();
+        journal.write(0, vec![compact(10..=10, 2)]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
     }
 
@@ -1568,7 +1574,7 @@ mod tests {
         };
         journal.write(0, vec![entries(1..=4, 1)]).unwrap();
         journal.write(5, vec![entries(1..=3, 1)]).unwrap();
-        journal.write(0, vec![Write::Compact(snapshot(2))]).unwrap();
+        journal.write(0, vec![compact(1..=2, 1)]).unwrap();
         journal.write(5, vec![entries(2..=2, 2)]).unwrap();
         journal.write(5, vec![Write::State(state.clone())]).unwrap();
         journal.write(5, vec![Write::State(state.clone())]).unwrap();
@@ -1624,17 +1630,14 @@ mod tests {
         let mut journal = open(&path);
         // The archive can't be made where a file is in the way.
         fs::write(path.with_extension("archive"), b"").unwrap();
-        let compact = || vec![Write::Compact(snapshot(1))];
-        let batch = [
-            (0, vec![entries(1..=2, 1)]),
-            (0, compact()),
-            (7, vec![entries(1..=1, 1)]),
-        ];
+        journal.write(0, vec![entries(1..=2, 1)]).unwrap();
+        let batch = [(0, vec![compact(1..=1, 1)]), (7, vec![entries(1..=1, 1)])];
         assert!(matches!(journal.write_batch(batch), Err(Error::Io(_))));
         assert_eq!(saved(&path, 0).entries, [entry(1, 1), entry(2, 1)]);
         assert_eq!(saved(&path, 0).snapshot, Snapshot::default());
         assert!(saved(&path, 7).entries.is_empty());
-        assert!(matches!(journal.write(0, compact()), Err(Error::Stopped)));
+        let again = journal.write(0, vec![compact(1..=1, 1)]);
+        assert!(matches!(again, Err(Error::Stopped)));
         assert!(matches!(journal.sync(), Err(Error::Stopped)));
     }
 }

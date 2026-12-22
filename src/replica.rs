@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 use std::mem;
+use std::sync::Arc;
 
 use raft::eraftpb::{
     ConfState, Entry, HardState, Message, MessageType, Snapshot, SnapshotMetadata,
@@ -98,7 +99,7 @@ impl Replica {
         let storage = Log {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
-            snapshot,
+            snapshot: Arc::new(snapshot),
             entries,
         };
         let config = Config {
@@ -445,16 +446,16 @@ impl Replica {
     /// they built. raft-rs may read entries after what it has applied again, so they stay.
     pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
         let log = self.node.store();
-        let snapshot = Snapshot {
+        let snapshot = Arc::new(Snapshot {
             data: state,
             metadata: Some(SnapshotMetadata {
                 conf_state: Some(log.state.conf_state.clone()),
                 index,
                 term: log.term(index)?,
             }),
-        };
-        self.writes.push(Write::Compact(snapshot.clone()));
-        self.node.mut_store().compact(snapshot);
+        });
+        let trimmed = self.node.mut_store().compact(snapshot.clone());
+        self.writes.push(Write::Compact(snapshot, trimmed));
         Ok(())
     }
 }
@@ -464,7 +465,8 @@ impl Replica {
 struct Log {
     /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
     state: RaftState,
-    snapshot: Snapshot,
+    /// Shared with the journal's writer, since it can be megabytes.
+    snapshot: Arc<Snapshot>,
     entries: Vec<Entry>,
     /// What the entries' data adds up to.
     bytes: usize,
@@ -492,17 +494,19 @@ impl Log {
         }
     }
 
-    fn compact(&mut self, snapshot: Snapshot) {
+    /// Returns the entries that `snapshot` replaces.
+    fn compact(&mut self, snapshot: Arc<Snapshot>) -> Vec<Entry> {
         let covered = self.position(snapshot.get_metadata().index + 1);
-        let trimmed = self.entries.drain(..covered);
-        self.bytes -= trimmed.map(|entry| entry.data.len()).sum::<usize>();
+        let trimmed: Vec<_> = self.entries.drain(..covered).collect();
+        self.bytes -= trimmed.iter().map(|entry| entry.data.len()).sum::<usize>();
         self.snapshot = snapshot;
+        trimmed
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
         self.entries.clear();
         self.bytes = 0;
-        self.snapshot = snapshot;
+        self.snapshot = Arc::new(snapshot);
     }
 }
 
@@ -567,7 +571,7 @@ impl Storage for Log {
                 StorageError::SnapshotTemporarilyUnavailable,
             ));
         }
-        Ok(self.snapshot.clone())
+        Ok(Snapshot::clone(&self.snapshot))
     }
 }
 

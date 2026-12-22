@@ -806,7 +806,7 @@ impl Runtime {
     /// appends keep the store on the event loop, including during journal sync.
     fn take_checkpoint(&mut self, writes: &[Write]) -> Option<Checkpoint> {
         let compact = writes.iter().rev().find_map(|write| match write {
-            Write::Compact(snapshot) => Some(snapshot.get_metadata().index),
+            Write::Compact(snapshot, _) => Some(snapshot.get_metadata().index),
             _ => None,
         });
         if compact.is_none() && self.pending_install.is_none() {

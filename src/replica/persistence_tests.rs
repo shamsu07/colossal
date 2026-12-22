@@ -111,7 +111,7 @@ fn compaction_alone_cannot_acknowledge_a_later_ready() {
     replica.compact(1, Vec::new()).unwrap();
     assert!(matches!(
         replica.take_writes().as_slice(),
-        [Write::Compact(_)]
+        [Write::Compact(..)]
     ));
     append(&mut replica, 2, 1, 2);
     assert!(finish(&mut replica).is_empty());
