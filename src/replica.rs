@@ -59,10 +59,10 @@ pub(crate) struct Replica {
     /// The last ready whose writes aren't durable yet, if any.
     unpersisted: Option<u64>,
     submitted: Option<Submitted>,
-    /// Whether those writes start the log from a leader's snapshot. raft-rs counts the snapshot
-    /// applied only once it is durable, and until then an election would read entries before it,
-    /// which the log no longer holds. So the replica doesn't tick, campaign or take messages
-    /// meanwhile, as TiKV doesn't tick a peer with a snapshot pending.
+    /// Set while a leader's snapshot has replaced the log but isn't durable yet. raft-rs counts the
+    /// snapshot as applied only once it is durable, and an election before then would look for
+    /// entries it replaced. So the replica doesn't tick, campaign or take messages meanwhile, as
+    /// TiKV doesn't tick a peer with a snapshot pending.
     restoring: bool,
     /// Messages that may go only once the writes before them are durable.
     held: Vec<Message>,
