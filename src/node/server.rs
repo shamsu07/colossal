@@ -704,7 +704,7 @@ impl Server {
                     if self.outgoing.is_none()
                         && self.peers.contains_key(&peer)
                         && runtime.leads(message.term)
-                        && let Some(store) = runtime.store()
+                        && let Some(store) = runtime.store_mut()
                     {
                         let rows = store.rows()?;
                         self.outgoing = Some(Outgoing::start(partition, message, rows)?);
@@ -989,7 +989,7 @@ mod tests {
         let mut scan = Outgoing::start(
             group,
             Box::new(message.clone()),
-            runtime.store().unwrap().rows().unwrap(),
+            runtime.store_mut().unwrap().rows().unwrap(),
         )
         .unwrap();
         scan.next().unwrap();

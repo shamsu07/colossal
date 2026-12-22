@@ -295,6 +295,10 @@ impl Runtime {
         self.store.as_deref()
     }
 
+    pub(crate) fn store_mut(&mut self) -> Option<&mut Store> {
+        self.store.as_deref_mut()
+    }
+
     /// A new leader may need a snapshot to commit the first entry of its term.
     pub(crate) fn leads(&self, term: u64) -> bool {
         !self.stopped && self.replica.is_leader() && self.term() == term
@@ -719,11 +723,13 @@ impl Runtime {
                     read_state(state, unstored, id)
                 })? {
                     self.usage.job_bytes += agent.job_bytes();
-                    self.bind(id);
                     self.usage.jobs += 1;
                     jobs.push(job);
                 }
             }
+        }
+        for job in &jobs {
+            self.bind(job.agent);
         }
         Ok(jobs)
     }
@@ -827,7 +833,10 @@ impl Runtime {
         self.store = Some(checkpoint.store);
     }
 
+    /// Leaves the store and the log complete for a reader of their files.
     pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
+        let store = self.store.as_mut().ok_or(Error::Busy)?;
+        store.sync(self.replica.applied())?;
         self.replica.final_commit()
     }
 
@@ -1172,7 +1181,7 @@ impl Runtime {
         self.flush()?;
         // A follower that installs a snapshot lacks what the entries it covers wrote. The store
         // may also hold what later entries wrote, which the follower then writes again.
-        let store = self.store.as_deref().ok_or(Error::Stopped)?;
+        let store = self.store.as_deref_mut().ok_or(Error::Stopped)?;
         self.replica.fill_snapshots(|data| {
             let metadata = record::metadata_len(data)?;
             if metadata > record::MAX_SNAPSHOT {
@@ -1194,7 +1203,7 @@ impl Runtime {
         self.store
             .as_mut()
             .ok_or(Error::Stopped)?
-            .write(self.replica.applied(), &mem::take(&mut self.unwritten))?;
+            .write(self.replica.applied(), mem::take(&mut self.unwritten))?;
         Ok(())
     }
 
@@ -1540,7 +1549,7 @@ const MAX_BACKLOG: usize = 16 << 20;
 /// What agent `id`'s finished invocations wrote: the store's, with what the leader holds back from
 /// it laid over.
 fn read_state(
-    store: &store::StateView,
+    store: &store::StateView<'_>,
     unstored: &HashMap<AgentId, (usize, State)>,
     id: AgentId,
 ) -> Result<State> {

@@ -1,6 +1,7 @@
 //! Build the replacement alongside the live store. Only a durable journal entry
 //! makes a prepared replacement authoritative.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,8 @@ impl Store {
                 journal: self.journal,
                 group: self.group,
                 applied: 0,
+                recent: BTreeMap::new(),
+                bytes: 0,
             },
             receiving,
         })
@@ -136,7 +139,8 @@ impl Stage {
             return Err(RuntimeError::Corrupt("snapshot at index zero".into()));
         }
         let transaction = self.flush(None)?;
-        self.store.commit(transaction, index)?;
+        self.store.applied = index;
+        self.store.commit(transaction)?;
         self.store.database.close().map_err(Error::from)?;
         let path = &self.receiving.path;
         File::open(path)?.sync_all()?;
@@ -208,7 +212,7 @@ mod tests {
     fn original(path: &Path) -> Store {
         let mut store = Store::open(path, 5, 0, 0, 0).unwrap();
         let old = State::from([("old".into(), "value".into())]);
-        store.write(4, &[(AgentId(1), old)]).unwrap();
+        store.write(4, vec![(AgentId(1), old)]).unwrap();
         store.sync(4).unwrap();
         store
     }
@@ -261,7 +265,7 @@ mod tests {
         assert!(!receiving.exists());
         drop(store);
         recover(&path, 5, 0, 8).unwrap();
-        let store = Store::open(&path, 5, 0, 8, 8).unwrap();
+        let mut store = Store::open(&path, 5, 0, 8, 8).unwrap();
         let mut bytes = Vec::new();
         store.rows().unwrap().fill(&mut bytes, HEADER).unwrap();
         assert!(bytes.is_empty());
@@ -300,7 +304,7 @@ mod tests {
         drop(store);
         recover(&path, 5, 0, 8).unwrap();
         recover(&path, 5, 0, 8).unwrap();
-        let store = Store::open(&path, 5, 0, 8, 8).unwrap();
+        let mut store = Store::open(&path, 5, 0, 8, 8).unwrap();
         assert!(store.state(AgentId(1)).unwrap().is_empty());
         let small = State::from([("a".into(), "é".into()), ("雪".into(), String::new())]);
         let mut count = 0;

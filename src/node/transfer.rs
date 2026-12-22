@@ -355,15 +355,16 @@ mod tests {
         message
     }
 
-    fn sender(store: &Store) -> Outgoing {
+    fn sender(store: &mut Store) -> Outgoing {
         Outgoing::start(Partition::ALL, Box::new(snapshot()), store.rows().unwrap()).unwrap()
     }
 
     #[test]
     fn a_stalled_peer_releases_both_transfer_slots() {
         let dir = tempfile::tempdir().unwrap();
-        let node = open(dir.path());
-        let mut sender = sender(node.partitions[&Partition::ALL].store().unwrap());
+        let mut node = open(dir.path());
+        let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
+        let mut sender = sender(runtime.store_mut().unwrap());
         let mut receiver = Incoming::default();
         let first = sender.next().unwrap().0;
         receiver.receive(1, &first, &node, None).unwrap();
@@ -382,8 +383,8 @@ mod tests {
         let node = open(dir.path());
         let mut source = Store::open(&dir.path().join("source"), 8, 0, 0, 0).unwrap();
         let state = State::from([("é".into(), "v".repeat(CHUNK * 2))]);
-        source.write(31, &[(AgentId(9), state.clone())]).unwrap();
-        let mut sender = sender(&source);
+        source.write(31, vec![(AgentId(9), state.clone())]).unwrap();
+        let mut sender = sender(&mut source);
         let mut receiver = Incoming::default();
         let mut frames = Vec::new();
         loop {
@@ -559,8 +560,9 @@ mod tests {
     #[test]
     fn reject_bad_lengths_identity_and_checksums_before_raft() {
         let dir = tempfile::tempdir().unwrap();
-        let node = open(dir.path());
-        let mut sender = sender(node.partitions[&Partition::ALL].store().unwrap());
+        let mut node = open(dir.path());
+        let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
+        let mut sender = sender(runtime.store_mut().unwrap());
         let mut receiver = Incoming::default();
         let first = sender.next().unwrap().0;
         assert!(

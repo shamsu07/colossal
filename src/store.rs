@@ -19,6 +19,7 @@ mod stage;
 pub(crate) use rows::Rows;
 pub(crate) use stage::{Stage, recover, require_settled};
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -38,27 +39,41 @@ const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("po
 /// Cache per store. A node with 16 partitions allows 256 MiB plus one receiving store.
 const CACHE: usize = 16 << 20;
 
+/// What a store keeps in memory before it writes to the database. A commit's writes are small,
+/// and a transaction for each would cost more than the steps that made them.
+const BUFFER: usize = 1 << 20;
+
 pub(crate) struct Store {
     database: Database,
     path: PathBuf,
     journal: u128,
     group: u64,
     applied: u64,
+    /// The latest values, which the database doesn't hold yet.
+    recent: BTreeMap<AgentId, State>,
+    /// At least what `recent` takes: overwritten values count until the next flush.
+    bytes: usize,
 }
 
-/// A pinned table for one wave of steps. Drop it before applying more writes.
-pub(crate) struct StateView(redb::ReadOnlyTable<(u64, &'static str), &'static str>);
+/// A pinned table for one wave of steps, under the store's recent values.
+pub(crate) struct StateView<'a> {
+    table: redb::ReadOnlyTable<(u64, &'static str), &'static str>,
+    recent: &'a BTreeMap<AgentId, State>,
+}
 
-impl StateView {
+impl StateView<'_> {
     pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
         let mut state = State::new();
-        for pair in self.0.range((id.0, "")..)? {
+        for pair in self.table.range((id.0, "")..)? {
             let (key, value) = pair?;
             let (agent, key) = key.value();
             if agent != id.0 {
                 break;
             }
             state.insert(key.to_owned(), value.value().to_owned());
+        }
+        if let Some(recent) = self.recent.get(&id) {
+            state.extend(recent.clone());
         }
         Ok(state)
     }
@@ -101,6 +116,8 @@ impl Store {
             journal,
             group,
             applied,
+            recent: BTreeMap::new(),
+            bytes: 0,
         })
     }
 
@@ -109,17 +126,21 @@ impl Store {
         self.view()?.state(id)
     }
 
-    pub(crate) fn view(&self) -> Result<StateView, Error> {
+    pub(crate) fn view(&self) -> Result<StateView<'_>, Error> {
         let transaction = self.database.begin_read()?;
-        Ok(StateView(transaction.open_table(STATE)?))
+        Ok(StateView {
+            table: transaction.open_table(STATE)?,
+            recent: &self.recent,
+        })
     }
 
     /// Calls `visit` with each agent that has state, and its state, in order of agent.
     /// Return false and stop the scan as soon as the visitor refuses a row.
     pub(crate) fn each(
-        &self,
+        &mut self,
         mut visit: impl FnMut(AgentId, State) -> bool,
     ) -> Result<bool, Error> {
+        self.flush(Durability::None)?;
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(STATE)?;
         let mut current: Option<(AgentId, State)> = None;
@@ -137,38 +158,53 @@ impl Store {
         Ok(current.is_none_or(|(id, state)| visit(id, state)))
     }
 
-    /// Sets each agent's keys to the values it is paired with, in one write.
-    pub(crate) fn write(&mut self, index: u64, writes: &[(AgentId, State)]) -> Result<(), Error> {
+    /// Sets each agent's keys to the values it is paired with, which entries through `index` wrote.
+    pub(crate) fn write(&mut self, index: u64, writes: Vec<(AgentId, State)>) -> Result<(), Error> {
         if writes.is_empty() {
             return Ok(());
         }
+        // Recovery can reapply committed entries already present on disk.
+        self.applied = self.applied.max(index);
+        for (id, state) in writes {
+            let bytes = state.iter().map(|(key, value)| key.len() + value.len());
+            self.bytes += bytes.sum::<usize>();
+            self.recent.entry(id).or_default().extend(state);
+        }
+        if self.bytes < BUFFER {
+            return Ok(());
+        }
+        self.flush(Durability::None)
+    }
+
+    /// Makes every write so far durable.
+    pub(crate) fn sync(&mut self, index: u64) -> Result<(), Error> {
+        self.applied = self.applied.max(index);
+        self.flush(Durability::Immediate)
+    }
+
+    /// Moves the recent values to the database.
+    fn flush(&mut self, durability: Durability) -> Result<(), Error> {
         let mut transaction = self.database.begin_write()?;
-        transaction.set_durability(Durability::None)?;
+        transaction.set_durability(durability)?;
         {
             let mut table = transaction.open_table(STATE)?;
-            for (id, state) in writes {
+            for (id, state) in &self.recent {
                 for (key, value) in state {
                     table.insert((id.0, key.as_str()), value.as_str())?;
                 }
             }
         }
-        self.commit(transaction, index)
+        self.commit(transaction)?;
+        self.recent.clear();
+        self.bytes = 0;
+        Ok(())
     }
 
-    /// Makes every write so far durable.
-    pub(crate) fn sync(&mut self, index: u64) -> Result<(), Error> {
-        self.commit(self.database.begin_write()?, index)
-    }
-
-    fn commit(&mut self, transaction: redb::WriteTransaction, index: u64) -> Result<(), Error> {
-        // Recovery can reapply committed entries already present on disk.
-        let index = index.max(self.applied);
+    fn commit(&self, transaction: redb::WriteTransaction) -> Result<(), Error> {
         transaction
             .open_table(POSITION)?
-            .insert((), (self.journal, self.group, index))?;
-        transaction.commit()?;
-        self.applied = index;
-        Ok(())
+            .insert((), (self.journal, self.group, self.applied))?;
+        Ok(transaction.commit()?)
     }
 }
 
@@ -282,7 +318,8 @@ mod tests {
         let rows: Vec<_> = (0..1_000)
             .map(|id| (AgentId(id), state(&[("count", "235")])))
             .collect();
-        store.write(1, &rows).unwrap();
+        store.write(1, rows).unwrap();
+        store.sync(1).unwrap();
         let trial = |share: bool| {
             let start = Instant::now();
             for wave in 0..1_000 {
@@ -321,12 +358,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
         store
-            .write(1, &[(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
+            .write(1, vec![(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
             .unwrap();
         store
             .write(
                 2,
-                &[
+                vec![
                     (AgentId(1), state(&[("b", "2")])),
                     (AgentId(2), state(&[("a", "3")])),
                 ],
@@ -363,7 +400,7 @@ mod tests {
         let path = dir.path().join("store");
         let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
         store
-            .write(4, &[(AgentId(u64::MAX), state(&[("a", "1")]))])
+            .write(4, vec![(AgentId(u64::MAX), state(&[("a", "1")]))])
             .unwrap();
         store.sync(3).unwrap();
         drop(store);

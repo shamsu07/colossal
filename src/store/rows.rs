@@ -1,6 +1,6 @@
 //! Stream one consistent view of the state table while the replica keeps applying writes.
 
-use redb::{Error, OwnedAccessGuard, ReadableDatabase};
+use redb::{Durability, Error, OwnedAccessGuard, ReadableDatabase};
 
 use super::{STATE, Store};
 use crate::Result;
@@ -16,7 +16,8 @@ pub(crate) struct Rows {
 }
 
 impl Store {
-    pub(crate) fn rows(&self) -> Result<Rows> {
+    pub(crate) fn rows(&mut self) -> Result<Rows> {
+        self.flush(Durability::None)?;
         let transaction = self.database.begin_read().map_err(Error::from)?;
         let table = transaction.open_table(STATE).map_err(Error::from)?;
         let entries = table.range_owned(..).map_err(Error::from)?;
@@ -83,15 +84,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
         store
-            .write(1, &[row(258, "é", "旧"), row(0, "", "")])
+            .write(1, vec![row(258, "é", "旧"), row(0, "", "")])
             .unwrap();
         let mut rows = store.rows().unwrap();
-        store.write(2, &[row(0, "", "new")]).unwrap();
+        store.write(2, vec![row(0, "", "new")]).unwrap();
         let mut first = Vec::new();
         rows.fill(&mut first, 24).unwrap();
         assert_eq!(first, [0; 24]);
         store
-            .write(3, &[row(258, "é", "new"), row(259, "a", "b")])
+            .write(3, vec![row(258, "é", "new"), row(259, "a", "b")])
             .unwrap();
         let mut second = Vec::new();
         for limit in 1..=32 {
