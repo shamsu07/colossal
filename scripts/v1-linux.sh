@@ -25,7 +25,7 @@ runtime_test() {
 }
 
 benchmark() {
-    runtime_test network::load -- --ignored --exact --nocapture
+    runtime_test load::load -- --ignored --exact --nocapture
 }
 
 check_sources() {
@@ -74,7 +74,7 @@ preflight() {
     runtime_test simulation:: 2>&1 | tee "$trial/simulation.log"
     grep -Fq 'simulation::faults_neither_lose_nor_repeat_an_event ... ok' "$trial/simulation.log"
     COLOSSAL_LOAD_EXPORT=1 benchmark 2>&1 | tee "$trial/export.log"
-    grep -Fq 'network::load ... ok' "$trial/export.log"
+    grep -Fq 'load::load ... ok' "$trial/export.log"
     cp target/load.wasm "$trial/load.wasm"
     sha256sum target/release/colossal target/release/colossal-worker "$trial/load.wasm" > "$trial/build.sha256"
     cat "$trial/build.sha256"

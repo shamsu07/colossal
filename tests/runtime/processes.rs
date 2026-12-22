@@ -1,0 +1,154 @@
+//! Node processes on localhost for tests to start, kill and restart. Dropping them kills them and
+//! removes their data.
+
+use std::env;
+use std::net::TcpListener;
+use std::process::{Child, Command};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use colossal::{Client, Cluster};
+
+use super::*;
+
+const NODE: &str = env!("CARGO_BIN_EXE_colossal");
+
+/// Node processes 1 to 3, killed when dropped.
+pub(super) struct Nodes {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) cluster: Cluster,
+    /// `colossal node`'s arguments after the node's id.
+    args: Vec<String>,
+    pub(super) running: BTreeMap<u64, Child>,
+    authenticated: bool,
+}
+
+impl Nodes {
+    /// Starts a cluster whose partitions have depth `depth`.
+    pub(super) fn start(depth: u8, agents: &[(AgentId, &[u8])]) -> Self {
+        Self::with_tenants(depth, agents, 1, false)
+    }
+
+    pub(super) fn with_tenants(
+        depth: u8,
+        agents: &[(AgentId, &[u8])],
+        tenants: u64,
+        authenticated: bool,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        if authenticated {
+            super::auth::certificates(dir.path());
+        }
+        // Ports the system chose a moment ago, which nothing else on localhost should take first.
+        let listeners: Vec<_> = (0..3)
+            .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let nodes = (1..).zip(&listeners);
+        let cluster = Cluster {
+            nodes: nodes
+                .map(|(id, listener)| (id, listener.local_addr().unwrap()))
+                .collect(),
+            depth,
+        };
+        drop(listeners);
+        let addresses: Vec<String> = cluster
+            .nodes
+            .iter()
+            .map(|(id, address)| format!("{id}={address}"))
+            .collect();
+        let mut args = vec![depth.to_string(), addresses.join(",")];
+        // A file for each program, so the agents that run one share its template.
+        let mut programs: Vec<&[u8]> = Vec::new();
+        let path = |program: usize| dir.path().join(format!("{program}.wasm"));
+        for &(agent, wasm) in agents {
+            let program = programs.iter().position(|&each| each == wasm);
+            let program = program.unwrap_or_else(|| {
+                fs::write(path(programs.len()), wasm).unwrap();
+                programs.push(wasm);
+                programs.len() - 1
+            });
+            args.push(format!(
+                "{}:{}:{}",
+                agent.0,
+                1 + (agent.0 - 1) % tenants,
+                path(program).display()
+            ));
+        }
+        let mut nodes = Self {
+            dir,
+            cluster,
+            args,
+            running: BTreeMap::new(),
+            authenticated,
+        };
+        for id in 1..=3 {
+            nodes.restart(id);
+        }
+        nodes
+    }
+
+    /// Where node `id` keeps its data. Nodes that share a drive wait for each other's syncs, so
+    /// `COLOSSAL_LOAD_DIRS=/a,/b,/c` gives each its own.
+    fn data(&self, id: u64) -> PathBuf {
+        let cluster = self.dir.path();
+        match env::var("COLOSSAL_LOAD_DIRS") {
+            Ok(dirs) => {
+                let index = usize::try_from(id - 1).unwrap();
+                let drive = dirs.split(',').nth(index).expect("a directory per node");
+                Path::new(drive).join(cluster.file_name().unwrap())
+            }
+            Err(_) => cluster.join(id.to_string()),
+        }
+    }
+
+    /// Starts node `id`, or starts it again from its journal.
+    pub(super) fn restart(&mut self, id: u64) {
+        let dir = self.data(id);
+        let mut command = Command::new(NODE);
+        command
+            .arg("node")
+            .arg(dir)
+            .arg(id.to_string())
+            .args(&self.args[..2]);
+        if self.authenticated {
+            command
+                .arg("--tls")
+                .arg(self.dir.path().join(format!("node-{id}")));
+        }
+        let child = command.args(&self.args[2..]).spawn().unwrap();
+        self.running.insert(id, child);
+    }
+
+    pub(super) fn kill(&mut self, id: u64) {
+        let mut child = self.running.remove(&id).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+impl Drop for Nodes {
+    fn drop(&mut self) {
+        for child in self.running.values_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for id in 1..=3 {
+            let _ = fs::remove_dir_all(self.data(id));
+        }
+    }
+}
+
+/// Waits for `agent`'s tally to reach `count`, failing if it passes it.
+pub(super) fn wait_for(client: &mut Client, agent: AgentId, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = client.state(agent).unwrap();
+        let tally = state.get("tally").map_or(0, String::len);
+        assert!(tally <= count, "counted {tally} of {count}");
+        if tally == count {
+            return;
+        }
+        assert!(Instant::now() < deadline, "counted {tally} of {count}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}

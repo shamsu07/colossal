@@ -182,7 +182,7 @@ the live journal. A conflicting overlap fails verification.
 
 ### 7. Load and failure testing
 
-The [load harness](../tests/runtime/network.rs) times input acknowledgements and checks
+The [load harness](../tests/runtime/load.rs) times input acknowledgements and checks
 per-agent sequences, counts and final values through quorum reads. Report both acknowledgement
 latency and total time through verification. The [simulator](../tests/runtime/simulation.rs)
 also exercises dropped, duplicated and delayed messages, partitions, elections and restarts.

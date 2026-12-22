@@ -126,7 +126,7 @@ once with eight.
 cargo test --release load -- --ignored --nocapture
 ```
 
-The code is in [tests/runtime/network.rs](../tests/runtime/network.rs). The ranges show the spread
+The code is in [tests/runtime/load.rs](../tests/runtime/load.rs). The ranges show the spread
 across three runs.
 
 | Clients | One partition: events/s | p50 / p99 | Eight partitions: events/s | p50 / p99 |
@@ -180,10 +180,10 @@ partition the verification phase took another 0.759–1.079 seconds after sendin
 With eight partitions it took 0.093–0.096 seconds. These times include client reads and any
 outstanding execution. The higher admission rate did not mean earlier completion.
 
-The [harness](../tests/runtime/network.rs) gives each agent consecutive sequence numbers.
+The [harness](../tests/runtime/load.rs) gives each agent consecutive sequence numbers.
 The guest increments a counter, remembers its last input and records a permanent error if
 a sequence differs from the expected count. A quorum read checks each active agent after
-each batch. The separate [regression test](../tests/runtime/network.rs) substitutes a duplicate
+each batch. The separate [regression test](../tests/runtime/load.rs) substitutes a duplicate
 for a missing event. Counting alone would miss that error.
 
 “Send” ends at the last acknowledgement of an input in the batch. “Verified” runs from
@@ -228,13 +228,13 @@ Run the local workload from the repository root with the installed toolchain and
 ```sh
 mkdir -p target/load-tmp
 export TMPDIR="$PWD/target/load-tmp"
-cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
+cargo test --locked --offline --release --test runtime load::load -- --ignored --exact --nocapture
 ```
 
 ## Kernel validation
 
 These release builds ran on one Mac with three processes sharing a disk and
-loopback. The [test](../tests/runtime/network.rs) uses 1,000 agents, consecutive
+loopback. The [test](../tests/runtime/load.rs) uses 1,000 agents, consecutive
 events and a quorum read of every active agent. A client allows one outstanding
 input. All rates below count acknowledgements. Verified time includes execution
 and final reads. No external calls or inference run in this workload.
@@ -331,7 +331,7 @@ Run each cluster on fresh local storage. Repeat with depth 3 for eight partition
 mkdir -p target/test-tmp
 TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_DEPTH=0 \
   COLOSSAL_LOAD_ROUNDS=3 COLOSSAL_LOAD_SECONDS=5 \
-  cargo test --release --offline --locked --test runtime network::load -- --ignored --exact --nocapture
+  cargo test --release --offline --locked --test runtime load::load -- --ignored --exact --nocapture
 ```
 
 ### Journal batching and state reads
@@ -467,7 +467,7 @@ one client or 5 at 64 clients.
 mkdir -p target/test-tmp
 TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_DEPTH=3 \
   COLOSSAL_LOAD_ROUNDS=1 COLOSSAL_LOAD_SECONDS=15 \
-  cargo test --release --offline --locked --test runtime network::load -- --ignored --exact --nocapture
+  cargo test --release --offline --locked --test runtime load::load -- --ignored --exact --nocapture
 ```
 
 #### Progress during sync
@@ -519,7 +519,7 @@ These exercises used one host and did not simulate loss of device power.
 
 ### Large state recovery
 
-The [large-state test](../tests/runtime/network.rs) writes a different 1 MiB
+The [large-state test](../tests/runtime/load.rs) writes a different 1 MiB
 value for each agent while one voter is down. After compaction it stops the
 healthy follower and requires a new write with the lagging voter. It then kills
 all processes, restarts only the two followers and checks that the recovered
@@ -558,7 +558,7 @@ from 1 to 1,024 to change the default 272 MiB.
 ```sh
 mkdir -p target/test-tmp
 TMPDIR="$PWD/target/test-tmp" cargo test --release --offline --locked --test runtime \
-  network::large_state_snapshot -- --ignored --exact --nocapture
+  load::large_state_snapshot -- --ignored --exact --nocapture
 ```
 
 ### Faults and recovery
@@ -606,9 +606,9 @@ loss of a disk and Linux isolation still require separate evidence.
 mkdir -p target/test-tmp
 export TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64
 COLOSSAL_LOAD_SECONDS=60 cargo test --release --locked --offline --test runtime \
-  network::authenticated_restart -- --ignored --exact --nocapture
+  load::authenticated_restart -- --ignored --exact --nocapture
 COLOSSAL_LOAD_TENANTS=2 COLOSSAL_LOAD_SECONDS=15 COLOSSAL_LOAD_RESTART=1 \
-  cargo test --release --locked --offline --test runtime network::load -- --ignored --exact --nocapture
+  cargo test --release --locked --offline --test runtime load::load -- --ignored --exact --nocapture
 unset COLOSSAL_LOAD_CLIENTS
 ```
 
