@@ -71,6 +71,9 @@ eight partitions. Leave `COLOSSAL_LOAD_CLIENTS`, `COLOSSAL_LOAD_SECONDS`,
 runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
 acknowledgement rates, p50, p99 and elapsed time through verification. The
 client prints the acknowledgement statistics before it verifies execution.
+Input can arrive faster than agents run. A client that gets `Busy` sends the
+same request again 1 ms later, and its latency includes the wait. The line ends
+with how often that happened.
 A missing verification line means the batch is incomplete. The second line
 reports verified inputs per second and time after the acknowledgements.
 This interval includes reporting, drain, quorum reads and, for the final

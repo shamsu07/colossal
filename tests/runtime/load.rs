@@ -6,7 +6,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal::{Client, Cluster};
+use colossal::{Client, Cluster, RequestId};
 
 use super::processes::{Nodes, wait_for};
 use super::*;
@@ -532,9 +532,11 @@ fn load_with(
     });
     let elapsed = started.elapsed();
     let mut latencies = Vec::new();
-    for (each, counts) in sent {
+    let mut refusals = 0;
+    for (each, busy, counts) in sent {
         expected.extend(counts);
         latencies.extend(each);
+        refusals += busy;
     }
     after_send(expected);
     // Keep acknowledgement measurements even when the subsequent drain times out.
@@ -543,7 +545,7 @@ fn load_with(
     let inputs = f64::from(u32::try_from(count).unwrap());
     println!(
         "  clients {clients:>2}: {count} input commits in {elapsed:.3?}, {:.0} commits/s, \
-         ack p50 {:.2?}, p99 {:.2?}",
+         ack p50 {:.2?}, p99 {:.2?}, {refusals} busy",
         inputs / elapsed.as_secs_f64(),
         latencies[count.div_ceil(2) - 1],
         latencies[(count * 99).div_ceil(100) - 1],
@@ -571,9 +573,10 @@ fn send_for(
     sender: u64,
     senders: u64,
     prior: &Counts,
-) -> (Vec<Duration>, Counts) {
+) -> (Vec<Duration>, u64, Counts) {
     let agents = assigned(sender, senders);
     let mut latencies = Vec::new();
+    let mut refusals = 0;
     let mut counts = Counts::new();
     let deadline = Instant::now() + Duration::from_secs(setting("COLOSSAL_LOAD_SECONDS", 5, 3600));
     for agent in agents.cycle() {
@@ -585,12 +588,17 @@ fn send_for(
             .or_insert_with(|| prior.get(&agent).copied().unwrap_or(0));
         *seq += 1;
         let input = event(agent, *seq);
+        let request = RequestId::random().unwrap();
+        let client = client.for_agent(agent);
         let started = Instant::now();
-        client
-            .for_agent(agent)
-            .send(agent, input.as_bytes())
-            .unwrap();
+        // Clients can send faster than agents run. The wait counts, as it does for any caller.
+        while let Err(err) = client.send_once(request, agent, input.as_bytes()) {
+            assert!(matches!(err, Error::Busy), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(60), "{err}");
+            refusals += 1;
+            thread::sleep(Duration::from_millis(1));
+        }
         latencies.push(started.elapsed());
     }
-    (latencies, counts)
+    (latencies, refusals, counts)
 }
