@@ -465,3 +465,95 @@ fn server_exit_joins_the_writer_even_without_reading_its_completion() {
     let mut reopened = Node::open(dir.path(), 1, cluster).unwrap();
     assert!(reopened.runtime(AgentId(0)).term() > 0);
 }
+
+/// A node alone, whose agent waits for nothing, with a journal long enough to need a next file.
+fn busy(dir: &std::path::Path) -> (Node, Server) {
+    let cluster = Cluster {
+        depth: 0,
+        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+    };
+    let mut node = Node::open(dir, 1, cluster.clone()).unwrap();
+    let id = AgentId(1);
+    node.add(id, TenantId(1), &Template::new(b"")).unwrap();
+    node.runtime(id).campaign().unwrap();
+    node.propose().unwrap();
+    for _ in 0..5 {
+        work(&mut node);
+        node.propose().unwrap();
+    }
+    (node, Server::bind(1, &cluster.nodes, None).unwrap())
+}
+
+/// Has the agent take an event of 1 MiB.
+fn work(node: &mut Node) {
+    use crate::agent::Status;
+    let id = AgentId(1);
+    node.runtime(id).send(id, &vec![1; 1 << 20]).unwrap();
+    for job in node.take_jobs().unwrap() {
+        node.finish(job.answer(Status::Done, Vec::new()));
+    }
+}
+
+#[test]
+fn a_busy_journal_moves_to_the_next_file_beside_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    let next = dir.path().join("journal.next");
+    let (mut node, mut server) = busy(dir.path());
+    assert!(!next.exists());
+    Writer::run(Journal::sync, |writer| {
+        let deadline = Instant::now() + 6 * LIMIT;
+        node.start_sync(writer, &mut server)?;
+        // Commits go on while the zeros are written.
+        node.receive(1, send(1))?;
+        node.start_sync(writer, &mut server)?;
+        finish(&mut node, writer)?;
+        assert_eq!(node.take_replies(), [(1, Reply::Done)]);
+        assert!(next.metadata()?.len() < 32 << 20, "still being written");
+        while node.next.is_none() {
+            assert!(Instant::now() < deadline);
+            server.wait(writer.poll_fds().into_iter(), deadline)?;
+            node.complete_sync(writer)?;
+        }
+        let size = next.metadata()?.len();
+        while next.exists() {
+            assert!(Instant::now() < deadline);
+            work(&mut node);
+            node.start_sync(writer, &mut server)?;
+            finish(&mut node, writer)?;
+        }
+        assert_eq!(journal.metadata()?.len(), size);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_exit_does_not_wait_for_the_rest_of_the_next_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let next = dir.path().join("journal.next");
+    let (mut node, mut server) = busy(dir.path());
+    Writer::run(Journal::sync, |writer| {
+        node.start_sync(writer, &mut server)?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(next.metadata().unwrap().len() < 1 << 20);
+}
+
+#[test]
+fn a_next_file_that_cannot_be_written_stops_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server) = busy(dir.path());
+    std::fs::create_dir(dir.path().join("journal.next")).unwrap();
+    Writer::run(Journal::sync, |writer| {
+        node.start_sync(writer, &mut server)?;
+        assert!(matches!(
+            wait(&mut node, writer, |node| node.next.is_some()),
+            Err(Error::Io(_))
+        ));
+        assert!(matches!(node.propose(), Err(Error::Stopped)));
+        Ok(())
+    })
+    .unwrap();
+}

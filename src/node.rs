@@ -25,7 +25,7 @@ use std::{fmt, fs, mem};
 use raft::raw_node::is_local_msg;
 
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
-use crate::journal::Journal;
+use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
@@ -68,6 +68,8 @@ pub struct Node {
     journal: Option<Box<Journal>>,
     /// Groups whose new store is durable, for the next batch.
     prepared: Vec<writer::Group>,
+    /// The journal's next file, once ready and until the journal is back from the writer.
+    next: Option<Next>,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
@@ -122,6 +124,7 @@ impl Node {
             cluster,
             journal: Some(Box::new(journal)),
             prepared: Vec::new(),
+            next: None,
             stopped: false,
             partitions,
             next_partition: 0,

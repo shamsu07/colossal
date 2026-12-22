@@ -75,6 +75,9 @@ registered agents and templates, Raft and storage copies, snapshots, transport, 
 processes. Size the deployment for those costs and measure peak resident memory under the expected
 workload.
 
+A busy server's journal takes 64 MiB on disk, or more while over 32 MiB of it is live. The file
+prepared to replace it takes another 64 MiB. Running out of space for either stops the node.
+
 The archive of trimmed entries keeps every partition's whole history. Nothing deletes it, so its
 disk use grows with the work done, and there is no retention tool yet.
 

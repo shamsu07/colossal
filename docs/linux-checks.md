@@ -120,8 +120,9 @@ waits for the writer to return. Totals reset after each report. `bytes`
 counts new journal bytes and `appends` counts journal buffers written.
 `append_us` includes encoding and appends. `syncs` counts shared durability operations
 across partitions. `sync_us` and `max_sync_us` measure their total and longest
-elapsed times, including any `rewrites`. These timings exclude the state store and
-the archive, whose syncs for each of the `compactions` run on another thread.
+elapsed times, including any `rewrites` and zeros added to the file. These timings
+exclude the state store and the archive, whose syncs for each of the `compactions`
+run on another thread.
 Use the actual interval between timestamps when comparing busy time. Compare
 sync counts per node against verified inputs over the same window. A quorum
 commit can involve a sync on every replica.

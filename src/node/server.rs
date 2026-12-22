@@ -179,6 +179,13 @@ impl Node {
                 batch.push(group);
             }
         }
+        let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+        if let Some(next) = self.next.take() {
+            journal.give_next(next);
+        }
+        if let Some(next) = journal.start_next() {
+            writer.sync(Barrier::Next(next))?;
+        }
         if !batch.is_empty() {
             if let Some(timing) = &mut self.timing {
                 timing.submit();
@@ -199,6 +206,8 @@ impl Node {
                     runtime.checkpointed(checkpoint)?;
                 }
                 Barrier::Install(group) => self.prepared.push(group),
+                Barrier::Next(next) if next.is_ready() => self.next = Some(next),
+                next @ Barrier::Next(_) => writer.sync(next)?,
             }
         }
         let mut calls = Vec::new();

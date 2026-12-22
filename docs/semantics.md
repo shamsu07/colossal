@@ -138,8 +138,8 @@ Compaction syncs the store and archives trimmed entries before recording the sna
 keeps what its last compaction trimmed in memory. A follower that is behind by less catches up from
 those entries, and one further behind gets a copy of the store.
 A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice
-its live size. Node groups start compaction at 1 MiB of entries and standalone runtimes
-at 64 KiB. TCP streams stored values from a pinned read view into a replacement store.
+its live size. A server can move to a [prepared file](storage.md#journal-writer) sooner.
+Node groups start compaction at 1 MiB of entries and standalone runtimes at 64 KiB. TCP streams stored values from a pinned read view into a replacement store.
 The [installation protocol](storage.md#peer-snapshot-recovery) keeps those values out of
 the Raft snapshot and journal. The [256 MiB limit](limits.md) still applies to metadata
 and to self-contained snapshots used by embedded callers.

@@ -2,6 +2,8 @@ use raft::eraftpb::SnapshotMetadata;
 
 use super::*;
 
+mod next;
+
 pub(super) fn entry(index: u64, term: u64) -> Entry {
     Entry {
         index,
@@ -432,23 +434,32 @@ fn appends_overwrite_zeros_until_they_run_out() {
     let reserved = size();
     assert_eq!(reserved, journal.len + RESERVE as u64);
     journal.write(0, vec![entries(1..=2, 1)]).unwrap();
+    journal.sync().unwrap();
     assert_eq!(size(), reserved);
     drop(journal);
 
     // A node that was killed goes on in the space it has.
     let mut journal = open(&path);
     journal.write(0, vec![entries(3..=3, 1)]).unwrap();
+    journal.sync().unwrap();
     assert_eq!(size(), reserved);
     for index in 4..=5 {
         let mut large = entry(index, 1);
         large.data = vec![1; RESERVE];
         journal.write(0, vec![Write::Entries(vec![large])]).unwrap();
+        journal.sync().unwrap();
         assert_eq!(size(), journal.len + RESERVE as u64);
         journal.rewrite().unwrap();
         assert_eq!(size(), journal.len + RESERVE as u64);
     }
     drop(journal);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+}
+
+/// Where the file's zeros begin.
+fn end(path: &Path) -> u64 {
+    let bytes = fs::read(path).unwrap();
+    parse(&bytes).unwrap().len
 }
 
 #[test]

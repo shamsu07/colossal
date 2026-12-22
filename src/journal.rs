@@ -20,7 +20,8 @@
 //! Frames that later ones replace stay in the file until it is rewritten. Once the file is more
 //! than twice what is live, and at least 64 MiB, a sync writes the live frames to a new file and
 //! renames it over the old one, so a crash leaves one or the other whole. Redis rewrites its
-//! append-only file on the same rule.
+//! append-only file on the same rule. A server prepares that file ahead, zeros and all, as etcd
+//! does its next segment, and moves to it early rather than hold up a sync to write more zeros.
 //!
 //! Before a compaction is written, its caller must have put the entries it trims in the group's
 //! [`Archive`], so that the group's whole history stays on disk for replay (L2-D5, L7-D1).
@@ -31,6 +32,7 @@
 pub(crate) mod archive;
 mod frame;
 mod groups;
+mod next;
 mod offline;
 #[cfg(test)]
 mod tests;
@@ -38,6 +40,7 @@ mod tests;
 pub(crate) use archive::Archive;
 use frame::{encode_frame, mark, next_frame, push_frame};
 use groups::{Group, Parsed, Span, parse, read_span};
+pub(crate) use next::Next;
 pub(crate) use offline::{Inspection, history};
 
 use std::collections::BTreeMap;
@@ -54,7 +57,8 @@ use raft::eraftpb::{Entry, HardState, Snapshot};
 
 use crate::{Error, Result};
 
-/// A file smaller than this isn't worth the syncs of rewriting.
+/// A file smaller than this isn't worth the syncs of rewriting while it has zeros left. A [`Next`]
+/// is this long.
 const MIN_REWRITE: u64 = 64 << 20;
 
 /// Coalesce small appends across partitions without accumulating a whole
@@ -96,6 +100,9 @@ pub(crate) struct Journal {
     groups: BTreeMap<u64, Group>,
     /// The length at which the file may be mostly dead: twice what was live when last counted.
     rewrite_at: u64,
+    next: Option<Next>,
+    /// Whether the caller has the next file, to prepare it.
+    preparing: bool,
     /// Set while a change may write, and left set if it fails.
     stopped: bool,
     pub(crate) sample: Option<JournalSample>,
@@ -303,6 +310,8 @@ impl Journal {
             synced: true,
             groups,
             rewrite_at: MIN_REWRITE,
+            next: None,
+            preparing: false,
             stopped: false,
             sample: None,
         };
@@ -398,10 +407,6 @@ impl Journal {
         }
         self.file.write_all_at(frames, self.len)?;
         self.len += frames.len() as u64;
-        if self.len > self.reserved {
-            self.file.write_all_at(&vec![0; RESERVE], self.len)?;
-            self.reserved = self.len + RESERVE as u64;
-        }
         // A large snapshot must not stay resident while the next group archives.
         if frames.capacity() > 2 * APPEND_TARGET {
             *frames = Vec::new();
@@ -432,8 +437,25 @@ impl Journal {
         self.file.0 = File::open(&self.path).unwrap();
     }
 
+    /// The next file, for the caller to extend until it is ready and give back, once the journal
+    /// has been written to enough to need one.
+    pub(crate) fn start_next(&mut self) -> Option<Next> {
+        if self.preparing || self.next.is_some() || self.len < RESERVE as u64 {
+            return None;
+        }
+        self.preparing = true;
+        Some(Next::new(self.path.with_extension("next")))
+    }
+
+    pub(crate) fn give_next(&mut self, next: Next) {
+        assert!(next.is_ready(), "a rewrite relies on the zeros");
+        self.preparing = false;
+        self.next = Some(next);
+    }
+
     /// Makes everything written so far durable. Rewrites the file instead, once it is more than
-    /// twice what is live and at least `MIN_REWRITE`.
+    /// twice what is live, and either at least `MIN_REWRITE` or out of zeros with the next file
+    /// ready.
     pub(crate) fn sync(&mut self) -> Result<()> {
         let start = self.sample.as_ref().map(|_| Instant::now());
         self.change(Self::sync_or_rewrite)?;
@@ -448,7 +470,8 @@ impl Journal {
     }
 
     fn sync_or_rewrite(&mut self) -> Result<()> {
-        if self.len >= self.rewrite_at {
+        let full = self.len > self.reserved;
+        if self.len >= self.rewrite_at || full && self.next.is_some() {
             let spans = self.groups.values().flat_map(Group::spans);
             let live: u64 = spans.map(|span| span.len).sum();
             self.rewrite_at = MIN_REWRITE.max(2 * live);
@@ -459,6 +482,10 @@ impl Journal {
                 }
                 return Ok(());
             }
+        }
+        if full {
+            self.file.write_all_at(&vec![0; RESERVE], self.len)?;
+            self.reserved = self.len + RESERVE as u64;
         }
         Ok(self.file.sync_data()?)
     }
@@ -496,23 +523,23 @@ impl Journal {
         }
         bytes.extend(mark(self.id));
         let len = bytes.len() as u64;
-        bytes.resize(bytes.len() + RESERVE, 0);
-        let new = self.path.with_extension("rewriting");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&new)?;
-        let mut file = Locked::new(file)?;
-        file.write_all(&bytes)?;
+        let next = self.next.take();
+        let (new, file, reserved) = if let Some(Next { path, file, len }) = next {
+            (path, file.expect("a ready file"), len)
+        } else {
+            bytes.resize(bytes.len() + RESERVE, 0);
+            let new = self.path.with_extension("rewriting");
+            let file = create(&new)?;
+            (new, file, bytes.len() as u64)
+        };
+        file.write_all_at(&bytes, 0)?;
         file.sync_all()?;
         fs::rename(&new, &self.path)?;
         // A renamed file survives a machine crash only once its directory entry is on disk too.
         sync_dir(&self.path)?;
         self.file = file;
         self.len = len;
-        self.reserved = bytes.len() as u64;
+        self.reserved = reserved.max(len);
         Ok(())
     }
 
@@ -529,11 +556,18 @@ impl Journal {
     }
 }
 
+fn create(path: &Path) -> Result<Locked> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).truncate(true).create(true);
+    Ok(Locked::new(options.open(path)?)?)
+}
+
 /// A missing journal alongside old stores is an incomplete restore or a pre-shared-WAL node.
 /// Neither can safely start a new consensus history.
 fn check_fresh(path: &Path, standalone: bool) -> Result<()> {
     if path.with_extension("archive").try_exists()?
         || path.with_extension("rewriting").try_exists()?
+        || path.with_extension("next").try_exists()?
         || path.with_extension("store").try_exists()?
     {
         return Err(Error::Corrupt(

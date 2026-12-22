@@ -47,9 +47,16 @@ meanwhile. Once both are durable, the group trims its log in its next journal ba
 same thread prepares the store of an incoming snapshot. A failure on either thread stops
 the whole node. The embedded APIs complete these operations one after the other.
 
-The journal's file ends in up to 4 MiB of zeros, which later batches overwrite. A sync then
-has only data to write, except when a batch uses up the zeros and writes the next 4 MiB.
-Opening, backup and replay read as far as the zeros.
+The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
+to write. Opening, backup and replay read as far as the zeros.
+
+Once a TCP server's journal has reached 4 MiB, the second thread also prepares the file that
+will take its place: 64 MiB of zeros at `journal.next`, 256 KiB to a sync. When the journal has
+used up its own zeros and at most half of it is live, the next sync writes the live frames over
+the start of that file and renames it over the journal. Until the rename the old file is whole.
+If the next file isn't ready or more than half is live, the sync adds 4 MiB of zeros to the
+file it has, and takes longer. The embedded APIs always do that. A `journal.next` left by a
+stopped node is cleared before its next use, and backups leave it out.
 
 A power cut can leave the last batch without some of its 512-byte sectors. Opening drops that
 batch from the first damaged frame on, which loses nothing acknowledged, since its sync never

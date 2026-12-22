@@ -2,7 +2,8 @@
 //!
 //! One takes the node's only journal for each group commit. Returning ownership after the sync also
 //! covers rewrites that swap the inode. The other syncs stores and archives, which takes longer, so
-//! that commits don't wait for it.
+//! that commits don't wait for it. In between it prepares the journal's next file a piece at a time,
+//! so that neither a checkpoint nor an exit waits for all of it.
 
 use std::io::{self, Read, Write as _};
 use std::mem;
@@ -12,7 +13,7 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 
 use rustix::event::{PollFd, PollFlags};
 
-use crate::journal::{Journal, Write};
+use crate::journal::{Journal, Next, Write};
 use crate::runtime::{Checkpoint, Install};
 use crate::{Error, Partition, Result};
 
@@ -29,6 +30,8 @@ pub(super) enum Barrier {
     Checkpoint(Partition, Checkpoint),
     /// The group's writes wait for its new store.
     Install(Group),
+    /// The journal moves to this file once it is ready.
+    Next(Next),
 }
 
 impl Barrier {
@@ -36,6 +39,7 @@ impl Barrier {
         match self {
             Self::Checkpoint(_, checkpoint) => checkpoint.sync(),
             Self::Install(group) => group.install.as_mut().map_or(Ok(()), Install::prepare),
+            Self::Next(next) => next.extend(),
         }
     }
 }
