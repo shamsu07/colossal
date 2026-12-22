@@ -308,52 +308,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "state read timing, run with --release --ignored --nocapture"]
-    fn measure_wave_reads() {
-        use std::hint::black_box;
-        use std::time::Instant;
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("store"), 1, 0, 0, 0).unwrap();
-        let rows: Vec<_> = (0..1_000)
-            .map(|id| (AgentId(id), state(&[("count", "235")])))
-            .collect();
-        store.write(1, rows).unwrap();
-        store.sync(1).unwrap();
-        let trial = |share: bool| {
-            let start = Instant::now();
-            for wave in 0..1_000 {
-                let view = share.then(|| store.view().unwrap());
-                for slot in 0..16 {
-                    let id = AgentId((wave + 61 * slot) % 1_000);
-                    let state = match &view {
-                        Some(view) => view.state(id),
-                        None => store.state(id),
-                    }
-                    .unwrap();
-                    assert_eq!(state.len(), 1);
-                    black_box(state);
-                }
-            }
-            start.elapsed().as_nanos() / 16_000
-        };
-        // Warm both paths and alternate which one runs first.
-        trial(false);
-        trial(true);
-        for i in 0..16 {
-            let shared_first = i % 2 == 0;
-            let first = trial(shared_first);
-            let second = trial(!shared_first);
-            let (single, shared) = if shared_first {
-                (second, first)
-            } else {
-                (first, second)
-            };
-            println!("ns per lookup: single {single} shared {shared}");
-        }
-    }
-
-    #[test]
     fn a_write_sets_keys_and_leaves_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
