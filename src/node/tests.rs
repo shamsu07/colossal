@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::history;
 use crate::record::RequestId;
 use crate::testing::COUNTER;
 
@@ -243,6 +244,33 @@ fn a_failed_write_stops_every_partition() {
     assert!(matches!(node.state(AgentId(1)), Err(Error::Stopped)));
     assert!(node.take_messages().is_empty());
     assert!(node.take_replies().is_empty());
+}
+
+#[test]
+fn a_compaction_waits_for_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
+    let id = AgentId(1);
+    node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
+    node.runtime(id).campaign().unwrap();
+    node.propose().unwrap();
+    // The archive can't be made where a file is in the way.
+    let archive = dir.path().join("journal.archive");
+    std::fs::write(&archive, b"").unwrap();
+    node.runtime(id).send(id, &vec![0; 1 << 20]).unwrap();
+    assert!(matches!(node.propose(), Err(Error::Io(_))));
+    assert!(matches!(node.propose(), Err(Error::Stopped)));
+    drop(node);
+
+    std::fs::remove_file(&archive).unwrap();
+    drop(Node::open(dir.path(), 1, cluster(0, &[1])).unwrap());
+    let mut events = 0;
+    let history = history(&dir.path().join("journal"), 0, 0, |entry| {
+        events += usize::from(entry.data.len() > 1 << 20);
+        Ok(())
+    });
+    assert_eq!(history.unwrap().gap, None);
+    assert_eq!(events, 1);
 }
 
 #[test]

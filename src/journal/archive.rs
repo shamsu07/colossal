@@ -1,17 +1,80 @@
-//! Read the same archive prefix for replay and backup. A gap ends replay
-//! at the last known entry and prevents publication of a backup.
+//! The entries that compaction trims from a group's log, kept for replay and backup.
+//!
+//! A group's archive is a directory of segments: files of frames, each named by the index of its
+//! first entry. A segment is synced before the log records the compaction. Each opening starts a new
+//! segment, as does a segment that has grown past 64 MiB, so the only damage a segment can have is a
+//! tail its last append didn't finish, whose entries the log still holds.
+//!
+//! Replay and backup read the same prefix. A gap ends replay at the last known entry and prevents
+//! publication of a backup.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use prost::Message as _;
 use raft::eraftpb::Entry;
 
-use super::HEADER;
-use super::frame::{next_frame, push_frame};
+use super::frame::{encode_frame, next_frame, push_frame};
 use super::groups::{Group, decode, read_span};
+use super::{HEADER, sync_dir};
 use crate::{Error, Result};
+
+/// A segment that has grown past this is followed by a new one, so that a reader holds one segment
+/// at a time. etcd cuts its log into files of 64 MB.
+const SEGMENT: u64 = 64 << 20;
+
+/// One group's archive, for appending.
+#[derive(Default)]
+pub(crate) struct Archive {
+    dir: PathBuf,
+    /// The segment entries go to, and its length, once an append since opening has started one.
+    segment: Option<(File, u64)>,
+}
+
+impl Archive {
+    pub(super) fn new(dir: PathBuf) -> Self {
+        Self { dir, segment: None }
+    }
+
+    /// Makes `trimmed`, the group's next entries, durable.
+    pub(crate) fn append(&mut self, trimmed: &[Entry]) -> Result<()> {
+        let Some(first) = trimmed.first().map(|entry| entry.index) else {
+            return Ok(());
+        };
+        let mut frames = Vec::new();
+        for entry in trimmed {
+            encode_frame(&mut frames, entry.encoded_len(), |out| {
+                entry.encode(out).expect("a Vec grows to fit");
+            });
+        }
+        let (segment, len) = match &mut self.segment {
+            Some(segment) if segment.1 < SEGMENT => segment,
+            segment => {
+                let node = self.dir.parent().expect("the archives' directory");
+                fs::create_dir_all(&self.dir)?;
+                sync_dir(&self.dir)?;
+                sync_dir(node)?;
+                // A segment of the same name holds only an append the log was never trimmed behind,
+                // or the log would start after it.
+                let path = self.dir.join(format!("{first:020}"));
+                let file = File::create(&path)?;
+                sync_dir(&path)?;
+                segment.insert((file, 0))
+            }
+        };
+        segment.write_all(&frames)?;
+        segment.sync_data()?;
+        *len += frames.len() as u64;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill_segment(&mut self) {
+        self.segment.as_mut().expect("a segment is open").1 = SEGMENT;
+    }
+}
 
 pub(crate) fn directory(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {

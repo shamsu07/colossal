@@ -317,7 +317,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::journal::Write;
+    use crate::journal::{Journal, Write};
+    use crate::node::writer;
     use crate::store::Store;
     use crate::{Cluster, State};
 
@@ -442,9 +443,8 @@ mod tests {
         runtime.receive_staged(snapshot(), empty).unwrap();
         node.propose().unwrap();
         drop(node);
-        let journal = std::fs::read(dir.path().join("journal")).unwrap();
-        let end = journal.iter().rposition(|&byte| byte != 0).unwrap();
-        assert!(end < 1024, "the rows are in the store alone");
+        let journal = dir.path().join("journal");
+        assert!(end(&journal) < 1024, "the rows are in the store alone");
         let node = open(dir.path());
         assert_eq!(
             node.partitions[&partition]
@@ -454,6 +454,12 @@ mod tests {
                 .unwrap(),
             state
         );
+    }
+
+    /// Where the journal's last frame ends, and its zeros begin.
+    fn end(journal: &std::path::Path) -> u64 {
+        let bytes = std::fs::read(journal).unwrap();
+        1 + bytes.iter().rposition(|&byte| byte != 0).unwrap() as u64
     }
 
     #[test]
@@ -466,10 +472,10 @@ mod tests {
                 .unwrap()
                 .campaign()
                 .unwrap();
-            let vote = node.take_batch();
-            assert!(!vote.writes.is_empty());
+            let mut vote = node.take_batch();
+            assert!(!vote.is_empty());
             let journal = node.journal.as_mut().unwrap();
-            let checkpoints = vote.commit(journal, crate::journal::Journal::sync).unwrap();
+            writer::commit(&mut vote, journal, Journal::sync).unwrap();
 
             // The transfer finishes before the event loop observes the vote's sync.
             let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();
@@ -477,7 +483,7 @@ mod tests {
             let mut stage = runtime.store().unwrap().stage().unwrap();
             stage.insert(id, "key", "new").unwrap();
             runtime.receive_staged(snapshot(), stage).unwrap();
-            node.persisted(checkpoints).unwrap();
+            node.persisted(vote).unwrap();
             let state = |node: &Node| {
                 node.partitions[&Partition::ALL]
                     .store()
@@ -527,7 +533,7 @@ mod tests {
             let journal = node.journal.as_mut().unwrap();
             journal.write(0, writes).unwrap();
             journal.sync().unwrap();
-            let after = wal.metadata().unwrap().len();
+            let after = end(&wal);
             drop(node);
             // Tear one shared append inside BASE or its following HardState.
             let cut = if durable_base { after - 1 } else { before + 1 };

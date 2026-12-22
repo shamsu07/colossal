@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::mem;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::rc::Rc;
@@ -92,7 +93,7 @@ impl Node {
                 workers
                     .poll_fds()
                     .chain(gateways.poll_fds())
-                    .chain(self.journal.is_none().then(|| writer.poll_fd())),
+                    .chain(writer.poll_fds()),
                 deadline,
             )?;
             dispatch.enqueue(self.complete_sync(writer)?);
@@ -160,13 +161,24 @@ impl Node {
             }
             true
         })?;
-        let batch = self.take_batch();
-        if !batch.writes.is_empty() {
-            server.read_ahead.fill(0);
+        for (read, runtime) in server.read_ahead.iter_mut().zip(self.partitions.values()) {
+            if runtime.store().is_some() {
+                *read = 0;
+            }
+        }
+        let mut batch = mem::take(&mut self.prepared);
+        for group in self.take_batch() {
+            if group.checkpoint.is_some() {
+                writer.prepare(group)?;
+            } else {
+                batch.push(group);
+            }
+        }
+        if !batch.is_empty() {
             if let Some(timing) = &mut self.timing {
                 timing.submit();
             }
-            writer.submit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
+            writer.commit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
         }
         self.stopped = false;
         Ok(calls)
@@ -174,20 +186,21 @@ impl Node {
 
     fn complete_sync(&mut self, writer: &Writer) -> Result<Vec<Call>> {
         self.check_running()?;
-        if self.journal.is_some() {
-            return Ok(Vec::new());
-        }
         self.stopped = true;
-        let completion = writer.completion()?;
-        if let Some(timing) = &mut self.timing {
-            timing.poll(completion.is_some());
+        while let Some(group) = writer.prepared()? {
+            self.prepared.push(group);
         }
-        let calls = if let Some((journal, result)) = completion {
-            self.journal = Some(journal);
-            self.persisted(result?)?
-        } else {
-            Vec::new()
-        };
+        let mut calls = Vec::new();
+        if self.journal.is_none() {
+            let completion = writer.committed()?;
+            if let Some(timing) = &mut self.timing {
+                timing.poll(completion.is_some());
+            }
+            if let Some((journal, batch)) = completion {
+                self.journal = Some(journal);
+                calls = self.persisted(batch)?;
+            }
+        }
         self.stopped = false;
         Ok(calls)
     }
@@ -232,7 +245,7 @@ impl Node {
         else {
             return Ok(());
         };
-        let sample = std::mem::take(sample);
+        let sample = mem::take(sample);
         let mut out = io::BufWriter::new(out);
         let now = std::time::SystemTime::UNIX_EPOCH
             .elapsed()
@@ -456,10 +469,10 @@ impl Server {
                     // Multiplexed peers can be carrying heartbeats for healthy groups.
                     // Limit each follower to one read budget (plus a final whole frame)
                     // behind the writer. Raft retries excess messages on its own.
-                    if node.journal.is_none()
-                        && let Request::Raft(group, message) = &request
+                    if let Request::Raft(group, message) = &request
                         && let Some(runtime) = node.partitions.get(group)
-                        && (runtime.store().is_none() || !runtime.leads(message.term))
+                        && (runtime.store().is_none()
+                            || node.journal.is_none() && !runtime.leads(message.term))
                     {
                         let index = usize::try_from(group.prefix).expect("local partition");
                         let bytes = &mut self.read_ahead[index];

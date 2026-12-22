@@ -21,19 +21,31 @@ fn stalled(run: impl FnOnce(&Writer, Sender<()>) -> Result<()>) {
     .unwrap();
 }
 
+/// Waits for the batch the writer has.
 fn finish(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
+    wait(node, writer, |node| node.journal.is_some())
+}
+
+/// Waits for a compaction's store and archive.
+fn prepare(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
+    wait(node, writer, |node| !node.prepared.is_empty())
+}
+
+fn wait(node: &mut Node, writer: &Writer, done: impl Fn(&Node) -> bool) -> Result<Vec<Call>> {
     let deadline = Instant::now() + LIMIT;
-    loop {
+    let mut calls = Vec::new();
+    while !done(node) {
         let left = deadline
             .checked_duration_since(Instant::now())
             .expect("writer stalled");
         let timeout = Timespec::try_from(left).unwrap();
-        match event::poll(&mut [writer.poll_fd()], Some(&timeout)) {
-            Ok(1) => return node.complete_sync(writer),
+        match event::poll(&mut writer.poll_fds(), Some(&timeout)) {
+            Ok(1..) => calls.extend(node.complete_sync(writer)?),
             Err(Errno::INTR) => {}
             other => panic!("missing journal wakeup: {other:?}"),
         }
     }
+    Ok(calls)
 }
 
 fn send(id: u128) -> Request {
@@ -68,7 +80,7 @@ fn quorum_and_client_traffic_continue_during_a_stalled_sync() {
         let deadline = Instant::now() + LIMIT;
         while leader.tokens < 2 {
             assert!(Instant::now() < deadline);
-            server.wait(std::iter::once(writer.poll_fd()), deadline)?;
+            server.wait(writer.poll_fds().into_iter(), deadline)?;
             server.receive(&mut leader)?;
         }
         assert_eq!(leader.held.len(), 2);
@@ -186,7 +198,7 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
         let deadline = Instant::now() + LIMIT;
         while !node.partitions[&groups[1]].queued_for_disk() {
             assert!(Instant::now() < deadline);
-            server.wait(std::iter::once(writer.poll_fd()), deadline)?;
+            server.wait(writer.poll_fds().into_iter(), deadline)?;
             server.receive(&mut node)?;
         }
         assert!(node.take_messages().is_empty());
@@ -241,10 +253,27 @@ fn a_checkpoint_lends_only_its_own_store_to_the_writer() {
         node.start_sync(writer, &mut server)?;
         assert!(node.runtime(first).store().is_none(), "compaction");
         node.tick()?;
-        node.runtime(second).send(second, b"still available")?;
+        // The other group's commits don't wait for the compaction's syncs.
+        node.receive(
+            1,
+            Request::Send {
+                request: RequestId(1),
+                agent: second,
+                event: b"still available".to_vec(),
+            },
+        )?;
+        node.start_sync(writer, &mut server)?;
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        assert_eq!(node.take_replies(), [(1, Reply::Done)]);
+        assert!(node.runtime(first).store().is_none());
         let jobs = node.take_jobs()?;
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].agent, second);
+
+        prepare(&mut node, writer)?;
+        node.start_sync(writer, &mut server)?;
+        assert!(node.runtime(first).store().is_none(), "not in the journal");
         release.send(()).unwrap();
         finish(&mut node, writer)?;
         assert!(node.runtime(first).store().is_some());
@@ -314,6 +343,10 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
         node.receive(0, Request::Raft(group, Box::new(append)))?;
         node.tick()?;
         assert!(node.take_messages().is_empty());
+        prepare(&mut node, writer)?;
+        assert!(node.runtime(id).store().is_none());
+        node.start_sync(writer, &mut server)?;
+        assert!(node.take_messages().is_empty());
         release.send(()).unwrap();
         finish(&mut node, writer)?;
         assert_eq!(node.runtime(id).store().unwrap().state(id)?["key"], "new");
@@ -371,6 +404,8 @@ fn a_checkpoint_holds_new_gateway_calls_only_for_its_partition() {
         let sent = gateways.take_results();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0.agent, second);
+        dispatch.enqueue(prepare(&mut node, writer)?);
+        dispatch.enqueue(node.start_sync(writer, &mut server)?);
         release.send(()).unwrap();
         dispatch.enqueue(finish(&mut node, writer)?);
         dispatch.start(&mut node, &mut gateways)?;

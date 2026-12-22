@@ -194,9 +194,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut journal = open(&path);
-        journal
-            .write(0, vec![entries(1..=3, 1), compact(1..=3, 1)])
-            .unwrap();
+        let trim = compact(&mut journal.archive(0), 1..=3, 1);
+        journal.write(0, vec![entries(1..=3, 1), trim]).unwrap();
         drop(journal);
 
         let archive = path.with_extension("archive").join("0");
@@ -236,9 +235,12 @@ mod tests {
         let path = dir.path().join("journal");
         let mut journal = open(&path);
         journal.write(0, vec![entries(1..=5, 1)]).unwrap();
-        journal.write(0, vec![compact(1..=2, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        journal
+            .write(0, vec![compact(&mut archive, 1..=2, 1)])
+            .unwrap();
         // Entries 3 and 4 reached the segment before their compaction reached the WAL.
-        journal.archive(0, &[entry(3, 1), entry(4, 1)]).unwrap();
+        archive.append(&[entry(3, 1), entry(4, 1)]).unwrap();
         drop(journal);
         let segment = path
             .with_extension("archive")
@@ -286,7 +288,7 @@ mod tests {
         // A crash while archiving, before the log recorded the compaction, leaves part of the last
         // frame.
         let trimmed: Vec<_> = (1..=3).map(|index| entry(index, 1)).collect();
-        journal.archive(0, &trimmed).unwrap();
+        journal.archive(0).append(&trimmed).unwrap();
         let segment = path
             .with_extension("archive")
             .join("0")
@@ -297,14 +299,19 @@ mod tests {
 
         drop(journal);
         let mut journal = open(&path);
-        journal.write(0, vec![compact(1..=4, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        journal
+            .write(0, vec![compact(&mut archive, 1..=4, 1)])
+            .unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
 
         // A leader's snapshot in place of entries 5 to 9.
         journal.write(0, vec![Write::Restore(snapshot(9))]).unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
         journal.write(0, vec![entries(10..=10, 2)]).unwrap();
-        journal.write(0, vec![compact(10..=10, 2)]).unwrap();
+        journal
+            .write(0, vec![compact(&mut archive, 10..=10, 2)])
+            .unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
     }
 }

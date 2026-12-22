@@ -27,9 +27,6 @@ pub(super) struct Group {
     /// Entry `covered + 1 + i` is at `entries[i]`.
     pub(super) entries: Vec<Span>,
     pub(super) state: Option<Span>,
-    /// The archive segment trimmed entries go to, and its length, once a compaction since opening
-    /// has started one.
-    pub(super) segment: Option<(File, u64)>,
 }
 
 /// Where a frame is in the file.

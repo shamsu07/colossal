@@ -15,9 +15,15 @@ pub(super) fn entries(range: std::ops::RangeInclusive<u64>, term: u64) -> Write 
     Write::Entries(range.map(|index| entry(index, term)).collect())
 }
 
-pub(super) fn compact(range: std::ops::RangeInclusive<u64>, term: u64) -> Write {
+/// Archives the entries as the journal's caller must, and trims them.
+pub(super) fn compact(
+    archive: &mut Archive,
+    range: std::ops::RangeInclusive<u64>,
+    term: u64,
+) -> Write {
     let snapshot = Arc::new(snapshot(*range.end()));
-    let trimmed = range.map(|index| entry(index, term)).collect();
+    let trimmed: Vec<_> = range.map(|index| entry(index, term)).collect();
+    archive.append(&trimmed).unwrap();
     Write::Compact(snapshot, Arc::new(trimmed))
 }
 
@@ -135,11 +141,12 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     journal.sample = Some(JournalSample::default());
     let mut large = entry(2, 2);
     large.data = vec![7; APPEND_TARGET + 1];
+    let mut archive = journal.archive(0);
     journal
         .write_batch([
             (0, vec![entries(1..=2, 1)]),
             (7, vec![entries(1..=1, 2)]),
-            (0, vec![compact(1..=1, 1), entries(3..=3, 1)]),
+            (0, vec![compact(&mut archive, 1..=1, 1), entries(3..=3, 1)]),
             (7, vec![Write::Entries(vec![large.clone(), entry(3, 2)])]),
             (0, vec![entries(4..=4, 1)]),
         ])
@@ -442,8 +449,11 @@ fn a_compacted_log_starts_from_its_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
+    let mut archive = journal.archive(0);
     journal.write(0, vec![entries(1..=5, 1)]).unwrap();
-    journal.write(0, vec![compact(1..=3, 1)]).unwrap();
+    journal
+        .write(0, vec![compact(&mut archive, 1..=3, 1)])
+        .unwrap();
     journal.write(0, vec![entries(5..=6, 2)]).unwrap();
 
     let Saved {
@@ -494,29 +504,32 @@ fn compacting_archives_what_it_trims() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
+    let mut archive = journal.archive(0);
+    let mut other = journal.archive(3);
     journal.write(0, vec![entries(1..=5, 1)]).unwrap();
     journal.write(3, vec![entries(1..=2, 1)]).unwrap();
-    journal.write(0, vec![compact(1..=2, 1)]).unwrap();
-    journal.write(0, vec![compact(3..=3, 1)]).unwrap();
-    journal.write(3, vec![compact(1..=2, 1)]).unwrap();
-    // A full segment is followed by a new one.
     journal
-        .groups
-        .get_mut(&0)
-        .unwrap()
-        .segment
-        .as_mut()
-        .unwrap()
-        .1 = SEGMENT;
-    journal.write(0, vec![compact(4..=4, 1)]).unwrap();
-    let archive = path.with_extension("archive");
-    assert_eq!(fs::read_dir(archive.join("0")).unwrap().count(), 2);
-    assert_eq!(fs::read_dir(archive.join("3")).unwrap().count(), 1);
+        .write(0, vec![compact(&mut archive, 1..=2, 1)])
+        .unwrap();
+    journal
+        .write(0, vec![compact(&mut archive, 3..=3, 1)])
+        .unwrap();
+    journal
+        .write(3, vec![compact(&mut other, 1..=2, 1)])
+        .unwrap();
+    // A full segment is followed by a new one.
+    archive.fill_segment();
+    journal
+        .write(0, vec![compact(&mut archive, 4..=4, 1)])
+        .unwrap();
+    let dirs = path.with_extension("archive");
+    assert_eq!(fs::read_dir(dirs.join("0")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(dirs.join("3")).unwrap().count(), 1);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
 
     // A crash leaves half a frame at the end of the segment, and the next opening starts
     // another.
-    let segment = archive.join("0").join(format!("{:020}", 4));
+    let segment = dirs.join("0").join(format!("{:020}", 4));
     let mut next = Vec::new();
     push_frame(&mut next, &entry(5, 1).encode_to_vec());
     OpenOptions::new()
@@ -527,8 +540,11 @@ fn compacting_archives_what_it_trims() {
         .unwrap();
     drop(journal);
     let mut journal = open(&path);
+    let mut archive = journal.archive(0);
     journal.write(0, vec![entries(6..=6, 1)]).unwrap();
-    journal.write(0, vec![compact(5..=5, 1)]).unwrap();
+    journal
+        .write(0, vec![compact(&mut archive, 5..=5, 1)])
+        .unwrap();
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5, 6], None));
 }
 
@@ -541,9 +557,12 @@ fn a_rewrite_keeps_what_is_live() {
         term: 2,
         ..HardState::default()
     };
+    let mut archive = journal.archive(0);
     journal.write(0, vec![entries(1..=4, 1)]).unwrap();
     journal.write(5, vec![entries(1..=3, 1)]).unwrap();
-    journal.write(0, vec![compact(1..=2, 1)]).unwrap();
+    journal
+        .write(0, vec![compact(&mut archive, 1..=2, 1)])
+        .unwrap();
     journal.write(5, vec![entries(2..=2, 2)]).unwrap();
     journal.write(5, vec![Write::State(state.clone())]).unwrap();
     journal.write(5, vec![Write::State(state.clone())]).unwrap();
@@ -597,15 +616,12 @@ fn a_journal_that_failed_to_write_stops() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
-    // The archive can't be made where a file is in the way.
-    fs::write(path.with_extension("archive"), b"").unwrap();
     journal.write(0, vec![entries(1..=2, 1)]).unwrap();
-    let batch = [(0, vec![compact(1..=1, 1)]), (7, vec![entries(1..=1, 1)])];
-    assert!(matches!(journal.write_batch(batch), Err(Error::Io(_))));
+    journal.fail_next_write();
+    let batch = || [(0, vec![entries(3..=3, 1)]), (7, vec![entries(1..=1, 1)])];
+    assert!(matches!(journal.write_batch(batch()), Err(Error::Io(_))));
     assert_eq!(saved(&path, 0).entries, [entry(1, 1), entry(2, 1)]);
-    assert_eq!(saved(&path, 0).snapshot, Snapshot::default());
     assert!(saved(&path, 7).entries.is_empty());
-    let again = journal.write(0, vec![compact(1..=1, 1)]);
-    assert!(matches!(again, Err(Error::Stopped)));
+    assert!(matches!(journal.write_batch(batch()), Err(Error::Stopped)));
     assert!(matches!(journal.sync(), Err(Error::Stopped)));
 }

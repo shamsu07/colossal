@@ -118,18 +118,18 @@ Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
 requests a report every ten ticks. If a batch is still in flight, the report
 waits for the writer to return. Totals reset after each report. `bytes`
 counts new journal bytes and `appends` counts journal buffers written.
-`append_us` includes encoding, appends and any
-archive work for `compactions`. `syncs` counts shared durability operations
+`append_us` includes encoding and appends. `syncs` counts shared durability operations
 across partitions. `sync_us` and `max_sync_us` measure their total and longest
-elapsed times, including any `rewrites`. These timings exclude the state store.
+elapsed times, including any `rewrites`. These timings exclude the state store and
+the archive, whose syncs for each of the `compactions` run on another thread.
 Use the actual interval between timestamps when comparing busy time. Compare
 sync counts per node against verified inputs over the same window. A quorum
 commit can involve a sync on every replica.
 
 The accompanying `progress` line counts poll turns that found the writer still
 busy (`pending_polls`). `max_writer_us` measures the longest interval from
-submission through observing completion. It includes checkpoint work, journal
-I/O and scheduling delay. The TCP loop can process other events during that
+submission through observing completion. It includes journal I/O, moving installed
+stores into place and scheduling delay. The TCP loop can process other events during that
 interval.
 
 For sends and grants, the server times accepted requests from the moment it

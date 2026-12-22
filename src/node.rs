@@ -66,6 +66,8 @@ pub struct Node {
     cluster: Cluster,
     /// The TCP writer owns the journal while a batch is in flight.
     journal: Option<Box<Journal>>,
+    /// Compactions whose store and archive are durable, for the next batch.
+    prepared: Vec<writer::Group>,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
@@ -119,6 +121,7 @@ impl Node {
             id,
             cluster,
             journal: Some(Box::new(journal)),
+            prepared: Vec::new(),
             stopped: false,
             partitions,
             next_partition: 0,
@@ -299,13 +302,16 @@ impl Node {
         let mut calls = self.prepare_batch(replicate)?;
         // The embedded API stays synchronous, including follow-up compactions.
         loop {
-            let batch = self.take_batch();
-            if batch.writes.is_empty() {
+            let mut batch = self.take_batch();
+            if batch.is_empty() {
                 break;
             }
+            for group in &mut batch {
+                group.prepare()?;
+            }
             let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
-            let checkpoints = batch.commit(journal, Journal::sync)?;
-            calls.extend(self.persisted(checkpoints)?);
+            writer::commit(&mut batch, journal, Journal::sync)?;
+            calls.extend(self.persisted(batch)?);
         }
         self.stopped = false;
         Ok(calls)
@@ -324,7 +330,7 @@ impl Node {
     ) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
         for (partition, runtime) in &mut self.partitions {
-            if runtime.is_serving() {
+            if runtime.is_serving() && runtime.store().is_some() {
                 if let Some(reads) = self.reads.get_mut(partition)
                     && let Some(last) = reads.queue.back()
                     && last.term == runtime.term()
@@ -350,32 +356,34 @@ impl Node {
         Ok(calls)
     }
 
-    fn take_batch(&mut self) -> writer::Batch {
-        let mut batch = writer::Batch::default();
+    /// What each group has to write, except those whose last batch isn't durable yet.
+    fn take_batch(&mut self) -> Vec<writer::Group> {
+        let mut batch = Vec::new();
         for (&partition, runtime) in &mut self.partitions {
+            if runtime.submitted() {
+                continue;
+            }
             let (writes, checkpoint) = runtime.take_writes();
             if !writes.is_empty() {
-                if let Some(checkpoint) = checkpoint {
-                    batch.checkpoints.push((partition, checkpoint));
-                }
-                batch.writes.push((partition.prefix, writes));
+                batch.push(writer::Group {
+                    partition,
+                    writes,
+                    checkpoint,
+                });
             }
         }
         batch
     }
 
-    fn persisted(&mut self, checkpoints: writer::Checkpoints) -> Result<Vec<Call>> {
-        for (partition, checkpoint) in checkpoints {
-            self.partitions
-                .get_mut(&partition)
-                .expect("local group")
-                .return_store(checkpoint);
-        }
+    fn persisted(&mut self, batch: Vec<writer::Group>) -> Result<Vec<Call>> {
         let mut calls = Vec::new();
-        for runtime in self.partitions.values_mut() {
-            if runtime.submitted() {
-                calls.extend(runtime.persisted()?);
+        for group in batch {
+            let runtime = self.partitions.get_mut(&group.partition);
+            let runtime = runtime.expect("local group");
+            if let Some(checkpoint) = group.checkpoint {
+                runtime.return_store(checkpoint);
             }
+            calls.extend(runtime.persisted()?);
         }
         Ok(calls)
     }

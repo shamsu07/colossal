@@ -21,12 +21,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::{fmt, mem};
 
-use raft::eraftpb::Message;
+use raft::eraftpb::{Entry, Message};
 
 use crate::agent::{Agent, AgentId, Call, State, Template, TenantId};
-use crate::journal::{Journal, Saved, Write};
+use crate::journal::{Archive, Journal, Saved, Write};
 use crate::partition::{Channels, Mail, Partition};
 use crate::record::{AgentRecord, Batch};
 use crate::replica::Replica;
@@ -80,8 +81,9 @@ pub struct Runtime {
     replica: Replica,
     /// Shared-journal groups amortize store and archive syncs over a larger batch.
     compaction_floor: usize,
-    /// A checkpoint temporarily lends the store to the journal writer.
+    /// A checkpoint temporarily lends the store and the archive to the node's writer threads.
     store: Option<Box<Store>>,
+    archive: Archive,
     /// Bounded by the TCP read-ahead budget for this partition.
     deferred: Vec<Message>,
     /// TCP transfers the store separately. Embedded callers take a self-contained message.
@@ -132,7 +134,10 @@ pub struct Runtime {
 /// checkpoints must be recoverable before either journal frame reaches disk.
 pub(crate) struct Checkpoint {
     store: Box<Store>,
+    archive: Archive,
     compact: Option<u64>,
+    /// What the batch's compactions trim, in order.
+    trimmed: Vec<Arc<Vec<Entry>>>,
     install: Option<u64>,
     stage: Option<Box<Stage>>,
 }
@@ -141,6 +146,9 @@ impl Checkpoint {
     pub(crate) fn prepare(&mut self) -> Result<()> {
         if let Some(index) = self.compact {
             self.store.sync(index)?;
+        }
+        for entries in self.trimmed.drain(..) {
+            self.archive.append(&entries)?;
         }
         if let Some(stage) = self.stage.take() {
             stage.prepare(self.install.expect("staged snapshot"))?;
@@ -190,6 +198,7 @@ impl Runtime {
             replica: Replica::new(saved, node, members, partition.prefix)?,
             compaction_floor: 1 << 20,
             store: Some(Box::new(store)),
+            archive: journal.archive(partition.prefix),
             deferred: Vec::new(),
             streaming: false,
             pending_install: None,
@@ -396,10 +405,14 @@ impl Runtime {
     pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Checkpoint>) {
         let mut writes = self.replica.take_writes();
         let mut compact = None;
+        let mut trimmed = Vec::new();
         let mut staged = None;
         for write in &mut writes {
             match write {
-                Write::Compact(snapshot, _) => compact = Some(snapshot.get_metadata().index),
+                Write::Compact(snapshot, entries) => {
+                    compact = Some(snapshot.get_metadata().index);
+                    trimmed.push(entries.clone());
+                }
                 Write::Restore(snapshot) => {
                     // Without a staged store, the snapshot carries the agents' state itself.
                     if let Some((index, stage)) = self.pending_install.take() {
@@ -421,7 +434,9 @@ impl Runtime {
         let (install, stage) = staged.unzip();
         let checkpoint = Checkpoint {
             store: self.store.take().expect("one outstanding batch"),
+            archive: mem::take(&mut self.archive),
             compact,
+            trimmed,
             install,
             stage,
         };
@@ -431,6 +446,7 @@ impl Runtime {
     pub(crate) fn return_store(&mut self, checkpoint: Checkpoint) {
         assert!(self.store.is_none());
         self.store = Some(checkpoint.store);
+        self.archive = checkpoint.archive;
     }
 
     /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed

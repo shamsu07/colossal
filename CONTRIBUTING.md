@@ -108,7 +108,8 @@ We avoid, until a real need shows up:
 - Traits with one implementation, builders for small structs, and generics "for flexibility".
 - Global state, `Arc<Mutex<_>>`, threads and async. There are two exceptions: a
   gateway process makes each call on a thread of its own, since `ureq` blocks and a call mostly
-  waits, and a node syncs its journal on a writer thread, so that its loop goes on meanwhile.
+  waits, and a node syncs its journal on one writer thread and its checkpoints on another, so that
+  its loop and other groups' commits go on meanwhile.
 - Macros where a function works.
 - `unsafe` in the host crate, where it is forbidden. Guests use it only at the FFI boundary.
 

@@ -38,10 +38,14 @@ replay evidence for its agents.
 ## Journal writer
 
 The TCP server gives one writer thread exclusive ownership of the locked journal
-for each batch. The writer syncs any required store checkpoints, archives trimmed
-entries, writes the journal and completes its sync or rewrite. It activates any
-newly installed store before returning the batch. A failure stops the whole node.
-The embedded APIs still complete these operations synchronously.
+for each batch. The writer writes the journal and completes its sync or rewrite, and
+activates any newly installed store before returning the batch.
+
+A group that compacts or installs a snapshot goes to a second thread first. It syncs the
+group's store, archives the trimmed entries and syncs those too. Only then can the
+group's writes join a journal batch. Those syncs took about 10 ms on a cloud disk, and
+the other groups commit meanwhile. A failure on either thread stops the whole node.
+The embedded APIs complete these operations one after the other.
 
 The journal's file ends in up to 4 MiB of zeros, which later batches overwrite. A sync then
 has only data to write, and never a new file length. Opening, backup and replay read as far
@@ -51,15 +55,15 @@ from the first damaged frame on. Every batch begins with a mark that the ones be
 synced. Damage with a mark after it stops the node, as does damage that no missing sector
 explains.
 
-The event loop polls the writer alongside sockets and worker pipes. It tracks
+The event loop polls both threads alongside sockets and worker pipes. It tracks
 the Raft updates and replies submitted by each group. A completion cannot
 release a later vote or append that still needs a write. Even if both followers
 acknowledge first, the leader waits for local durability and application before
 acknowledging that input. Tests [hold the writer at sync](../src/node/server/persistence_tests.rs)
 to exercise this ordering.
 
-Ordinary appends leave each store available. During compaction or installation,
-the writer also owns the affected store. That group defers incoming Raft
+Ordinary appends leave each store available. A compacting or installing group lends
+its store until its journal batch is durable. That group defers incoming Raft
 messages within its [read budget](limits.md), ticks, state reads and new work
 until its store returns. Other groups keep running. New durable batches still
 share one writer. A stalled device can therefore delay commits across the node.

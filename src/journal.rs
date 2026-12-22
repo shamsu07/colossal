@@ -22,12 +22,8 @@
 //! renames it over the old one, so a crash leaves one or the other whole. Redis rewrites its
 //! append-only file on the same rule.
 //!
-//! Compacting a group first appends the entries it trims to the group's archive, so that its whole
-//! history stays on disk for replay (L2-D5, L7-D1). A group's archive is a directory of segments:
-//! files of frames, each named by the index of its first entry. A segment is synced before the log
-//! records the compaction. Each opening starts a new segment, as does a segment that has grown past
-//! 64 MiB, so the only damage a segment can have is a tail its last append didn't finish, whose
-//! entries the log still holds.
+//! Before a compaction is written, its caller must have put the entries it trims in the group's
+//! [`Archive`], so that the group's whole history stays on disk for replay (L2-D5, L7-D1).
 //!
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.
@@ -39,6 +35,7 @@ mod offline;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use archive::Archive;
 use frame::{encode_frame, mark, next_frame, push_frame};
 use groups::{Group, Parsed, Span, parse, read_span};
 pub(crate) use offline::{Inspection, history};
@@ -67,10 +64,6 @@ const APPEND_TARGET: usize = 64 << 10;
 /// How many zeros go after the last frame when the file has run out of them. More would hold up the
 /// sync that writes them for longer, and fewer would hold up more syncs.
 const RESERVE: usize = 4 << 20;
-
-/// A segment of the archive that has grown past this is followed by a new one, so that a reader
-/// holds one segment at a time. etcd cuts its log into files of 64 MB.
-const SEGMENT: u64 = 64 << 20;
 
 /// What a frame holds.
 const ENTRY: u8 = 0;
@@ -136,8 +129,8 @@ pub(crate) enum Write {
     /// Replaces the entries from the first one's index on.
     Entries(Vec<Entry>),
     State(HardState),
-    /// Starts the log from a snapshot of what the entries it covers built. The entries, all that the
-    /// log holds through the snapshot, go to the archive.
+    /// Starts the log from a snapshot of what the entries it covers built. The entries are all that
+    /// the log holds through the snapshot, and the group's [`Archive`] already has them.
     Compact(Arc<Snapshot>, Arc<Vec<Entry>>),
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
@@ -224,6 +217,11 @@ impl Journal {
 
     pub(crate) fn id(&self) -> u128 {
         self.id
+    }
+
+    /// Where group `id`'s trimmed entries go.
+    pub(crate) fn archive(&self, id: u64) -> Archive {
+        Archive::new(self.path.with_extension("archive").join(id.to_string()))
     }
 
     fn open_at(
@@ -362,8 +360,6 @@ impl Journal {
                 self.groups.entry(id).or_default().state = Some(span);
             }
             Write::Compact(snapshot, trimmed) => {
-                // The archive must be durable before any of this frame reaches the file.
-                self.archive(id, &trimmed)?;
                 let span = self.frame(frames, COMPACT, id, &*snapshot);
                 let group = self.groups.entry(id).or_default();
                 let covered = group.compact(snapshot.get_metadata().index, span);
@@ -424,43 +420,6 @@ impl Journal {
         });
         let len = self.len + frames.len() as u64 - at;
         Span { at, len }
-    }
-
-    /// Durably appends `trimmed` to group `id`'s archive.
-    fn archive(&mut self, id: u64, trimmed: &[Entry]) -> Result<()> {
-        let Some(first) = trimmed.first().map(|entry| entry.index) else {
-            return Ok(());
-        };
-        let mut frames = Vec::new();
-        for entry in trimmed {
-            encode_frame(&mut frames, entry.encoded_len(), |out| {
-                entry.encode(out).expect("a Vec grows to fit");
-            });
-        }
-        let dir = self.path.with_extension("archive").join(id.to_string());
-        let group = self.groups.get_mut(&id).expect("a group with entries");
-        if group
-            .segment
-            .as_ref()
-            .is_none_or(|(_, len)| *len >= SEGMENT)
-        {
-            fs::create_dir_all(&dir)?;
-            sync_dir(&dir)?;
-            sync_dir(
-                dir.parent()
-                    .expect("the group's directory is in the archive's"),
-            )?;
-            // A segment of the same name holds only an append the log was never trimmed behind,
-            // or the log would start after it.
-            let path = dir.join(format!("{first:020}"));
-            group.segment = Some((File::create(&path)?, 0));
-            sync_dir(&path)?;
-        }
-        let (segment, len) = group.segment.as_mut().expect("a segment is open");
-        segment.write_all(&frames)?;
-        segment.sync_data()?;
-        *len += frames.len() as u64;
-        Ok(())
     }
 
     #[cfg(test)]
