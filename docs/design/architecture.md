@@ -4,10 +4,8 @@ Status: **draft v3.0, built bottom-up and stress-tested in four rounds.** Thirte
 reviewers and fact-checkers took part. The layers are designed; none is *frozen*. A layer freezes
 only when its falsification gates pass. Appendix A gives the order to run them in.
 
-Companion documents:
+Companion document:
 
-- `v1-draft.md`: the original draft, kept verbatim.
-- `v1-critique.md`: why v1 failed.
 - `stress-tests.md`: every attack, its verdict and the change it forced. A bracketed ID such
   as [R2-A1] points into that file.
 
