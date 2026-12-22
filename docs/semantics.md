@@ -24,7 +24,7 @@ versioned write-ahead log. Partitions share a disk sync. Raft responses that dep
 client receipts and external effects wait for the required persistence and application.
 A [dedicated writer](storage.md#journal-writer) handles one batch at a time. The TCP loop
 can still handle heartbeats, workers and receipts for already durable entries during a sync.
-A checkpoint temporarily pauses Raft, new jobs and new gateway admissions for that partition.
+A partition goes on while its checkpoint syncs, and pauses only to install a leader's snapshot.
 Flushes on one socket share a 256 KiB application write budget per poll turn.
 
 - A successful send acknowledges the input. The agent can still be waiting to execute it.

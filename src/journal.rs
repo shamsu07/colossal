@@ -407,7 +407,7 @@ impl Journal {
         }
         self.file.write_all_at(frames, self.len)?;
         self.len += frames.len() as u64;
-        // A large snapshot must not stay resident while the next group archives.
+        // A large snapshot must not stay resident.
         if frames.capacity() > 2 * APPEND_TARGET {
             *frames = Vec::new();
         } else {
