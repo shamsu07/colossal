@@ -100,15 +100,17 @@ pub fn replay(
                     agent,
                     event,
                 } => {
-                    if !requests.take(request, digest_of(agent, &event)) {
+                    if !requests.take(request, digest_of(agent, &event), None) {
                         continue;
                     }
                     (agent, AgentRecord::Event(Event::Message(event)))
                 }
                 Record::Request {
-                    request, digest, ..
+                    request,
+                    digest,
+                    handle,
                 } => {
-                    requests.take(request, digest);
+                    requests.take(request, digest, handle);
                     continue;
                 }
                 Record::Sent { .. }

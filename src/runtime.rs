@@ -382,8 +382,10 @@ impl Runtime {
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
         }
-        match self.requests.digest(request) {
-            Some(digest) if digest != digest_of(id, event) => Err(Error::RequestReused(request)),
+        match self.requests.get(request) {
+            Some(taken) if taken.digest != digest_of(id, event) => {
+                Err(Error::RequestReused(request))
+            }
             Some(_) => Ok(()),
             None => {
                 self.admit(id, event)?;
@@ -579,19 +581,15 @@ impl Runtime {
             .chain_update(tenant.0.to_le_bytes())
             .finalize()
             .into();
-        if let Some(previous) = self.requests.digest(request) {
-            return self
-                .requests
-                .grants
-                .get(&request)
-                .copied()
-                .filter(|_| previous == digest)
+        if let Some(taken) = self.requests.get(request) {
+            return taken
+                .handle
+                .filter(|_| taken.digest == digest)
                 .ok_or(Error::RequestReused(request));
         }
         let handle = self.grant(holder, target, tenant)?;
         self.batch.append_request(request, digest, Some(handle));
-        self.requests.take(request, digest);
-        self.requests.grants.insert(request, handle);
+        self.requests.take(request, digest, Some(handle));
         Ok(handle)
     }
 
@@ -1245,7 +1243,9 @@ impl Runtime {
     /// before (L2-D5). Agents go in order of id, so that a snapshot of the same state is the same
     /// bytes on every replica.
     fn snapshot(&self) -> Vec<u8> {
-        let mut batch = Batch::default();
+        // State changes little between snapshots, so the last one tells how much room to reserve.
+        let last = self.replica.snapshot().1.len();
+        let mut batch = Batch::with_capacity(last + last / 8);
         for (&id, &(tenant, revision)) in &self.bindings {
             batch.append_binding(id, tenant, revision);
         }
@@ -1272,8 +1272,8 @@ impl Runtime {
                 batch.append_agent(id, record);
             }
         }
-        for (request, digest) in self.requests.iter() {
-            batch.append_request(request, digest, self.requests.grants.get(&request).copied());
+        for request in &self.requests.recent {
+            batch.append_request(request.id, request.digest, request.handle);
         }
         for channel in self.channels.snapshot() {
             batch.append_channel(&channel);
@@ -1391,7 +1391,7 @@ impl Runtime {
             } => {
                 // The state machine takes each id once, as in the Raft dissertation (6.3). The
                 // leader checks first only to keep duplicates out of the log and refuse reuse.
-                if self.requests.take(request, digest_of(agent, &event)) {
+                if self.requests.take(request, digest_of(agent, &event), None) {
                     self.apply_to(agent, AgentRecord::Event(Event::Message(event)));
                 }
             }
@@ -1400,11 +1400,7 @@ impl Runtime {
                 digest,
                 handle,
             } => {
-                if self.requests.take(request, digest)
-                    && let Some(handle) = handle
-                {
-                    self.requests.grants.insert(request, handle);
-                }
+                self.requests.take(request, digest, handle);
             }
             Record::Channel(record) => self.channels.restore(record),
         }
@@ -1468,39 +1464,43 @@ fn parked_bytes(record: &AgentRecord) -> usize {
 /// Number of keyed inputs and grants in each partition's shared retry window.
 const WINDOW: usize = 100_000;
 
-/// The partition's last `WINDOW` requests, by id, with a digest of what each carried to
-/// catch an id reused for another event. Every replica forgets them in the same order.
+/// The partition's last `WINDOW` requests. Every replica forgets them in the same order.
 #[derive(Default)]
 struct Requests {
-    digests: HashMap<RequestId, [u8; 32]>,
-    grants: HashMap<RequestId, Handle>,
-    order: VecDeque<RequestId>,
+    /// Oldest first, so that a snapshot takes one pass.
+    recent: VecDeque<Request>,
+    /// Where each request is in `recent`, counting those already forgotten.
+    places: HashMap<RequestId, usize>,
+    forgotten: usize,
+}
+
+struct Request {
+    id: RequestId,
+    /// Of what the request carried, to catch an id reused for another.
+    digest: [u8; 32],
+    /// What a grant returned.
+    handle: Option<Handle>,
 }
 
 impl Requests {
-    fn digest(&self, request: RequestId) -> Option<[u8; 32]> {
-        self.digests.get(&request).copied()
+    fn get(&self, id: RequestId) -> Option<&Request> {
+        let place = self.places.get(&id)?;
+        self.recent.get(place - self.forgotten)
     }
 
-    /// Oldest first, with each one's digest.
-    fn iter(&self) -> impl Iterator<Item = (RequestId, [u8; 32])> {
-        let order = self.order.iter();
-        order.map(|request| (*request, self.digests[request]))
-    }
-
-    /// Whether `request` is new, in which case it is remembered.
-    fn take(&mut self, request: RequestId, digest: [u8; 32]) -> bool {
-        if self.digests.contains_key(&request) {
+    /// Whether `id` is new, in which case it is remembered.
+    fn take(&mut self, id: RequestId, digest: [u8; 32], handle: Option<Handle>) -> bool {
+        if self.places.contains_key(&id) {
             return false;
         }
-        if self.order.len() == WINDOW
-            && let Some(oldest) = self.order.pop_front()
+        if self.recent.len() == WINDOW
+            && let Some(oldest) = self.recent.pop_front()
         {
-            self.digests.remove(&oldest);
-            self.grants.remove(&oldest);
+            self.places.remove(&oldest.id);
+            self.forgotten += 1;
         }
-        self.digests.insert(request, digest);
-        self.order.push_back(request);
+        self.places.insert(id, self.forgotten + self.recent.len());
+        self.recent.push_back(Request { id, digest, handle });
         true
     }
 }
@@ -1743,10 +1743,10 @@ mod tests {
     fn requests_forget_the_oldest_beyond_the_window() {
         let mut requests = Requests::default();
         for id in 0..=u128::try_from(WINDOW).unwrap() {
-            assert!(requests.take(RequestId(id), [7; 32]));
+            assert!(requests.take(RequestId(id), [7; 32], None));
         }
-        assert!(!requests.take(RequestId(1), [7; 32]));
-        assert_eq!(requests.digest(RequestId(0)), None);
-        assert!(requests.take(RequestId(0), [7; 32]));
+        assert!(!requests.take(RequestId(1), [7; 32], None));
+        assert!(requests.get(RequestId(0)).is_none());
+        assert!(requests.take(RequestId(0), [7; 32], None));
     }
 }

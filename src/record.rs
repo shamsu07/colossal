@@ -112,55 +112,89 @@ pub(crate) enum AgentRecord {
     State(State),
 }
 
+/// What a record holds: the byte after its length.
+mod kind {
+    pub(super) const EVENT: u8 = 0;
+    pub(super) const STEP: u8 = 1;
+    pub(super) const GRANT: u8 = 2;
+    pub(super) const RECEIVED: u8 = 3;
+    pub(super) const ACKED: u8 = 4;
+    pub(super) const INPUT: u8 = 5;
+    pub(super) const SENT: u8 = 6;
+    pub(super) const REFUSED: u8 = 7;
+    pub(super) const STATE: u8 = 8;
+    pub(super) const REQUEST: u8 = 9;
+    pub(super) const OUTBOX: u8 = 10;
+    pub(super) const UNACKED: u8 = 11;
+    pub(super) const CREDIT: u8 = 12;
+    pub(super) const HELD: u8 = 13;
+    pub(super) const INBOX: u8 = 14;
+    pub(super) const BINDING: u8 = 15;
+    pub(super) const RESPONSE: u8 = 16;
+    pub(super) const UNCERTAIN: u8 = 17;
+    pub(super) const REJECTED: u8 = 18;
+}
+
 /// One entry's records, encoded as they are added.
 #[derive(Default)]
 pub(crate) struct Batch(Vec<u8>);
 
 impl Batch {
+    pub(crate) fn with_capacity(bytes: usize) -> Self {
+        Self(Vec::with_capacity(bytes))
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Encodes a record in place, and fills in its length once `body` has written it.
+    fn append(&mut self, kind: u8, body: impl FnOnce(&mut Vec<u8>)) {
+        let start = self.0.len();
+        self.0.extend([0; 8]);
+        self.0.push(kind);
+        body(&mut self.0);
+        let len = (self.0.len() - start - 8) as u64;
+        self.0[start..start + 8].copy_from_slice(&len.to_le_bytes());
+    }
+
     pub(crate) fn append_binding(&mut self, agent: AgentId, tenant: TenantId, revision: [u8; 32]) {
-        let mut record = vec![15];
-        record.extend(agent.0.to_le_bytes());
-        record.extend(tenant.0.to_le_bytes());
-        record.extend(revision);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::BINDING, |out| {
+            put_u64s(out, [agent.0, tenant.0]);
+            out.extend(revision);
+        });
     }
 
     pub(crate) fn append_uncertain(&mut self, agent: AgentId) {
-        let mut record = vec![17];
-        record.extend(agent.0.to_le_bytes());
-        put_bytes(&mut self.0, &record);
+        self.append(kind::UNCERTAIN, |out| put_u64s(out, [agent.0]));
     }
 
     pub(crate) fn append_response(&mut self, agent: AgentId, result: &[u8]) {
-        let mut record = vec![16];
-        record.extend(agent.0.to_le_bytes());
-        put_bytes(&mut record, result);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::RESPONSE, |out| {
+            put_u64s(out, [agent.0]);
+            put_bytes(out, result);
+        });
     }
 
     pub(crate) fn append_event(&mut self, agent: AgentId, event: &Event) {
-        let mut record = vec![0];
-        record.extend(agent.0.to_le_bytes());
-        put_event(&mut record, event);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::EVENT, |out| {
+            put_u64s(out, [agent.0]);
+            put_event(out, event);
+        });
     }
 
     pub(crate) fn append_step(&mut self, agent: AgentId, step: &Step) {
-        let mut record = vec![1];
-        record.extend(agent.0.to_le_bytes());
-        encode_step(&mut record, step);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::STEP, |out| {
+            put_u64s(out, [agent.0]);
+            encode_step(out, step);
+        });
     }
 
     pub(crate) fn append_rejected(&mut self, agent: AgentId, step: &Step) {
-        let mut record = vec![18];
-        record.extend(agent.0.to_le_bytes());
-        encode_step(&mut record, step);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::REJECTED, |out| {
+            put_u64s(out, [agent.0]);
+            encode_step(out, step);
+        });
     }
 
     pub(crate) fn append_grant(
@@ -170,12 +204,9 @@ impl Batch {
         target: AgentId,
         tenant: TenantId,
     ) {
-        let mut record = vec![2];
-        record.extend(agent.0.to_le_bytes());
-        record.extend(handle.0.to_le_bytes());
-        record.extend(target.0.to_le_bytes());
-        record.extend(tenant.0.to_le_bytes());
-        put_bytes(&mut self.0, &record);
+        self.append(kind::GRANT, |out| {
+            put_u64s(out, [agent.0, handle.0, target.0, tenant.0]);
+        });
     }
 
     pub(crate) fn append_received(
@@ -185,12 +216,11 @@ impl Batch {
         agent: AgentId,
         event: &Event,
     ) {
-        let mut record = vec![3];
-        put_partition(&mut record, from);
-        record.extend(seq.to_le_bytes());
-        record.extend(agent.0.to_le_bytes());
-        put_event(&mut record, event);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::RECEIVED, |out| {
+            put_partition(out, from);
+            put_u64s(out, [seq, agent.0]);
+            put_event(out, event);
+        });
     }
 
     pub(crate) fn append_sent(
@@ -200,14 +230,10 @@ impl Batch {
         (to, to_tenant): (AgentId, TenantId),
         message: &[u8],
     ) {
-        let mut record = vec![6];
-        record.extend(sender.0.to_le_bytes());
-        record.extend(tenant.0.to_le_bytes());
-        record.extend(handle.0.to_le_bytes());
-        record.extend(to.0.to_le_bytes());
-        record.extend(to_tenant.0.to_le_bytes());
-        put_bytes(&mut record, message);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::SENT, |out| {
+            put_u64s(out, [sender.0, tenant.0, handle.0, to.0, to_tenant.0]);
+            put_bytes(out, message);
+        });
     }
 
     pub(crate) fn append_refused(
@@ -218,33 +244,37 @@ impl Batch {
         handle: Handle,
         message: &[u8],
     ) {
-        let mut record = vec![7];
-        put_partition(&mut record, from);
-        record.extend(seq.to_le_bytes());
-        record.extend(sender.0.to_le_bytes());
-        record.extend(handle.0.to_le_bytes());
-        put_bytes(&mut record, message);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::REFUSED, |out| {
+            put_partition(out, from);
+            put_u64s(out, [seq, sender.0, handle.0]);
+            put_bytes(out, message);
+        });
     }
 
     pub(crate) fn append_acked(&mut self, to: Partition, through: u64, rooms: &[(TenantId, u64)]) {
-        let mut record = vec![4];
-        put_partition(&mut record, to);
-        record.extend(through.to_le_bytes());
-        put_rooms(&mut record, rooms);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::ACKED, |out| {
+            put_partition(out, to);
+            put_u64s(out, [through]);
+            put_rooms(out, rooms);
+        });
     }
 
     pub(crate) fn append_input(&mut self, request: RequestId, agent: AgentId, event: &[u8]) {
-        let mut record = vec![5];
-        record.extend(request.0.to_le_bytes());
-        record.extend(agent.0.to_le_bytes());
-        put_bytes(&mut record, event);
-        put_bytes(&mut self.0, &record);
+        self.append(kind::INPUT, |out| {
+            out.extend(request.0.to_le_bytes());
+            put_u64s(out, [agent.0]);
+            put_bytes(out, event);
+        });
     }
 
     pub(crate) fn append_state(&mut self, agent: AgentId, state: &State) {
-        put_state(&mut self.0, agent, state);
+        self.append(kind::STATE, |out| {
+            put_u64s(out, [agent.0]);
+            for (key, value) in state {
+                put_bytes(out, key.as_bytes());
+                put_bytes(out, value.as_bytes());
+            }
+        });
     }
 
     pub(crate) fn append_agent(&mut self, agent: AgentId, record: &AgentRecord) {
@@ -269,71 +299,60 @@ impl Batch {
         digest: [u8; 32],
         handle: Option<Handle>,
     ) {
-        let mut record = vec![9];
-        record.extend(request.0.to_le_bytes());
-        record.extend(digest);
-        if let Some(handle) = handle {
-            record.extend(handle.0.to_le_bytes());
-        }
-        put_bytes(&mut self.0, &record);
+        self.append(kind::REQUEST, |out| {
+            out.extend(request.0.to_le_bytes());
+            out.extend(digest);
+            if let Some(handle) = handle {
+                put_u64s(out, [handle.0]);
+            }
+        });
     }
 
     pub(crate) fn append_channel(&mut self, channel: &ChannelRecord) {
-        let mut record = Vec::new();
         match channel {
-            ChannelRecord::Outbox { to, acked } => {
-                record.push(10);
-                put_partition(&mut record, *to);
-                record.extend(acked.to_le_bytes());
-            }
+            ChannelRecord::Outbox { to, acked } => self.append(kind::OUTBOX, |out| {
+                put_partition(out, *to);
+                put_u64s(out, [*acked]);
+            }),
             ChannelRecord::Unacked {
                 tenant,
                 agent,
                 letter,
-            } => {
-                record.push(11);
+            } => self.append(kind::UNACKED, |out| {
                 match tenant {
-                    None => record.push(0),
+                    None => out.push(0),
                     Some(tenant) => {
-                        record.push(1);
-                        record.extend(tenant.0.to_le_bytes());
+                        out.push(1);
+                        put_u64s(out, [tenant.0]);
                     }
                 }
-                record.extend(agent.0.to_le_bytes());
-                put_letter(&mut record, letter);
-            }
+                put_u64s(out, [agent.0]);
+                put_letter(out, letter);
+            }),
             ChannelRecord::Credit {
                 to,
                 tenant,
                 sent,
                 acked,
                 limit,
-            } => {
-                record.push(12);
-                put_partition(&mut record, *to);
-                for field in [tenant.0, *sent, *acked, *limit] {
-                    record.extend(field.to_le_bytes());
-                }
-            }
+            } => self.append(kind::CREDIT, |out| {
+                put_partition(out, *to);
+                put_u64s(out, [tenant.0, *sent, *acked, *limit]);
+            }),
             ChannelRecord::Held {
                 tenant,
                 agent,
                 to_tenant,
                 letter,
-            } => {
-                record.push(13);
-                for field in [tenant.0, agent.0, to_tenant.0] {
-                    record.extend(field.to_le_bytes());
-                }
-                put_letter(&mut record, letter);
-            }
-            ChannelRecord::Inbox { from, last } => {
-                record.push(14);
-                put_partition(&mut record, *from);
-                record.extend(last.to_le_bytes());
-            }
+            } => self.append(kind::HELD, |out| {
+                put_u64s(out, [tenant.0, agent.0, to_tenant.0]);
+                put_letter(out, letter);
+            }),
+            ChannelRecord::Inbox { from, last } => self.append(kind::INBOX, |out| {
+                put_partition(out, *from);
+                put_u64s(out, [*last]);
+            }),
         }
-        put_bytes(&mut self.0, &record);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -355,22 +374,14 @@ fn state_size(state: &State) -> usize {
         .fold(17, |n, (key, value)| n + 16 + key.len() + value.len())
 }
 
-fn put_state(out: &mut Vec<u8>, agent: AgentId, state: &State) {
-    out.extend(((state_size(state) - 8) as u64).to_le_bytes());
-    out.push(8);
-    out.extend(agent.0.to_le_bytes());
-    for (key, value) in state {
-        put_bytes(out, key.as_bytes());
-        put_bytes(out, value.as_bytes());
-    }
-}
-
 /// Stop the store scan at the first record that cannot fit. Never send the prefix.
 pub(crate) fn append_snapshot_state(out: &mut Vec<u8>, agent: AgentId, state: &State) -> bool {
     if state_size(state) > MAX_SNAPSHOT.saturating_sub(out.len()) {
         return false;
     }
-    put_state(out, agent, state);
+    let mut batch = Batch(std::mem::take(out));
+    batch.append_state(agent, state);
+    *out = batch.into_bytes();
     true
 }
 
@@ -380,7 +391,7 @@ pub(crate) fn metadata_len(bytes: &[u8]) -> Result<usize> {
     let mut entry = Reader(bytes);
     while !entry.0.is_empty() {
         let offset = bytes.len() - entry.0.len();
-        if Reader(entry.bytes()?).byte()? == 8 {
+        if Reader(entry.bytes()?).byte()? == kind::STATE {
             return Ok(offset);
         }
     }
@@ -393,12 +404,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
     while !entry.0.is_empty() {
         let mut record = Reader(entry.bytes()?);
         records.push(match record.byte()? {
-            0 => Record::Agent(AgentId(record.u64()?), AgentRecord::Event(record.event()?)),
-            1 => Record::Agent(
+            kind::EVENT => {
+                Record::Agent(AgentId(record.u64()?), AgentRecord::Event(record.event()?))
+            }
+            kind::STEP => Record::Agent(
                 AgentId(record.u64()?),
                 AgentRecord::Step(decode_step(record)?),
             ),
-            2 => Record::Agent(
+            kind::GRANT => Record::Agent(
                 AgentId(record.u64()?),
                 AgentRecord::Grant {
                     handle: Handle(record.u64()?),
@@ -406,23 +419,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                     tenant: TenantId(record.u64()?),
                 },
             ),
-            3 => Record::Received {
+            kind::RECEIVED => Record::Received {
                 from: record.partition()?,
                 seq: record.u64()?,
                 agent: AgentId(record.u64()?),
                 event: record.event()?,
             },
-            4 => Record::Acked {
+            kind::ACKED => Record::Acked {
                 to: record.partition()?,
                 through: record.u64()?,
                 rooms: record.rooms()?,
             },
-            5 => Record::Input {
+            kind::INPUT => Record::Input {
                 request: RequestId(u128::from_le_bytes(record.array()?)),
                 agent: AgentId(record.u64()?),
                 event: record.bytes()?.to_vec(),
             },
-            6 => Record::Sent {
+            kind::SENT => Record::Sent {
                 sender: AgentId(record.u64()?),
                 tenant: TenantId(record.u64()?),
                 handle: Handle(record.u64()?),
@@ -430,14 +443,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 to_tenant: TenantId(record.u64()?),
                 message: record.bytes()?.to_vec(),
             },
-            7 => Record::Refused {
+            kind::REFUSED => Record::Refused {
                 from: record.partition()?,
                 seq: record.u64()?,
                 sender: AgentId(record.u64()?),
                 handle: Handle(record.u64()?),
                 message: record.bytes()?.to_vec(),
             },
-            8 => {
+            kind::STATE => {
                 let agent = AgentId(record.u64()?);
                 let mut state = State::new();
                 while !record.0.is_empty() {
@@ -445,7 +458,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 }
                 Record::Agent(agent, AgentRecord::State(state))
             }
-            9 => Record::Request {
+            kind::REQUEST => Record::Request {
                 request: RequestId(record.u128()?),
                 digest: record.array()?,
                 handle: if record.0.is_empty() {
@@ -454,18 +467,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                     Some(Handle(record.u64()?))
                 },
             },
-            kind @ 10..=14 => Record::Channel(record.channel(kind)?),
-            15 => Record::Binding(
+            kind @ kind::OUTBOX..=kind::INBOX => Record::Channel(record.channel(kind)?),
+            kind::BINDING => Record::Binding(
                 AgentId(record.u64()?),
                 TenantId(record.u64()?),
                 record.array()?,
             ),
-            16 => Record::Agent(
+            kind::RESPONSE => Record::Agent(
                 AgentId(record.u64()?),
                 AgentRecord::Response(record.bytes()?.to_vec()),
             ),
-            17 => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
-            18 => Record::Agent(
+            kind::UNCERTAIN => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
+            kind::REJECTED => Record::Agent(
                 AgentId(record.u64()?),
                 AgentRecord::Rejected(decode_step(record)?),
             ),
@@ -629,6 +642,12 @@ fn read_outcome(mut outcome: Reader<'_>, limit: usize) -> Result<(Status, Vec<Ou
     Ok((status, outputs))
 }
 
+fn put_u64s<const N: usize>(out: &mut Vec<u8>, fields: [u64; N]) {
+    for field in fields {
+        out.extend(field.to_le_bytes());
+    }
+}
+
 pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend((bytes.len() as u64).to_le_bytes());
     out.extend(bytes);
@@ -700,11 +719,11 @@ impl<'a> Reader<'a> {
 
     fn channel(&mut self, kind: u8) -> Result<ChannelRecord> {
         Ok(match kind {
-            10 => ChannelRecord::Outbox {
+            kind::OUTBOX => ChannelRecord::Outbox {
                 to: self.partition()?,
                 acked: self.u64()?,
             },
-            11 => ChannelRecord::Unacked {
+            kind::UNACKED => ChannelRecord::Unacked {
                 tenant: match self.byte()? {
                     0 => None,
                     1 => Some(TenantId(self.u64()?)),
@@ -713,20 +732,20 @@ impl<'a> Reader<'a> {
                 agent: AgentId(self.u64()?),
                 letter: self.letter()?,
             },
-            12 => ChannelRecord::Credit {
+            kind::CREDIT => ChannelRecord::Credit {
                 to: self.partition()?,
                 tenant: TenantId(self.u64()?),
                 sent: self.u64()?,
                 acked: self.u64()?,
                 limit: self.u64()?,
             },
-            13 => ChannelRecord::Held {
+            kind::HELD => ChannelRecord::Held {
                 tenant: TenantId(self.u64()?),
                 agent: AgentId(self.u64()?),
                 to_tenant: TenantId(self.u64()?),
                 letter: self.letter()?,
             },
-            14 => ChannelRecord::Inbox {
+            kind::INBOX => ChannelRecord::Inbox {
                 from: self.partition()?,
                 last: self.u64()?,
             },
@@ -846,7 +865,8 @@ mod tests {
                     tenant: TenantId(1),
                 },
             ),
-            Record::Agent(AgentId(2), AgentRecord::Step(done)),
+            Record::Agent(AgentId(2), AgentRecord::Step(done.clone())),
+            Record::Agent(AgentId(2), AgentRecord::Rejected(done)),
             Record::Sent {
                 sender: AgentId(2),
                 tenant: TenantId(1),
@@ -992,6 +1012,16 @@ mod tests {
     #[test]
     fn records_decode_as_they_were_encoded() {
         assert_eq!(decode(&encode(&sample())).unwrap(), sample());
+    }
+
+    /// Journals on disk hold these bytes, so a change here needs a new format version.
+    #[test]
+    fn the_encoding_never_changes() {
+        let bytes = encode(&sample());
+        assert_eq!(
+            (bytes.len(), crc32fast::hash(&bytes)),
+            (1190, 3_680_759_788)
+        );
     }
 
     #[test]
