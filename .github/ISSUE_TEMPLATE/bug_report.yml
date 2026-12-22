@@ -22,7 +22,7 @@ body:
     id: version
     attributes:
       label: Commit, OS and kernel
-      placeholder: 72798e1, Ubuntu 26.04, Linux 6.17
+      placeholder: 73bb847, Ubuntu 26.04, Linux 6.17
     validations:
       required: true
   - type: textarea

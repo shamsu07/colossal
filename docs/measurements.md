@@ -22,7 +22,7 @@ last value and sequence.
 Three nodes on one Mac would share its SSD, which flushes one write at a time. Here each node has a
 RAM volume of its own, where a flush takes 86 µs at the median and 110 µs at p99 (140 µs and
 225 µs with all three busy). This leaves out the network. Each
-cell gives two batches of four seconds. "Before" is `8b9e840`, measured with the same harness.
+cell gives two batches of four seconds. "Before" is `4c33ce6`, measured with the same harness.
 
 | Partitions | Clients | p50 before | p50 | p99 before | p99 | Commits/s before | Commits/s |
 |---:|---:|---:|---:|---:|---:|---:|---:|
