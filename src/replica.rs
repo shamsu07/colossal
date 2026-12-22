@@ -477,8 +477,8 @@ struct Log {
     /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
     state: RaftState,
     snapshot: Snapshot,
-    /// What the last compaction trimmed. A follower that is behind by less catches up from these
-    /// rather than from a copy of the whole store.
+    /// What the last compaction trimmed, until the next one starts. A follower that is behind by less
+    /// catches up from these rather than from a copy of the whole store.
     trimmed: Arc<Vec<Entry>>,
     /// The first entries after the snapshot, while a checkpoint shares them.
     covered: Arc<Vec<Entry>>,

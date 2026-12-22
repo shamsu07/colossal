@@ -229,7 +229,8 @@ pub(super) struct Channel {
     expected: Option<u64>,
     opened: Instant,
     principal: Option<Principal>,
-    /// Whether the last read emptied the socket. Polling tells when there is more.
+    /// Whether the last read was short, so that the socket is probably empty. Polling tells when it
+    /// isn't.
     drained: bool,
 }
 
@@ -281,7 +282,7 @@ impl Channel {
                 return Ok(0);
             }
             *budget -= bytes;
-            // rustls asks for at least this much.
+            // What rustls usually asks for.
             self.drained = bytes < 4 << 10;
             self.session
                 .process_new_packets()
