@@ -109,7 +109,7 @@ pub(crate) enum Write {
     State(HardState),
     /// Starts the log from a snapshot of what the entries it covers built. The entries, all that the
     /// log holds through the snapshot, go to the archive.
-    Compact(Arc<Snapshot>, Vec<Entry>),
+    Compact(Arc<Snapshot>, Arc<Vec<Entry>>),
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
     Restore(Snapshot),
@@ -1019,7 +1019,8 @@ mod tests {
 
     fn compact(range: std::ops::RangeInclusive<u64>, term: u64) -> Write {
         let snapshot = Arc::new(snapshot(*range.end()));
-        Write::Compact(snapshot, range.map(|index| entry(index, term)).collect())
+        let trimmed = range.map(|index| entry(index, term)).collect();
+        Write::Compact(snapshot, Arc::new(trimmed))
     }
 
     fn snapshot(index: u64) -> Snapshot {
@@ -1374,7 +1375,10 @@ mod tests {
         let mut journal = open(&path);
         let trimmed = vec![entry(4, 1), entry(5, 2), entry(6, 2)];
         journal
-            .write(0, vec![Write::Compact(Arc::new(snapshot(6)), trimmed)])
+            .write(
+                0,
+                vec![Write::Compact(Arc::new(snapshot(6)), Arc::new(trimmed))],
+            )
             .unwrap();
         let saved = saved(&path, 0);
         assert_eq!((saved.snapshot, saved.entries), (snapshot(6), Vec::new()));

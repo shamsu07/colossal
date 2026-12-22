@@ -100,6 +100,7 @@ impl Replica {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
             snapshot: Arc::new(snapshot),
+            trimmed: Arc::default(),
             entries,
         };
         let config = Config {
@@ -454,7 +455,9 @@ impl Replica {
                 term: log.term(index)?,
             }),
         });
-        let trimmed = self.node.mut_store().compact(snapshot.clone());
+        let log = self.node.mut_store();
+        log.compact(snapshot.clone());
+        let trimmed = log.trimmed.clone();
         self.writes.push(Write::Compact(snapshot, trimmed));
         Ok(())
     }
@@ -467,6 +470,9 @@ struct Log {
     state: RaftState,
     /// Shared with the journal's writer, since it can be megabytes.
     snapshot: Arc<Snapshot>,
+    /// What the last compaction trimmed, shared with the journal's writer. A follower that is
+    /// behind by less catches up from these rather than from a copy of the whole store.
+    trimmed: Arc<Vec<Entry>>,
     entries: Vec<Entry>,
     /// What the entries' data adds up to.
     bytes: usize,
@@ -494,16 +500,31 @@ impl Log {
         }
     }
 
-    /// Returns the entries that `snapshot` replaces.
-    fn compact(&mut self, snapshot: Arc<Snapshot>) -> Vec<Entry> {
+    fn compact(&mut self, snapshot: Arc<Snapshot>) {
         let covered = self.position(snapshot.get_metadata().index + 1);
         let trimmed: Vec<_> = self.entries.drain(..covered).collect();
         self.bytes -= trimmed.iter().map(|entry| entry.data.len()).sum::<usize>();
+        self.trimmed = Arc::new(trimmed);
         self.snapshot = snapshot;
-        trimmed
+    }
+
+    /// The first entry still in memory.
+    fn oldest(&self) -> u64 {
+        self.trimmed
+            .first()
+            .map_or(self.first(), |entry| entry.index)
+    }
+
+    /// The entries still in memory from `index` on.
+    fn from(&self, index: u64) -> raft::Result<impl Iterator<Item = &Entry>> {
+        let position = index.checked_sub(self.oldest());
+        let position = position.ok_or(raft::Error::Store(StorageError::Compacted))?;
+        let position = usize::try_from(position).expect("the log fits in memory");
+        Ok(self.trimmed.iter().chain(&self.entries).skip(position))
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        self.trimmed = Arc::default();
         self.entries.clear();
         self.bytes = 0;
         self.snapshot = Arc::new(snapshot);
@@ -522,25 +543,20 @@ impl Storage for Log {
         max_size: impl Into<Option<u64>>,
         _: GetEntriesContext,
     ) -> raft::Result<Vec<Entry>> {
-        if low < self.first() {
-            return Err(raft::Error::Store(StorageError::Compacted));
-        }
-        let entries = &self.entries[self.position(low)..self.position(high)];
-        let Some(mut left) = max_size.into() else {
-            return Ok(entries.to_vec());
-        };
+        let len = usize::try_from(high - low).expect("the log fits in memory");
         // A lagging follower can ask for the entire tail. Clone only the prefix that
         // fits, always including the first entry so a large record can make progress.
-        let mut count = 0;
-        for entry in entries {
+        let mut left = max_size.into().unwrap_or(u64::MAX);
+        let mut entries = Vec::new();
+        for entry in self.from(low)?.take(len) {
             let size = prost::Message::encoded_len(entry) as u64;
-            if count != 0 && size > left {
+            if !entries.is_empty() && size > left {
                 break;
             }
             left = left.saturating_sub(size);
-            count += 1;
+            entries.push(entry.clone());
         }
-        Ok(entries[..count].to_vec())
+        Ok(entries)
     }
 
     fn term(&self, index: u64) -> raft::Result<u64> {
@@ -548,17 +564,14 @@ impl Storage for Log {
         if index == covered.index {
             return Ok(covered.term);
         }
-        if index < covered.index {
-            return Err(raft::Error::Store(StorageError::Compacted));
-        }
-        let entry = self.entries.get(self.position(index));
+        let entry = self.from(index)?.next();
         entry
             .map(|entry| entry.term)
             .ok_or(raft::Error::Store(StorageError::Unavailable))
     }
 
     fn first_index(&self) -> raft::Result<u64> {
-        Ok(self.first())
+        Ok(self.oldest())
     }
 
     fn last_index(&self) -> raft::Result<u64> {
@@ -774,7 +787,60 @@ mod tests {
         check(&nodes, &disks, &mut committed, &mut leaders);
         for node in nodes.values() {
             let covered = usize::try_from(node.snapshot().0).unwrap();
-            assert_eq!(node.node.raft.raft_log.all_entries(), committed[covered..]);
+            assert_eq!(after_snapshot(node), committed[covered..]);
+        }
+    }
+
+    #[test]
+    fn a_follower_behind_by_one_compaction_needs_no_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
+        for id in MEMBERS {
+            let (replica, disk) = open(dir.path(), id);
+            nodes.insert(id, replica);
+            disks.insert(id, disk);
+        }
+        nodes.get_mut(&1).unwrap().campaign().unwrap();
+        deliver_all(&mut nodes, &mut disks, &mut Vec::new());
+
+        for (compactions, needs_snapshot) in [(1, false), (2, true)] {
+            let mut away = nodes.remove(&3).unwrap();
+            for _ in 0..compactions {
+                for _ in 0..3 {
+                    let leader = nodes.get_mut(&1).unwrap();
+                    leader.propose(b"entry".to_vec()).unwrap();
+                    let mut network = Vec::new();
+                    advance(&mut nodes, &mut disks, &mut network, None);
+                    while let Some(message) = network.pop() {
+                        if let Some(node) = nodes.get_mut(&message.to) {
+                            node.receive(message).unwrap();
+                        }
+                        advance(&mut nodes, &mut disks, &mut network, None);
+                    }
+                }
+                let leader = nodes.get_mut(&1).unwrap();
+                leader.compact(leader.applied(), Vec::new()).unwrap();
+            }
+            away.advance();
+            nodes.insert(3, away);
+
+            let mut snapshots = 0;
+            for _ in 0..5 {
+                nodes.get_mut(&1).unwrap().tick();
+                let mut network = Vec::new();
+                advance(&mut nodes, &mut disks, &mut network, None);
+                while let Some(message) = network.pop() {
+                    snapshots += usize::from(message.msg_type() == MessageType::MsgSnapshot);
+                    nodes
+                        .get_mut(&message.to)
+                        .unwrap()
+                        .receive(message)
+                        .unwrap();
+                    advance(&mut nodes, &mut disks, &mut network, None);
+                }
+            }
+            assert_eq!(nodes[&3].applied(), nodes[&1].applied());
+            assert_eq!(snapshots > 0, needs_snapshot);
         }
     }
 
@@ -796,6 +862,12 @@ mod tests {
             .collect()
     }
 
+    fn after_snapshot(node: &Replica) -> Vec<Entry> {
+        let mut entries = node.node.raft.raft_log.all_entries();
+        entries.retain(|entry| entry.index > node.snapshot().0);
+        entries
+    }
+
     /// Advances every node, and persists what each wrote, except node `stalled`.
     fn advance(
         nodes: &mut BTreeMap<u64, Replica>,
@@ -815,7 +887,7 @@ mod tests {
                 disk.journal.write(0, writes).unwrap();
                 disk.journal.sync().unwrap();
                 let covered = usize::try_from(node.snapshot().0).unwrap();
-                disk.log = (covered, node.node.raft.raft_log.all_entries());
+                disk.log = (covered, after_snapshot(node));
                 node.persisted();
                 node.advance();
             }
@@ -865,7 +937,7 @@ mod tests {
                 "node {id} snapshots the unknown"
             );
             assert_eq!(state, built(&committed[..covered]), "node {id}'s snapshot");
-            let log = raft.raft_log.all_entries();
+            let log = after_snapshot(node);
             let commit = usize::try_from(node.commit_index()).unwrap();
             let known = &log[..commit - covered];
             let shared = commit.min(committed.len());

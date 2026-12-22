@@ -94,7 +94,7 @@ impl Nodes {
 
     /// Where node `id` keeps its data. Nodes that share a drive wait for each other's syncs, so
     /// `COLOSSAL_LOAD_DIRS=/a,/b,/c` gives each its own.
-    fn data(&self, id: u64) -> PathBuf {
+    pub(super) fn data(&self, id: u64) -> PathBuf {
         let cluster = self.dir.path();
         match env::var("COLOSSAL_LOAD_DIRS") {
             Ok(dirs) => {

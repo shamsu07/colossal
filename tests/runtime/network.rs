@@ -127,16 +127,20 @@ fn multiblock_snapshot(cold: bool) {
     let lagging = others.next().unwrap();
     let healthy = others.next().unwrap();
     nodes.kill(lagging);
-    // With no provider, the event stays behind an open invocation in the snapshot.
+    // With no provider, the events stay behind an open invocation in the snapshot. Each makes the
+    // leader compact, and it keeps what only the last compaction trimmed.
     client.send(blocked, &vec![1; 2 << 20]).unwrap();
+    client.send(blocked, &vec![2; 3 << 20]).unwrap();
     client.send(counter, b"one").unwrap();
     wait_for(&mut client, counter, 1);
-    let archive = nodes
-        .dir
-        .path()
-        .join(leader.to_string())
-        .join("journal.archive/0");
-    assert!(archive.is_dir(), "compacted past the missing event");
+    let archived = |nodes: &Nodes, id: u64| -> u64 {
+        let archive = nodes.data(id).join("journal.archive/0");
+        let files = fs::read_dir(archive).into_iter().flatten();
+        files
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .sum()
+    };
+    assert!(archived(&nodes, leader) >= 5 << 20, "compacted only once");
     nodes.kill(healthy);
     if cold {
         // The first entry of the new term cannot commit until the voter catches up.
@@ -147,8 +151,9 @@ fn multiblock_snapshot(cold: bool) {
     // The only other possible voter must now have the snapshot and later entries.
     client.send(counter, b"two").unwrap();
     wait_for(&mut client, counter, 2);
-    let journal = nodes.dir.path().join(lagging.to_string()).join("journal");
-    assert!(journal.metadata().unwrap().len() >= 2 << 20);
+    let journal = nodes.data(lagging).join("journal");
+    assert!(journal.metadata().unwrap().len() >= 5 << 20);
+    assert_eq!(archived(&nodes, lagging), 0, "caught up without a snapshot");
 }
 
 #[test]
