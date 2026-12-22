@@ -37,6 +37,7 @@ pub(super) const MAX_FRAME: u64 = 64 << 20;
 const MAX_UNSENT: usize = (64 << 20) + 8;
 /// Return to Raft and the workers even if one peer can keep the socket readable.
 const READ_BUDGET: usize = 256 << 10;
+const READ_SIZE: usize = 64 << 10;
 const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
@@ -496,6 +497,8 @@ struct Server {
     /// Connections to peers, opened when there is something to send.
     peers: BTreeMap<u64, Connection>,
     refused: BTreeMap<u64, Instant>,
+    /// What one read takes from a socket, shared so that a quiet connection costs nothing.
+    scratch: Box<[u8]>,
 }
 
 struct Connection {
@@ -505,6 +508,8 @@ struct Connection {
     unsent: Buffer,
     write_budget: usize,
     overflow: bool,
+    /// Whether to read this turn: the socket is ready, or the last read stopped early.
+    readable: bool,
 }
 
 impl Server {
@@ -525,6 +530,7 @@ impl Server {
             connections: 0,
             peers: BTreeMap::new(),
             refused: BTreeMap::new(),
+            scratch: vec![0; READ_SIZE].into(),
         })
     }
 
@@ -547,13 +553,18 @@ impl Server {
     }
 
     /// Give disk errors priority over new admissions after the poll.
-    fn wait<'a>(&self, pipes: impl Iterator<Item = PollFd<'a>>, deadline: Instant) -> Result<()> {
+    fn wait<'a>(
+        &mut self,
+        pipes: impl Iterator<Item = PollFd<'a>>,
+        deadline: Instant,
+    ) -> Result<()> {
         let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
             self.peers
                 .get(&transfer.peer)
                 .is_some_and(|connection| connection.unsent.bytes().is_empty())
         });
-        let left = if can_send {
+        let connections = || self.accepted.values().chain(self.peers.values());
+        let left = if can_send || connections().any(|connection| connection.readable) {
             Duration::ZERO
         } else {
             deadline.saturating_duration_since(Instant::now())
@@ -561,7 +572,8 @@ impl Server {
         let left = Timespec::try_from(left).map_err(io::Error::other)?;
         let mut fds: Vec<_> = pipes.collect();
         fds.push(PollFd::new(&self.listener, PollFlags::IN));
-        for connection in self.accepted.values().chain(self.peers.values()) {
+        let first = fds.len();
+        for connection in connections() {
             let mut ready = PollFlags::IN;
             if connection.wants_write() {
                 ready |= PollFlags::OUT;
@@ -572,16 +584,30 @@ impl Server {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err).into()),
         }
+        let ready: Vec<bool> = fds[first..]
+            .iter()
+            .map(|fd| !fd.revents().is_empty())
+            .collect();
+        let connections = self.accepted.values_mut().chain(self.peers.values_mut());
+        for (connection, ready) in connections.zip(ready) {
+            connection.readable |= ready;
+            connection.write_budget = READ_BUDGET;
+        }
         Ok(())
     }
 
     fn receive(&mut self, node: &mut Node) -> Result<()> {
         self.accept();
         self.incoming.expire();
-        let ids: Vec<u64> = self.accepted.keys().copied().collect();
-        for id in ids {
+        let ready: Vec<u64> = self
+            .accepted
+            .iter()
+            .filter(|(_, connection)| connection.wants_read())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ready {
             let connection = self.accepted.get_mut(&id).expect("listed above");
-            let mut open = connection.receive();
+            let mut open = connection.receive(&mut self.scratch);
             for frame in connection.frames() {
                 let Some(frame) = frame else {
                     open = false;
@@ -644,7 +670,7 @@ impl Server {
         }
         // Peers never answer on our connections, so reading only tells when one closes.
         self.peers.retain(|_, connection| {
-            let open = connection.receive();
+            let open = !connection.wants_read() || connection.receive(&mut self.scratch);
             connection
                 .received
                 .consume(connection.received.bytes().len());
@@ -781,7 +807,17 @@ impl Connection {
             unsent: output.buffer(),
             write_budget: READ_BUDGET,
             overflow: false,
+            readable: true,
         })
+    }
+
+    /// A handshake is read every turn, so that one that stalls times out.
+    fn wants_read(&self) -> bool {
+        self.readable
+            || self
+                .tls
+                .as_ref()
+                .is_some_and(|tls| tls.principal().is_none())
     }
 
     fn wants_write(&self) -> bool {
@@ -810,10 +846,9 @@ impl Connection {
     }
 
     /// Reads what has arrived. False once the other end has closed or the connection broke.
-    fn receive(&mut self) -> bool {
-        self.write_budget = READ_BUDGET;
+    fn receive(&mut self, buffer: &mut [u8]) -> bool {
+        self.readable = true;
         let mut encrypted = READ_BUDGET;
-        let mut buffer = [0; 16 << 10];
         let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
         while budget > 0 {
             let size = buffer.len().min(budget);
@@ -830,8 +865,18 @@ impl Connection {
                         return false;
                     }
                     budget -= read;
+                    // A short read emptied the socket, and polling tells when there is more. TLS
+                    // may still hold decrypted bytes, which polling can't see.
+                    if read < size && self.tls.is_none() {
+                        self.readable = false;
+                        return true;
+                    }
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // TLS also stops when its budget is spent, with the rest still to read.
+                    self.readable = encrypted == 0;
+                    return true;
+                }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
@@ -982,7 +1027,7 @@ mod tests {
         assert!(writer.flush());
         assert!(writer.flush());
         assert_eq!(writer.unsent.bytes().len(), 9);
-        assert!(writer.receive());
+        writer.write_budget = READ_BUDGET;
         assert!(writer.flush());
         let mut replies = [0; 18];
         reader.read_exact(&mut replies).unwrap();
@@ -1011,7 +1056,7 @@ mod tests {
         while frames.len() < 2 {
             assert!(start.elapsed() < Duration::from_secs(5));
             let before = reader.received.bytes().len();
-            let open = reader.receive();
+            let open = reader.receive(&mut vec![0; READ_SIZE]);
             assert!(reader.received.bytes().len() - before <= READ_BUDGET);
             frames.extend(reader.frames());
             turns += 1;
