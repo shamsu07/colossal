@@ -37,20 +37,19 @@ const RESOLVER: [&str; 5] = [
 /// Locks this process down. Call it before reading any untrusted input.
 #[cfg(target_os = "linux")]
 pub fn lock_down(sandbox: Sandbox) -> Result<()> {
-    use std::collections::BTreeMap;
+    restrict_files(sandbox)?;
+    flush_between_trust_domains();
+    filter_system_calls(sandbox)
+}
+
+#[cfg(target_os = "linux")]
+fn restrict_files(sandbox: Sandbox) -> Result<()> {
+    use std::io;
     use std::path::Path;
-    use std::{env, io};
 
     use landlock::{
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreated,
         RulesetCreatedAttr, path_beneath_rules,
-    };
-    use rustix::process::{
-        self, SpeculationFeature as Feature, SpeculationFeatureControl as Control,
-    };
-    use seccompiler::{
-        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-        SeccompRule,
     };
 
     // Handling every right denies all access to files not already open, but what is granted. ABI
@@ -67,6 +66,15 @@ pub fn lock_down(sandbox: Sandbox) -> Result<()> {
         .and_then(|ruleset| ruleset.add_rules(path_beneath_rules(readable, AccessFs::ReadFile)))
         .and_then(RulesetCreated::restrict_self)
         .map_err(io::Error::other)?;
+    Ok(())
+}
+
+/// Best effort, unlike the other steps.
+#[cfg(target_os = "linux")]
+fn flush_between_trust_domains() {
+    use rustix::process::{
+        self, SpeculationFeature as Feature, SpeculationFeatureControl as Control,
+    };
 
     // L1-D7's flushes between trust domains: a branch predictor barrier whenever the kernel
     // switches to or from the process, no speculative store bypass, and, where the host allows
@@ -84,6 +92,17 @@ pub fn lock_down(sandbox: Sandbox) -> Result<()> {
         Feature::FlushL1DCacheOnContextSwitchOutOfTask,
         Control::ENABLE,
     );
+}
+
+#[cfg(target_os = "linux")]
+fn filter_system_calls(sandbox: Sandbox) -> Result<()> {
+    use std::collections::BTreeMap;
+    use std::{env, io};
+
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule,
+    };
 
     let mut denied: BTreeMap<_, _> = [
         libc::SYS_io_uring_setup,

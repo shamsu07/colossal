@@ -374,113 +374,6 @@ impl Dispatch {
     }
 }
 
-#[test]
-fn queue_samples_report_the_charged_bytes_without_the_event() {
-    use crate::{Cluster, Template, TenantId};
-
-    let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-    let id = AgentId(1);
-    node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-    node.runtime(id).campaign().unwrap();
-    node.propose().unwrap();
-    node.runtime(id).send(id, b"private").unwrap();
-    let mut sample = Vec::new();
-    node.write_queues(&mut sample).unwrap();
-    let sample = String::from_utf8(sample).unwrap();
-    let (timestamp, fields) = sample
-        .strip_prefix("queue unix_ms=")
-        .unwrap()
-        .split_once(' ')
-        .unwrap();
-    assert!(timestamp.parse::<u64>().is_ok());
-    assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
-}
-
-#[test]
-fn journal_samples_count_shared_syncs_and_reset() {
-    use crate::Cluster;
-
-    let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 1,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-    let mut log = Vec::new();
-    node.write_syncs(&mut log).unwrap();
-    assert!(log.is_empty());
-    node.journal.as_mut().unwrap().sample = Some(JournalSample::default());
-    for runtime in node.partitions.values_mut() {
-        runtime.campaign().unwrap();
-    }
-    node.propose().unwrap();
-    node.write_syncs(&mut log).unwrap();
-    let sample = String::from_utf8(log).unwrap();
-    assert!(sample.starts_with("journal unix_ms="));
-    assert!(sample.contains(" node=1 bytes="));
-    assert!(!sample.contains(" bytes=0 "));
-    assert!(sample.contains(" appends=1 "));
-    assert!(sample.contains(" compactions=0 syncs=1 "));
-
-    node.propose().unwrap();
-    let mut log = Vec::new();
-    node.write_syncs(&mut log).unwrap();
-    assert!(String::from_utf8(log).unwrap().ends_with(
-        "bytes=0 appends=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
-    ));
-}
-
-#[test]
-fn a_busy_partition_keeps_its_result_without_blocking_other_gateways() {
-    use crate::agent::{Output, Status};
-    use crate::{Cluster, Partition, Template, TenantId};
-
-    let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 1,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-    let first = AgentId(0);
-    let second = AgentId(2);
-    assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
-    for id in [first, second] {
-        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-        let runtime = node.runtime(id);
-        runtime.campaign().unwrap();
-    }
-    node.propose().unwrap();
-    for id in [first, second] {
-        node.runtime(id).send(id, b"request").unwrap();
-    }
-    for job in node.take_jobs().unwrap() {
-        node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
-    }
-    let mut calls = node.propose().unwrap();
-    calls.sort_by_key(|call| call.agent);
-    assert_eq!(calls.len(), 2);
-    let mut dispatch = Dispatch::default();
-    dispatch.results.push_back((calls[0].clone(), vec![7]));
-    dispatch.enqueue(calls);
-    let mut gateways = Gateways::new(dir.path());
-    dispatch.start(&mut node, &mut gateways).unwrap();
-    assert_eq!(dispatch.queue, [first]);
-    let sent = gateways.take_results();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0.agent, second);
-
-    dispatch.resume(&mut node).unwrap();
-    dispatch.start(&mut node, &mut gateways).unwrap();
-    assert!(dispatch.results.is_empty());
-    assert!(dispatch.queue.is_empty());
-    assert!(gateways.take_results().is_empty(), "first call sent twice");
-}
-
 struct Server {
     /// Raft frame bytes accepted per group while the previous batch syncs.
     read_ahead: [usize; 1 << super::MAX_DEPTH],
@@ -945,6 +838,113 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::record::put_bytes;
+
+    #[test]
+    fn queue_samples_report_the_charged_bytes_without_the_event() {
+        use crate::{Cluster, Template, TenantId};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = Cluster {
+            depth: 0,
+            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+        };
+        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+        let id = AgentId(1);
+        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
+        node.runtime(id).campaign().unwrap();
+        node.propose().unwrap();
+        node.runtime(id).send(id, b"private").unwrap();
+        let mut sample = Vec::new();
+        node.write_queues(&mut sample).unwrap();
+        let sample = String::from_utf8(sample).unwrap();
+        let (timestamp, fields) = sample
+            .strip_prefix("queue unix_ms=")
+            .unwrap()
+            .split_once(' ')
+            .unwrap();
+        assert!(timestamp.parse::<u64>().is_ok());
+        assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
+    }
+
+    #[test]
+    fn journal_samples_count_shared_syncs_and_reset() {
+        use crate::Cluster;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = Cluster {
+            depth: 1,
+            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+        };
+        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+        let mut log = Vec::new();
+        node.write_syncs(&mut log).unwrap();
+        assert!(log.is_empty());
+        node.journal.as_mut().unwrap().sample = Some(JournalSample::default());
+        for runtime in node.partitions.values_mut() {
+            runtime.campaign().unwrap();
+        }
+        node.propose().unwrap();
+        node.write_syncs(&mut log).unwrap();
+        let sample = String::from_utf8(log).unwrap();
+        assert!(sample.starts_with("journal unix_ms="));
+        assert!(sample.contains(" node=1 bytes="));
+        assert!(!sample.contains(" bytes=0 "));
+        assert!(sample.contains(" appends=1 "));
+        assert!(sample.contains(" compactions=0 syncs=1 "));
+
+        node.propose().unwrap();
+        let mut log = Vec::new();
+        node.write_syncs(&mut log).unwrap();
+        assert!(String::from_utf8(log).unwrap().ends_with(
+            "bytes=0 appends=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
+        ));
+    }
+
+    #[test]
+    fn a_busy_partition_keeps_its_result_without_blocking_other_gateways() {
+        use crate::agent::{Output, Status};
+        use crate::{Cluster, Partition, Template, TenantId};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = Cluster {
+            depth: 1,
+            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
+        };
+        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
+        let first = AgentId(0);
+        let second = AgentId(2);
+        assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
+        for id in [first, second] {
+            node.add(id, TenantId(1), &Template::new(b"")).unwrap();
+            let runtime = node.runtime(id);
+            runtime.campaign().unwrap();
+        }
+        node.propose().unwrap();
+        for id in [first, second] {
+            node.runtime(id).send(id, b"request").unwrap();
+        }
+        for job in node.take_jobs().unwrap() {
+            node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
+        }
+        let mut calls = node.propose().unwrap();
+        calls.sort_by_key(|call| call.agent);
+        assert_eq!(calls.len(), 2);
+        let mut dispatch = Dispatch::default();
+        dispatch.results.push_back((calls[0].clone(), vec![7]));
+        dispatch.enqueue(calls);
+        let mut gateways = Gateways::new(dir.path());
+        dispatch.start(&mut node, &mut gateways).unwrap();
+        assert_eq!(dispatch.queue, [first]);
+        let sent = gateways.take_results();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.agent, second);
+
+        dispatch.resume(&mut node).unwrap();
+        dispatch.start(&mut node, &mut gateways).unwrap();
+        assert!(dispatch.results.is_empty());
+        assert!(dispatch.queue.is_empty());
+        assert!(gateways.take_results().is_empty(), "first call sent twice");
+    }
 
     #[test]
     fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {

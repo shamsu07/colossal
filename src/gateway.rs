@@ -440,55 +440,57 @@ impl Gateway {
     }
 }
 
-#[test]
-fn retained_requests_and_pending_calls_share_one_byte_budget() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use crate::AgentId;
 
-    let mut gateways = Gateways::new(Path::new("unused"));
-    let call = |id| Call {
-        agent: AgentId(1),
-        tenant: TenantId(1),
-        id: CallId(id),
-        request: vec![1],
-    };
-    let retained = MAX_PENDING_BYTES - 1;
-    gateways.start_reserving(call(1), retained, 0).unwrap();
-    assert!(matches!(
-        gateways.start_reserving(call(2), retained, 0),
-        Err(Error::Busy)
-    ));
-    assert_eq!(gateways.capacity(), MAX_PENDING - 1);
-    gateways.start_reserving(call(2), retained - 1, 0).unwrap();
-    assert_eq!(gateways.capacity(), MAX_PENDING - 2);
-}
+    #[test]
+    fn retained_requests_and_pending_calls_share_one_byte_budget() {
+        let mut gateways = Gateways::new(Path::new("unused"));
+        let call = |id| Call {
+            agent: AgentId(1),
+            tenant: TenantId(1),
+            id: CallId(id),
+            request: vec![1],
+        };
+        let retained = MAX_PENDING_BYTES - 1;
+        gateways.start_reserving(call(1), retained, 0).unwrap();
+        assert!(matches!(
+            gateways.start_reserving(call(2), retained, 0),
+            Err(Error::Busy)
+        ));
+        assert_eq!(gateways.capacity(), MAX_PENDING - 1);
+        gateways.start_reserving(call(2), retained - 1, 0).unwrap();
+        assert_eq!(gateways.capacity(), MAX_PENDING - 2);
+    }
 
-#[test]
-fn a_queued_call_waits_for_room_for_its_largest_possible_reply() {
-    use crate::AgentId;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut gateways = Gateways::new(&dir.path().join("missing-gateway"));
-    let tenant = TenantId(1);
-    gateways.add_endpoint(tenant, "lookup", "http://127.0.0.1/", "");
-    let call = Call {
-        agent: AgentId(1),
-        tenant,
-        id: CallId(2),
-        request: b"lookup".to_vec(),
-    };
-    gateways
-        .out
-        .insert(CallId(1), (tenant, Instant::now() + ANSWER_TIME));
-    let full = MAX_REPLY_BYTES - 2 * MAX_BODY + 1;
-    gateways.start_reserving(call, 0, full).unwrap();
-    assert_eq!(gateways.queued, [CallId(2)]);
-    gateways.dispatch(full).unwrap();
-    assert!(gateways.running.is_empty());
-    // Freeing one byte permits startup. The missing executable makes the
-    // attempt observable without issuing a provider request.
-    assert!(matches!(
-        gateways.dispatch(full - 1),
-        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound
-    ));
-    assert_eq!(gateways.queued, [CallId(2)]);
+    #[test]
+    fn a_queued_call_waits_for_room_for_its_largest_possible_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gateways = Gateways::new(&dir.path().join("missing-gateway"));
+        let tenant = TenantId(1);
+        gateways.add_endpoint(tenant, "lookup", "http://127.0.0.1/", "");
+        let call = Call {
+            agent: AgentId(1),
+            tenant,
+            id: CallId(2),
+            request: b"lookup".to_vec(),
+        };
+        gateways
+            .out
+            .insert(CallId(1), (tenant, Instant::now() + ANSWER_TIME));
+        let full = MAX_REPLY_BYTES - 2 * MAX_BODY + 1;
+        gateways.start_reserving(call, 0, full).unwrap();
+        assert_eq!(gateways.queued, [CallId(2)]);
+        gateways.dispatch(full).unwrap();
+        assert!(gateways.running.is_empty());
+        // Freeing one byte permits startup. The missing executable makes the
+        // attempt observable without issuing a provider request.
+        assert!(matches!(
+            gateways.dispatch(full - 1),
+            Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound
+        ));
+        assert_eq!(gateways.queued, [CallId(2)]);
+    }
 }
