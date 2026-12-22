@@ -139,16 +139,19 @@ impl Runtime {
             && self.sealed.is_empty()
             && self.replica.wants_snapshot(self.compaction_floor)
         {
-            self.unsaved = Some((self.applied, self.snapshot()));
+            self.unsaved = Some((self.applied, self.snapshot(), self.requests.recent()));
         }
         let applied = self.replica.applied();
-        if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
+        if let Some((index, snapshot, requests)) =
+            self.unsaved.take_if(|(index, ..)| *index <= applied)
+        {
             let store = self.store.as_mut().ok_or(Error::Stopped)?;
             let [entries, trimmed] = self.replica.cover(index);
             self.checkpoint = Some(Checkpoint {
                 start: self.replica.durable_start(),
                 index,
                 snapshot,
+                requests,
                 entries,
                 trimmed,
                 store: store.checkpoint(index)?,
@@ -159,10 +162,11 @@ impl Runtime {
     }
 
     /// The state as records that rebuild it, without the agents' state, which the store holds,
-    /// and without what only a leader knows. An open invocation keeps its steps, so it replays as
-    /// before (L2-D5). Agents go in order of id, so that a snapshot of the same state is the same
-    /// bytes on every replica.
-    fn snapshot(&self) -> Vec<u8> {
+    /// and without what only a leader knows. The checkpoint adds the retry window, whose size would
+    /// hold up commits here. An open invocation keeps its steps, so it replays as before (L2-D5).
+    /// Agents go in order of id, so that a snapshot of the same state is the same bytes on every
+    /// replica.
+    fn snapshot(&self) -> Batch {
         // State changes little between snapshots, so the last one tells how much room to reserve.
         let last = self.replica.snapshot().1.len();
         let mut batch = Batch::with_capacity(last + last / 8);
@@ -192,13 +196,10 @@ impl Runtime {
                 batch.append_agent(id, record);
             }
         }
-        for request in &self.requests.recent {
-            batch.append_request(request.id, request.digest, request.handle);
-        }
         for channel in self.channels.snapshot() {
             batch.append_channel(&channel);
         }
-        batch.into_bytes()
+        batch
     }
 
     pub(super) fn reset(&mut self) {

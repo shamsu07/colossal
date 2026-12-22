@@ -3,6 +3,7 @@
 //! Replicas must remember the same ones, so each one taken here is also in the journal.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -12,16 +13,27 @@ use crate::record::RequestId;
 /// Number of keyed inputs and grants in each partition's shared retry window.
 const WINDOW: usize = 100_000;
 
+/// How many requests go in a chunk. The first one taken after a snapshot copies a chunk.
+const CHUNK: usize = 1_000;
+
 /// The partition's last `WINDOW` requests. Every replica forgets them in the same order.
 #[derive(Default)]
 pub(super) struct Requests {
-    /// Oldest first, so that a snapshot takes one pass.
-    pub(super) recent: VecDeque<Request>,
-    /// Where each request is in `recent`, counting those already forgotten.
+    recent: Recent,
+    /// Where each request is, counting those already forgotten.
     places: HashMap<RequestId, usize>,
+}
+
+/// The requests of a moment, oldest first, in chunks that a snapshot shares and can go through
+/// elsewhere.
+#[derive(Clone, Default)]
+pub(super) struct Recent {
+    chunks: VecDeque<Arc<Vec<Request>>>,
+    /// The chunks start with the one that the next to be forgotten is in.
     forgotten: usize,
 }
 
+#[derive(Clone)]
 pub(super) struct Request {
     pub(super) id: RequestId,
     /// Of what the request carried, to catch an id reused for another.
@@ -30,10 +42,26 @@ pub(super) struct Request {
     pub(super) handle: Option<Handle>,
 }
 
+impl Recent {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Request> {
+        let requests = self.chunks.iter().flat_map(|chunk| chunk.iter());
+        requests.skip(self.forgotten % CHUNK)
+    }
+
+    fn get(&self, place: usize) -> &Request {
+        let chunk = place / CHUNK - self.forgotten / CHUNK;
+        &self.chunks[chunk][place % CHUNK]
+    }
+}
+
 impl Requests {
+    pub(super) fn recent(&self) -> Recent {
+        self.recent.clone()
+    }
+
     pub(super) fn get(&self, id: RequestId) -> Option<&Request> {
         let place = self.places.get(&id)?;
-        self.recent.get(place - self.forgotten)
+        Some(self.recent.get(*place))
     }
 
     /// Whether `id` is new, in which case it is remembered.
@@ -41,14 +69,21 @@ impl Requests {
         if self.places.contains_key(&id) {
             return false;
         }
-        if self.recent.len() == WINDOW
-            && let Some(oldest) = self.recent.pop_front()
-        {
-            self.places.remove(&oldest.id);
-            self.forgotten += 1;
+        let recent = &mut self.recent;
+        if self.places.len() == WINDOW {
+            self.places.remove(&recent.get(recent.forgotten).id);
+            recent.forgotten += 1;
+            if recent.forgotten.is_multiple_of(CHUNK) {
+                recent.chunks.pop_front();
+            }
         }
-        self.places.insert(id, self.forgotten + self.recent.len());
-        self.recent.push_back(Request { id, digest, handle });
+        let place = recent.forgotten + self.places.len();
+        self.places.insert(id, place);
+        if place.is_multiple_of(CHUNK) {
+            recent.chunks.push_back(Arc::default());
+        }
+        let last = recent.chunks.back_mut().expect("a chunk has room");
+        Arc::make_mut(last).push(Request { id, digest, handle });
         true
     }
 }
@@ -77,5 +112,26 @@ mod tests {
         let last = RequestId(u128::try_from(WINDOW).unwrap());
         assert_eq!(requests.get(last).map(|request| request.id), Some(last));
         assert!(requests.take(RequestId(0), [7; 32], None));
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_window_as_it_was() {
+        let ids = |recent: &Recent| {
+            recent
+                .iter()
+                .map(|request| request.id.0)
+                .collect::<Vec<_>>()
+        };
+        let window = u128::try_from(WINDOW).unwrap();
+        let mut requests = Requests::default();
+        for id in 0..window + 1_500 {
+            assert!(requests.take(RequestId(id), [7; 32], None));
+        }
+        let recent = requests.recent();
+        for id in window + 1_500..window + 3_500 {
+            assert!(requests.take(RequestId(id), [7; 32], None));
+        }
+        assert_eq!(ids(&recent), Vec::from_iter(1_500..window + 1_500));
+        assert_eq!(ids(&requests.recent), Vec::from_iter(3_500..window + 3_500));
     }
 }

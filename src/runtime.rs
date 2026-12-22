@@ -41,7 +41,7 @@ mod requests;
 mod steps;
 
 pub use replay::{Divergence, Replay, replay};
-use requests::Requests;
+use requests::{Recent, Requests};
 
 // Every partition has its own allowance. Leave room for at least one maximum
 // result and one incoming letter even when client traffic saturates admission.
@@ -120,7 +120,7 @@ pub struct Runtime {
     receipts: Vec<Receipt>,
     /// A snapshot of the state through the entry at its index, saved once the replica has applied
     /// that entry.
-    unsaved: Option<(u64, Vec<u8>)>,
+    unsaved: Option<(u64, Batch, Recent)>,
     /// For the caller to sync and give back (see [`Runtime::take_checkpoint`]).
     checkpoint: Option<Checkpoint>,
     /// What the leader's steps wrote that the store won't hold until their entries commit: each
@@ -140,7 +140,9 @@ pub(crate) struct Checkpoint {
     /// The last entry covered by the snapshot that the durable log started from.
     start: u64,
     index: u64,
-    snapshot: Vec<u8>,
+    snapshot: Batch,
+    /// The retry window, which `sync` moves to the snapshot.
+    requests: Recent,
     /// What the snapshot covers.
     entries: Arc<Vec<Entry>>,
     /// What the log has no more use for, for `sync` to free.
@@ -151,7 +153,12 @@ pub(crate) struct Checkpoint {
 
 impl Checkpoint {
     pub(crate) fn sync(&mut self) -> Result<()> {
-        self.store.sync(self.start, self.index, &self.snapshot)?;
+        for request in mem::take(&mut self.requests).iter() {
+            self.snapshot
+                .append_request(request.id, request.digest, request.handle);
+        }
+        self.store
+            .sync(self.start, self.index, self.snapshot.as_bytes())?;
         self.trimmed = Arc::default();
         self.archive.append(&self.entries)
     }
@@ -432,7 +439,7 @@ impl Runtime {
         // A leader's snapshot may have replaced the log meanwhile.
         if checkpoint.index > self.replica.snapshot().0 {
             self.replica
-                .compact(checkpoint.index, checkpoint.snapshot)?;
+                .compact(checkpoint.index, checkpoint.snapshot.into_bytes())?;
         }
         Ok(())
     }
