@@ -232,16 +232,8 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
 fn a_partition_goes_on_while_its_checkpoint_syncs() {
     let dir = tempfile::tempdir().unwrap();
     let crashed = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
+    let (mut node, mut server) = alone(dir.path());
     let id = AgentId(1);
-    node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
-    node.runtime(id).campaign().unwrap();
-    node.propose().unwrap();
-    let mut server = Server::bind(1, &cluster.nodes, None).unwrap();
     let journal = dir.path().join("journal");
     let archived = |node: &Node| {
         let mut through = 0;
@@ -288,7 +280,26 @@ fn a_partition_goes_on_while_its_checkpoint_syncs() {
         }
         Ok(())
     });
-    Node::open(crashed.path(), 1, cluster).unwrap();
+    Node::open(crashed.path(), 1, node.cluster.clone()).unwrap();
+}
+
+#[test]
+fn a_checkpoint_that_fails_stops_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server) = alone(dir.path());
+    // The archive can't be made where a file is in the way.
+    std::fs::write(dir.path().join("journal.archive"), b"").unwrap();
+    Writer::run(Journal::sync, |writer| {
+        work(&mut node);
+        node.start_sync(writer, &mut server)?;
+        finish(&mut node, writer)?;
+        node.start_sync(writer, &mut server)?;
+        let failed = wait(&mut node, writer, |_| false);
+        assert!(matches!(failed, Err(Error::Io(_))));
+        assert!(matches!(node.complete_sync(writer), Err(Error::Stopped)));
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -466,22 +477,29 @@ fn server_exit_joins_the_writer_even_without_reading_its_completion() {
     assert!(reopened.runtime(AgentId(0)).term() > 0);
 }
 
-/// A node alone, whose agent waits for nothing, with a journal long enough to need a next file.
-fn busy(dir: &std::path::Path) -> (Node, Server) {
+/// A node that leads alone, with one agent.
+fn alone(dir: &std::path::Path) -> (Node, Server) {
     let cluster = Cluster {
         depth: 0,
         nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
     };
-    let mut node = Node::open(dir, 1, cluster.clone()).unwrap();
+    let mut node = Node::open(dir, 1, cluster).unwrap();
     let id = AgentId(1);
     node.add(id, TenantId(1), &Template::new(b"")).unwrap();
     node.runtime(id).campaign().unwrap();
     node.propose().unwrap();
+    let server = Server::bind(1, &node.cluster.nodes, None).unwrap();
+    (node, server)
+}
+
+/// A node with a journal long enough to need a next file.
+fn busy(dir: &std::path::Path) -> (Node, Server) {
+    let (mut node, server) = alone(dir);
     for _ in 0..5 {
         work(&mut node);
         node.propose().unwrap();
     }
-    (node, Server::bind(1, &cluster.nodes, None).unwrap())
+    (node, server)
 }
 
 /// Has the agent take an event of 1 MiB.

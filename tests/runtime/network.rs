@@ -133,14 +133,7 @@ fn multiblock_snapshot(cold: bool) {
     client.send(blocked, &vec![2; 3 << 20]).unwrap();
     client.send(counter, b"one").unwrap();
     wait_for(&mut client, counter, 1);
-    let archived = |nodes: &Nodes, id: u64| -> u64 {
-        let archive = nodes.data(id).join("journal.archive/0");
-        let files = fs::read_dir(archive).into_iter().flatten();
-        files
-            .map(|file| file.unwrap().metadata().unwrap().len())
-            .sum()
-    };
-    assert!(archived(&nodes, leader) >= 5 << 20, "compacted only once");
+    nodes.wait_for_archive(leader, 5 << 20);
     nodes.kill(healthy);
     if cold {
         // The first entry of the new term cannot commit until the voter catches up.
@@ -153,7 +146,7 @@ fn multiblock_snapshot(cold: bool) {
     wait_for(&mut client, counter, 2);
     let journal = nodes.data(lagging).join("journal");
     assert!(journal.metadata().unwrap().len() >= 5 << 20);
-    assert_eq!(archived(&nodes, lagging), 0, "caught up without a snapshot");
+    assert_eq!(nodes.archived(lagging), 0, "caught up without a snapshot");
 }
 
 #[test]

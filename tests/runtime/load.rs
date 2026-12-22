@@ -116,22 +116,7 @@ fn large_state_snapshot() {
         let mut client = Client::new(cluster);
         check_large_state(&mut client, leader, mib, true);
     });
-    let archive = nodes
-        .dir
-        .path()
-        .join(leader.to_string())
-        .join("journal.archive/0");
-    timed_phase("archive", 10, move || {
-        let archived = || -> u64 {
-            let files = fs::read_dir(&archive).unwrap();
-            files
-                .map(|file| file.unwrap().metadata().unwrap().len())
-                .sum()
-        };
-        while archived() < mib << 20 {
-            thread::sleep(Duration::from_millis(10));
-        }
-    });
+    nodes.wait_for_archive(leader, mib << 20);
 
     // No other voter can form a quorum with the leader. A new committed
     // marker proves the missing replica accepted the compacted prefix.

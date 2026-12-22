@@ -106,6 +106,24 @@ impl Nodes {
         }
     }
 
+    /// Waits until node `id` has archived `bytes` of partition 0, which it does behind its commits.
+    pub(super) fn wait_for_archive(&self, id: u64, bytes: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.archived(id) < bytes {
+            assert!(Instant::now() < deadline, "archived {}", self.archived(id));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub(super) fn archived(&self, id: u64) -> u64 {
+        let files = fs::read_dir(self.data(id).join("journal.archive/0"));
+        files
+            .into_iter()
+            .flatten()
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .sum()
+    }
+
     /// Starts node `id`, or starts it again from its journal.
     pub(super) fn restart(&mut self, id: u64) {
         let dir = self.data(id);
