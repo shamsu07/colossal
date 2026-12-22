@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use super::*;
-use crate::agent::AgentId;
+use crate::agent::{AgentId, Output, State};
 use crate::testing::COUNTER;
 use crate::{Partition, Runtime, TenantId};
 

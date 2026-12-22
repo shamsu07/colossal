@@ -15,7 +15,7 @@
 //! A broken worker is replaced once, using the very same job with a new attempt id. A second
 //! failure stops the node without consuming the event. Only a guest failure ends its invocation.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -26,36 +26,32 @@ use std::{fmt, mem, thread};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
-use crate::agent::{Answer, Event, Job, Output, State, Status, Template, TenantId};
+use crate::agent::{Answer, Event, Job, Status, Template, TenantId};
 use crate::child::Child;
-use crate::record::{self, Reader, put_bytes, read_frame, write_frame};
+use crate::record::{Reader, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
 #[cfg(test)]
 mod cost;
 mod guest;
+mod protocol;
+mod queue;
 
 use guest::{Compiled, Input, Live};
+use protocol::{MAX_ANSWER, MAX_REQUEST, Reply, decode_reply, encode_load, encode_run};
+use queue::Queue;
 
-const MAX_REQUEST: usize = 64 << 20;
-const MAX_ANSWER: usize = 8 << 20;
 // One running and one queued wave, each with its own copies of state and history.
 const MAX_CORES: usize = 16;
 const MAX_TEMPLATES: usize = 128;
 const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 const IDLE_TIME: Duration = Duration::from_secs(30);
-const DIVERGED: u8 = 3;
 
 /// How long a worker may take over each step it runs or replays, compiling included. Fuel ends a
 /// step long before, so only a worker that has left Wasm, or a stalled machine, takes longer.
 /// Budgets stay gas: this only frees a worker's lane from one that has stopped.
 const STEP_TIME: Duration = Duration::from_secs(10);
-
-/// A request that sends the worker a template, which later requests name by the order they came.
-const LOAD: u8 = 0;
-/// A request to run a step, answered with its outcome.
-const RUN: u8 = 1;
 
 /// Runs agents' steps beside the caller's loop, one per core at most, in workers of each step's
 /// tenant. Each worker runs one step at a time, and the rest wait their turn: the next comes from
@@ -88,23 +84,6 @@ struct Out {
     retry: bool,
     since: Instant,
     deadline: Instant,
-}
-
-/// Steps waiting for a core. The next comes from the tenant that has used the least core time, so
-/// a tenant that sends many steps holds up no other, and each tenant's run in the order they came.
-//
-// L6-D5 asks for deficit round-robin, which needs a step's cost before it runs. A step's cost is
-// known only once it answers, so this is start-time fair queuing (Goyal, Vin and Cheng, 1996),
-// which charges afterwards and is as fair. Linux's CFS orders tasks the same way, and
-// CockroachDB's admission queues order tenants by what they have used.
-#[derive(Default)]
-struct Queue {
-    waiting: BTreeMap<TenantId, VecDeque<Job>>,
-    /// The core time each tenant's steps have taken.
-    used: HashMap<TenantId, Duration>,
-    /// What its tenant had used when the latest step left the queue. A tenant with nothing
-    /// waiting starts here when it comes back, so it can't save up time while it is away.
-    clock: Duration,
 }
 
 impl Workers {
@@ -410,9 +389,7 @@ impl Worker {
             reason: "state and invocation history exceed the worker frame limit",
         })?;
         if loaded.is_none() {
-            let mut load = vec![LOAD];
-            put_bytes(&mut load, job.template.wasm());
-            self.child.send(&load);
+            self.child.send(&encode_load(job.template.wasm()));
             self.templates.push(job.template.clone());
         }
         self.child.send(&request);
@@ -437,64 +414,6 @@ impl Worker {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Reply {
-    Outcome(Status, Vec<Output>),
-    Diverged,
-}
-
-fn decode_reply(attempt: u64, answer: &[u8]) -> Result<Reply> {
-    let mut reader = Reader(answer);
-    if reader.u64()? != attempt {
-        return Err(Error::Corrupt("worker: wrong attempt".into()));
-    }
-    if reader.0 == [DIVERGED] {
-        return Ok(Reply::Diverged);
-    }
-    let (status, outputs) = record::decode_outcome(reader)?;
-    Ok(Reply::Outcome(status, outputs))
-}
-
-impl Queue {
-    fn push(&mut self, job: Job) {
-        if !self.waiting.contains_key(&job.tenant) {
-            let used = self.used.entry(job.tenant).or_default();
-            *used = (*used).max(self.clock);
-        }
-        self.waiting.entry(job.tenant).or_default().push_back(job);
-    }
-
-    fn pop_if(&mut self, ready: impl FnOnce(&Job) -> bool) -> Option<Job> {
-        let (&tenant, jobs) = self
-            .waiting
-            .iter()
-            .min_by_key(|(tenant, _)| self.used(**tenant))?;
-        if !ready(jobs.front()?) {
-            return None;
-        }
-        self.clock = self.used(tenant);
-        let jobs = self.waiting.get_mut(&tenant)?;
-        let job = jobs.pop_front();
-        if jobs.is_empty() {
-            self.waiting.remove(&tenant);
-        }
-        job
-    }
-
-    fn charge(&mut self, tenant: TenantId, time: Duration) {
-        let used = self.used.entry(tenant).or_default();
-        *used = used.saturating_add(time);
-    }
-
-    fn used(&self, tenant: TenantId) -> Duration {
-        self.used.get(&tenant).copied().unwrap_or_default()
-    }
-
-    fn len(&self) -> usize {
-        self.waiting.values().map(VecDeque::len).sum()
-    }
-}
-
 /// Runs this process as a worker: locks it down, then runs the steps the node sends on stdin and
 /// answers on stdout, until stdin closes.
 pub fn serve_worker() -> Result<()> {
@@ -511,16 +430,11 @@ pub fn serve_worker() -> Result<()> {
         };
         let mut request = Reader(&request);
         match request.byte()? {
-            LOAD => templates.push(compile(request.bytes()?)),
-            RUN => {
-                let mut answer = request.u64()?.to_le_bytes().to_vec();
-                match run(&templates, request)? {
-                    Reply::Outcome(status, outputs) => {
-                        record::encode_outcome(&mut answer, status, &outputs);
-                    }
-                    Reply::Diverged => answer.push(DIVERGED),
-                }
-                write_frame(&mut answers, &answer)?;
+            protocol::LOAD => templates.push(compile(request.bytes()?)),
+            protocol::RUN => {
+                let attempt = request.u64()?;
+                let reply = run(&templates, request)?;
+                write_frame(&mut answers, &protocol::encode_reply(attempt, &reply))?;
             }
             _ => return Err(Error::Corrupt("request: unknown kind".into())),
         }
@@ -534,58 +448,21 @@ fn compile(wasm: &[u8]) -> Option<Compiled> {
         .ok()
 }
 
-fn encode_run(attempt: u64, template: usize, job: &Job) -> Option<Vec<u8>> {
-    let mut run = vec![RUN];
-    run.extend(attempt.to_le_bytes());
-    run.extend((template as u64).to_le_bytes());
-    run.extend((job.state.len() as u64).to_le_bytes());
-    for (key, value) in &job.state {
-        if run.len() + 16 + key.len() + value.len() > MAX_REQUEST {
-            return None;
-        }
-        put_bytes(&mut run, key.as_bytes());
-        put_bytes(&mut run, value.as_bytes());
-    }
-    let event_len = match &job.event {
-        Event::Message(message) => 9 + message.len(),
-        Event::Bounced { message, .. } => 17 + message.len(),
-    };
-    if run.len() + event_len + 8 > MAX_REQUEST {
-        return None;
-    }
-    record::put_event(&mut run, &job.event);
-    run.extend((job.replay.len() as u64).to_le_bytes());
-    for step in &job.replay {
-        let mut encoded = Vec::new();
-        record::encode_step(&mut encoded, step);
-        if run.len() + 8 + encoded.len() > MAX_REQUEST {
-            return None;
-        }
-        put_bytes(&mut run, &encoded);
-    }
-    if run.len() + 41 + job.result.as_ref().map_or(0, |r| 8 + r.len()) > MAX_REQUEST {
-        return None;
-    }
-    record::encode_inputs(&mut run, job.result.as_deref(), job.time, job.seed);
-    Some(run)
-}
-
 /// A trap in new work resolves the step. A trap replaying committed work is a divergence.
-fn run(templates: &[Option<Compiled>], mut request: Reader<'_>) -> Result<Reply> {
-    let template = usize::try_from(request.u64()?)
+fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
+    let protocol::Run {
+        template,
+        state,
+        event,
+        replay,
+        result,
+        time,
+        seed,
+    } = protocol::decode_run(request)?;
+    let template = usize::try_from(template)
         .ok()
         .and_then(|template| templates.get(template))
         .ok_or_else(|| Error::Corrupt("request: unknown template".into()))?;
-    let mut state = State::new();
-    for _ in 0..request.u64()? {
-        state.insert(request.string()?, request.string()?);
-    }
-    let event = request.event()?;
-    let mut replay = Vec::new();
-    for _ in 0..request.u64()? {
-        replay.push(record::decode_step(Reader(request.bytes()?))?);
-    }
-    let (result, time, seed) = record::decode_inputs(&mut request)?;
 
     let Some(mut live) = template
         .as_ref()
@@ -622,13 +499,14 @@ fn input<'a>(event: &'a Event, result: Option<&'a [u8]>) -> Input<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fmt::Write as _;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::agent::{AgentId, Step};
+    use crate::agent::{AgentId, Output, State, Step};
+    use crate::record::{self, put_bytes};
     use crate::testing::COUNTER;
 
     fn job(template: &[u8], event: &[u8], replay: Vec<Step>, result: Option<&[u8]>) -> Job {
@@ -827,10 +705,10 @@ mod tests {
         assert!(matches!(workers.start(step_for(3, 3)), Err(Error::Busy)));
     }
 
-    const SECOND: Duration = Duration::from_secs(1);
+    pub(super) const SECOND: Duration = Duration::from_secs(1);
 
     /// A step of `agent`'s, whose tenant is `tenant`.
-    fn step_for(agent: u64, tenant: u64) -> Job {
+    pub(super) fn step_for(agent: u64, tenant: u64) -> Job {
         Job {
             agent: AgentId(agent),
             tenant: TenantId(tenant),
@@ -839,36 +717,10 @@ mod tests {
     }
 
     /// Takes the next step from `queue` and runs it for `time` on the only core. Returns its agent.
-    fn take(queue: &mut Queue, time: Duration) -> u64 {
+    pub(super) fn take(queue: &mut Queue, time: Duration) -> u64 {
         let job = queue.pop_if(|_| true).unwrap();
         queue.charge(job.tenant, time);
         job.agent.0
-    }
-
-    #[test]
-    fn a_tenant_with_many_steps_holds_up_no_other() {
-        let mut queue = Queue::default();
-        for agent in 1..=3 {
-            queue.push(step_for(agent, 1));
-        }
-        queue.push(step_for(4, 2));
-        let order: Vec<_> = (0..4).map(|_| take(&mut queue, SECOND)).collect();
-        assert_eq!(order, [1, 4, 2, 3]);
-    }
-
-    #[test]
-    fn a_tenant_that_comes_back_takes_turns_rather_than_catching_up() {
-        let mut queue = Queue::default();
-        // Tenant 1 has had the cores to itself for 101 seconds.
-        queue.push(step_for(1, 1));
-        take(&mut queue, 100 * SECOND);
-        queue.push(step_for(2, 1));
-        take(&mut queue, SECOND);
-        queue.push(step_for(3, 2));
-        queue.push(step_for(4, 2));
-        queue.push(step_for(5, 1));
-        let order: Vec<_> = (0..3).map(|_| take(&mut queue, 2 * SECOND)).collect();
-        assert_eq!(order, [3, 5, 4]);
     }
 
     #[test]

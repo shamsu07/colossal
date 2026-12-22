@@ -17,7 +17,7 @@ use wasmtime::{
     StoreLimits, StoreLimitsBuilder, bail, format_err,
 };
 
-use super::MAX_ANSWER;
+use super::protocol::MAX_ANSWER;
 use crate::agent::{Handle, MAX_OUTPUTS, Output, State, Status};
 
 mod wasi;
