@@ -295,16 +295,27 @@ impl Failure {
     }
 }
 
+/// How a call went, after its id in a gateway's answer: the body follows `OK`, and the rest are
+/// [`Failure`]s.
+mod code {
+    pub(super) const OK: u8 = 0;
+    pub(super) const MISSING: u8 = 1;
+    pub(super) const INSECURE: u8 = 2;
+    pub(super) const PROVIDER: u8 = 3;
+    pub(super) const OVERSIZED: u8 = 4;
+    pub(super) const UNAVAILABLE: u8 = 5;
+}
+
 fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
     let mut frame = Reader(frame);
     let id = CallId(frame.u128()?);
     let result = match frame.byte()? {
-        0 => Ok(frame.bytes()?.to_vec()),
-        1 => Err(Failure::Missing.error()),
-        2 => Err(Failure::Insecure.error()),
-        3 => Err(Failure::Provider.error()),
-        4 => Err(Failure::Oversized.error()),
-        5 => Err(Failure::Unavailable.error()),
+        code::OK => Ok(frame.bytes()?.to_vec()),
+        code::MISSING => Err(Failure::Missing.error()),
+        code::INSECURE => Err(Failure::Insecure.error()),
+        code::PROVIDER => Err(Failure::Provider.error()),
+        code::OVERSIZED => Err(Failure::Oversized.error()),
+        code::UNAVAILABLE => Err(Failure::Unavailable.error()),
         _ => return Err(Error::Corrupt("gateway: unknown result".into())),
     };
     if !frame.0.is_empty() {
@@ -345,14 +356,14 @@ fn answer(id: CallId, result: Result<Vec<u8>, Failure>) {
     let mut frame = id.0.to_le_bytes().to_vec();
     match result {
         Ok(body) => {
-            frame.push(0);
+            frame.push(code::OK);
             put_bytes(&mut frame, &body);
         }
-        Err(Failure::Missing) => frame.push(1),
-        Err(Failure::Insecure) => frame.push(2),
-        Err(Failure::Provider) => frame.push(3),
-        Err(Failure::Oversized) => frame.push(4),
-        Err(Failure::Unavailable) => frame.push(5),
+        Err(Failure::Missing) => frame.push(code::MISSING),
+        Err(Failure::Insecure) => frame.push(code::INSECURE),
+        Err(Failure::Provider) => frame.push(code::PROVIDER),
+        Err(Failure::Oversized) => frame.push(code::OVERSIZED),
+        Err(Failure::Unavailable) => frame.push(code::UNAVAILABLE),
     }
     // If the node has gone, nothing waits for the answer.
     let _ = write_frame(&mut io::stdout().lock(), &frame);
