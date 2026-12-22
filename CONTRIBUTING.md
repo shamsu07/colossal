@@ -44,7 +44,7 @@ record the same confirmation from the contributor in the review.
 | `node` | A node's replicas, shared journal sync, read barriers and replies to peers and clients. |
 | `node::server` | Serving a node over TCP with bounded socket buffers and snapshot transfers. |
 | `node::auth` | Mutual TLS, peer pins, client authorization and principal-scoped retries. |
-| `maintenance` | Checking, copying and restoring stopped nodes and importing supported legacy histories. |
+| `maintenance` | Checking, copying and restoring stopped nodes. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
 | `runtime::admission` | What the leader takes in, within the partition's budgets. |
 | `runtime::steps` | Handing steps to workers, journaling their answers and proposing them. |
@@ -60,14 +60,14 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, what to write before what may go out, and messages. No I/O. |
 | `journal` | A node's Raft logs, in one file for all its groups: each group's entries, the snapshot they start from and its hard state, and the archive of what compaction trims, on disk. Knows nothing of agents. |
-| `journal::offline` | Reading a stopped node's files for backup, replay and import. Never writes. |
+| `journal::offline` | Reading a stopped node's files for backup and replay. Never writes. |
 | `store` | Agents' state on disk, as far as the log has committed. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.
 
-`maintenance` uses the runtime to rebuild and verify stopped nodes.
+`maintenance` uses `journal`, `node`, `record` and `store`.
 `node` uses `agent`, `gateway`, `journal`, `partition`, `record`,
 `runtime` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
 and `worker`; `worker` and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses

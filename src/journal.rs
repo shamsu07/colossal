@@ -33,7 +33,7 @@ mod tests;
 
 use frame::{encode_frame, next_frame, push_frame};
 use groups::{Group, Parsed, Span, parse, read_span};
-pub(crate) use offline::{Inspection, history, legacy_single};
+pub(crate) use offline::{Inspection, history};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};

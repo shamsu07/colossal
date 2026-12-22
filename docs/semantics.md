@@ -123,9 +123,9 @@ retained results while keeping other partitions eligible for gateway work. The
 
 Use `colossal backup DIR COPY` on a stopped node and `colossal restore COPY NEW_DIR` to
 restore into a new directory. Keep identity, membership and depth fixed. Preserve the original
-binary and data for rollback. The [storage guide](storage.md) describes which legacy
-single-voter histories can use `migrate-single`. Earlier bound execution profiles and legacy
-multi-voter histories require the matching binary. Never delete a store to force an upgrade.
+binary and data for rollback. Older journal
+formats and execution profiles need the binary that wrote them. The [storage guide](storage.md)
+lists what this build can open. Never delete a store to force an upgrade.
 
 The journal batches small appends across partitions. It checks frame lengths and contents
 and can discard an incomplete final frame.

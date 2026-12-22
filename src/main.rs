@@ -14,9 +14,6 @@
 //! directory, `COPY`. `colossal restore COPY DIR` checks such a copy and makes the node's new
 //! directory, `DIR`, from it.
 //!
-//! `colossal migrate-single DIR NEW_DIR ID DEPTH AGENT...` imports into `NEW_DIR` a stopped node
-//! from before the shared journal, which was its cluster's only voter.
-//!
 //! `colossal demo` runs ten thousand counter agents, two increments each, with a crash while they
 //! wait on calls, in a temporary directory that it removes.
 //!
@@ -41,7 +38,6 @@ usage: colossal demo
        colossal replay JOURNAL DEPTH ID:TENANT:WASM...
        colossal backup DIR COPY
        colossal restore COPY DIR
-       colossal migrate-single DIR NEW_DIR ID DEPTH ID:TENANT:WASM...
        colossal gateway";
 
 fn main() -> Result<()> {
@@ -83,21 +79,6 @@ fn main() -> Result<()> {
         }
         [command, from, to] if command == "restore" => {
             colossal::restore(Path::new(from), Path::new(to))
-        }
-        [command, from, to, id, depth, agents @ ..] if command == "migrate-single" => {
-            let mut templates = HashMap::new();
-            let agents = agents
-                .iter()
-                .map(|s| parse_agent(s, &mut templates))
-                .collect::<Result<Vec<_>>>()?;
-            colossal::migrate_single(
-                Path::new(from),
-                Path::new(to),
-                parse(id),
-                parse(depth),
-                &agents,
-                &mut Workers::new(&worker()?),
-            )
         }
         [command, journal, depth, agents @ ..] if command == "replay" => {
             replay(journal, parse(depth), agents)

@@ -337,15 +337,6 @@ impl Replica {
             || self.held.len() > self.submitted.as_ref().map_or(0, |batch| batch.replies)
     }
 
-    /// A commit-only update normally waits for the next entry. A stopped import
-    /// has no next entry, so save Raft's actual hard state after its last sync.
-    pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
-        if self.submitted.is_some() || self.unpersisted.is_some() || !self.writes.is_empty() {
-            return Err(Error::Busy);
-        }
-        Ok(self.commit.take().map(Write::State))
-    }
-
     /// What [`Replica::take_writes`] returned is durable.
     pub(crate) fn persisted(&mut self) {
         let batch = self

@@ -275,27 +275,6 @@ pub(crate) fn verify_staged(
     Ok(())
 }
 
-/// The old store lacked a checkpoint position. Compare every row against a fresh reconstruction.
-pub(crate) fn same_state(previous: &Path, rebuilt: &Path) -> Result<bool, Error> {
-    let old = ReadOnlyDatabase::open(previous)?
-        .begin_read()?
-        .open_table(STATE)?;
-    let new = ReadOnlyDatabase::open(rebuilt)?
-        .begin_read()?
-        .open_table(STATE)?;
-    let mut rows = new.iter()?;
-    for pair in old.iter()? {
-        let (key, value) = pair?;
-        let Some((k, v)) = rows.next().transpose()? else {
-            return Ok(false);
-        };
-        if (key.value(), value.value()) != (k.value(), v.value()) {
-            return Ok(false);
-        }
-    }
-    Ok(rows.next().transpose()?.is_none())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

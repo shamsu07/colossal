@@ -433,13 +433,6 @@ impl Runtime {
         self.store = Some(checkpoint.store);
     }
 
-    /// Leaves the store and the log complete for a reader of their files.
-    pub(crate) fn final_commit(&mut self) -> Result<Option<Write>> {
-        let store = self.store.as_mut().ok_or(Error::Busy)?;
-        store.sync(self.replica.applied())?;
-        self.replica.final_commit()
-    }
-
     /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {

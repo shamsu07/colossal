@@ -1,4 +1,4 @@
-# Offline backup, restore and migration
+# Offline backup and restore
 
 Use the same build for the CLI and its sibling `colossal-worker`. Run these
 commands as the owner of a stopped node in trusted directories. Give each
@@ -13,8 +13,7 @@ provider records until recovery is verified.
 | Shared journal `COLWAL\0\x02`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
 | Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
-| Per-partition journals from `ea1b801` | Import a compacted single-voter deployment under the conditions below. |
-| Shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
+| Per-partition journals, shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
 
 The WAL version covers the header, frame layout and record encodings.
 Its header binds a random journal ID, node ID, voter set, partition depth
@@ -27,9 +26,8 @@ depth, members or agent code as part of a restore.
 The journal format version and execution profile are independent. A copy of
 a profile 1 journal retains its original bindings. Replay that copy with the
 original build. Moving bound histories to profile 2 requires an explicit
-offline migration and replay checks before accepting traffic. This release's
-`migrate-single` only imports the unbound per-partition format. Never replace
-a revision digest to force an upgrade.
+offline migration and replay checks before accepting traffic. Never
+replace a revision digest to force an upgrade.
 
 For future changes, keep the [v2 fixture](../src/journal/tests.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
@@ -143,47 +141,8 @@ numeric order. The checksum detects accidental damage. It provides neither
 authentication nor encryption. Restore checks both the source bytes and
 the staged copy.
 
-All three commands sync staged files and directories and publish by an
+Both commands sync staged files and directories and publish by an
 atomic rename that refuses to replace an existing destination. A crash
 can leave a private `.colossal-*` staging directory. Never start it.
 If a directory sync fails after rename, the destination can already exist.
 Keep it isolated and repeat verification with a fresh destination.
-
-## Legacy single-voter import
-
-```sh
-colossal migrate-single legacy-1 migrated-1 1 0 1:1:tally.wasm
-colossal backup migrated-1 migrated-backup
-colossal restore migrated-backup migrated-drill
-colossal replay migrated-drill/journal 0 1:1:tally.wasm
-```
-
-The old writer took no lock. Use a stopped, immutable copy. Every partition
-must have a compacted snapshot naming exactly the supplied voter, the
-matching hard state, contiguous archives from entry 1, a complete live
-tail, a readable old store and at least one reproducible step. The importer
-accepts up to 100,000 entries and 64 MiB of log, hard state and archives per
-partition. It refuses inter-partition traffic and unresolved calls.
-
-The importer runs an election in the isolated single-voter copy. Once every
-partition has committed in its new term, the importer syncs Raft's pending
-commit index. It rereads each journal and refuses publication if any entry
-remains unconfirmed. This check uses the new voter's actual commit. Replay
-alone cannot establish the previous deployment's acknowledgement history.
-
-The old snapshot lacks revision bindings and strong request digests.
-The importer rebuilds them from the original log and the operator's tenant
-and module mapping. Replay checks all recorded steps without contacting
-providers. The sole voter then wins an isolated election to commit any tail
-and rebuild the store. Every rebuilt key and value must match the old store.
-Matching behavior cannot prove the provenance of an unversioned module or
-tenant. Verify both against deployment records.
-
-Legacy request IDs have no client principal. Resolve every outstanding
-client request before switching to [mutual TLS](transport.md). A TLS retry
-of a plaintext request has a different key and can apply the event twice.
-
-Rollback is safe before new traffic or dispatch only. Keep the new set
-offline and return to the untouched original binary and directory. Once
-the new set has accepted work, account for its log and external effects
-before switching back.

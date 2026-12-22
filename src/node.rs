@@ -318,19 +318,6 @@ impl Node {
         Ok(())
     }
 
-    /// Seal the offline single-voter rebuild after every group has elected and
-    /// committed in its current term. Consume the node so no further work can race.
-    pub(crate) fn finish_import(mut self) -> Result<()> {
-        self.check_running()?;
-        let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
-        for (partition, runtime) in &mut self.partitions {
-            if let Some(state) = runtime.final_commit()? {
-                journal.write(partition.prefix, vec![state])?;
-            }
-        }
-        journal.sync()
-    }
-
     fn prepare_batch(
         &mut self,
         mut replicate: impl FnMut(u64, &Request) -> bool,

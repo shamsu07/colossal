@@ -112,8 +112,8 @@ pkill -f "colossal node target/cluster/1"
 Start node 1 again with the same command and it catches up. To stop everything, run
 `pkill -f target/cluster; pkill -f examples/provider`.
 
-The other commands work on a stopped node: `backup`, `restore`, `replay` and `migrate-single`. Run
-`colossal` with no arguments to see what each one takes.
+The other commands work on a stopped node: `backup`, `restore` and `replay`. Run `colossal`
+with no arguments to see what each one takes.
 
 ## How it works
 

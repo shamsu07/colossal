@@ -13,7 +13,7 @@ trials](linux-checks.md) remain.
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Recover representative large partitions while measuring metadata size and disk headroom. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
-| Data compatibility | [Backup and restore](storage.md) of three stopped voters, plus a compacted single-voter legacy import. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
+| Data compatibility | [Backup and restore](storage.md) of three stopped voters. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
 
 ## Stages
 

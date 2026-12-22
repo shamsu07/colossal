@@ -1,17 +1,15 @@
-//! Reads the files of a stopped node: to back it up, to replay it, and to import the histories of
-//! nodes older than the shared journal.
+//! Reads the files of a stopped node, to back it up or to replay it.
 //!
 //! Nothing here creates, repairs or writes a file, so what it reads can be the only copy.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use raft::eraftpb::{ConfState, Entry, EntryType, HardState, Snapshot};
+use raft::eraftpb::Entry;
 
-use super::frame::checksum;
-use super::groups::{Group, decode, parse, short};
+use super::groups::{Group, parse, short};
 use super::{Locked, archive};
 use crate::{Error, Result};
 
@@ -160,95 +158,12 @@ pub(crate) fn history(
     Ok(report(None))
 }
 
-/// Import only a complete, small, single-voter history. Only a compacted snapshot
-/// carries the old membership. The old store and snapshot cannot establish the
-/// current retry digests or code bindings, so neither supplies any records.
-pub(crate) fn legacy_single(
-    path: &Path,
-    node: u64,
-    segments: &BTreeMap<u64, PathBuf>,
-) -> Result<(Vec<Entry>, HardState)> {
-    let invalid =
-        || Error::Corrupt("legacy journal: incomplete history or inconsistent term".into());
-    let mut budget = 64 << 20;
-    let mut read = |path: &Path| -> Result<Vec<u8>> {
-        let len = fs::metadata(path)?.len();
-        if len > budget {
-            return Err(Error::Unsupported("legacy partitions over 64 MiB"));
-        }
-        budget -= len;
-        Ok(fs::read(path)?)
-    };
-    let log = read(path)?;
-    let mut tail = log.as_slice();
-    let snapshot: Snapshot = decode(legacy_frame(&mut tail)?)?;
-    let meta = snapshot.get_metadata();
-    if meta.index == 0 || meta.conf_state != Some(ConfState::from((vec![node], vec![]))) {
-        return Err(Error::Unsupported(
-            "legacy partitions without a matching single-voter snapshot",
-        ));
-    }
-    let state: HardState = decode(&read(&path.with_extension("state"))?)?;
-    if state.vote != node || state.term == u64::MAX {
-        return Err(invalid());
-    }
-    let mut entries = Vec::new();
-    let mut term = 0;
-    for (&start, segment) in segments {
-        if start != entries.len() as u64 + 1 {
-            return Err(invalid());
-        }
-        let bytes = read(segment)?;
-        legacy_entries(&bytes, &mut entries, &mut term)?;
-    }
-    if entries.len() as u64 != meta.index || term != meta.term {
-        return Err(invalid());
-    }
-    legacy_entries(tail, &mut entries, &mut term)?;
-    if state.term < term || state.commit > entries.len() as u64 {
-        return Err(invalid());
-    }
-    Ok((entries, state))
-}
-
-fn legacy_entries(mut bytes: &[u8], entries: &mut Vec<Entry>, term: &mut u64) -> Result<()> {
-    while !bytes.is_empty() {
-        let entry: Entry = decode(legacy_frame(&mut bytes)?)?;
-        if entry.index != entries.len() as u64 + 1
-            || entry.term == 0
-            || entry.term < *term
-            || entry.entry_type != EntryType::EntryNormal as i32
-        {
-            return Err(Error::Corrupt("legacy journal: invalid entry".into()));
-        }
-        if entries.len() >= 100_000 {
-            return Err(Error::Unsupported("legacy partitions over 100,000 entries"));
-        }
-        *term = entry.term;
-        entries.push(entry);
-    }
-    Ok(())
-}
-
-fn legacy_frame<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let (crc, bytes) = rest.split_first_chunk().ok_or_else(short)?;
-    let (len, bytes) = bytes.split_first_chunk().ok_or_else(short)?;
-    let length = usize::try_from(u64::from_le_bytes(*len)).map_err(io::Error::other)?;
-    let (body, tail) = bytes.split_at_checked(length).ok_or_else(short)?;
-    if checksum(*len, body) != u32::from_le_bytes(*crc) {
-        return Err(Error::Corrupt(
-            "legacy journal: invalid frame checksum".into(),
-        ));
-    }
-    *rest = tail;
-    Ok(body)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs::OpenOptions;
 
     use prost::Message as _;
+    use raft::eraftpb::HardState;
 
     use super::super::Write;
     use super::super::frame::push_frame;

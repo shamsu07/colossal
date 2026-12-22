@@ -11,15 +11,7 @@ fn missing_or_unknown_arguments_list_every_subcommand() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let usage = String::from_utf8(output.stderr).unwrap();
-        for subcommand in [
-            "demo",
-            "node",
-            "replay",
-            "backup",
-            "restore",
-            "migrate-single",
-            "gateway",
-        ] {
+        for subcommand in ["demo", "node", "replay", "backup", "restore", "gateway"] {
             let line = format!("colossal {subcommand}");
             assert!(usage.contains(&line), "{subcommand} missing from {usage}");
         }
