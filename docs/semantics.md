@@ -1,0 +1,155 @@
+# How a cluster behaves
+
+What an operator or a client's author can rely on: when a send is durable, what a retry does, what
+an external call promises, and how a node recovers. The [architecture](design/architecture.md) says
+why, and the [limits](limits.md) give the budgets.
+
+## Partitions and delivery
+
+A fixed hash of the agent ID selects the partition. Every node holds every partition. Each
+partition elects its own leader. More partitions allow independent leaders and do not add
+storage capacity. Placement and membership are fixed.
+
+The sender journals each message with the step that produced it. New delivery, periodic resend
+and acknowledgement all stop at the committed sequence. A leader that loses its quorum cannot
+send a speculative payload under a sequence its successor will reuse. The receiver journals
+either admission or refusal before acknowledging. A refusal returns one bounce to the sender.
+A new leader reconstructs the committed outbox and resends pending mail.
+
+## Network and retries
+
+A leader serves after committing and locally applying an entry in its term. The server ticks
+every 100 ms and requests retransmission every ten ticks. It batches partition writes into one
+versioned write-ahead log. Partitions share a disk sync. Raft responses that depend on durability,
+client receipts and external effects wait for the required persistence and application.
+A [dedicated writer](storage.md#journal-writer) handles one batch at a time. The TCP loop
+can still handle heartbeats, workers and receipts for already durable entries during a sync.
+A checkpoint temporarily pauses Raft, new jobs and new gateway admissions for that partition.
+Flushes on one socket share a 256 KiB application write budget per poll turn.
+
+- A successful send acknowledges the input. The agent can still be waiting to execute it.
+- `Client::state` waits for a fresh Raft quorum and local application through the read index.
+  Reads in a batch share that round. A partition queues at most 1,024 reads. Local
+  `Node::state` and `Runtime::state` expose committed state that can be stale.
+- Persist your request ID before calling `Client::send_once` or `Client::grant_once`. Each
+  partition remembers the latest 100,000 distinct keyed requests across both methods, including
+  the original grant handle. A different request under the same ID is refused. After eviction
+  the same ID can execute again. A different partition has a separate window.
+- External listeners and clients require [mutual TLS](transport.md). A client can read,
+  send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
+  pinned peer can send Raft traffic or mail. Plaintext loopback trusts every local process.
+- Pending receipts are limited to 4,096 per node. A batch of state replies has a 64 MiB
+  allowance across partitions. Excess reads get `Busy` before loading another large state.
+
+## Workers and calls
+
+A fixed execution profile and the module bytes determine a SHA-256 revision. The first
+journaled work for a registered agent binds its ID to that revision and tenant. Reopening
+with a different binding fails. There is no in-place migration. A replacement worker retries
+an interrupted job once with the same inputs and a fresh attempt ID. Repeated failure or
+divergence stops execution and preserves the accepted event for recovery. A guest trap or
+fuel exhaustion ends that invocation.
+
+The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
+through partitions and ready agents. The worker queue accounts for time used per tenant.
+Before proposing, the server can reuse idle workers with the tenant's module already loaded.
+It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. If the
+writer is free, one new input and its only warm step can share a sync via an extra pipe poll
+of up to 50 µs. The OS can wake the node later. The time check cannot interrupt an individual
+pass. Cold starts and retries can overlap a pending sync. Workers retire after 30 seconds idle.
+Each startup handshake can still block the next turn for up to two seconds.
+Each run or replay step has a ten-second host deadline in addition to guest fuel.
+Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
+an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
+each and requires an invocation to finish by step 64. A budget rejection terminates that
+invocation and preserves the evidence for replay. See [execution limits](limits.md).
+
+`kv_get` sees the invocation's own writes, including across waits. `Done` commits them. A
+later trap discards them. Calls and messages released by an earlier committed step can already
+have happened. An invocation blocks later events until it finishes. Applications must account
+for both rules.
+
+### HTTP contract
+
+Pass `--idempotent-endpoints FILE` before agent specifications on every node. Each line contains
+four tab-separated fields in this order, with no header.
+
+```text
+1	amount	https://provider.example/amount	BEARER_TOKEN
+```
+
+Keep this file private and outside version control. Every node must agree on tenant, endpoint
+name and provider. The guest sends a name followed by an optional newline and POST body.
+The gateway uses HTTPS, allows plain HTTP on loopback for testing and refuses redirects.
+Register only providers that deduplicate `Idempotency-Key` atomically and return the original
+result for the entire recovery window. A crash after remote acceptance and before local
+commit can cause another HTTP attempt. A stable key alone cannot prevent duplicate charges.
+
+The gateway tracks queued, active and undrained calls by ID. Per node it admits 256 calls and
+64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
+result is limited to 8 MiB. Active calls reserve space for their largest possible responses
+in a 512 MiB budget shared with retained replies. Excess work waits by agent and call ID.
+On an ambiguous failure the server records a pause and logs IDs for reconciliation.
+Once committed, the pause survives restart and compaction. Trusted hosts can inspect
+`uncertain_call`, check the provider's
+receipt and supply a verified result via `resume` and `propose`. This is an embedding API.
+The TCP interface cannot resolve a disputed action.
+
+For a provider without idempotency, a trusted embedder can use `Runtime::claim_call`.
+Use a fresh token, propose the claim and wait for `Receipt::Committed(token)` before making
+one submission. Never send on an unknown receipt. A crash after commitment can leave zero
+or one physical submissions. The new leader keeps the call paused until it receives evidence.
+This cannot revoke an earlier host's authority to send. Fence that host before authorizing
+a replacement outside the runtime. The node CLI accepts only idempotent providers.
+
+## Admission
+
+The leader charges the full message and a fixed 32-byte envelope before admitting input. Each
+tenant has a 16 MiB admission threshold per partition for queued events and held mail.
+A full tenant receives `Busy`. Results bypass the input allowance. Unregistered client
+targets are refused. The lower-level runtime can still park records for agents registered
+later. Assigning parked records to a tenant and returning bounced mail can take it over
+the threshold. See [kernel limits](limits.md) for the partition and node budgets.
+
+Inter-partition credit starts at 64 KiB per receiving tenant and updates on acknowledgement.
+A sender probes for new credit every second. A held message that cannot fit at its sender
+bounces. A bounce cannot bounce again. Each partition reserves space for incoming traffic
+and applies a separate 32 MiB limit to results awaiting continuation. The server retries
+retained results while keeping other partitions eligible for gateway work. The
+[resource budgets](limits.md) cover logical work and buffers. They do not cap process RSS.
+
+## Storage and recovery
+
+Use `colossal backup DIR COPY` on a stopped node and `colossal restore COPY NEW_DIR` to
+restore into a new directory. Keep identity, membership and depth fixed. Preserve the original
+binary and data for rollback. The [storage guide](storage.md) describes which legacy
+single-voter histories can use `migrate-single`. Earlier bound execution profiles and legacy
+multi-voter histories require the matching binary. Never delete a store to force an upgrade.
+
+The journal batches small appends across partitions. It checks frame lengths and contents
+and can discard an incomplete final frame.
+A checksum failure requires repair from a known-good copy. A store records the journal identity,
+group and applied index in the same redb transaction as the writes. The store must cover the
+last local compaction and cannot lead the log. A missing required store fails startup. A shared
+write failure stops the node.
+
+Compaction syncs the store and archives trimmed entries before recording the snapshot. A leader
+keeps what its last compaction trimmed in memory. A follower that is behind by less catches up from
+those entries, and one further behind gets a copy of the store.
+A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice
+its live size. Node groups start compaction at 1 MiB of entries and standalone runtimes
+at 64 KiB. TCP streams stored values from a pinned read view into a replacement store.
+The [installation protocol](storage.md#peer-snapshot-recovery) keeps those values out of
+the Raft snapshot and journal. The [256 MiB limit](limits.md) still applies to metadata
+and to self-contained snapshots used by embedded callers.
+
+## Offline replay
+
+Run `colossal replay DIR/journal DEPTH ID:TENANT:WASM ...` on a stopped copy. Supply the
+original tenant and module. Replay runs the selected agents from recorded input and compares
+the outcomes without invoking providers. Mismatched revisions are reported without executing
+the replacement. A missing history, gap, divergence, unproven tail or zero executed steps gives
+a nonzero exit. A persisted commit index can lag a live quorum. An unverified tail needs
+independent evidence. A follower that installed a peer snapshot can lack earlier history.
+Replay and backup both check interrupted archive appends against later segments and
+the live journal. A conflicting overlap fails verification.

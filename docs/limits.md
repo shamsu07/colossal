@@ -67,9 +67,17 @@ and retain the 256 MiB limit **including** stored values.
 
 ## Deployment boundary
 
-The limits account for logical bytes in new work. Process memory also includes allocator
-capacity, registered agents and templates, Raft and storage copies, snapshots, transport,
-replay and worker processes. Size the deployment for those costs and measure peak resident
-memory under the expected workload. Pre-existing oversized data needs separate verification
-before upgrade. Embedded callers must drain outbound messages, receipts and results and
-return worker answers. A dropped job retains its slot until leadership changes or restart.
+The limits account for logical bytes in new work. Each partition also holds up to 1 MiB of
+committed values that its store has yet to write, and two stretches of its log: the entries since
+the last compaction, and those that compaction trimmed. A stretch grows to 1 MiB or to the size of
+the partition's snapshot, whichever is larger. Process memory also includes allocator capacity,
+registered agents and templates, Raft and storage copies, snapshots, transport, replay and worker
+processes. Size the deployment for those costs and measure peak resident memory under the expected
+workload.
+
+The archive of trimmed entries keeps every partition's whole history. Nothing deletes it, so its
+disk use grows with the work done, and there is no retention tool yet.
+
+Pre-existing oversized data needs separate verification before upgrade. Embedded callers must
+drain outbound messages, receipts and results and return worker answers. A dropped job retains
+its slot until leadership changes or restart.

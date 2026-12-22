@@ -54,11 +54,11 @@ compiler (`protoc`). The [toolchain file](rust-toolchain.toml) pins Rust and the
 git clone https://github.com/shamsu07/colossal.git
 cd colossal
 cargo build --release --locked --bins
-TMPDIR="$PWD/target" ./target/release/colossal
+./target/release/colossal demo
 ```
 
-The build produces both `colossal` and `colossal-worker`. Keep them together. Each run
-recreates `target/colossal-demo`.
+The build produces both `colossal` and `colossal-worker`. Keep them together. The demo runs in a
+temporary directory and removes it.
 
 Each counter gets two increments. It reads its count, asks the service how much to add,
 and waits. The demo drops the runtime while all 10,000 agents are waiting, then reopens
@@ -95,7 +95,7 @@ every partition.
 **External writes need provider support.** A provider can accept a request just before a
 node fails to record the response. The gateway sends a stable `Idempotency-Key`. Configure
 only providers that deduplicate that key and return the original result throughout the
-recovery window. See [workers and calls](docs/roadmap.md#3-workers-and-calls).
+recovery window. See [workers and calls](docs/semantics.md#workers-and-calls).
 
 For a closer look, start with the [Rust API](src/lib.rs). Embed a `Runtime` to control a
 single partition, or run a `Node` and use a `Client` over TCP. External connections require
@@ -107,7 +107,7 @@ single partition, or run a `Node` and use a `Client` over TCP. External connecti
 | --- | --- |
 | See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Architecture and design goals](docs/design/architecture.md) |
 | Configure a cluster | [Peer identity and tenant access](docs/transport.md) · [Resource limits](docs/limits.md) |
-| Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/roadmap.md#6-offline-replay) |
+| Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/semantics.md#offline-replay) |
 | Evaluate performance and failure recovery | [Measurements](docs/measurements.md#kernel-validation) · [Linux test procedure](docs/linux-checks.md) |
 
 ## Contributing
