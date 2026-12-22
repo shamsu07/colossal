@@ -133,6 +133,7 @@ fn random_faults_never_change_a_committed_entry() {
             9 if node.applied() > node.snapshot().0 => {
                 let applied = node.applied();
                 let state = built(&committed[..usize::try_from(applied).unwrap()]);
+                node.cover(applied);
                 node.compact(applied, state).unwrap();
             }
             // A node is cut off from the others for a while, or rejoins them.
@@ -229,6 +230,7 @@ fn a_follower_behind_by_one_compaction_needs_no_snapshot() {
                 }
             }
             let leader = nodes.get_mut(&1).unwrap();
+            leader.cover(leader.applied());
             leader.compact(leader.applied(), Vec::new()).unwrap();
         }
         away.advance();

@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::{fmt, mem};
 
 use raft::eraftpb::{Entry, Message, MessageType};
@@ -141,7 +142,9 @@ pub(crate) struct Checkpoint {
     index: u64,
     snapshot: Vec<u8>,
     /// What the snapshot covers.
-    entries: Vec<Entry>,
+    entries: Arc<Vec<Entry>>,
+    /// What the log has no more use for, for `sync` to free.
+    trimmed: Arc<Vec<Entry>>,
     store: Unsynced,
     archive: Archive,
 }
@@ -149,6 +152,7 @@ pub(crate) struct Checkpoint {
 impl Checkpoint {
     pub(crate) fn sync(&mut self) -> Result<()> {
         self.store.sync(self.start, self.index, &self.snapshot)?;
+        self.trimmed = Arc::default();
         self.archive.append(&self.entries)
     }
 }

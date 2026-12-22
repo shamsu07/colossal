@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 use std::mem;
+use std::sync::Arc;
 
 use raft::eraftpb::{
     ConfState, Entry, HardState, Message, MessageType, Snapshot, SnapshotMetadata,
@@ -106,7 +107,8 @@ impl Replica {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
             snapshot,
-            trimmed: Vec::new(),
+            trimmed: Arc::default(),
+            covered: Arc::default(),
             entries,
         };
         let config = Config {
@@ -441,14 +443,18 @@ impl Replica {
         self.node.store().bytes
     }
 
-    /// The entries that a snapshot through `index` covers.
-    pub(crate) fn covered(&self, index: u64) -> Vec<Entry> {
-        let log = self.node.store();
-        log.entries[..log.position(index + 1)].to_vec()
+    /// The entries that a snapshot through `index` covers, which this replica has applied. raft-rs
+    /// may read entries after what it has applied again. Next come those that the last compaction
+    /// trimmed, which the log has no more use for. Freeing them takes milliseconds, so the caller
+    /// can do it elsewhere.
+    pub(crate) fn cover(&mut self, index: u64) -> [Arc<Vec<Entry>>; 2] {
+        let log = self.node.mut_store();
+        let rest = log.entries.split_off(log.position(index + 1));
+        log.covered = Arc::new(mem::replace(&mut log.entries, rest));
+        [log.covered.clone(), mem::take(&mut log.trimmed)]
     }
 
-    /// Replaces the entries through `index`, which this replica has applied, with `state`: what
-    /// they built. raft-rs may read entries after what it has applied again, so they stay.
+    /// Replaces the entries through `index`, the last ones covered, with `state`: what they built.
     pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
         let log = self.node.store();
         let metadata = SnapshotMetadata {
@@ -473,9 +479,12 @@ struct Log {
     snapshot: Snapshot,
     /// What the last compaction trimmed. A follower that is behind by less catches up from these
     /// rather than from a copy of the whole store.
-    trimmed: Vec<Entry>,
+    trimmed: Arc<Vec<Entry>>,
+    /// The first entries after the snapshot, while a checkpoint shares them.
+    covered: Arc<Vec<Entry>>,
+    /// The entries after those.
     entries: Vec<Entry>,
-    /// What the entries' data adds up to.
+    /// What the data of the entries after the snapshot adds up to.
     bytes: usize,
 }
 
@@ -487,9 +496,9 @@ impl Log {
 
     /// Where entry `index` is, or would go, in `entries`.
     fn position(&self, index: u64) -> usize {
-        let position = index.checked_sub(self.first());
+        let position = index.checked_sub(self.first() + self.covered.len() as u64);
         let position = position.and_then(|position| usize::try_from(position).ok());
-        position.expect("raft-rs asks only for entries after the snapshot")
+        position.expect("raft-rs replaces only entries it hasn't applied")
     }
 
     fn append(&mut self, entries: &[Entry]) {
@@ -502,8 +511,7 @@ impl Log {
     }
 
     fn compact(&mut self, snapshot: Snapshot) {
-        let covered = self.position(snapshot.get_metadata().index + 1);
-        self.trimmed = self.entries.drain(..covered).collect();
+        self.trimmed = mem::take(&mut self.covered);
         let trimmed = self.trimmed.iter().map(|entry| entry.data.len());
         self.bytes -= trimmed.sum::<usize>();
         self.snapshot = snapshot;
@@ -521,11 +529,13 @@ impl Log {
         let position = index.checked_sub(self.oldest());
         let position = position.ok_or(raft::Error::Store(StorageError::Compacted))?;
         let position = usize::try_from(position).expect("the log fits in memory");
-        Ok(self.trimmed.iter().chain(&self.entries).skip(position))
+        let entries = self.trimmed.iter().chain(&*self.covered);
+        Ok(entries.chain(&self.entries).skip(position))
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
-        self.trimmed.clear();
+        self.trimmed = Arc::default();
+        self.covered = Arc::default();
         self.entries.clear();
         self.bytes = 0;
         self.snapshot = snapshot;
@@ -576,7 +586,8 @@ impl Storage for Log {
     }
 
     fn last_index(&self) -> raft::Result<u64> {
-        Ok(self.snapshot.get_metadata().index + self.entries.len() as u64)
+        let entries = self.covered.len() + self.entries.len();
+        Ok(self.snapshot.get_metadata().index + entries as u64)
     }
 
     fn snapshot(&self, request_index: u64, _: u64) -> raft::Result<Snapshot> {

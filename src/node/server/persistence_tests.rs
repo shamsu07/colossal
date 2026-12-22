@@ -467,11 +467,17 @@ fn a_leaders_snapshot_overtakes_a_checkpoint() {
         release.send(()).unwrap();
         finish(&mut node, writer)?;
         assert_eq!(node.runtime(id).store().unwrap().state(id)?["key"], "new");
+
+        // The log goes on from the snapshot.
+        node.runtime(id).receive(self::append(32, Vec::new()))?;
+        node.start_sync(writer, &mut server)?;
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
         Ok(())
     });
     drop(node);
     let node = Node::open(dir.path(), 2, cluster).unwrap();
-    assert_eq!(node.journal.as_ref().unwrap().store_range(0), (31, 31));
+    assert_eq!(node.journal.as_ref().unwrap().store_range(0), (31, 32));
 }
 
 #[test]

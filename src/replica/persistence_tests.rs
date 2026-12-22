@@ -74,6 +74,7 @@ fn batches_in_flight_each_release_what_waits_for_them() {
     assert_eq!(finish(&mut replica), [(1, 1)]);
     append(&mut replica, 2, 1, 2);
     submit(&mut replica);
+    replica.cover(1);
     replica.compact(1, Vec::new()).unwrap();
     submit(&mut replica);
     append(&mut replica, 3, 1, 3);
@@ -133,6 +134,7 @@ fn compaction_alone_cannot_acknowledge_a_later_ready() {
     append(&mut replica, 1, 1, 1);
     submit(&mut replica);
     assert_eq!(finish(&mut replica), [(1, 1)]);
+    replica.cover(1);
     replica.compact(1, Vec::new()).unwrap();
     assert!(matches!(
         replica.take_writes().as_slice(),

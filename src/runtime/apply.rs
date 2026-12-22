@@ -144,11 +144,13 @@ impl Runtime {
         let applied = self.replica.applied();
         if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
             let store = self.store.as_mut().ok_or(Error::Stopped)?;
+            let [entries, trimmed] = self.replica.cover(index);
             self.checkpoint = Some(Checkpoint {
                 start: self.replica.durable_start(),
                 index,
                 snapshot,
-                entries: self.replica.covered(index),
+                entries,
+                trimmed,
                 store: store.checkpoint(index)?,
                 archive: self.archive.take().expect("one checkpoint at a time"),
             });
