@@ -48,12 +48,16 @@ the other groups commit meanwhile. A failure on either thread stops the whole no
 The embedded APIs complete these operations one after the other.
 
 The journal's file ends in up to 4 MiB of zeros, which later batches overwrite. A sync then
-has only data to write, and never a new file length. Opening, backup and replay read as far
-as the zeros. A power cut can leave the last batch without some of its 512-byte sectors.
-Nothing in that batch was acknowledged, since its sync never returned, so opening drops it
-from the first damaged frame on. Every batch begins with a mark that the ones before it were
-synced. Damage with a mark after it stops the node, as does damage that no missing sector
-explains.
+has only data to write, except when a batch uses up the zeros and writes the next 4 MiB.
+Opening, backup and replay read as far as the zeros.
+
+A power cut can leave the last batch without some of its 512-byte sectors. Opening drops that
+batch from the first damaged frame on, which loses nothing acknowledged, since its sync never
+returned. Every batch begins with a mark that the ones before it were synced, and a rewritten
+file ends with one. Damage before the last mark stops the node and leaves the file as it was,
+as does damage that no missing sector explains. This relies on a drive that writes each
+512-byte sector whole and keeps what it has synced. If the drive loses a sector it had synced
+at the very end of the log, opening takes that for a power cut and drops acknowledged entries.
 
 The event loop polls both threads alongside sockets and worker pipes. It tracks
 the Raft updates and replies submitted by each group. A completion cannot

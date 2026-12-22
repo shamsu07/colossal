@@ -92,8 +92,9 @@ fn wal_v2_keeps_its_layout_across_rewrites() {
     journal.rewrite().unwrap();
     drop(journal);
     let rewritten = fs::read(&path).unwrap();
-    let (frames, zeros) = rewritten.split_at(V2.len());
+    let (frames, rest) = rewritten.split_at(V2.len());
     assert_eq!(frames, V2);
+    let zeros = rest.strip_prefix(mark(123).as_slice()).unwrap();
     assert!(zeros.iter().all(|&byte| byte == 0));
 
     let mut header = V2[16..66].to_vec();
@@ -142,6 +143,7 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     let mut large = entry(2, 2);
     large.data = vec![7; APPEND_TARGET + 1];
     let mut archive = journal.archive(0);
+    let start = journal.len;
     journal
         .write_batch([
             (0, vec![entries(1..=2, 1)]),
@@ -157,7 +159,7 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
         (sample.appends, sample.compactions, sample.syncs),
         (2, 1, 1)
     );
-    assert_eq!(sample.bytes, journal.len - journal.header.len() as u64);
+    assert_eq!(sample.bytes, journal.len - start);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4], None));
     journal.rewrite().unwrap();
     drop(journal);
@@ -376,6 +378,36 @@ fn a_sector_lost_after_its_sync_is_damage() {
 }
 
 #[test]
+fn a_sector_lost_where_no_batch_follows_is_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let mut journal = open(&path);
+    let batch = (1..=9).map(wide).collect();
+    journal.write(0, vec![Write::Entries(batch)]).unwrap();
+    journal.rewrite().unwrap();
+    // A build that wrote no marks left the same frames without the one at the end.
+    let mut unmarked = journal.header.clone();
+    for index in 1..=9 {
+        journal.frame(&mut unmarked, ENTRY, 0, &wide(index));
+    }
+    drop(journal);
+    let rewritten = fs::read(&path).unwrap();
+    for mut bytes in [rewritten, unmarked.clone()] {
+        bytes[2048..2560].fill(0);
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(Journal::open(&path), Err(Error::Corrupt(_))));
+        assert!(fs::read(&path).unwrap() == bytes, "kept for repair");
+    }
+
+    // Opening a whole one marks it, before a batch that could be torn.
+    fs::write(&path, &unmarked).unwrap();
+    let journal = open(&path);
+    assert_eq!(journal.len, (unmarked.len() + mark(0).len()) as u64);
+    drop(journal);
+    assert_eq!(saved(&path, 0).entries.len(), 9);
+}
+
+#[test]
 fn a_write_cut_short_at_the_end_of_the_file_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
@@ -397,10 +429,9 @@ fn appends_overwrite_zeros_until_they_run_out() {
     let path = dir.path().join("journal");
     let mut journal = open(&path);
     let size = || path.metadata().unwrap().len();
-    journal.write(0, vec![entries(1..=1, 1)]).unwrap();
     let reserved = size();
     assert_eq!(reserved, journal.len + RESERVE as u64);
-    journal.write(0, vec![entries(2..=2, 1)]).unwrap();
+    journal.write(0, vec![entries(1..=2, 1)]).unwrap();
     assert_eq!(size(), reserved);
     drop(journal);
 

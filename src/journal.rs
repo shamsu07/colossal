@@ -14,8 +14,8 @@
 //!
 //! Opening discards only what a power cut can leave: a last write that isn't all there. Its missing
 //! sectors are still zero, as etcd tells a torn record. Each batch starts with a mark that says the
-//! ones before it were synced, so damage with a mark after it is never taken for a torn write. Any
-//! other damage requires repair.
+//! ones before it were synced, and a rewritten file ends with one, so only damage after the last
+//! mark is taken for a torn write. Any other damage requires repair.
 //!
 //! Frames that later ones replace stay in the file until it is rewritten. Once the file is more
 //! than twice what is live, and at least 64 MiB, a sync writes the live frames to a new file and
@@ -271,6 +271,7 @@ impl Journal {
             layout: recorded,
             len,
             torn,
+            marked,
             groups,
             header,
         } = parse(&bytes)?;
@@ -292,7 +293,7 @@ impl Journal {
             .into_iter()
             .map(|(id, (saved, group))| ((id, saved), (id, group)))
             .unzip();
-        let journal = Self {
+        let mut journal = Self {
             path: path.to_path_buf(),
             file,
             id,
@@ -305,6 +306,10 @@ impl Journal {
             stopped: false,
             sample: None,
         };
+        // Until a file has a mark, nothing tells its synced frames from a torn write.
+        if !marked {
+            journal.rewrite()?;
+        }
         Ok((journal, saved))
     }
 
@@ -461,7 +466,7 @@ impl Journal {
 
     /// Writes the live frames to a new file, which takes the old one's place. Each group's go
     /// together: its snapshot, which starts the group's log there, its entries and its hard
-    /// state.
+    /// state. A mark follows them, since the new file is synced before it takes that place.
     fn rewrite(&mut self) -> Result<()> {
         let mut bytes = self.header.clone();
         let file = &self.file;
@@ -490,6 +495,7 @@ impl Journal {
                 span.at = at;
             }
         }
+        bytes.extend(mark(self.id));
         let len = bytes.len() as u64;
         bytes.resize(bytes.len() + RESERVE, 0);
         let new = self.path.with_extension("rewriting");

@@ -529,7 +529,7 @@ mod tests {
                 [Write::Install(_), Write::State(_)]
             ));
             let wal = dir.path().join("journal");
-            let before = wal.metadata().unwrap().len();
+            let before = end(&wal);
             let journal = node.journal.as_mut().unwrap();
             journal.write(0, writes).unwrap();
             journal.sync().unwrap();

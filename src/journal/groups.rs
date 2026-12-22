@@ -93,6 +93,8 @@ pub(super) struct Parsed<'a> {
     pub(super) len: u64,
     /// Whether an unfinished write follows, and not just zeros.
     pub(super) torn: bool,
+    /// Whether it has a mark, as all but older files do.
+    pub(super) marked: bool,
     pub(super) groups: BTreeMap<u64, (Saved, Group)>,
 }
 
@@ -109,11 +111,12 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
     if layout.len() < 26 || !(layout.len() - 18).is_multiple_of(8) || layout[1] > 1 {
         return Err(short());
     }
+    let mut marked = false;
     loop {
         let start = bytes.len() - rest.len();
         let at = start as u64;
         let Ok(Some(body)) = next_frame(&mut rest) else {
-            let torn = is_torn(bytes, start, id)?;
+            let torn = is_torn(bytes, start, id, marked)?;
             for (saved, group) in groups.values() {
                 if saved.state.commit > group.covered + group.entries.len() as u64 {
                     return Err(Error::Corrupt(
@@ -127,6 +130,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
                 header,
                 len: at,
                 torn,
+                marked,
                 groups,
             });
         };
@@ -136,6 +140,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
         };
         let (&kind, body) = body.split_first().ok_or_else(short)?;
         if kind == MARK {
+            marked = true;
             continue;
         }
         let (id, body) = body.split_first_chunk().ok_or_else(short)?;

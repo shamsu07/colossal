@@ -31,7 +31,7 @@ pub(super) fn encode_frame(out: &mut Vec<u8>, size: usize, encode: impl FnOnce(&
     frame[4..8].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// The frame that starts a batch of the journal `id`.
+/// The frame that says all before it in the journal `id` was synced.
 pub(super) fn mark(id: u128) -> Vec<u8> {
     let mut body = vec![MARK];
     body.extend(0_u64.to_le_bytes());
@@ -49,8 +49,9 @@ fn is_zero(bytes: &[u8]) -> bool {
 }
 
 /// Whether what follows the last whole frame, which ends at `at`, is a write that a power cut left
-/// unfinished, rather than just zeros. Fails if a power cut can't explain it.
-pub(super) fn is_torn(bytes: &[u8], at: usize, id: u128) -> Result<bool> {
+/// unfinished, rather than just zeros. Fails if a power cut can't explain it. A file with no mark
+/// before `at` doesn't say what was synced, so a missing sector there is damage.
+pub(super) fn is_torn(bytes: &[u8], at: usize, id: u128, marked: bool) -> Result<bool> {
     let tail = &bytes[at..];
     if is_zero(tail) {
         return Ok(false);
@@ -58,10 +59,7 @@ pub(super) fn is_torn(bytes: &[u8], at: usize, id: u128) -> Result<bool> {
     let mark = mark(id);
     let synced = tail.windows(mark.len()).any(|window| window == mark);
     match next_frame(&mut &*tail) {
-        Err(err) if synced || !has_unwritten_sector(bytes, at) => Err(err),
-        Ok(_) if synced => Err(Error::Corrupt(
-            "journal: a synced frame is cut short".into(),
-        )),
+        Err(err) if !marked || synced || !has_unwritten_sector(bytes, at) => Err(err),
         Ok(_) | Err(_) => Ok(true),
     }
 }
