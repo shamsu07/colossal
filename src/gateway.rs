@@ -2,33 +2,29 @@
 //! and credentials and nothing else of the node's (L5-D8). Agents never see them either.
 //!
 //! The node never waits on a call: it sends calls to the gateway and polls for their results, as
-//! it does for workers' answers. A gateway makes each call on a thread of its own, since a call
-//! mostly waits on the network, and answers it by id as soon as it returns.
-//!
-//! Before it takes its endpoints, a gateway locks itself down (see `sandbox`): it may connect out
-//! over IP and resolve names, but it can open no other file and reach no Unix socket. So a server
-//! whose response takes a gateway over gets one tenant's credentials, never the journal or another
-//! tenant's.
+//! it does for workers' answers.
 //!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
 //! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
 //! and return the original result for as long as an outstanding call can be recovered.
 
+mod process;
+
+pub use process::serve_gateway;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use std::{fmt, io, mem, thread};
+use std::{fmt, io, mem};
 
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
 use crate::agent::{Call, CallId, TenantId};
 use crate::child::Child;
-use crate::record::{Reader, put_bytes, read_frame, write_frame};
-use crate::sandbox::{Sandbox, lock_down};
+use crate::record::{Reader, put_bytes};
 use crate::{Error, Result};
 
 /// The runtime must be able to journal any result we accept.
@@ -356,117 +352,6 @@ fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
         return Err(Error::Corrupt("gateway: trailing result data".into()));
     }
     Ok((id, result))
-}
-
-/// Runs this process as a tenant's gateway: takes the tenant's endpoints, then makes the calls the
-/// node sends on stdin, each on a thread of its own, and answers each on stdout as it returns,
-/// until stdin closes.
-pub fn serve_gateway() -> Result<()> {
-    lock_down(Sandbox::Gateway)?;
-    write_frame(&mut io::stdout().lock(), &[])?;
-    let mut requests = io::stdin().lock();
-    let gateway = Gateway::new(Reader(&read_frame(&mut requests, u64::MAX)?))?;
-    thread::scope(|scope| {
-        loop {
-            let request = match read_frame(&mut requests, 16 + 8 + MAX_BODY as u64) {
-                Ok(request) => request,
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(err) => return Err(err.into()),
-            };
-            let mut request = Reader(&request);
-            let id = CallId(request.u128()?);
-            let body = request.bytes()?.to_vec();
-            let gateway = &gateway;
-            let thread = thread::Builder::new();
-            let made = thread.spawn_scoped(scope, move || answer(id, gateway.call(id, &body)));
-            if made.is_err() {
-                answer(id, Err(Failure::Unavailable));
-            }
-        }
-    })
-}
-
-fn answer(id: CallId, result: Result<Vec<u8>, Failure>) {
-    let mut frame = id.0.to_le_bytes().to_vec();
-    match result {
-        Ok(body) => {
-            frame.push(code::OK);
-            put_bytes(&mut frame, &body);
-        }
-        Err(Failure::Missing) => frame.push(code::MISSING),
-        Err(Failure::Insecure) => frame.push(code::INSECURE),
-        Err(Failure::Provider) => frame.push(code::PROVIDER),
-        Err(Failure::Oversized) => frame.push(code::OVERSIZED),
-        Err(Failure::Unavailable) => frame.push(code::UNAVAILABLE),
-    }
-    // If the node has gone, nothing waits for the answer.
-    let _ = write_frame(&mut io::stdout().lock(), &frame);
-}
-
-/// A tenant's endpoints, inside its gateway.
-struct Gateway {
-    http: ureq::Agent,
-    endpoints: HashMap<Vec<u8>, Endpoint>,
-}
-
-struct Endpoint {
-    url: String,
-    /// A bearer token.
-    credential: String,
-}
-
-impl Gateway {
-    fn new(mut endpoints: Reader<'_>) -> Result<Self> {
-        // Never follow a redirect: a server must not steer a credential elsewhere.
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(CALL_TIME))
-            .build();
-        let mut gateway = Self {
-            http: config.into(),
-            endpoints: HashMap::new(),
-        };
-        while !endpoints.0.is_empty() {
-            let name = endpoints.bytes()?.to_vec();
-            let endpoint = Endpoint {
-                url: endpoints.string()?,
-                credential: endpoints.string()?,
-            };
-            gateway.endpoints.insert(name, endpoint);
-        }
-        Ok(gateway)
-    }
-
-    /// Returns the response body.
-    fn call(&self, id: CallId, request: &[u8]) -> Result<Vec<u8>, Failure> {
-        let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
-            Some(newline) => (&request[..newline], &request[newline + 1..]),
-            None => (request, &[][..]),
-        };
-        let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
-        let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
-        let mut response = self
-            .http
-            .post(uri)
-            .header("Authorization", format!("Bearer {}", endpoint.credential))
-            .header("Idempotency-Key", id.to_string())
-            .send(body)
-            .map_err(|_| Failure::Provider)?;
-        if !response.status().is_success() {
-            return Err(Failure::Provider);
-        }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(MAX_BODY as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Failure::Provider)?;
-        if bytes.len() > MAX_BODY {
-            return Err(Failure::Oversized);
-        }
-        Ok(bytes)
-    }
 }
 
 /// `url` parsed, if a credential may be sent there: over HTTPS, or to this host.
