@@ -39,7 +39,8 @@ const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("po
 
 /// The state the log starts from, less what agents wrote, by the last entry it covers. Kept here,
 /// since writing megabytes to the journal would hold up every group's commits.
-const SNAPSHOT: TableDefinition<u64, &[u8]> = TableDefinition::new("snapshot");
+/// Each snapshot after its checksum, since redb checks what it reads only when it repairs a file.
+const SNAPSHOT: TableDefinition<u64, (u32, &[u8])> = TableDefinition::new("snapshot");
 
 /// Cache per store. A node with 16 partitions allows 256 MiB plus one receiving store.
 const CACHE: usize = 16 << 20;
@@ -71,7 +72,7 @@ impl Unsynced {
         let transaction = self.0.begin_write()?;
         let mut snapshots = transaction.open_table(SNAPSHOT)?;
         snapshots.retain(|kept, _| kept >= start)?;
-        snapshots.insert(index, snapshot)?;
+        snapshots.insert(index, (crc32fast::hash(snapshot), snapshot))?;
         drop(snapshots);
         // A durable commit covers the ones before it.
         Ok(transaction.commit()?)
@@ -282,10 +283,15 @@ fn checkpoint(
 fn read_snapshot(database: &dyn ReadableDatabase, group: u64, index: u64) -> Result<Vec<u8>> {
     let table = database.begin_read().map_err(Error::from)?;
     let table = table.open_table(SNAPSHOT).map_err(Error::from)?;
-    let bytes = table.get(index).map_err(Error::from)?;
-    bytes.map(|bytes| bytes.value().to_vec()).ok_or_else(|| {
-        RuntimeError::Corrupt(format!("store for group {group}: no snapshot {index}"))
-    })
+    let corrupt =
+        |what| RuntimeError::Corrupt(format!("store for group {group}: {what} snapshot {index}"));
+    let snapshot = table.get(index).map_err(Error::from)?;
+    let snapshot = snapshot.ok_or_else(|| corrupt("no"))?;
+    let (crc, bytes) = snapshot.value();
+    if crc32fast::hash(bytes) != crc {
+        return Err(corrupt("damaged"));
+    }
+    Ok(bytes.to_vec())
 }
 
 /// Check every checkpoint, including those a fresh node could rebuild. After a
@@ -442,6 +448,24 @@ mod tests {
         let staged = |index| verify_staged(&path, 5, 0, (8, 8), index);
         assert_eq!(staged(Some(8)).unwrap().unwrap(), b"8");
         assert!(matches!(staged(Some(4)), Err(RuntimeError::Corrupt(_))));
+    }
+
+    #[test]
+    fn a_damaged_snapshot_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
+        let snapshot = [7; 100];
+        let checkpoint = store.checkpoint(4).unwrap();
+        checkpoint.sync(0, 4, &snapshot).unwrap();
+        drop((checkpoint, store));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(100).position(|run| run == snapshot).unwrap();
+        bytes[at] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+
+        let store = Store::open(&path, 5, 0, 4, 4).unwrap();
+        assert!(matches!(store.snapshot(4), Err(RuntimeError::Corrupt(_))));
     }
 
     #[test]

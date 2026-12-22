@@ -60,6 +60,10 @@ snapshot until that batch is durable. The same thread prepares the store of an i
 snapshot. A failure on any thread stops the whole node. The embedded APIs complete these
 operations one after the other.
 
+Each snapshot has a checksum, and a damaged one stops the node or the backup that reads it. Agents'
+rows have none of their own. redb checks its pages only when it recovers a store that wasn't closed,
+so damage to a row at rest can go unnoticed.
+
 The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
 to write. Opening, backup and replay read as far as the zeros.
 

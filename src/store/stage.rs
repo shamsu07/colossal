@@ -142,7 +142,9 @@ impl Stage {
         let transaction = self.flush(None)?;
         let snapshots = transaction.open_table(SNAPSHOT);
         let mut snapshots = snapshots.map_err(Error::from)?;
-        snapshots.insert(index, snapshot).map_err(Error::from)?;
+        snapshots
+            .insert(index, (crc32fast::hash(snapshot), snapshot))
+            .map_err(Error::from)?;
         drop(snapshots);
         self.store.applied = index;
         self.store.commit(transaction)?;
