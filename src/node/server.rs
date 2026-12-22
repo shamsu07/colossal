@@ -20,7 +20,7 @@ use self::dispatch::Dispatch;
 use super::Node;
 use super::auth::{Channel, Tls, require_loopback};
 use super::buffer::Pool;
-use super::connection::{Connection, READ_BUDGET, READ_SIZE};
+use super::connection::{self, Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use super::writer::{self, Barrier, Work, Writer};
@@ -31,9 +31,11 @@ use crate::{Call, Error, Result};
 
 /// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
 const TICK: Duration = Duration::from_millis(100);
-pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
-/// How long to wait before connecting again to a peer that refused.
+/// How long to wait before dialling a peer again.
 const RECONNECT: Duration = Duration::from_secs(1);
+/// How long a peer may stay silent before its connection is given up on, as in etcd. A machine that
+/// loses power doesn't close it, and once the machine is back, TCP can take a minute to notice.
+const SILENCE: Duration = Duration::from_secs(5);
 const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
@@ -369,7 +371,8 @@ struct Server {
     connections: u64,
     /// Connections to peers, opened when there is something to send.
     peers: BTreeMap<u64, Connection>,
-    refused: BTreeMap<u64, Instant>,
+    /// When each peer was last dialled.
+    tried: BTreeMap<u64, Instant>,
     /// What one read takes from a socket, shared so that a quiet connection costs nothing.
     scratch: Box<[u8]>,
 }
@@ -402,7 +405,7 @@ impl Server {
             accepted: BTreeMap::new(),
             connections: 0,
             peers: BTreeMap::new(),
-            refused: BTreeMap::new(),
+            tried: BTreeMap::new(),
             scratch: vec![0; READ_SIZE].into(),
         })
     }
@@ -474,6 +477,7 @@ impl Server {
             self.accept();
         }
         self.incoming.expire();
+        let now = Instant::now();
         let ready: Vec<u64> = self
             .accepted
             .iter()
@@ -520,6 +524,11 @@ impl Server {
                         open = false;
                         break;
                     }
+                    if let Request::Raft(_, message) = &request
+                        && let Some(peer) = self.peers.get_mut(&message.from)
+                    {
+                        peer.heard = now;
+                    }
                     // Multiplexed peers can be carrying heartbeats for healthy groups.
                     // Limit each follower to one read budget (plus a final whole frame)
                     // behind the writer. Raft retries excess messages on its own.
@@ -545,7 +554,8 @@ impl Server {
         }
         // Peers never answer on our connections, so reading only tells when one closes.
         self.peers.retain(|_, connection| {
-            let open = !connection.wants_read() || connection.receive(&mut self.scratch);
+            let open = now.saturating_duration_since(connection.heard) < SILENCE
+                && (!connection.wants_read() || connection.receive(&mut self.scratch));
             connection
                 .received
                 .consume(connection.received.bytes().len());
@@ -640,7 +650,7 @@ impl Server {
     fn connect(&mut self, peer: u64) {
         if self.peers.contains_key(&peer)
             || self
-                .refused
+                .tried
                 .get(&peer)
                 .is_some_and(|at| at.elapsed() < RECONNECT)
         {
@@ -649,13 +659,12 @@ impl Server {
         let Some(address) = self.nodes.get(&peer) else {
             return;
         };
-        let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
-            .and_then(|stream| self.connection(stream, Some(peer)));
-        let Ok(connection) = connected else {
-            self.refused.insert(peer, Instant::now());
-            return;
-        };
-        self.peers.insert(peer, connection);
+        self.tried.insert(peer, Instant::now());
+        let dialled =
+            connection::dial(address).and_then(|stream| self.connection(stream, Some(peer)));
+        if let Ok(connection) = dialled {
+            self.peers.insert(peer, connection);
+        }
     }
 }
 

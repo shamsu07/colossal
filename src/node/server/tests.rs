@@ -107,6 +107,41 @@ fn sender(dir: &Path) -> (Node, Server, TcpStream, Message) {
     (node, server, reader, message)
 }
 
+/// A machine that loses power leaves its connections open.
+#[test]
+fn a_peer_that_goes_silent_is_dialled_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server, _silent, mut message) = sender(dir.path());
+    server.listener.set_nonblocking(true).unwrap();
+    let peer = message.to;
+    let start = Instant::now();
+    server.peers.get_mut(&peer).unwrap().heard = start;
+
+    let mut stream = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    (message.from, message.to) = (peer, node.id);
+    message.snapshot = None;
+    message.set_msg_type(MessageType::MsgHeartbeatResponse);
+    let request = Request::Raft(Partition::ALL, Box::new(message));
+    write_frame(&mut stream, &request.encode()).unwrap();
+    while server.peers[&peer].heard == start {
+        assert!(start.elapsed() < SILENCE);
+        server.dialled = true;
+        server.receive(&mut node).unwrap();
+    }
+
+    let long_ago = Instant::now().checked_sub(SILENCE).unwrap();
+    server.peers.get_mut(&peer).unwrap().heard = long_ago;
+    server.receive(&mut node).unwrap();
+    assert!(server.peers.is_empty());
+
+    let returned = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.nodes.insert(peer, returned.local_addr().unwrap());
+    server.connect(peer);
+    returned.accept().unwrap();
+    server.receive(&mut node).unwrap();
+    assert!(server.peers.contains_key(&peer));
+}
+
 /// Otherwise an entry waits for the leader's disk before a follower's can start.
 #[test]
 fn a_leader_sends_entries_while_its_disk_is_busy() {

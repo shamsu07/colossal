@@ -2,7 +2,11 @@
 //! in them. A turn reads and writes at most `READ_BUDGET` bytes, so no socket starves the rest.
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
+use std::time::Instant;
+
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::net::{AddressFamily, SocketType, sockopt};
 
 use super::Node;
 use super::auth::{Channel, Principal};
@@ -27,6 +31,34 @@ pub(super) struct Connection {
     overflow: bool,
     /// Whether to read this turn: the socket is ready, or the last read stopped early.
     pub(super) readable: bool,
+    /// When the peer that this was dialled to last sent something on a connection of its own.
+    pub(super) heard: Instant,
+}
+
+/// Starts connecting to `address`. A machine that is off doesn't answer, and the node's loop can't
+/// wait for it. Until the other end accepts, reads and writes would block.
+pub(super) fn dial(address: &SocketAddr) -> io::Result<TcpStream> {
+    let family = match address {
+        SocketAddr::V4(_) => AddressFamily::INET,
+        SocketAddr::V6(_) => AddressFamily::INET6,
+    };
+    let socket = rustix::net::socket(family, SocketType::STREAM, None)?;
+    // Workers and gateways must not inherit it.
+    fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
+    let stream = TcpStream::from(socket);
+    stream.set_nonblocking(true)?;
+    match rustix::net::connect(&stream, address) {
+        Ok(()) | Err(Errno::INPROGRESS) => Ok(stream),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Whether a socket can't go on yet. macOS says that one still connecting isn't connected.
+fn is_waiting(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::NotConnected
+    )
 }
 
 impl Connection {
@@ -38,6 +70,8 @@ impl Connection {
     ) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
+        // The other end may vanish without closing it, which would keep its place taken.
+        sockopt::set_socket_keepalive(&stream, true)?;
         Ok(Self {
             stream,
             tls: tls.map(Box::new),
@@ -46,6 +80,7 @@ impl Connection {
             write_budget: READ_BUDGET,
             overflow: false,
             readable: true,
+            heard: Instant::now(),
         })
     }
 
@@ -115,7 +150,7 @@ impl Connection {
                         return true;
                     }
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                Err(err) if is_waiting(&err) => {
                     self.readable = false;
                     return true;
                 }
@@ -172,7 +207,7 @@ impl Connection {
             match write {
                 Ok(0) => return false,
                 Ok(written) => sent += written,
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if is_waiting(&err) => break,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
@@ -188,8 +223,36 @@ mod tests {
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
+    use rustix::io::fcntl_getfd;
+
     use super::*;
-    use crate::record::put_bytes;
+    use crate::record::{put_bytes, read_frame};
+
+    #[test]
+    fn a_dialled_connection_sends_once_the_other_end_accepts() {
+        let open = |stream| Connection::open(stream, &Pool::new(), &Pool::new(), None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let start = Instant::now();
+        let stream = dial(&address).unwrap();
+        assert!(fcntl_getfd(&stream).unwrap().contains(FdFlags::CLOEXEC));
+        let mut connection = open(stream);
+        connection.send(&[7]);
+        while !connection.unsent.bytes().is_empty() {
+            assert!(connection.receive(&mut [0; 16]) && connection.flush());
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+        let (mut accepted, _) = listener.accept().unwrap();
+        assert_eq!(read_frame(&mut accepted, MAX_FRAME).unwrap(), [7]);
+
+        drop(listener);
+        if let Ok(stream) = dial(&address) {
+            let mut refused = open(stream);
+            while refused.receive(&mut [0; 16]) {
+                assert!(start.elapsed() < Duration::from_secs(5));
+            }
+        }
+    }
 
     #[test]
     fn repeated_flushes_share_one_turns_write_budget() {
