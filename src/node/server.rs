@@ -546,6 +546,8 @@ impl Server {
                         && self.peers.contains_key(&peer)
                         && runtime.leads(message.term)
                         && let Some(store) = runtime.store_mut()
+                        // Its flush would wait for the sync. Raft asks again.
+                        && !store.is_syncing()
                     {
                         let rows = store.rows()?;
                         self.outgoing = Some(Outgoing::start(partition, message, rows)?);

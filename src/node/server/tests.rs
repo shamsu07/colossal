@@ -1,7 +1,9 @@
 use std::io::Read;
 
+use raft::eraftpb::{ConfState, Message, Snapshot, SnapshotMetadata};
+
 use super::*;
-use crate::AgentId;
+use crate::{AgentId, Partition};
 
 #[test]
 fn queue_samples_report_the_charged_bytes_without_the_event() {
@@ -64,14 +66,11 @@ fn journal_samples_count_shared_syncs_and_reset() {
     ));
 }
 
-#[test]
-fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
-    use crate::Partition;
-    use raft::eraftpb::{ConfState, Message, Snapshot, SnapshotMetadata};
-
-    let dir = tempfile::tempdir().unwrap();
+/// A leader connected to a follower that is about to need its snapshot, the other end of the
+/// connection, and the message that sends it.
+fn sender(dir: &Path) -> (Node, Server, TcpStream, Message) {
     let group = Partition::ALL;
-    let mut node = crate::node::tests::elected_nodes(dir.path())
+    let node = crate::node::tests::elected_nodes(dir)
         .into_values()
         .find(|n| n.serves(group).is_some())
         .unwrap();
@@ -80,7 +79,7 @@ fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
     let mut server = Server::bind(node.id, &node.cluster.nodes, None).unwrap();
     let socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
     server.listener.set_nonblocking(false).unwrap();
-    let (mut reader, _) = server.listener.accept().unwrap();
+    let (reader, _) = server.listener.accept().unwrap();
     reader
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -103,6 +102,32 @@ fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
         ..Message::default()
     };
     message.set_msg_type(MessageType::MsgSnapshot);
+    (node, server, reader, message)
+}
+
+#[test]
+fn a_snapshot_waits_until_the_store_has_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server, _reader, message) = sender(dir.path());
+    let group = Partition::ALL;
+    let mut send = |node: &mut Node| {
+        let request = Request::Raft(group, Box::new(message.clone()));
+        node.messages.push((message.to, request));
+        server.send(node).unwrap();
+        server.outgoing.is_some()
+    };
+    let store = node.partitions.get_mut(&group).unwrap().store_mut();
+    let syncing = store.unwrap().checkpoint(0).unwrap();
+    assert!(!send(&mut node));
+    drop(syncing);
+    assert!(send(&mut node));
+}
+
+#[test]
+fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server, mut reader, mut message) = sender(dir.path());
+    let group = Partition::ALL;
     let runtime = node.partitions.get_mut(&group).unwrap();
     let mut scan = Outgoing::start(
         group,
@@ -114,7 +139,7 @@ fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
     server.outgoing = Some(scan);
 
     message.term += 1;
-    message.from = peer;
+    message.from = message.to;
     message.to = node.id;
     let stage = runtime.store().unwrap().stage().unwrap();
     runtime.receive_staged(message, stage).unwrap();

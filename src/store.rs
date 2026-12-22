@@ -183,10 +183,15 @@ impl Store {
             self.recent.entry(id).or_default().extend(state);
         }
         // redb has one writer, so a flush during a sync would wait for the disk.
-        if self.bytes < BUFFER || Arc::strong_count(&self.database) > 1 {
+        if self.bytes < BUFFER || self.is_syncing() {
             return Ok(());
         }
         self.flush()
+    }
+
+    /// Whether an [`Unsynced`] is out.
+    pub(crate) fn is_syncing(&self) -> bool {
+        Arc::strong_count(&self.database) > 1
     }
 
     /// Takes every write so far, through entry `index`, to be made durable.
