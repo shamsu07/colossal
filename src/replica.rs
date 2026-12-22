@@ -147,7 +147,7 @@ impl Replica {
     }
 
     /// Leads, and has committed an entry of its own term, so its log holds everything earlier
-    /// leaders committed (review 2.2).
+    /// leaders committed.
     pub(crate) fn can_serve(&self) -> bool {
         // Two peers can form a quorum before the new leader's disk finishes.
         // Do not resume agents until the current term is applied here too.

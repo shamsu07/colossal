@@ -31,7 +31,7 @@ offline migration and replay checks before accepting traffic. This release's
 `migrate-single` only imports the unbound per-partition format. Never replace
 a revision digest to force an upgrade.
 
-For future changes, keep the [v2 fixture](../src/journal.rs) readable, assign
+For future changes, keep the [v2 fixture](../src/journal/tests.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
