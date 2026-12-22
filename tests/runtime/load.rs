@@ -142,8 +142,10 @@ fn large_state_snapshot() {
         wait_for(&mut client, marker, 2);
     });
 
+    // The file ends in zeros kept for later batches.
     let wal = nodes.dir.path().join(lagging.to_string()).join("journal");
-    let wal_bytes = wal.metadata().unwrap().len();
+    let wal = fs::read(wal).unwrap();
+    let wal_bytes = wal.iter().rposition(|&byte| byte != 0).unwrap();
     assert!(
         wal_bytes < 2 << 20,
         "store copied into a {wal_bytes} byte WAL"
