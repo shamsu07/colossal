@@ -3,6 +3,8 @@ use std::io::Read;
 use raft::eraftpb::{ConfState, Message, Snapshot, SnapshotMetadata};
 
 use super::*;
+use crate::node::connection::MAX_FRAME;
+use crate::record::{read_frame, write_frame};
 use crate::{AgentId, Partition};
 
 #[test]
@@ -103,6 +105,49 @@ fn sender(dir: &Path) -> (Node, Server, TcpStream, Message) {
     };
     message.set_msg_type(MessageType::MsgSnapshot);
     (node, server, reader, message)
+}
+
+/// Otherwise an entry waits for the leader's disk before a follower's can start.
+#[test]
+fn a_leader_sends_entries_while_its_disk_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, server, mut follower, _) = sender(dir.path());
+    server.listener.set_nonblocking(true).unwrap();
+    let mut client = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let finished = std::sync::Mutex::new(finished);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let grant = Request::Grant {
+                holder: AgentId(1),
+                target: AgentId(1),
+            };
+            // One more than can be at the disk.
+            for _ in 0..=writer::SYNCS {
+                write_frame(&mut client, &grant.encode()).unwrap();
+                loop {
+                    let frame = read_frame(&mut follower, MAX_FRAME).unwrap();
+                    if let Ok(Request::Raft(_, message)) = Request::decode(&frame)
+                        && !message.entries.is_empty()
+                    {
+                        break;
+                    }
+                }
+            }
+            drop(finish);
+        });
+        let stopped = Writer::run(
+            |_| {
+                let _ = finished.lock().unwrap().recv();
+                Err(Error::Stopped)
+            },
+            |writer| {
+                let gateways = Gateways::new(Path::new("none"));
+                node.run_server(server, Path::new("none"), gateways, writer)
+            },
+        );
+        assert!(matches!(stopped, Err(Error::Stopped)));
+    });
 }
 
 #[test]

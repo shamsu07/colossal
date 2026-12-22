@@ -139,9 +139,12 @@ impl Node {
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
             checked = Instant::now();
-            if self.can_sync() {
-                dispatch.enqueue(self.start_sync(writer, &mut server)?);
-            }
+            dispatch.enqueue(if self.can_sync() {
+                self.start_sync(writer, &mut server)?
+            } else {
+                // A follower's disk may be ready before this one is.
+                self.replicate(&mut server)?
+            });
             server.send(self)?;
             dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;
@@ -151,7 +154,8 @@ impl Node {
         }
     }
 
-    fn start_sync(&mut self, writer: &Writer, server: &mut Server) -> Result<Vec<Call>> {
+    /// Proposes what this node has taken, and sends the followers what it leads.
+    fn replicate(&mut self, server: &mut Server) -> Result<Vec<Call>> {
         self.check_running()?;
         self.stopped = true;
         let calls = self.prepare_batch(|peer, request| {
@@ -160,11 +164,16 @@ impl Node {
                 return false;
             };
             connection.send(&request.encode());
-            if !connection.flush() {
-                server.peers.remove(&peer);
-            }
             true
         })?;
+        server.peers.retain(|_, connection| connection.flush());
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    fn start_sync(&mut self, writer: &Writer, server: &mut Server) -> Result<Vec<Call>> {
+        let calls = self.replicate(server)?;
+        self.stopped = true;
         for (read, runtime) in server.read_ahead.iter_mut().zip(self.partitions.values()) {
             if runtime.store().is_some() {
                 *read = 0;
