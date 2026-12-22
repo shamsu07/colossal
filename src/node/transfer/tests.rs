@@ -2,7 +2,7 @@ use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
 use std::path::Path;
 
 use super::*;
-use crate::journal::{Journal, Write};
+use crate::journal::Write;
 use crate::node::writer;
 use crate::store::Store;
 use crate::{Cluster, State};
@@ -129,7 +129,10 @@ fn interrupted_streams_never_splice_peers_or_publish_partial_rows() {
     node.propose().unwrap();
     drop(node);
     let journal = dir.path().join("journal");
-    assert!(end(&journal) < 1024, "the rows are in the store alone");
+    assert!(
+        end(&journal) < CHUNK as u64,
+        "the rows are in the store alone"
+    );
     let node = open(dir.path());
     assert_eq!(
         node.partitions[&partition]
@@ -160,7 +163,7 @@ fn an_earlier_sync_cannot_activate_or_acknowledge_a_staged_snapshot() {
         let mut vote = node.take_batch();
         assert!(!vote.is_empty());
         let journal = node.journal.as_mut().unwrap();
-        writer::commit(&mut vote, journal, Journal::sync).unwrap();
+        writer::commit(&mut vote, journal).unwrap();
 
         // The transfer finishes before the event loop observes the vote's sync.
         let runtime = node.partitions.get_mut(&Partition::ALL).unwrap();

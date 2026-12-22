@@ -33,7 +33,7 @@ fn a_journal_out_of_zeros_moves_to_the_next_file() {
     assert!(journal.start_next().is_none(), "nothing to prepare for yet");
     use_up_zeros(&mut journal);
     let size = path.metadata().unwrap().len();
-    assert_eq!(size, journal.len + RESERVE as u64, "grows without one");
+    assert_eq!(size, grown(&journal), "grows without one");
 
     // A crash left frames there, which the first piece clears away.
     fs::copy(&path, &next).unwrap();
@@ -86,7 +86,7 @@ fn a_mostly_live_journal_grows_and_keeps_the_next_file() {
     journal.give_next(ready(next));
     let written = fill(&mut journal);
     let size = path.metadata().unwrap().len();
-    assert_eq!(size, journal.len + RESERVE as u64);
+    assert_eq!(size, grown(&journal));
     assert!(journal.next.is_some());
 
     // What is live can also be longer than the next file.

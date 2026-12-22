@@ -413,10 +413,6 @@ impl Runtime {
         self.agents.get(&id).map(Agent::tenant)
     }
 
-    pub(crate) fn submitted(&self) -> bool {
-        self.replica.submitted()
-    }
-
     pub(crate) fn queued_for_disk(&self) -> bool {
         self.replica.queued_for_disk()
     }
@@ -446,7 +442,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// A shared journal must complete this batch before taking another one.
+    /// The caller may take more before this batch is durable, and must complete them in order.
     ///
     /// Only a group that installs a snapshot lends its store with the batch.
     pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Install>) {
@@ -463,7 +459,7 @@ impl Runtime {
                 *write = Write::Install(metadata);
                 install = Some(Install {
                     index,
-                    store: self.store.take().expect("one outstanding batch"),
+                    store: self.store.take().expect("one snapshot at a time"),
                     stage: Some((stage, data)),
                 });
             }
@@ -480,12 +476,15 @@ impl Runtime {
         self.store = Some(install.store);
     }
 
-    /// What [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
+    /// The oldest batch that [`Runtime::take_writes`] returned is durable. Returns the calls that have committed
     /// since.
     pub(crate) fn persisted(&mut self) -> Result<Vec<Call>> {
         self.change(|runtime| {
             runtime.replica.persisted();
             runtime.catch_up()?;
+            if runtime.store.is_none() {
+                return Ok(());
+            }
             for message in mem::take(&mut runtime.deferred) {
                 runtime.replica.receive(message)?;
                 runtime.catch_up()?;

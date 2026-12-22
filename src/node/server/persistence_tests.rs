@@ -1,6 +1,11 @@
-//! Drive the TCP loop with the journal deliberately stopped just before sync.
+//! Drive the TCP loop with the journal's writers deliberately held up.
 
+mod overlap;
+
+use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
+
+use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
 
 use super::*;
 use crate::journal::history;
@@ -12,19 +17,20 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 fn stalled(run: impl FnOnce(&Writer, Sender<()>) -> Result<()>) {
     let (release, resume) = channel();
+    let resume = Mutex::new(resume);
     Writer::run(
-        move |journal| {
-            resume.recv_timeout(LIMIT).unwrap();
-            journal.sync()
+        |batch| {
+            resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
+            writer::persist(batch)
         },
         |writer| run(writer, release),
     )
     .unwrap();
 }
 
-/// Waits for the batch the writer has.
+/// Waits for the batches the writer has.
 fn finish(node: &mut Node, writer: &Writer) -> Result<Vec<Call>> {
-    wait(node, writer, |node| node.journal.is_some())
+    wait(node, writer, |node| node.syncing.is_empty())
 }
 
 /// Waits for a leader's store to be ready to take the live one's place.
@@ -40,7 +46,7 @@ fn wait(node: &mut Node, writer: &Writer, done: impl Fn(&Node) -> bool) -> Resul
             .checked_duration_since(Instant::now())
             .expect("writer stalled");
         let timeout = Timespec::try_from(left).unwrap();
-        match event::poll(&mut writer.poll_fds(), Some(&timeout)) {
+        match event::poll(&mut writer.poll_fds(node.syncing.start), Some(&timeout)) {
             Ok(1..) => calls.extend(node.complete_sync(writer)?),
             Err(Errno::INTR) => {}
             other => panic!("missing journal wakeup: {other:?}"),
@@ -55,6 +61,56 @@ fn send(id: u128) -> Request {
         agent: AgentId(1),
         event: vec![1],
     }
+}
+
+/// Node 2 of a cluster whose other nodes don't run.
+fn follower(dir: &Path) -> (Node, Cluster) {
+    let cluster = Cluster {
+        depth: 0,
+        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
+    };
+    (Node::open(dir, 2, cluster.clone()).unwrap(), cluster)
+}
+
+/// From node 1, which leads in term 7.
+fn append(index: u64, data: Vec<u8>) -> Message {
+    let mut message = Message {
+        from: 1,
+        to: 2,
+        term: 7,
+        index: index - 1,
+        log_term: if index == 1 { 0 } else { 7 },
+        commit: index,
+        entries: vec![Entry {
+            index,
+            term: 7,
+            data,
+            ..Entry::default()
+        }],
+        ..Message::default()
+    };
+    message.set_msg_type(MessageType::MsgAppend);
+    message
+}
+
+/// The snapshot through entry `index`, from node 1.
+fn install(index: u64) -> Message {
+    let mut message = Message {
+        from: 1,
+        to: 2,
+        term: 7,
+        snapshot: Some(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
+                index,
+                term: 7,
+            }),
+        }),
+        ..Message::default()
+    };
+    message.set_msg_type(MessageType::MsgSnapshot);
+    message
 }
 
 #[test]
@@ -74,14 +130,14 @@ fn quorum_and_client_traffic_continue_during_a_stalled_sync() {
     stalled(|writer, release| {
         leader.receive(11, send(1))?;
         assert!(leader.start_sync(writer, &mut server)?.is_empty());
-        assert!(leader.journal.is_none());
+        assert_eq!(leader.syncing.len(), 1);
         let mut frame = Vec::new();
         put_bytes(&mut frame, &send(2).encode());
         socket.write_all(&frame)?;
         let deadline = Instant::now() + LIMIT;
         while leader.tokens < 2 {
             assert!(Instant::now() < deadline);
-            server.wait(writer.poll_fds().into_iter(), deadline)?;
+            server.wait(writer.poll_fds(0).into_iter(), deadline)?;
             server.receive(&mut leader)?;
         }
         assert_eq!(leader.held.len(), 2);
@@ -160,7 +216,6 @@ fn a_sync_error_stops_the_node_without_an_acknowledgement() {
 
 #[test]
 fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
-    use raft::eraftpb::{Entry, Message};
     let dir = tempfile::tempdir().unwrap();
     let cluster = Cluster {
         depth: 1,
@@ -190,6 +245,7 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
     stalled(|writer, release| {
         node.receive(0, append(groups[0], 1))?;
         node.start_sync(writer, &mut server)?;
+        node.next_sync = Instant::now() + 2 * LIMIT;
         node.receive(0, append(groups[0], 2))?;
         server.read_ahead[0] = READ_BUDGET;
         let mut frames = Vec::new();
@@ -199,7 +255,7 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
         let deadline = Instant::now() + LIMIT;
         while !node.partitions[&groups[1]].queued_for_disk() {
             assert!(Instant::now() < deadline);
-            server.wait(writer.poll_fds().into_iter(), deadline)?;
+            server.wait(writer.poll_fds(0).into_iter(), deadline)?;
             server.receive(&mut node)?;
         }
         assert!(node.take_messages().is_empty());
@@ -324,7 +380,7 @@ fn a_checkpoint_that_fails_stops_the_node() {
     let (mut node, mut server) = alone(dir.path());
     // The archive can't be made where a file is in the way.
     std::fs::write(dir.path().join("journal.archive"), b"").unwrap();
-    Writer::run(Journal::sync, |writer| {
+    Writer::run(writer::persist, |writer| {
         work(&mut node);
         node.start_sync(writer, &mut server)?;
         finish(&mut node, writer)?;
@@ -339,13 +395,8 @@ fn a_checkpoint_that_fails_stops_the_node() {
 
 #[test]
 fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
-    use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
     let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
-    };
-    let mut node = Node::open(dir.path(), 2, cluster.clone()).unwrap();
+    let (mut node, cluster) = follower(dir.path());
     let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
     let group = Partition::ALL;
     let id = AgentId(1);
@@ -353,22 +404,7 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
     runtime.stream_snapshots();
     let mut stage = runtime.store().unwrap().stage().unwrap();
     stage.insert(id, "key", "new").unwrap();
-    let mut snapshot = Message {
-        from: 1,
-        to: 2,
-        term: 7,
-        snapshot: Some(Snapshot {
-            data: Vec::new(),
-            metadata: Some(SnapshotMetadata {
-                conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
-                index: 31,
-                term: 7,
-            }),
-        }),
-        ..Message::default()
-    };
-    snapshot.set_msg_type(MessageType::MsgSnapshot);
-    runtime.receive_staged(snapshot, stage).unwrap();
+    runtime.receive_staged(install(31), stage).unwrap();
     let ack = |node: &mut Node, index| {
         let replies = node.take_messages();
         assert!(matches!(replies.as_slice(), [(1, Request::Raft(_, m))]
@@ -377,21 +413,8 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
     stalled(|writer, release| {
         node.start_sync(writer, &mut server)?;
         assert!(node.runtime(id).store().is_none());
-        let mut append = Message {
-            from: 1,
-            to: 2,
-            term: 7,
-            index: 31,
-            log_term: 7,
-            entries: vec![Entry {
-                index: 32,
-                term: 7,
-                ..Entry::default()
-            }],
-            ..Message::default()
-        };
-        append.set_msg_type(MessageType::MsgAppend);
-        node.receive(0, Request::Raft(group, Box::new(append)))?;
+        let append = Request::Raft(group, Box::new(append(32, Vec::new())));
+        node.receive(0, append)?;
         node.tick()?;
         assert!(node.take_messages().is_empty());
         prepare(&mut node, writer)?;
@@ -419,34 +442,12 @@ fn a_snapshot_ack_waits_for_the_store_and_a_later_append_waits_again() {
 
 #[test]
 fn a_leaders_snapshot_overtakes_a_checkpoint() {
-    use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
     let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: (1..=3).map(|id| (id, ([127, 0, 0, 1], 0).into())).collect(),
-    };
-    let mut node = Node::open(dir.path(), 2, cluster.clone()).unwrap();
+    let (mut node, cluster) = follower(dir.path());
     let id = AgentId(1);
     let mut large = crate::record::Batch::default();
     large.append_event(id, &crate::agent::Event::Message(vec![0; 1 << 20]));
-    let message = |kind, index| {
-        let mut message = Message {
-            from: 1,
-            to: 2,
-            term: 7,
-            commit: index,
-            ..Message::default()
-        };
-        message.set_msg_type(kind);
-        message
-    };
-    let mut append = message(MessageType::MsgAppend, 1);
-    append.entries.push(Entry {
-        index: 1,
-        term: 7,
-        data: large.into_bytes(),
-        ..Entry::default()
-    });
+    let append = append(1, large.into_bytes());
     node.runtime(id).receive(append).unwrap();
     let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
     stalled(|writer, release| {
@@ -457,16 +458,7 @@ fn a_leaders_snapshot_overtakes_a_checkpoint() {
 
         let mut stage = node.runtime(id).store().unwrap().stage()?;
         stage.insert(id, "key", "new")?;
-        let mut install = message(MessageType::MsgSnapshot, 0);
-        install.snapshot = Some(Snapshot {
-            data: Vec::new(),
-            metadata: Some(SnapshotMetadata {
-                conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
-                index: 31,
-                term: 7,
-            }),
-        });
-        node.runtime(id).receive_staged(install, stage)?;
+        node.runtime(id).receive_staged(install(31), stage)?;
         checkpoint.sync()?;
         node.runtime(id).checkpointed(checkpoint)?;
         node.start_sync(writer, &mut server)?;
@@ -495,8 +487,8 @@ fn server_exit_joins_the_writer_even_without_reading_its_completion() {
     node.runtime(AgentId(0)).campaign().unwrap();
     let synced = AtomicBool::new(false);
     let result = Writer::run(
-        |journal| {
-            journal.sync()?;
+        |batch| {
+            writer::persist(batch)?;
             synced.store(true, Ordering::Release);
             Ok(())
         },
@@ -513,7 +505,7 @@ fn server_exit_joins_the_writer_even_without_reading_its_completion() {
 }
 
 /// A node that leads alone, with one agent.
-fn alone(dir: &std::path::Path) -> (Node, Server) {
+fn alone(dir: &Path) -> (Node, Server) {
     let cluster = Cluster {
         depth: 0,
         nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
@@ -528,7 +520,7 @@ fn alone(dir: &std::path::Path) -> (Node, Server) {
 }
 
 /// A node with a journal long enough to need a next file.
-fn busy(dir: &std::path::Path) -> (Node, Server) {
+fn busy(dir: &Path) -> (Node, Server) {
     let (mut node, server) = alone(dir);
     for _ in 0..5 {
         work(&mut node);
@@ -554,7 +546,7 @@ fn a_busy_journal_moves_to_the_next_file_beside_commits() {
     let next = dir.path().join("journal.next");
     let (mut node, mut server) = busy(dir.path());
     assert!(!next.exists());
-    Writer::run(Journal::sync, |writer| {
+    Writer::run(writer::persist, |writer| {
         let deadline = Instant::now() + 6 * LIMIT;
         node.start_sync(writer, &mut server)?;
         // Commits go on while the zeros are written.
@@ -565,7 +557,7 @@ fn a_busy_journal_moves_to_the_next_file_beside_commits() {
         assert!(next.metadata()?.len() < 32 << 20, "still being written");
         while node.next.is_none() {
             assert!(Instant::now() < deadline);
-            server.wait(writer.poll_fds().into_iter(), deadline)?;
+            server.wait(writer.poll_fds(node.syncing.start).into_iter(), deadline)?;
             node.complete_sync(writer)?;
         }
         let size = next.metadata()?.len();
@@ -586,7 +578,7 @@ fn an_exit_does_not_wait_for_the_rest_of_the_next_file() {
     let dir = tempfile::tempdir().unwrap();
     let next = dir.path().join("journal.next");
     let (mut node, mut server) = busy(dir.path());
-    Writer::run(Journal::sync, |writer| {
+    Writer::run(writer::persist, |writer| {
         node.start_sync(writer, &mut server)?;
         Ok(())
     })
@@ -599,7 +591,7 @@ fn a_next_file_that_cannot_be_written_stops_the_node() {
     let dir = tempfile::tempdir().unwrap();
     let (mut node, mut server) = busy(dir.path());
     std::fs::create_dir(dir.path().join("journal.next")).unwrap();
-    Writer::run(Journal::sync, |writer| {
+    Writer::run(writer::persist, |writer| {
         node.start_sync(writer, &mut server)?;
         assert!(matches!(
             wait(&mut node, writer, |node| node.next.is_some()),

@@ -10,7 +10,8 @@ provider records until recovery is verified.
 
 | Source | Supported operation |
 | --- | --- |
-| Shared journal `COLWAL\0\x02`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
+| Shared journal `COLWAL\0\x03`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
+| Shared journal `COLWAL\0\x02` | As above. Opening rewrites it as `\x03`, which older builds refuse. Keep a backup for rollback. |
 | Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
 | Per-partition journals, shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
@@ -29,7 +30,7 @@ original build. Moving bound histories to profile 2 requires an explicit
 offline migration and replay checks before accepting traffic. Never
 replace a revision digest to force an upgrade.
 
-For future changes, keep the [v2 fixture](../src/journal/tests.rs) readable, assign
+For future changes, keep the [fixtures](../src/journal/tests/layout.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
@@ -37,48 +38,57 @@ replay evidence for its agents.
 
 ## Journal writer
 
-The TCP server gives one writer thread exclusive ownership of the locked journal
-for each batch. The writer writes the journal and completes its sync or rewrite, and
-activates any newly installed store before returning the batch.
+The TCP server hands each batch to one of three writer threads, so up to three sync at once.
+They start at least 333 µs apart. An input that arrives during a sync then waits for part of
+it, rather than for all of it and then for its own. Batches count as durable in the order they
+started. A power cut can keep a later one and lose an earlier one: opening then drops both, and
+neither was acknowledged.
 
-A second thread syncs what a compaction relies on: the group's store, with the snapshot its
+Two batches in one page wait for each other, so every batch fills whole 4 KiB pages of its own.
+Linux can also cache many neighbouring pages as one large folio, with the same effect. The zeros
+that batches overwrite therefore leave the page cache as soon as they are on disk.
+
+A batch goes alone if the file must first grow or be rewritten, or if it installs a leader's
+store. The writer then has exclusive ownership of the locked journal. It completes the sync or
+rewrite, and activates the new store before returning the batch.
+
+Another thread syncs what a compaction relies on: the group's store, with the snapshot its
 log will start from, and the entries it will trim, which go to the archive. The group goes on
 committing, applying and serving meanwhile. Once both are durable, the group trims its log in
 its next journal batch, which records only the snapshot's position. The store keeps the older
 snapshot until that batch is durable. The same thread prepares the store of an incoming
-snapshot. A failure on either thread stops the whole node. The embedded APIs complete these
+snapshot. A failure on any thread stops the whole node. The embedded APIs complete these
 operations one after the other.
 
 The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
 to write. Opening, backup and replay read as far as the zeros.
 
-Once a TCP server's journal has reached 4 MiB, the second thread also prepares the file that
-will take its place: 64 MiB of zeros at `journal.next`, 256 KiB to a sync. When the journal has
-used up its own zeros and at most half of it is live, the next sync writes the live frames over
-the start of that file and renames it over the journal. Until the rename the old file is whole.
-If the next file isn't ready or more than half is live, the sync adds 4 MiB of zeros to the
-file it has, and takes longer. The embedded APIs always do that. A `journal.next` left by a
-stopped node is cleared before its next use, and backups leave it out.
+Once a TCP server's journal has reached 4 MiB, that thread also prepares the file that will take its
+place: 64 MiB of zeros at `journal.next`, 256 KiB to a sync. When the journal has used up its own
+zeros and at most half of it is live, the next batch's sync writes the live frames over the start of
+that file and renames it over the journal. Until the rename the old file is whole. If the next file
+isn't ready or more than half is live, the sync adds 4 MiB of zeros to the file it has, and takes
+longer. The embedded APIs always do that. A `journal.next` left by a stopped node is cleared before
+its next use, and backups leave it out.
 
-A power cut can leave the last batch without some of its 512-byte sectors. Opening drops that
-batch from the first damaged frame on, which loses nothing acknowledged, since its sync never
-returned. Every batch begins with a mark that the ones before it were synced, and a rewritten
-file ends with one. Damage before the last mark stops the node and leaves the file as it was,
-as does damage that no missing sector explains. This relies on a drive that writes each
-512-byte sector whole and keeps what it has synced. If the drive loses a sector it had synced
+A power cut can leave the last batches without some of their 512-byte sectors. Opening drops
+everything from the first damaged frame on, which loses nothing acknowledged, since that batch's
+sync never returned. Every batch begins with a mark that says how much before it was synced, and a
+rewritten file ends with one. Damage to what a mark says was synced stops the node and leaves the
+file as it was, as does damage that no missing sector explains. This relies on a drive that writes
+each 512-byte sector whole and keeps what it has synced. If the drive loses a sector it had synced
 at the very end of the log, opening takes that for a power cut and drops acknowledged entries.
 
-The event loop polls both threads alongside sockets and worker pipes. It tracks
-the Raft updates and replies submitted by each group. A completion cannot
-release a later vote or append that still needs a write. Even if both followers
-acknowledge first, the leader waits for local durability and application before
-acknowledging that input. Tests [hold the writer at sync](../src/node/server/persistence_tests.rs)
-to exercise this ordering.
+The event loop polls these threads alongside sockets and worker pipes. It tracks the Raft updates
+and replies submitted by each group. A completion cannot release a later vote or append that still
+needs a write, or whose batch started later. Even if both followers acknowledge first, the leader
+waits for local durability and application before acknowledging that input. Tests [hold the writer
+at sync](../src/node/server/persistence_tests.rs) to exercise this ordering.
 
 A follower that installs a snapshot lends its store until its journal batch is durable.
 It defers incoming Raft messages within its [read budget](limits.md), and its ticks,
-until the new store is live. Other groups keep running. New durable batches still
-share one writer, and both threads share the drive. A stalled device can therefore
+until the new store is live. Other groups keep running. Every batch still waits for
+the ones before it, and all threads share the drive. A stalled device can therefore
 delay commits across the node. Normal store reads, buffered updates and decoding
 incoming snapshot blocks still run on the TCP thread.
 

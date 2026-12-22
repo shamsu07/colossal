@@ -19,7 +19,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::path::Path;
+use std::time::Instant;
 use std::{fmt, fs, mem};
 
 use raft::raw_node::is_local_msg;
@@ -64,12 +66,16 @@ pub struct Cluster {
 pub struct Node {
     id: u64,
     cluster: Cluster,
-    /// The TCP writer owns the journal while a batch is in flight.
+    /// The TCP writer owns the journal while a batch goes alone.
     journal: Option<Box<Journal>>,
     /// Groups whose new store is durable, for the next batch.
     prepared: Vec<writer::Group>,
     /// The journal's next file, once ready and until the journal is back from the writer.
     next: Option<Next>,
+    /// The batches that the TCP writer has, by number, oldest first.
+    syncing: Range<usize>,
+    /// When another may join them.
+    next_sync: Instant,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
@@ -125,6 +131,8 @@ impl Node {
             journal: Some(Box::new(journal)),
             prepared: Vec::new(),
             next: None,
+            syncing: 0..0,
+            next_sync: Instant::now(),
             stopped: false,
             partitions,
             next_partition: 0,
@@ -150,11 +158,12 @@ impl Node {
         self.check_running()?;
         self.stopped = true;
         self.ticks += 1;
+        let can_sync = self.can_sync();
         for runtime in self.partitions.values_mut() {
             // A stalled follower must not accumulate elections behind a
             // second unsynced Ready. Leaders still check their quorum.
             if runtime.store().is_none()
-                || (self.journal.is_none() && !runtime.is_serving() && runtime.queued_for_disk())
+                || (!can_sync && !runtime.is_serving() && runtime.queued_for_disk())
             {
                 continue;
             }
@@ -316,11 +325,23 @@ impl Node {
                 install.prepare()?;
             }
             let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
-            writer::commit(&mut batch, journal, Journal::sync)?;
+            writer::commit(&mut batch, journal)?;
             calls.extend(self.persisted(batch)?);
         }
         self.stopped = false;
         Ok(calls)
+    }
+
+    /// Whether a batch can start now, beside those that the writer has or alone.
+    fn can_sync(&self) -> bool {
+        self.syncing.is_empty()
+            || self.syncing.len() < writer::SYNCS
+                && !self.must_sync_alone()
+                && Instant::now() >= self.next_sync
+    }
+
+    fn must_sync_alone(&self) -> bool {
+        !self.prepared.is_empty() || !self.journal.as_ref().is_some_and(|it| it.has_room())
     }
 
     fn check_running(&self) -> Result<()> {
@@ -362,13 +383,10 @@ impl Node {
         Ok(calls)
     }
 
-    /// What each group has to write, except those whose last batch isn't durable yet.
+    /// What each group has to write.
     fn take_batch(&mut self) -> Vec<writer::Group> {
         let mut batch = Vec::new();
         for (&partition, runtime) in &mut self.partitions {
-            if runtime.submitted() {
-                continue;
-            }
             let (writes, install) = runtime.take_writes();
             if !writes.is_empty() {
                 batch.push(writer::Group {

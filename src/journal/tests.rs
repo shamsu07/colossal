@@ -2,7 +2,10 @@ use raft::eraftpb::SnapshotMetadata;
 
 use super::*;
 
+mod append;
+mod layout;
 mod next;
+mod power_cut;
 
 pub(super) fn entry(index: u64, term: u64) -> Entry {
     Entry {
@@ -67,51 +70,6 @@ pub(super) fn indexes(path: &Path) -> (Vec<u64>, Option<u64>) {
 }
 
 #[test]
-fn wal_v2_keeps_its_layout_across_rewrites() {
-    // An independent fixture. Voter 7, journal 123 and a committed no-op at term 3.
-    const V2: &[u8] = &[
-        0x69, 0x8b, 0xca, 0xa2, 0x0f, 0x4a, 0xc7, 0x23, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x43, 0x4f, 0x4c, 0x57, 0x41, 0x4c, 0x00, 0x02, 0x7b, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb8, 0xca, 0x27, 0xfe, 0xd1, 0x0a, 0x96, 0x4e, 0x0d,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x10, 0x03, 0x18, 0x01, 0xc5, 0xcd, 0x02, 0xbc, 0x4c, 0x35, 0xe2, 0xb6, 0x0f, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x08, 0x03, 0x10, 0x07, 0x18, 0x01,
-    ];
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    fs::write(&path, V2).unwrap();
-    let (mut journal, groups) = Journal::open_node(&path, 7, 0, &[7]).unwrap();
-    assert_eq!(journal.id(), 123);
-    assert_eq!(groups[&0].state.commit, 1);
-    assert_eq!(groups[&0].entries[0].term, 3);
-    let mut encoded = journal.header.clone();
-    journal.frame(&mut encoded, ENTRY, 0, &groups[&0].entries[0]);
-    journal.frame(&mut encoded, STATE, 0, &groups[&0].state);
-    assert_eq!(encoded, V2);
-    journal.rewrite().unwrap();
-    drop(journal);
-    let rewritten = fs::read(&path).unwrap();
-    let (frames, rest) = rewritten.split_at(V2.len());
-    assert_eq!(frames, V2);
-    let zeros = rest.strip_prefix(mark(123).as_slice()).unwrap();
-    assert!(zeros.iter().all(|&byte| byte == 0));
-
-    let mut header = V2[16..66].to_vec();
-    header[7] = 3;
-    let mut future = Vec::new();
-    push_frame(&mut future, &header);
-    fs::write(&path, &future).unwrap();
-    assert!(matches!(
-        Journal::open_node(&path, 7, 0, &[7]),
-        Err(Error::Unsupported(_))
-    ));
-    assert_eq!(fs::read(&path).unwrap(), future);
-}
-
-#[test]
 fn groups_come_back_apart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
@@ -143,7 +101,7 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     let mut journal = open(&path);
     journal.sample = Some(JournalSample::default());
     let mut large = entry(2, 2);
-    large.data = vec![7; APPEND_TARGET + 1];
+    large.data = vec![7; 64 << 10];
     let mut archive = journal.archive(0);
     let start = journal.len;
     journal
@@ -159,7 +117,7 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     let sample = journal.sample.as_ref().unwrap();
     assert_eq!(
         (sample.appends, sample.compactions, sample.syncs),
-        (2, 1, 1)
+        (1, 1, 1)
     );
     assert_eq!(sample.bytes, journal.len - start);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4], None));
@@ -286,147 +244,6 @@ fn a_streamed_checkpoint_is_required_before_and_after_rewrite() {
     assert_eq!(open(&path).store_range(0), (9, 9));
 }
 
-/// An entry that spans a few sectors, and holds the mark of another journal, as an agent might
-/// write one to pass for ours.
-fn wide(index: u64) -> Entry {
-    let mut entry = entry(index, 1);
-    entry.data.extend(mark(1));
-    entry.data.resize(1200, 7);
-    entry
-}
-
-/// Zeros the sector at `at` as far as `start`, before which a synced batch ends in it.
-fn unwrite(bytes: &mut [u8], at: usize, start: usize) {
-    bytes[at.max(start)..at + 512].fill(0);
-}
-
-#[test]
-fn a_power_cut_costs_only_the_batch_that_was_not_synced() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    journal
-        .write(0, vec![Write::Entries(vec![wide(1)])])
-        .unwrap();
-    journal.sync().unwrap();
-    let start = usize::try_from(journal.len).unwrap();
-    let batch: Vec<_> = (2..=4).map(wide).collect();
-    journal.write(0, vec![Write::Entries(batch)]).unwrap();
-    let end = usize::try_from(journal.len).unwrap();
-    drop(journal);
-    let whole = fs::read(&path).unwrap();
-    assert!(whole.len() > end, "zeros follow the frames");
-
-    let sectors: Vec<_> = (start / 512 * 512..end).step_by(512).collect();
-    for (nth, &lost) in sectors.iter().enumerate() {
-        // The disk can write a batch's sectors in any order, so lose one, or all from one on.
-        for last in [nth, sectors.len() - 1] {
-            let mut bytes = whole.clone();
-            for &sector in &sectors[nth..=last] {
-                unwrite(&mut bytes, sector, start);
-            }
-            fs::write(&path, bytes).unwrap();
-            let (mut journal, saved) = Journal::open(&path).unwrap();
-            let entries = &saved[&0].entries;
-            assert!((1..4).contains(&entries.len()), "sector {lost}");
-            assert!(
-                entries
-                    .iter()
-                    .eq(&(1..).map(wide).take(entries.len()).collect::<Vec<_>>())
-            );
-
-            // What the crash left of the batch must not follow what comes next.
-            let rest = usize::try_from(journal.len).unwrap();
-            assert!(
-                fs::read(&path).unwrap()[rest..]
-                    .iter()
-                    .all(|&byte| byte == 0)
-            );
-            let next = entries.len() as u64 + 1;
-            journal
-                .write(0, vec![self::entries(next..=next, 2)])
-                .unwrap();
-            drop(journal);
-            let (_, saved) = Journal::open(&path).unwrap();
-            assert_eq!(saved[&0].entries.len() as u64, next);
-            assert_eq!(saved[&0].entries.last(), Some(&entry(next, 2)));
-        }
-    }
-}
-
-#[test]
-fn a_sector_lost_after_its_sync_is_damage() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    let start = usize::try_from(journal.len).unwrap();
-    journal
-        .write(0, vec![Write::Entries(vec![wide(1), wide(2)])])
-        .unwrap();
-    journal.sync().unwrap();
-    let end = usize::try_from(journal.len).unwrap();
-    journal.write(0, vec![entries(3..=3, 1)]).unwrap();
-    drop(journal);
-    let whole = fs::read(&path).unwrap();
-    for sector in (start / 512 * 512..end / 512 * 512).step_by(512) {
-        let mut bytes = whole.clone();
-        unwrite(&mut bytes, sector, start);
-        fs::write(&path, &bytes).unwrap();
-        assert!(
-            matches!(Journal::open(&path), Err(Error::Corrupt(_))),
-            "sector {sector}"
-        );
-        assert!(fs::read(&path).unwrap() == bytes, "kept for repair");
-        assert!(history(&path, 3, 0, |_| Ok(())).is_err());
-    }
-}
-
-#[test]
-fn a_sector_lost_where_no_batch_follows_is_damage() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    let batch = (1..=9).map(wide).collect();
-    journal.write(0, vec![Write::Entries(batch)]).unwrap();
-    journal.rewrite().unwrap();
-    // A build that wrote no marks left the same frames without the one at the end.
-    let mut unmarked = journal.header.clone();
-    for index in 1..=9 {
-        journal.frame(&mut unmarked, ENTRY, 0, &wide(index));
-    }
-    drop(journal);
-    let rewritten = fs::read(&path).unwrap();
-    for mut bytes in [rewritten, unmarked.clone()] {
-        bytes[2048..2560].fill(0);
-        fs::write(&path, &bytes).unwrap();
-        assert!(matches!(Journal::open(&path), Err(Error::Corrupt(_))));
-        assert!(fs::read(&path).unwrap() == bytes, "kept for repair");
-    }
-
-    // Opening a whole one marks it, before a batch that could be torn.
-    fs::write(&path, &unmarked).unwrap();
-    let journal = open(&path);
-    assert_eq!(journal.len, (unmarked.len() + mark(0).len()) as u64);
-    drop(journal);
-    assert_eq!(saved(&path, 0).entries.len(), 9);
-}
-
-#[test]
-fn a_write_cut_short_at_the_end_of_the_file_is_dropped() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    journal.write(0, vec![entries(1..=2, 1)]).unwrap();
-    journal.file.set_len(journal.len - 1).unwrap();
-    drop(journal);
-    assert!(history(&path, 3, 0, |_| Ok(())).is_err(), "never repairs");
-
-    let mut journal = open(&path);
-    assert_eq!(saved(&path, 0).entries, [entry(1, 1)]);
-    journal.write(0, vec![entries(2..=2, 2)]).unwrap();
-    assert_eq!(saved(&path, 0).entries, [entry(1, 1), entry(2, 2)]);
-}
-
 #[test]
 fn appends_overwrite_zeros_until_they_run_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -434,7 +251,7 @@ fn appends_overwrite_zeros_until_they_run_out() {
     let mut journal = open(&path);
     let size = || path.metadata().unwrap().len();
     let reserved = size();
-    assert_eq!(reserved, journal.len + RESERVE as u64);
+    assert_eq!(reserved, grown(&journal));
     journal.write(0, vec![entries(1..=2, 1)]).unwrap();
     journal.sync().unwrap();
     assert_eq!(size(), reserved);
@@ -450,12 +267,17 @@ fn appends_overwrite_zeros_until_they_run_out() {
         large.data = vec![1; RESERVE];
         journal.write(0, vec![Write::Entries(vec![large])]).unwrap();
         journal.sync().unwrap();
-        assert_eq!(size(), journal.len + RESERVE as u64);
+        assert_eq!(size(), grown(&journal));
         journal.rewrite().unwrap();
-        assert_eq!(size(), journal.len + RESERVE as u64);
+        assert_eq!(size(), grown(&journal));
     }
     drop(journal);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+}
+
+/// How long the file is once it has grown to have room after its frames.
+fn grown(journal: &Journal) -> u64 {
+    journal.len.next_multiple_of(PAGE as u64) + RESERVE as u64
 }
 
 /// Where the file's zeros begin.
@@ -529,7 +351,7 @@ fn an_older_files_compaction_keeps_the_data_it_holds() {
     journal.write(0, vec![entries(1..=2, 1)]).unwrap();
     let mut frames = Vec::new();
     journal.frame(&mut frames, COMPACT, 0, &snapshot(1));
-    journal.append(&mut frames).unwrap();
+    journal.file.write_all_at(&frames, journal.len).unwrap();
     let saved = saved(&path, 0);
     assert_eq!((saved.snapshot, saved.stored), (snapshot(1), false));
 }

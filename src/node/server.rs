@@ -1,5 +1,5 @@
-//! One thread drives Raft and TCP, while writer threads persist one shared batch at a time and sync
-//! checkpoints. The event loop polls its sockets, the writers and its workers' pipes until
+//! One thread drives Raft and TCP, while writer threads persist the batches that the groups share
+//! and sync checkpoints. The event loop polls its sockets, the writers and its workers' pipes until
 //! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
 //! sends what it produces, framed as in `record`. External addresses require mutual TLS.
 //! Plaintext mode trusts every local caller, including peers.
@@ -23,9 +23,9 @@ use super::buffer::Pool;
 use super::connection::{Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
-use super::writer::{Barrier, Writer};
+use super::writer::{self, Barrier, Work, Writer};
 use crate::gateway::Gateways;
-use crate::journal::{Journal, JournalSample};
+use crate::journal::JournalSample;
 use crate::worker::Workers;
 use crate::{Call, Error, Result};
 
@@ -57,7 +57,7 @@ impl Node {
     fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
         let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
-        let result = Writer::run(Journal::sync, |writer| {
+        let result = Writer::run(writer::persist, |writer| {
             self.run_server(server, worker, gateways, writer)
         });
         // Losing the worker pool can strand jobs already handed to it.
@@ -85,15 +85,18 @@ impl Node {
         }
         let mut report_syncs = false;
         let mut next = Instant::now() + TICK;
+        let mut checked = Instant::now();
         loop {
-            let deadlines = [workers.deadline(), gateways.deadline()];
+            let sync = !self.syncing.is_empty() && self.next_sync > checked;
+            let sync = sync.then_some(self.next_sync);
+            let deadlines = [workers.deadline(), gateways.deadline(), sync];
             let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
             let previous = self.tokens;
             server.wait(
                 workers
                     .poll_fds()
                     .chain(gateways.poll_fds())
-                    .chain(writer.poll_fds()),
+                    .chain(writer.poll_fds(self.syncing.start)),
                 deadline,
             )?;
             dispatch.enqueue(self.complete_sync(writer)?);
@@ -135,7 +138,8 @@ impl Node {
             }
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
-            if self.journal.is_some() {
+            checked = Instant::now();
+            if self.can_sync() {
                 dispatch.enqueue(self.start_sync(writer, &mut server)?);
             }
             server.send(self)?;
@@ -166,6 +170,7 @@ impl Node {
                 *read = 0;
             }
         }
+        let alone = self.must_sync_alone();
         let mut batch = mem::take(&mut self.prepared);
         for (&partition, runtime) in &mut self.partitions {
             if let Some(checkpoint) = runtime.take_checkpoint() {
@@ -190,7 +195,14 @@ impl Node {
             if let Some(timing) = &mut self.timing {
                 timing.submit();
             }
-            writer.commit(self.journal.take().ok_or(Error::Stopped)?, batch)?;
+            let work = if alone {
+                Work::Alone(self.journal.take().ok_or(Error::Stopped)?)
+            } else {
+                Work::Beside(journal.stage(writer::take_writes(&mut batch)))
+            };
+            writer.commit(self.syncing.end, (work, batch))?;
+            self.syncing.end += 1;
+            self.next_sync = Instant::now() + writer::STAGGER;
         }
         self.stopped = false;
         Ok(calls)
@@ -211,15 +223,23 @@ impl Node {
             }
         }
         let mut calls = Vec::new();
-        if self.journal.is_none() {
-            let completion = writer.committed()?;
+        while !self.syncing.is_empty() {
+            let completion = writer.committed(self.syncing.start)?;
             if let Some(timing) = &mut self.timing {
                 timing.poll(completion.is_some());
             }
-            if let Some((journal, batch)) = completion {
-                self.journal = Some(journal);
-                calls = self.persisted(batch)?;
+            let Some((work, batch)) = completion else {
+                break;
+            };
+            self.syncing.start += 1;
+            match work {
+                Work::Beside(append) => {
+                    let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+                    journal.appended(&append);
+                }
+                Work::Alone(journal) => self.journal = Some(journal),
             }
+            calls.extend(self.persisted(batch)?);
         }
         self.stopped = false;
         Ok(calls)
@@ -233,7 +253,7 @@ impl Node {
                 break;
             }
             let jobs = self.take_up_to(workers.capacity())?;
-            let lone_input = self.journal.is_some()
+            let lone_input = self.can_sync()
                 && pass == 0
                 && matches!(jobs.as_slice(), [job] if job.result.is_none()
                     && self.lone_input_since(previous) == Some(job.agent));
@@ -492,7 +512,7 @@ impl Server {
                     if let Request::Raft(group, message) = &request
                         && let Some(runtime) = node.partitions.get(group)
                         && (runtime.store().is_none()
-                            || node.journal.is_none() && !runtime.leads(message.term))
+                            || !node.can_sync() && !runtime.leads(message.term))
                     {
                         let index = usize::try_from(group.prefix).expect("local partition");
                         let bytes = &mut self.read_ahead[index];

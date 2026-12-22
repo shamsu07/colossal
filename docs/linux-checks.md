@@ -120,10 +120,11 @@ to the log can delay a tick.
 Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
 requests a report every ten ticks. If a batch is still in flight, the report
 waits for the writer to return. Totals reset after each report. `bytes`
-counts new journal bytes and `appends` counts journal buffers written.
-`append_us` includes encoding and appends. `syncs` counts shared durability operations
+counts new journal bytes, with the gaps between batches, and `appends` counts batches.
+`append_us` is the time to encode them. `syncs` counts shared durability operations
 across partitions. `sync_us` and `max_sync_us` measure their total and longest
-elapsed times, including any `rewrites` and zeros added to the file. These timings
+elapsed times, including any `rewrites` and zeros added to the file. Up to three run at
+once, so the total can exceed the time between reports. These timings
 exclude the state store and the archive, whose syncs for each of the `compactions`
 run on another thread.
 Use the actual interval between timestamps when comparing busy time. Compare

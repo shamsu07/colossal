@@ -1,14 +1,14 @@
 //! Opt-in server-side timing. Keep receipt timestamps across reporting windows,
 //! bounded by the same tokens as the node's pending replies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Timing {
     receipts: BTreeMap<u64, Instant>,
-    submitted: Option<Instant>,
+    submitted: VecDeque<Instant>,
     sample: Sample,
 }
 
@@ -40,12 +40,12 @@ impl Timing {
     }
 
     pub(super) fn submit(&mut self) {
-        self.submitted = Some(Instant::now());
+        self.submitted.push_back(Instant::now());
     }
 
     pub(super) fn poll(&mut self, ready: bool) {
         if ready {
-            if let Some(start) = self.submitted.take() {
+            if let Some(start) = self.submitted.pop_front() {
                 self.sample.max_writer = self.sample.max_writer.max(start.elapsed());
             }
         } else {
@@ -98,12 +98,12 @@ fn a_window_keeps_pending_work_and_excludes_unknown_outcomes() {
     let mut out = Vec::new();
     timing.write(&mut out, 1, 2).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("pending_polls=1"));
-    assert!(timing.submitted.is_some());
+    assert!(!timing.submitted.is_empty());
     timing.poll(true);
     timing.release(1, false);
     timing.release(2, true);
     assert!(timing.receipts.is_empty());
-    assert!(timing.submitted.is_none());
+    assert!(timing.submitted.is_empty());
     assert_eq!(timing.sample.pending_polls, 0);
     assert_eq!(timing.sample.committed, 1);
     assert_eq!(timing.sample.unknown, 1);

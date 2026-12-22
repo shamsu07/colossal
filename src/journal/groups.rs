@@ -12,8 +12,8 @@ use std::os::unix::fs::FileExt;
 use prost::Message;
 use raft::eraftpb::{Entry, Snapshot};
 
-use super::frame::{is_torn, next_frame};
-use super::{BASE, COMPACT, ENTRY, FORMAT, MARK, RESTORE, STATE, Saved};
+use super::frame::{after_gap, is_torn, next_frame, next_start};
+use super::{BASE, COMPACT, ENTRY, FORMAT, FORMAT_WITHOUT_GAPS, MARK, RESTORE, STATE, Saved};
 use crate::{Error, Result};
 
 /// Where one group's live frames are.
@@ -110,8 +110,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
     let mut rest = bytes;
     let metadata = next_frame(&mut rest)?.ok_or_else(short)?;
     let header = &bytes[..bytes.len() - rest.len()];
+    let has_gaps = metadata.starts_with(FORMAT);
     let metadata = metadata
         .strip_prefix(FORMAT)
+        .or_else(|| metadata.strip_prefix(FORMAT_WITHOUT_GAPS))
         .ok_or(Error::Unsupported("older journal formats"))?;
     let (id, layout) = metadata.split_first_chunk().ok_or_else(short)?;
     let id = u128::from_le_bytes(*id);
@@ -123,7 +125,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
         let start = bytes.len() - rest.len();
         let at = start as u64;
         let Ok(Some(body)) = next_frame(&mut rest) else {
-            let torn = is_torn(bytes, start, id, marked)?;
+            if let Some(batch) = after_gap(bytes, start, id) {
+                rest = batch;
+                continue;
+            }
+            let next = if has_gaps {
+                next_start(bytes, start)
+            } else {
+                start
+            };
+            let torn = is_torn(bytes, next, id, marked)?;
             for (saved, group) in groups.values() {
                 if saved.state.commit > group.covered + group.entries.len() as u64 {
                     return Err(Error::Corrupt(

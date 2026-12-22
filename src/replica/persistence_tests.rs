@@ -67,6 +67,31 @@ fn a_sync_releases_only_its_own_appends() {
 }
 
 #[test]
+fn batches_in_flight_each_release_what_waits_for_them() {
+    let mut replica = follower();
+    append(&mut replica, 1, 1, 1);
+    submit(&mut replica);
+    assert_eq!(finish(&mut replica), [(1, 1)]);
+    append(&mut replica, 2, 1, 2);
+    submit(&mut replica);
+    replica.compact(1, Vec::new()).unwrap();
+    submit(&mut replica);
+    append(&mut replica, 3, 1, 3);
+    submit(&mut replica);
+    append(&mut replica, 4, 1, 4);
+
+    assert_eq!(finish(&mut replica), [(1, 2)]);
+    assert_eq!((replica.applied(), replica.durable_start()), (2, 0));
+    assert!(finish(&mut replica).is_empty());
+    assert_eq!((replica.applied(), replica.durable_start()), (2, 1));
+    assert_eq!(finish(&mut replica), [(1, 3)]);
+    assert!(replica.queued_for_disk());
+    submit(&mut replica);
+    assert_eq!(finish(&mut replica), [(1, 4)]);
+    assert_eq!(replica.applied(), 4);
+}
+
+#[test]
 fn a_heartbeat_waits_for_the_append_without_needing_a_second_sync() {
     let mut replica = follower();
     append(&mut replica, 1, 1, 0);

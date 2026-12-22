@@ -13,9 +13,13 @@
 //! that took 2.9 ms instead of 0.9 ms.
 //!
 //! Opening discards only what a power cut can leave: a last write that isn't all there. Its missing
-//! sectors are still zero, as etcd tells a torn record. Each batch starts with a mark that says the
-//! ones before it were synced, and a rewritten file ends with one, so only damage after the last
-//! mark is taken for a torn write. Any other damage requires repair.
+//! sectors are still zero, as etcd tells a torn record. Each batch starts with a mark that says how
+//! much before it was durable, and a rewritten file ends with one, so only damage after that is
+//! taken for a torn write. Any other damage requires repair.
+//!
+//! Threads can write several batches at once (see [`Append`]). A power cut may then keep a later one
+//! and lose an earlier one. Opening stops at the first that isn't all there, so nothing may rely on
+//! a batch until every batch before it is durable.
 //!
 //! Frames that later ones replace stay in the file until it is rewritten. Once the file is more
 //! than twice what is live, and at least 64 MiB, a sync writes the live frames to a new file and
@@ -30,6 +34,7 @@
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.
 
+mod append;
 pub(crate) mod archive;
 mod frame;
 mod groups;
@@ -37,17 +42,19 @@ mod next;
 mod offline;
 #[cfg(test)]
 mod tests;
+mod zeros;
 
+pub(crate) use append::Append;
 pub(crate) use archive::Archive;
-use frame::{encode_frame, mark, next_frame, push_frame};
-use groups::{Group, Parsed, Span, parse, read_span};
+use frame::{PAGE, encode_frame, mark, push_frame};
+use groups::{Group, Parsed, Span, parse};
 pub(crate) use next::Next;
 pub(crate) use offline::{Inspection, history};
+use zeros::{add_zeros, uncache_after};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
-use std::mem;
 use std::os::unix::fs::{FileExt as _, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -61,10 +68,6 @@ use crate::{Error, Result};
 /// is this long.
 const MIN_REWRITE: u64 = 64 << 20;
 
-/// Coalesce small appends across partitions without accumulating a whole
-/// node's worth of large frames. Never split a frame to meet this target.
-const APPEND_TARGET: usize = 64 << 10;
-
 /// How many zeros go after the last frame when the file has run out of them. More would hold up the
 /// sync that writes them for longer, and fewer would hold up more syncs.
 const RESERVE: usize = 4 << 20;
@@ -77,11 +80,14 @@ const RESTORE: u8 = 3;
 /// A snapshot that replaces the log and requires a local store checkpoint.
 /// Used by rewrites and by peer transfers with a separately synced store.
 const BASE: u8 = 4;
-/// Starts a batch, once every batch before it is durable. Holds the journal's id, which agents
-/// can't know, so nothing they write passes for one.
+/// Starts a batch. Holds the journal's id, which agents can't know, so nothing they write passes
+/// for one.
 const MARK: u8 = 5;
 
-const FORMAT: &[u8; 8] = b"COLWAL\0\x02";
+const FORMAT: &[u8; 8] = b"COLWAL\0\x03";
+/// No gaps between batches. Opening rewrites such a file, since a build that expects none would
+/// drop what follows one.
+const FORMAT_WITHOUT_GAPS: &[u8; 8] = b"COLWAL\0\x02";
 
 /// The kind and the group, before a frame's protobuf.
 const HEADER: usize = 9;
@@ -95,8 +101,8 @@ pub(crate) struct Journal {
     len: u64,
     /// The file's length, which is zeros from `len` on.
     reserved: u64,
-    /// Whether everything written is durable, so that the next batch starts with a mark.
-    synced: bool,
+    /// How much of the file is durable.
+    synced: u64,
     groups: BTreeMap<u64, Group>,
     /// The length at which the file may be mostly dead: twice what was live when last counted.
     rewrite_at: u64,
@@ -119,6 +125,14 @@ pub(crate) struct JournalSample {
     pub(crate) sync: Duration,
     pub(crate) longest: Duration,
     pub(crate) rewrites: u64,
+}
+
+impl JournalSample {
+    fn record_sync(&mut self, took: Duration) {
+        self.syncs += 1;
+        self.sync += took;
+        self.longest = self.longest.max(took);
+    }
 }
 
 /// What the journal holds of one group: the snapshot its log starts from, the entries after it,
@@ -268,13 +282,9 @@ impl Journal {
         };
         let mut file = Locked::at(file, path)?;
         let bytes = if new {
-            let mut body = FORMAT.to_vec();
             let mut id = [0; 16];
             getrandom::fill(&mut id).map_err(io::Error::other)?;
-            body.extend(id);
-            body.extend(&layout);
-            let mut bytes = Vec::new();
-            push_frame(&mut bytes, &body);
+            let bytes = header(u128::from_le_bytes(id), &layout);
             file.write_all(&bytes)?;
             bytes
         } else {
@@ -287,7 +297,7 @@ impl Journal {
             torn,
             marked,
             groups,
-            header,
+            header: found,
         } = parse(&bytes)?;
         if layout != recorded {
             return Err(Error::Corrupt(
@@ -303,6 +313,7 @@ impl Journal {
         // the OS cache. Make the recovered log durable before promoting any store.
         file.sync_all()?;
         sync_dir(path)?;
+        uncache_after(&file, len);
         let (saved, groups) = groups
             .into_iter()
             .map(|(id, (saved, group))| ((id, saved), (id, group)))
@@ -311,10 +322,10 @@ impl Journal {
             path: path.to_path_buf(),
             file,
             id,
-            header: header.to_vec(),
+            header: header(id, &layout),
             len,
             reserved,
-            synced: true,
+            synced: len,
             groups,
             rewrite_at: MIN_REWRITE,
             next: None,
@@ -323,7 +334,7 @@ impl Journal {
             sample: None,
         };
         // Until a file has a mark, nothing tells its synced frames from a torn write.
-        if !marked {
+        if !marked || journal.header != found {
             journal.rewrite()?;
         }
         Ok((journal, saved))
@@ -339,31 +350,54 @@ impl Journal {
         groups: impl IntoIterator<Item = (u64, Vec<Write>)>,
     ) -> Result<()> {
         self.change(|journal| {
-            let start = journal
-                .sample
-                .as_ref()
-                .map(|_| (Instant::now(), journal.len));
-            let mut frames = Vec::new();
-            if mem::take(&mut journal.synced) {
-                frames = mark(journal.id);
-            }
-            for (id, writes) in groups {
-                for write in writes {
-                    journal.write_one(&mut frames, id, write)?;
-                }
-            }
-            journal.append(&mut frames)?;
-            if let (Some(sample), Some((start, len))) = (&mut journal.sample, start)
-                && journal.len > len
-            {
-                sample.append += start.elapsed();
-                sample.bytes += journal.len - len;
-            }
-            Ok(())
+            let append = journal.stage(groups);
+            Ok(journal.file.write_all_at(&append.bytes, append.at)?)
         })
     }
 
-    fn write_one(&mut self, frames: &mut Vec<u8>, id: u64, write: Write) -> Result<()> {
+    /// Whether the next batch can be staged for another thread. Otherwise the file has to grow or
+    /// be rewritten, and [`Journal::sync`] does that once every batch staged is durable.
+    pub(crate) fn has_room(&self) -> bool {
+        self.len < self.rewrite_at && self.len <= self.reserved
+    }
+
+    /// Puts together a batch for the caller to write, which can be beside those staged before it.
+    pub(crate) fn stage(&mut self, groups: impl IntoIterator<Item = (u64, Vec<Write>)>) -> Append {
+        let start = Instant::now();
+        let end = self.len;
+        let at = end.next_multiple_of(PAGE as u64);
+        self.len = at;
+        let mut bytes = mark(self.id, at - self.synced, at - end);
+        for (id, writes) in groups {
+            for write in writes {
+                self.write_one(&mut bytes, id, write);
+            }
+        }
+        self.len += bytes.len() as u64;
+        bytes.resize(bytes.len().next_multiple_of(PAGE), 0);
+        if let Some(sample) = &mut self.sample {
+            sample.appends += 1;
+            sample.append += start.elapsed();
+            sample.bytes += self.len - end;
+        }
+        Append {
+            path: self.path.clone(),
+            at,
+            end: self.len,
+            bytes,
+            took: Duration::ZERO,
+        }
+    }
+
+    /// `append` is durable, and so is every batch staged before it.
+    pub(crate) fn appended(&mut self, append: &Append) {
+        self.synced = append.end;
+        if let Some(sample) = &mut self.sample {
+            sample.record_sync(append.took);
+        }
+    }
+
+    fn write_one(&mut self, frames: &mut Vec<u8>, id: u64, write: Write) {
         match write {
             Write::Entries(entries) => {
                 for entry in entries {
@@ -371,9 +405,6 @@ impl Journal {
                     let group = self.groups.entry(id).or_default();
                     let placed = group.entry(entry.index, span);
                     placed.expect("raft-rs appends after the snapshot, with no gap");
-                    if frames.len() >= APPEND_TARGET {
-                        self.append(frames)?;
-                    }
                 }
             }
             Write::State(state) => {
@@ -403,28 +434,6 @@ impl Journal {
                 group.minimum = index;
             }
         }
-        if frames.len() >= APPEND_TARGET {
-            self.append(frames)?;
-        }
-        Ok(())
-    }
-
-    fn append(&mut self, frames: &mut Vec<u8>) -> Result<()> {
-        if frames.is_empty() {
-            return Ok(());
-        }
-        self.file.write_all_at(frames, self.len)?;
-        self.len += frames.len() as u64;
-        // A large snapshot must not stay resident.
-        if frames.capacity() > 2 * APPEND_TARGET {
-            *frames = Vec::new();
-        } else {
-            frames.clear();
-        }
-        if let Some(sample) = &mut self.sample {
-            sample.appends += 1;
-        }
-        Ok(())
     }
 
     /// Adds a frame to `frames`, which go at the end of the file, and returns where it will be.
@@ -467,12 +476,9 @@ impl Journal {
     pub(crate) fn sync(&mut self) -> Result<()> {
         let start = self.sample.as_ref().map(|_| Instant::now());
         self.change(Self::sync_or_rewrite)?;
-        self.synced = true;
+        self.synced = self.len;
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
-            let elapsed = start.elapsed();
-            sample.syncs += 1;
-            sample.sync += elapsed;
-            sample.longest = sample.longest.max(elapsed);
+            sample.record_sync(start.elapsed());
         }
         Ok(())
     }
@@ -492,63 +498,10 @@ impl Journal {
             }
         }
         if full {
-            self.file.write_all_at(&vec![0; RESERVE], self.len)?;
-            self.reserved = self.len + RESERVE as u64;
+            self.reserved = add_zeros(&self.file, self.len, RESERVE)?;
+            return Ok(());
         }
         Ok(self.file.sync_data()?)
-    }
-
-    /// Writes the live frames to a new file, which takes the old one's place. Each group's go
-    /// together: its snapshot, which starts the group's log there, its entries and its hard
-    /// state. A mark follows them, since the new file is synced before it takes that place.
-    fn rewrite(&mut self) -> Result<()> {
-        let mut bytes = self.header.clone();
-        let file = &self.file;
-        for group in self.groups.values_mut() {
-            if let Some(span) = &mut group.snapshot {
-                let frame = read_span(file, *span)?;
-                let mut body = next_frame(&mut frame.as_slice())?
-                    .ok_or_else(|| Error::Corrupt("journal: a live frame changed".into()))?
-                    .to_vec();
-                if body[0] == COMPACT {
-                    body[0] = BASE;
-                }
-                let at = bytes.len() as u64;
-                push_frame(&mut bytes, &body);
-                *span = Span {
-                    at,
-                    len: bytes.len() as u64 - at,
-                };
-            }
-            for span in group.entries.iter_mut().chain(&mut group.state) {
-                let at = bytes.len() as u64;
-                let frame = read_span(file, *span)?;
-                next_frame(&mut frame.as_slice())?
-                    .ok_or_else(|| Error::Corrupt("journal: a live frame changed".into()))?;
-                bytes.extend(frame);
-                span.at = at;
-            }
-        }
-        bytes.extend(mark(self.id));
-        let len = bytes.len() as u64;
-        let next = self.next.take();
-        let (new, file, reserved) = if let Some(Next { path, file, len }) = next {
-            (path, file.expect("a ready file"), len)
-        } else {
-            bytes.resize(bytes.len() + RESERVE, 0);
-            let new = self.path.with_extension("rewriting");
-            let file = create(&new)?;
-            (new, file, bytes.len() as u64)
-        };
-        file.write_all_at(&bytes, 0)?;
-        file.sync_all()?;
-        fs::rename(&new, &self.path)?;
-        // A renamed file survives a machine crash only once its directory entry is on disk too.
-        sync_dir(&self.path)?;
-        self.file = file;
-        self.len = len;
-        self.reserved = reserved.max(len);
-        Ok(())
     }
 
     /// Fail-stop: if a change fails, memory may no longer match the file, so the journal refuses
@@ -564,10 +517,13 @@ impl Journal {
     }
 }
 
-fn create(path: &Path) -> Result<Locked> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).truncate(true).create(true);
-    Ok(Locked::new(options.open(path)?)?)
+fn header(id: u128, layout: &[u8]) -> Vec<u8> {
+    let mut body = FORMAT.to_vec();
+    body.extend(id.to_le_bytes());
+    body.extend(layout);
+    let mut frame = Vec::new();
+    push_frame(&mut frame, &body);
+    frame
 }
 
 /// A missing journal alongside old stores is an incomplete restore or a pre-shared-WAL node.

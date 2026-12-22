@@ -22,7 +22,7 @@ A leader serves after committing and locally applying an entry in its term. The 
 every 100 ms and requests retransmission every ten ticks. It batches partition writes into one
 versioned write-ahead log. Partitions share a disk sync. Raft responses that depend on durability,
 client receipts and external effects wait for the required persistence and application.
-A [dedicated writer](storage.md#journal-writer) handles one batch at a time. The TCP loop
+[Writer threads](storage.md#journal-writer) sync up to three batches at once. The TCP loop
 can still handle heartbeats, workers and receipts for already durable entries during a sync.
 A partition goes on while its checkpoint syncs, and pauses only to install a leader's snapshot.
 Flushes on one socket share a 256 KiB application write budget per poll turn.

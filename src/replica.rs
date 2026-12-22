@@ -42,7 +42,7 @@ const ELECTION_TICKS: usize = 10;
 /// before the disk reports success, including a replacement snapshot.
 struct Submitted {
     number: Option<u64>,
-    replies: usize,
+    replies: Vec<Message>,
     snapshot: bool,
     start: u64,
 }
@@ -58,7 +58,8 @@ pub(crate) struct Replica {
     confirmed: u64,
     /// The last ready whose writes aren't durable yet, if any.
     unpersisted: Option<u64>,
-    submitted: Option<Submitted>,
+    /// The batches that the caller is making durable, oldest first.
+    submitted: VecDeque<Submitted>,
     /// The last entry covered by the snapshot that the durable log starts from.
     start: u64,
     /// Set while a leader's snapshot has replaced the log but isn't durable yet. raft-rs counts the
@@ -66,7 +67,8 @@ pub(crate) struct Replica {
     /// entries it replaced. So the replica doesn't tick, campaign or take messages meanwhile, as
     /// TiKV doesn't tick a peer with a snapshot pending.
     restoring: bool,
-    /// Messages that may go only once the writes before them are durable.
+    /// Messages that may go only once the writes before them are durable. A batch takes along those
+    /// that wait for it.
     held: Vec<Message>,
     outbox: Vec<Message>,
     /// Snapshots to send, held until the caller fills them in.
@@ -127,7 +129,7 @@ impl Replica {
             reads: VecDeque::new(),
             confirmed: 0,
             unpersisted: None,
-            submitted: None,
+            submitted: VecDeque::new(),
             start,
             restoring: false,
             held: Vec::new(),
@@ -315,39 +317,33 @@ impl Replica {
         committed
     }
 
-    /// Take one batch. Advance may keep collecting writes, but the caller must
-    /// complete this batch before it takes another one.
+    /// Take one batch. The caller may take more before this one is durable, and must complete them
+    /// in order.
     pub(crate) fn take_writes(&mut self) -> Vec<Write> {
-        assert!(self.submitted.is_none());
         if self.writes.is_empty() {
             return Vec::new();
         }
         if let Some(state) = self.commit.take() {
             self.writes.push(Write::State(state));
         }
-        self.submitted = Some(Submitted {
+        self.submitted.push_back(Submitted {
             number: self.unpersisted,
-            replies: self.held.len(),
+            replies: mem::take(&mut self.held),
             snapshot: self.restoring,
             start: self.snapshot().0,
         });
         mem::take(&mut self.writes)
     }
 
-    pub(crate) fn submitted(&self) -> bool {
-        self.submitted.is_some()
-    }
-
     pub(crate) fn queued_for_disk(&self) -> bool {
-        !self.writes.is_empty()
-            || self.held.len() > self.submitted.as_ref().map_or(0, |batch| batch.replies)
+        !self.writes.is_empty() || !self.held.is_empty()
     }
 
-    /// What [`Replica::take_writes`] returned is durable.
+    /// The oldest batch that [`Replica::take_writes`] returned is durable.
     pub(crate) fn persisted(&mut self) {
         let batch = self
             .submitted
-            .take()
+            .pop_front()
             .expect("one completion per journal batch");
         self.start = batch.start;
         if let Some(number) = batch.number {
@@ -359,15 +355,14 @@ impl Replica {
             self.node.advance_apply();
             self.restoring = false;
         }
-        let held = if self.unpersisted == batch.number {
+        self.send(batch.replies);
+        // A later batch has its own barrier, even for a higher term.
+        if self.unpersisted == batch.number {
             // Replies to later no-write Ready records share this barrier.
             self.unpersisted = None;
-            mem::take(&mut self.held)
-        } else {
-            // A later batch has its own barrier, even for a higher term.
-            self.held.drain(..batch.replies).collect()
-        };
-        self.send(held);
+            let held = mem::take(&mut self.held);
+            self.send(held);
+        }
     }
 
     /// Lets each snapshot waiting to be sent go, once `fill` has added to its data what the caller

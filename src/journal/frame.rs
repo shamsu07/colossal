@@ -12,6 +12,9 @@ use crate::{Error, Result};
 /// The least that a disk writes whole.
 const SECTOR: usize = 512;
 
+/// What the page cache writes whole. Every batch starts on one.
+pub(super) const PAGE: usize = 4096;
+
 pub(super) fn push_frame(out: &mut Vec<u8>, body: &[u8]) {
     encode_frame(out, body.len(), |out| out.extend_from_slice(body));
 }
@@ -31,14 +34,48 @@ pub(super) fn encode_frame(out: &mut Vec<u8>, size: usize, encode: impl FnOnce(&
     frame[4..8].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// The frame that says all before it in the journal `id` was synced.
-pub(super) fn mark(id: u128) -> Vec<u8> {
+/// The frame that starts a batch of the journal `id`. Of what lies before it, the last `pending`
+/// bytes may not have been durable yet when it was written, and the last `gap` hold no frame.
+pub(super) fn mark(id: u128, pending: u64, gap: u64) -> Vec<u8> {
     let mut body = vec![MARK];
-    body.extend(0_u64.to_le_bytes());
+    body.extend(pending.to_le_bytes());
     body.extend(id.to_le_bytes());
+    body.extend(gap.to_le_bytes());
     let mut frame = Vec::new();
     push_frame(&mut frame, &body);
     frame
+}
+
+/// What a mark of the journal `id` holds: `pending`, and the bytes of `gap`, which older files
+/// lack.
+fn read_mark(body: &[u8], id: u128) -> Option<(u64, &[u8])> {
+    let (pending, rest) = body.strip_prefix(&[MARK])?.split_first_chunk()?;
+    let gap = rest.strip_prefix(&id.to_le_bytes())?;
+    Some((u64::from_le_bytes(*pending), gap))
+}
+
+/// The batch after the one that ends at `at`. Its mark holds the length of the gap between them, so
+/// what the first one lost never passes for a gap.
+pub(super) fn after_gap(bytes: &[u8], at: usize, id: u128) -> Option<&[u8]> {
+    let start = at.next_multiple_of(PAGE);
+    let batch = bytes.get(start..)?;
+    let body = next_frame(&mut &*batch).ok()??;
+    let (_, gap) = read_mark(body, id)?;
+    (gap == ((start - at) as u64).to_le_bytes()).then_some(batch)
+}
+
+/// Where what follows the frame that ends at `at` starts. That is the next page if the batch ends
+/// there: its last sector is on disk, and holds no more frames.
+pub(super) fn next_start(bytes: &[u8], at: usize) -> usize {
+    let sector = at - at % SECTOR;
+    let page = at.next_multiple_of(PAGE);
+    let gap = bytes.get(at..page);
+    // A frame starts with the checksum of its length, 4 bytes that aren't all zero.
+    if at + 4 <= sector + SECTOR && !is_zero(&bytes[sector..at]) && gap.is_some_and(is_zero) {
+        page
+    } else {
+        at
+    }
 }
 
 fn is_zero(bytes: &[u8]) -> bool {
@@ -56,8 +93,11 @@ pub(super) fn is_torn(bytes: &[u8], at: usize, id: u128, marked: bool) -> Result
     if is_zero(tail) {
         return Ok(false);
     }
-    let mark = mark(id);
-    let synced = tail.windows(mark.len()).any(|window| window == mark);
+    // A mark without its gap, as older files have them.
+    let mut frames = tail.windows(16 + 25).enumerate();
+    let synced = frames.any(|(offset, frame)| {
+        read_mark(&frame[16..], id).is_some_and(|(pending, _)| pending < offset as u64)
+    });
     match next_frame(&mut &*tail) {
         Err(err) if !marked || synced || !has_unwritten_sector(bytes, at) => Err(err),
         Ok(_) | Err(_) => Ok(true),
