@@ -290,7 +290,7 @@ mod tests {
         runtime.send(ids[0], b"second").unwrap();
         let job = runtime.take_jobs().unwrap().pop().unwrap();
         runtime.finish(job.answer(Status::Done, vec![put("pending".into())]));
-        assert_eq!(runtime.committed_state(ids[0]).unwrap()["k"], "1");
+        assert_eq!(runtime.state(ids[0]).unwrap()["k"], "1");
         for id in ids {
             runtime.send(id, b"next").unwrap();
         }
@@ -303,7 +303,7 @@ mod tests {
             );
         }
         runtime.propose().unwrap();
-        assert_eq!(runtime.committed_state(ids[0]).unwrap()["k"], "pending");
+        assert_eq!(runtime.state(ids[0]).unwrap()["k"], "pending");
     }
 
     #[test]

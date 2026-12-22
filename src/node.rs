@@ -433,7 +433,7 @@ impl Node {
     pub fn state(&self, id: AgentId) -> Result<State> {
         self.check_running()?;
         let partition = Partition::of(id, self.cluster.depth);
-        self.partitions[&partition].committed_state(id)
+        self.partitions[&partition].state(id)
     }
 
     /// The term in which this node serves `partition`'s lead, if it does.
@@ -545,7 +545,7 @@ impl Node {
                     if self.read_bytes > MAX_READ_BYTES - crate::agent::MAX_STATE {
                         Reply::Busy
                     } else {
-                        match runtime.committed_state(read.agent) {
+                        match runtime.state(read.agent) {
                             Ok(state) => {
                                 self.read_bytes += state
                                     .iter()

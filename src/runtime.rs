@@ -362,10 +362,6 @@ impl Runtime {
 
     /// This replica's committed state. For a quorum-confirmed read use the network client.
     pub fn state(&self, id: AgentId) -> Result<State> {
-        self.committed_state(id)
-    }
-
-    pub(crate) fn committed_state(&self, id: AgentId) -> Result<State> {
         if self.stopped {
             return Err(Error::Stopped);
         }
