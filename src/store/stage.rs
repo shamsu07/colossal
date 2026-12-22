@@ -1,6 +1,7 @@
 //! Build the replacement alongside the live store. Only a durable journal entry
 //! makes a prepared replacement authoritative.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
@@ -69,6 +70,7 @@ impl Store {
                 journal: self.journal,
                 group: self.group,
                 applied: 0,
+                table: OnceCell::new(),
                 recent: BTreeMap::new(),
                 bytes: 0,
             },

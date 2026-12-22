@@ -14,7 +14,7 @@ use super::{
 };
 use crate::agent::{AgentId, Answer, Call, Event, Handle, Job, State, Status, TenantId, envelope};
 use crate::partition::Letter;
-use crate::store::StateView;
+use crate::store::Store;
 use crate::worker::Workers;
 use crate::{Error, Result};
 
@@ -39,8 +39,6 @@ impl Runtime {
     fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
         use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
-        // No commits can race this wave. Open the table only if a job starts.
-        let mut view = None;
         while self.serving
             && let Some(store) = self.store.as_deref()
             && jobs.len() < limit
@@ -56,13 +54,7 @@ impl Runtime {
             self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let unstored = &self.unstored;
-                if let Some(job) = agent.start(|| {
-                    let state = match &view {
-                        Some(state) => state,
-                        None => view.insert(store.view()?),
-                    };
-                    read_state(state, unstored, id)
-                })? {
+                if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
                     self.usage.job_bytes += agent.job_bytes();
                     self.usage.jobs += 1;
                     jobs.push(job);
@@ -252,7 +244,7 @@ impl Runtime {
 /// What agent `id`'s finished invocations wrote: the store's, with what the leader holds back from
 /// it laid over.
 fn read_state(
-    store: &StateView<'_>,
+    store: &Store,
     unstored: &HashMap<AgentId, (usize, State)>,
     id: AgentId,
 ) -> Result<State> {

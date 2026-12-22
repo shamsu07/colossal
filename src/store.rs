@@ -19,13 +19,15 @@ mod stage;
 pub(crate) use rows::Rows;
 pub(crate) use stage::{Stage, recover, require_settled};
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use redb::{
-    Database, Durability, Error, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
+    Database, Durability, Error, ReadOnlyDatabase, ReadOnlyTable, ReadableDatabase, ReadableTable,
+    TableDefinition,
 };
 
 use crate::agent::{AgentId, State};
@@ -55,6 +57,8 @@ pub(crate) struct Store {
     journal: u128,
     group: u64,
     applied: u64,
+    /// What the last flush left, once something has read it.
+    table: OnceCell<ReadOnlyTable<(u64, &'static str), &'static str>>,
     /// The latest values, which the database doesn't hold yet.
     recent: BTreeMap<AgentId, State>,
     /// At least what `recent` takes: overwritten values count until the next flush.
@@ -76,30 +80,6 @@ impl Unsynced {
         drop(snapshots);
         // A durable commit covers the ones before it.
         Ok(transaction.commit()?)
-    }
-}
-
-/// A pinned table for one wave of steps, under the store's recent values.
-pub(crate) struct StateView<'a> {
-    table: redb::ReadOnlyTable<(u64, &'static str), &'static str>,
-    recent: &'a BTreeMap<AgentId, State>,
-}
-
-impl StateView<'_> {
-    pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
-        let mut state = State::new();
-        for pair in self.table.range((id.0, "")..)? {
-            let (key, value) = pair?;
-            let (agent, key) = key.value();
-            if agent != id.0 {
-                break;
-            }
-            state.insert(key.to_owned(), value.value().to_owned());
-        }
-        if let Some(recent) = self.recent.get(&id) {
-            state.extend(recent.clone());
-        }
-        Ok(state)
     }
 }
 
@@ -140,6 +120,7 @@ impl Store {
             journal,
             group,
             applied,
+            table: OnceCell::new(),
             recent: BTreeMap::new(),
             bytes: 0,
         })
@@ -152,15 +133,25 @@ impl Store {
 
     /// What agent `id`'s finished invocations wrote.
     pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
-        self.view()?.state(id)
-    }
-
-    pub(crate) fn view(&self) -> Result<StateView<'_>, Error> {
-        let transaction = self.database.begin_read()?;
-        Ok(StateView {
-            table: transaction.open_table(STATE)?,
-            recent: &self.recent,
-        })
+        let table = if let Some(table) = self.table.get() {
+            table
+        } else {
+            let table = self.database.begin_read()?.open_table(STATE)?;
+            self.table.get_or_init(|| table)
+        };
+        let mut state = State::new();
+        for pair in table.range((id.0, "")..)? {
+            let (key, value) = pair?;
+            let (agent, key) = key.value();
+            if agent != id.0 {
+                break;
+            }
+            state.insert(key.to_owned(), value.value().to_owned());
+        }
+        if let Some(recent) = self.recent.get(&id) {
+            state.extend(recent.clone());
+        }
+        Ok(state)
     }
 
     /// Calls `visit` with each agent that has state, and its state, in order of agent.
@@ -220,6 +211,7 @@ impl Store {
 
     /// Moves the recent values to the database, where the next durable commit covers them.
     fn flush(&mut self) -> Result<(), Error> {
+        self.table.take();
         let mut transaction = self.database.begin_write()?;
         transaction.set_durability(Durability::None)?;
         {
