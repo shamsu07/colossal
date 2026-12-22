@@ -123,7 +123,7 @@ commit. The original check compared the last value per agent. The test runs once
 once with eight.
 
 ```sh
-cargo test --release load -- --ignored --nocapture
+cargo test --release --test runtime load::load -- --ignored --exact --nocapture
 ```
 
 The code is in [tests/runtime/load.rs](../tests/runtime/load.rs). The ranges show the spread
