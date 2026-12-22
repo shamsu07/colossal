@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, mem};
 
-use raft::eraftpb::{Entry, Message};
+use raft::eraftpb::{Entry, Message, MessageType};
 
 use crate::agent::{Agent, AgentId, Call, State, Template, TenantId};
 use crate::journal::{Archive, Journal, Saved, Write};
@@ -48,6 +48,8 @@ const MAX_QUEUE: usize = 64 << 20;
 const MAX_HISTORIES: usize = 64 << 20;
 const MAX_RESULTS: usize = 32 << 20;
 const MAX_GRANTS: usize = 100_000;
+/// The bytes that may wait for the disk: in entries until they commit, and in the log while a
+/// checkpoint holds up its trimming.
 const MAX_PENDING: usize = 64 << 20;
 const MAX_JOBS: usize = 16;
 const MAX_JOB_BYTES: usize = 128 << 20;
@@ -296,9 +298,19 @@ impl Runtime {
                 node.deferred.push(message);
                 return Ok(());
             }
+            // The leader sends it again.
+            if message.msg_type() == MessageType::MsgAppend && node.is_behind() {
+                return Ok(());
+            }
             node.replica.receive(message)?;
             node.catch_up()
         })
+    }
+
+    /// Whether the log has grown too long while a checkpoint syncs. What it holds, and what the
+    /// store has yet to flush, stay in memory until then.
+    fn is_behind(&self) -> bool {
+        self.archive.is_none() && self.replica.log_bytes() >= MAX_PENDING
     }
 
     /// Messages for the caller to deliver to other nodes.

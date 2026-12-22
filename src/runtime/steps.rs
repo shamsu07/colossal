@@ -46,7 +46,7 @@ impl Runtime {
             && jobs.len() < limit
             && self.usage.jobs < MAX_JOBS
             && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
-            && self.usage.pending + self.batch.len() < MAX_PENDING
+            && !self.is_full()
         {
             let mut later = self.ready.range((Excluded(self.last_job), Unbounded));
             let Some(&id) = later.next().or_else(|| self.ready.first()) else {
@@ -221,11 +221,15 @@ impl Runtime {
     }
 
     pub(super) fn reserve_entry(&mut self) -> Result<()> {
-        if self.usage.pending + self.batch.len() >= MAX_PENDING {
+        if self.is_full() {
             return Err(Error::Busy);
         }
         self.split_entry();
         Ok(())
+    }
+
+    fn is_full(&self) -> bool {
+        self.usage.pending + self.batch.len() >= MAX_PENDING || self.is_behind()
     }
 
     /// Never split a single operation or a step from the mail it emits. If only a
@@ -263,9 +267,9 @@ fn read_state(
 mod tests {
     use super::super::{MAX_RESULTS, Receipt};
     use super::*;
-    use crate::agent::{Output, Template};
+    use crate::agent::{Event, Output, Template};
     use crate::partition::Partition;
-    use crate::record::RequestId;
+    use crate::record::{Batch, RequestId};
 
     #[test]
     fn job_waves_overlay_only_their_own_agents_pending_writes() {
@@ -304,6 +308,72 @@ mod tests {
         }
         runtime.propose().unwrap();
         assert_eq!(runtime.state(ids[0]).unwrap()["k"], "pending");
+    }
+
+    #[test]
+    fn a_log_that_a_checkpoint_holds_up_takes_no_more_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime =
+            Runtime::open(&dir.path().join("journal"), Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        let id = AgentId(1);
+        runtime.add(id, TenantId(1), &Template::new(b"")).unwrap();
+        runtime.propose().unwrap();
+
+        let archive = runtime.archive.take();
+        let event = vec![0; 8 << 20];
+        runtime.send(id, &event).unwrap();
+        while runtime.replica.log_bytes() < MAX_PENDING {
+            let job = runtime.take_jobs().unwrap().pop().unwrap();
+            runtime.finish(job.answer(Status::Done, vec![]));
+            runtime.send(id, &event).unwrap();
+            runtime.propose().unwrap();
+        }
+        assert!(matches!(runtime.send(id, b"more"), Err(Error::Busy)));
+        assert!(runtime.take_jobs().unwrap().is_empty());
+
+        runtime.archive = archive;
+        runtime.propose().unwrap();
+        assert_eq!(runtime.take_jobs().unwrap().len(), 1);
+        runtime.send(id, b"more").unwrap();
+    }
+
+    #[test]
+    fn a_follower_drops_appends_while_a_checkpoint_holds_up_its_log() {
+        use raft::eraftpb::{Entry, Message, MessageType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut runtime = Runtime::open(&path, Partition::ALL, 2, &[1, 2, 3]).unwrap();
+        let append = |index: u64| {
+            let mut batch = Batch::default();
+            batch.append_event(AgentId(1), &Event::Message(vec![0; 16 << 20]));
+            let mut message = Message {
+                from: 1,
+                to: 2,
+                term: 1,
+                index: index - 1,
+                log_term: u64::from(index > 1),
+                entries: vec![Entry {
+                    index,
+                    term: 1,
+                    data: batch.into_bytes(),
+                    ..Entry::default()
+                }],
+                ..Message::default()
+            };
+            message.set_msg_type(MessageType::MsgAppend);
+            message
+        };
+        let archive = runtime.archive.take();
+        for index in 1..=4 {
+            runtime.receive(append(index)).unwrap();
+        }
+        assert_eq!(runtime.take_messages().len(), 4);
+        runtime.receive(append(5)).unwrap();
+        assert!(runtime.take_messages().is_empty());
+        runtime.archive = archive;
+        runtime.receive(append(5)).unwrap();
+        assert_eq!(runtime.take_messages()[0].index, 5);
     }
 
     #[test]

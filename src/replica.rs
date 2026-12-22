@@ -430,6 +430,10 @@ impl Replica {
         log.bytes >= log.snapshot.data.len().max(floor)
     }
 
+    pub(crate) fn log_bytes(&self) -> usize {
+        self.node.store().bytes
+    }
+
     /// The entries that a snapshot through `index` covers.
     pub(crate) fn covered(&self, index: u64) -> Vec<Entry> {
         let log = self.node.store();
