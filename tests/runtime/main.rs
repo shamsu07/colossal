@@ -2,6 +2,7 @@
 
 mod admission;
 mod auth;
+mod cli;
 mod cluster;
 mod gateway;
 mod invocations;

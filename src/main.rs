@@ -10,8 +10,15 @@
 //!
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
-//! With no arguments, a demo: ten thousand counter agents, two increments each, with a crash while
-//! they wait on calls.
+//! `colossal backup DIR COPY` copies a stopped node's journal, archive and stores to a new
+//! directory, `COPY`. `colossal restore COPY DIR` checks such a copy and makes the node's new
+//! directory, `DIR`, from it.
+//!
+//! `colossal migrate-single DIR NEW_DIR ID DEPTH AGENT...` imports into `NEW_DIR` a stopped node
+//! from before the shared journal, which was its cluster's only voter.
+//!
+//! `colossal demo` runs ten thousand counter agents, two increments each, with a crash while they
+//! wait on calls, in a temporary directory that it removes.
 //!
 //! The agents run in `colossal-worker`, which `cargo build` puts beside this program.
 
@@ -19,7 +26,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 use std::{env, fs, io, process};
 
 use colossal::{
@@ -28,14 +35,19 @@ use colossal::{
 
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
-const USAGE: &str = "usage: colossal [node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] ID:TENANT:WASM... \
-    | backup DIR COPY | restore COPY DIR | migrate-single DIR NEW_DIR ID DEPTH ID:TENANT:WASM... \
-    | replay JOURNAL DEPTH ID:TENANT:WASM... | gateway]";
+const USAGE: &str = "\
+usage: colossal demo
+       colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] ID:TENANT:WASM...
+       colossal replay JOURNAL DEPTH ID:TENANT:WASM...
+       colossal backup DIR COPY
+       colossal restore COPY DIR
+       colossal migrate-single DIR NEW_DIR ID DEPTH ID:TENANT:WASM...
+       colossal gateway";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
-        [] => demo(),
+        [command] if command == "demo" => demo(),
         [command] if command == "gateway" => colossal::serve_gateway(),
         [command, dir, id, depth, nodes, agents @ ..] if command == "node" => {
             let id = parse(id);
@@ -50,7 +62,7 @@ fn main() -> Result<()> {
             let mut gateways = Gateways::new(&env::current_exe()?);
             let agents = match agents {
                 [flag, file, agents @ ..] if flag == "--idempotent-endpoints" => {
-                    configure(&mut gateways, &fs::read_to_string(file)?)?;
+                    gateways.add_endpoints(&fs::read_to_string(file)?)?;
                     agents
                 }
                 _ => agents,
@@ -92,43 +104,6 @@ fn main() -> Result<()> {
         }
         _ => usage(),
     }
-}
-
-/// Never echo configuration lines or pass credentials as command arguments.
-fn configure(gateways: &mut Gateways, contents: &str) -> Result<()> {
-    let mut seen = std::collections::BTreeSet::new();
-    for (line, record) in contents.lines().enumerate() {
-        if record.is_empty() {
-            continue;
-        }
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid or duplicate endpoint on line {}", line + 1),
-            )
-        };
-        let fields: Vec<_> = record.split('\t').collect();
-        let [tenant, name, url, token] = fields.as_slice() else {
-            return Err(invalid().into());
-        };
-        let tenant = TenantId(tenant.parse().map_err(|_| invalid())?);
-        if fields
-            .iter()
-            .any(|s| s.is_empty() || s.chars().any(char::is_control))
-            || !seen.insert((tenant, *name))
-        {
-            return Err(invalid().into());
-        }
-        let uri: ureq::http::Uri = url.parse().map_err(|_| invalid())?;
-        if !matches!(
-            (uri.scheme_str(), uri.host()),
-            (Some("https"), Some(_)) | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]"))
-        ) {
-            return Err(invalid().into());
-        }
-        gateways.add_endpoint(tenant, name, url, token);
-    }
-    Ok(())
 }
 
 fn replay(journal: &str, depth: u8, agents: &[String]) -> Result<()> {
@@ -201,13 +176,17 @@ fn worker() -> Result<PathBuf> {
 }
 
 fn demo() -> Result<()> {
-    let dir = env::temp_dir().join("colossal-demo");
-    if let Err(err) = fs::remove_dir_all(&dir)
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        return Err(err.into());
-    }
+    // A new name each time, so that removing it afterwards removes only what this run wrote.
+    let now = UNIX_EPOCH.elapsed().map_err(io::Error::other)?;
+    let name = format!("colossal-demo-{}-{}", process::id(), now.as_nanos());
+    let dir = env::temp_dir().join(name);
     fs::create_dir(&dir)?;
+    let ran = run_demo(&dir);
+    fs::remove_dir_all(&dir)?;
+    ran
+}
+
+fn run_demo(dir: &Path) -> Result<()> {
     let template = Template::new(COUNTER);
     let open = || -> Result<Runtime> {
         let mut runtime = Runtime::open(&dir.join("journal"), Partition::ALL, 1, &[1])?;

@@ -15,7 +15,7 @@
 //! and return the original result for as long as an outstanding call can be recovered.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +87,40 @@ impl Gateways {
         for field in [name, url, credential] {
             put_bytes(endpoints, field.as_bytes());
         }
+    }
+
+    /// Adds the endpoints in `lines`, each a tenant, name, URL and credential separated by tabs,
+    /// as [`Gateways::add_endpoint`] does. A line that is malformed, repeats a tenant's name or has
+    /// a URL no gateway would call is an error that gives only its number, since it may hold a
+    /// credential.
+    pub fn add_endpoints(&mut self, lines: &str) -> Result<()> {
+        let mut seen = HashSet::new();
+        for (number, line) in lines.lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let invalid = || {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid or duplicate endpoint on line {}", number + 1),
+                )
+            };
+            let fields: Vec<_> = line.split('\t').collect();
+            let [tenant, name, url, credential] = fields.as_slice() else {
+                return Err(invalid().into());
+            };
+            let tenant = TenantId(tenant.parse().map_err(|_| invalid())?);
+            if fields
+                .iter()
+                .any(|field| field.is_empty() || field.chars().any(char::is_control))
+                || !seen.insert((tenant, *name))
+                || secure_uri(url).is_none()
+            {
+                return Err(invalid().into());
+            }
+            self.add_endpoint(tenant, name, url, credential);
+        }
+        Ok(())
     }
 
     /// Remaining call slots, including those that can queue. Even when a slot is available,
@@ -410,12 +444,7 @@ impl Gateway {
             None => (request, &[][..]),
         };
         let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
-        let uri: ureq::http::Uri = endpoint.url.parse().map_err(|_| Failure::Insecure)?;
-        match (uri.scheme_str(), uri.host()) {
-            (Some("https"), Some(_))
-            | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]")) => {}
-            _ => return Err(Failure::Insecure),
-        }
+        let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
         let mut response = self
             .http
             .post(uri)
@@ -438,6 +467,16 @@ impl Gateway {
         }
         Ok(bytes)
     }
+}
+
+/// `url` parsed, if a credential may be sent there: over HTTPS, or to this host.
+fn secure_uri(url: &str) -> Option<ureq::http::Uri> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    matches!(
+        (uri.scheme_str(), uri.host()),
+        (Some("https"), Some(_)) | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]"))
+    )
+    .then_some(uri)
 }
 
 #[cfg(test)]
