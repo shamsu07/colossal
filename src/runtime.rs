@@ -1747,6 +1747,8 @@ mod tests {
         }
         assert!(!requests.take(RequestId(1), [7; 32], None));
         assert!(requests.get(RequestId(0)).is_none());
+        let last = RequestId(u128::try_from(WINDOW).unwrap());
+        assert_eq!(requests.get(last).map(|request| request.id), Some(last));
         assert!(requests.take(RequestId(0), [7; 32], None));
     }
 }

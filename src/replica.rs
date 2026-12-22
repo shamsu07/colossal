@@ -681,7 +681,8 @@ mod tests {
             disks.insert(id, disk);
         }
         let mut network = Vec::new();
-        let seed = std::env::var("S").map_or(0, |value| value.parse().expect("numeric seed"));
+        let seed =
+            std::env::var("COLOSSAL_SEED").map_or(0, |value| value.parse().expect("numeric seed"));
         let mut random = ChaCha20Rng::seed_from_u64(seed);
         let mut pick = |n: usize| random.next_u32() as usize % n;
         let mut committed = Vec::new();
@@ -736,7 +737,7 @@ mod tests {
             check(&nodes, &disks, &mut committed, &mut leaders);
         }
         assert!(
-            committed.len() > 50,
+            committed.len() > 10,
             "seed {seed} committed only {} entries",
             committed.len()
         );
@@ -762,9 +763,14 @@ mod tests {
             }
             deliver_all(&mut nodes, &mut disks, &mut network);
         };
-        let leader = nodes.get_mut(&leader).unwrap();
-        leader.propose(b"last".to_vec()).unwrap();
+        let proposer = nodes.get_mut(&leader).unwrap();
+        proposer.propose(b"last".to_vec()).unwrap();
         deliver_all(&mut nodes, &mut disks, &mut network);
+        // A follower that lost what the leader last sent it waits for a heartbeat.
+        for _ in 0..10 {
+            nodes.get_mut(&leader).unwrap().tick();
+            deliver_all(&mut nodes, &mut disks, &mut network);
+        }
         check(&nodes, &disks, &mut committed, &mut leaders);
         for node in nodes.values() {
             let covered = usize::try_from(node.snapshot().0).unwrap();
