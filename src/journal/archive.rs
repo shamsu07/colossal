@@ -103,6 +103,20 @@ pub(crate) fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
     Ok(segments)
 }
 
+/// How much of a segment precedes a gap, which a leader's snapshot leaves in the entries.
+fn before_gap(bytes: &[u8], start: u64) -> Result<usize> {
+    let mut rest = bytes;
+    for index in start.. {
+        let len = bytes.len() - rest.len();
+        match next_frame(&mut rest)? {
+            Some(body) if decode::<Entry>(body)?.index <= index => {}
+            Some(_) => return Ok(len),
+            None => break,
+        }
+    }
+    Ok(bytes.len())
+}
+
 impl Group {
     /// A crash can leave a whole or partial append ahead of the durable compaction.
     /// A later segment starts again at the first index the WAL still owned after
@@ -130,7 +144,7 @@ impl Group {
                 return Err(invalid());
             }
             let bytes = fs::read(path)?;
-            let common = bytes.len().min(surplus.len());
+            let common = before_gap(&bytes, start)?.min(surplus.len());
             if bytes[..common] != surplus[..common] {
                 return Err(invalid());
             }

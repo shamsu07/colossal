@@ -314,4 +314,33 @@ mod tests {
             .unwrap();
         assert_eq!(indexes(&path), (vec![1, 2, 3, 4], Some(5)));
     }
+
+    #[test]
+    fn a_snapshot_after_an_interrupted_archive_is_a_gap_and_not_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        let mut archive = journal.archive(0);
+        journal.write(0, vec![entries(1..=6, 1)]).unwrap();
+        journal
+            .write(0, vec![compact(&mut archive, 1..=2, 1)])
+            .unwrap();
+        // The node stops after archiving 3 to 5, before the log records it.
+        archive
+            .append(&[entry(3, 1), entry(4, 1), entry(5, 1)])
+            .unwrap();
+        drop(journal);
+
+        let mut journal = open(&path);
+        let mut archive = journal.archive(0);
+        journal
+            .write(0, vec![compact(&mut archive, 3..=3, 1)])
+            .unwrap();
+        journal.write(0, vec![Write::Restore(snapshot(9))]).unwrap();
+        journal.write(0, vec![entries(10..=10, 2)]).unwrap();
+        journal
+            .write(0, vec![compact(&mut archive, 10..=10, 2)])
+            .unwrap();
+        assert_eq!(indexes(&path), (vec![1, 2, 3], Some(4)));
+    }
 }
