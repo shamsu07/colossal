@@ -43,6 +43,14 @@ entries, writes the journal and completes its sync or rewrite. It activates any
 newly installed store before returning the batch. A failure stops the whole node.
 The embedded APIs still complete these operations synchronously.
 
+The journal's file ends in up to 4 MiB of zeros, which later batches overwrite. A sync then
+has only data to write, and never a new file length. Opening, backup and replay read as far
+as the zeros. A power cut can leave the last batch without some of its 512-byte sectors.
+Nothing in that batch was acknowledged, since its sync never returned, so opening drops it
+from the first damaged frame on. Every batch begins with a mark that the ones before it were
+synced. Damage with a mark after it stops the node, as does damage that no missing sector
+explains.
+
 The event loop polls the writer alongside sockets and worker pipes. It tracks
 the Raft updates and replies submitted by each group. A completion cannot
 release a later vote or append that still needs a write. Even if both followers

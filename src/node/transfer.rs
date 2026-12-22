@@ -442,7 +442,9 @@ mod tests {
         runtime.receive_staged(snapshot(), empty).unwrap();
         node.propose().unwrap();
         drop(node);
-        assert!(dir.path().join("journal").metadata().unwrap().len() < 1024);
+        let journal = std::fs::read(dir.path().join("journal")).unwrap();
+        let end = journal.iter().rposition(|&byte| byte != 0).unwrap();
+        assert!(end < 1024, "the rows are in the store alone");
         let node = open(dir.path());
         assert_eq!(
             node.partitions[&partition]

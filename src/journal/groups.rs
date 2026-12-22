@@ -12,8 +12,8 @@ use std::os::unix::fs::FileExt;
 use prost::Message;
 use raft::eraftpb::{Entry, Snapshot};
 
-use super::frame::next_frame;
-use super::{BASE, COMPACT, ENTRY, FORMAT, RESTORE, STATE, Saved};
+use super::frame::{is_torn, next_frame};
+use super::{BASE, COMPACT, ENTRY, FORMAT, MARK, RESTORE, STATE, Saved};
 use crate::{Error, Result};
 
 /// Where one group's live frames are.
@@ -87,12 +87,15 @@ pub(super) fn read_span(file: &File, span: Span) -> Result<Vec<u8>> {
     Ok(frame)
 }
 
-/// A journal as its file holds it, excluding any unfinished final frame.
+/// A journal as its file holds it, excluding any unfinished final write.
 pub(super) struct Parsed<'a> {
     pub(super) id: u128,
     pub(super) layout: &'a [u8],
     pub(super) header: &'a [u8],
+    /// Where its last frame ends.
     pub(super) len: u64,
+    /// Whether an unfinished write follows, and not just zeros.
+    pub(super) torn: bool,
     pub(super) groups: BTreeMap<u64, (Saved, Group)>,
 }
 
@@ -110,8 +113,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
         return Err(short());
     }
     loop {
-        let at = (bytes.len() - rest.len()) as u64;
-        let Some(body) = next_frame(&mut rest)? else {
+        let start = bytes.len() - rest.len();
+        let at = start as u64;
+        let Ok(Some(body)) = next_frame(&mut rest) else {
+            let torn = is_torn(bytes, start, id)?;
             for (saved, group) in groups.values() {
                 if saved.state.commit > group.covered + group.entries.len() as u64 {
                     return Err(Error::Corrupt(
@@ -124,6 +129,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
                 layout,
                 header,
                 len: at,
+                torn,
                 groups,
             });
         };
@@ -132,6 +138,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
             len: (bytes.len() - rest.len()) as u64 - at,
         };
         let (&kind, body) = body.split_first().ok_or_else(short)?;
+        if kind == MARK {
+            continue;
+        }
         let (id, body) = body.split_first_chunk().ok_or_else(short)?;
         let (saved, group) = groups.entry(u64::from_le_bytes(*id)).or_default();
         match kind {

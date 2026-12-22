@@ -30,7 +30,7 @@ impl Inspection {
         let lock = Locked::at(File::open(path)?, path)?;
         let bytes = fs::read(path)?;
         let parsed = parse(&bytes)?;
-        if parsed.len != bytes.len() as u64 {
+        if parsed.torn {
             return Err(Error::Corrupt(
                 "journal: incomplete tail, reopen before backup".into(),
             ));
@@ -123,7 +123,7 @@ pub(crate) fn history(
     let mut bytes = Vec::new();
     wal.read_to_end(&mut bytes)?;
     let mut journal = parse(&bytes)?;
-    if journal.len != bytes.len() as u64 {
+    if journal.torn {
         return Err(Error::Corrupt(
             "journal: incomplete tail, reopen before replay".into(),
         ));

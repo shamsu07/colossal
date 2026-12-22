@@ -1,12 +1,16 @@
 //! How a frame lies in the journal and its archive: a checksum of the length, a checksum of the
 //! length and the body, the length, and the body.
 //!
-//! Existing files hold this layout, so changing it takes a new `FORMAT`. A reader must tell a last
-//! frame that a crash cut short, which is dropped, from damage, which is an error.
+//! Existing files hold this layout, so changing it takes a new `FORMAT`. A reader must tell the
+//! last write that a crash cut short, which is dropped, from damage, which is an error.
 
 use std::io;
 
+use super::MARK;
 use crate::{Error, Result};
+
+/// The least that a disk writes whole.
+const SECTOR: usize = 512;
 
 pub(super) fn push_frame(out: &mut Vec<u8>, body: &[u8]) {
     encode_frame(out, body.len(), |out| out.extend_from_slice(body));
@@ -27,6 +31,58 @@ pub(super) fn encode_frame(out: &mut Vec<u8>, size: usize, encode: impl FnOnce(&
     frame[4..8].copy_from_slice(&crc.to_le_bytes());
 }
 
+/// The frame that starts a batch of the journal `id`.
+pub(super) fn mark(id: u128) -> Vec<u8> {
+    let mut body = vec![MARK];
+    body.extend(0_u64.to_le_bytes());
+    body.extend(id.to_le_bytes());
+    let mut frame = Vec::new();
+    push_frame(&mut frame, &body);
+    frame
+}
+
+fn is_zero(bytes: &[u8]) -> bool {
+    const ZEROS: [u8; 4096] = [0; 4096];
+    bytes
+        .chunks(ZEROS.len())
+        .all(|chunk| *chunk == ZEROS[..chunk.len()])
+}
+
+/// Whether what follows the last whole frame, which ends at `at`, is a write that a power cut left
+/// unfinished, rather than just zeros. Fails if a power cut can't explain it.
+pub(super) fn is_torn(bytes: &[u8], at: usize, id: u128) -> Result<bool> {
+    let tail = &bytes[at..];
+    if is_zero(tail) {
+        return Ok(false);
+    }
+    let mark = mark(id);
+    let synced = tail.windows(mark.len()).any(|window| window == mark);
+    match next_frame(&mut &*tail) {
+        Err(err) if synced || !has_unwritten_sector(bytes, at) => Err(err),
+        Ok(_) if synced => Err(Error::Corrupt(
+            "journal: a synced frame is cut short".into(),
+        )),
+        Ok(_) | Err(_) => Ok(true),
+    }
+}
+
+/// Whether a sector that the frame at `at` lies in is still zero.
+fn has_unwritten_sector(bytes: &[u8], at: usize) -> bool {
+    let tail = &bytes[at..];
+    let mut size = 16;
+    if let Some((guard, rest)) = tail.split_first_chunk::<4>()
+        && let Some(len) = rest.get(4..12)
+        && crc32fast::hash(len) == u32::from_le_bytes(*guard)
+    {
+        let len = u64::from_le_bytes(len.try_into().expect("8 bytes"));
+        size += usize::try_from(len).unwrap_or(usize::MAX - size);
+    }
+    let first = SECTOR - at % SECTOR;
+    let (head, rest) = tail.split_at(first.min(tail.len()));
+    let sectors = size.saturating_sub(first).div_ceil(SECTOR);
+    is_zero(head) || rest.chunks(SECTOR).take(sectors).any(is_zero)
+}
+
 /// A length damaged in the middle must never be mistaken for an unfinished last frame.
 pub(super) fn next_frame<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>> {
     let Some((header, after_len)) = rest.split_first_chunk::<16>() else {
@@ -36,7 +92,7 @@ pub(super) fn next_frame<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>> {
     let (crc, header) = header.split_first_chunk::<4>().expect("12 bytes remain");
     let len: &[u8; 8] = header.try_into().expect("8 bytes remain");
     if crc32fast::hash(len) != u32::from_le_bytes(*guard) {
-        if rest.iter().all(|&byte| byte == 0) {
+        if is_zero(rest) {
             return Ok(None);
         }
         return Err(Error::Corrupt(

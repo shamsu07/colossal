@@ -7,7 +7,15 @@
 //! names its kind and group and holds a protobuf. An `Entry`
 //! replaces the group's entries from its index on, a `HardState` replaces the group's, and a
 //! `Snapshot` starts the group's log, after the entries it covers or in place of all of them.
-//! Opening discards only an incomplete tail. A checksum failure requires repair.
+//!
+//! The file ends in zeros that appends overwrite, as in `PostgreSQL`'s log (L2-D2). A sync that also
+//! has to record new blocks and a new length waits for the file system's own log. On a cloud disk
+//! that took 2.9 ms instead of 0.9 ms.
+//!
+//! Opening discards only what a power cut can leave: a last write that isn't all there. Its missing
+//! sectors are still zero, as etcd tells a torn record. Each batch starts with a mark that says the
+//! ones before it were synced, so damage with a mark after it is never taken for a torn write. Any
+//! other damage requires repair.
 //!
 //! Frames that later ones replace stay in the file until it is rewritten. Once the file is more
 //! than twice what is live, and at least 64 MiB, a sync writes the live frames to a new file and
@@ -31,14 +39,15 @@ mod offline;
 #[cfg(test)]
 mod tests;
 
-use frame::{encode_frame, next_frame, push_frame};
+use frame::{encode_frame, mark, next_frame, push_frame};
 use groups::{Group, Parsed, Span, parse, read_span};
 pub(crate) use offline::{Inspection, history};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::MetadataExt;
+use std::mem;
+use std::os::unix::fs::{FileExt as _, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +64,10 @@ const MIN_REWRITE: u64 = 64 << 20;
 /// node's worth of large frames. Never split a frame to meet this target.
 const APPEND_TARGET: usize = 64 << 10;
 
+/// How many zeros go after the last frame when the file has run out of them. More would hold up the
+/// sync that writes them for longer, and fewer would hold up more syncs.
+const RESERVE: usize = 4 << 20;
+
 /// A segment of the archive that has grown past this is followed by a new one, so that a reader
 /// holds one segment at a time. etcd cuts its log into files of 64 MB.
 const SEGMENT: u64 = 64 << 20;
@@ -67,6 +80,9 @@ const RESTORE: u8 = 3;
 /// A snapshot that replaces the log and requires a local store checkpoint.
 /// Used by rewrites and by peer transfers with a separately synced store.
 const BASE: u8 = 4;
+/// Starts a batch, once every batch before it is durable. Holds the journal's id, which agents
+/// can't know, so nothing they write passes for one.
+const MARK: u8 = 5;
 
 const FORMAT: &[u8; 8] = b"COLWAL\0\x02";
 
@@ -78,8 +94,12 @@ pub(crate) struct Journal {
     file: Locked,
     id: u128,
     header: Vec<u8>,
-    /// The file's length.
+    /// Where the next frame goes.
     len: u64,
+    /// The file's length, which is zeros from `len` on.
+    reserved: u64,
+    /// Whether everything written is durable, so that the next batch starts with a mark.
+    synced: bool,
     groups: BTreeMap<u64, Group>,
     /// The length at which the file may be mostly dead: twice what was live when last counted.
     rewrite_at: u64,
@@ -225,7 +245,7 @@ impl Journal {
             layout.extend(member.to_le_bytes());
         }
         let mut options = OpenOptions::new();
-        options.read(true).append(true);
+        options.read(true).write(true);
         let (file, new) = match options.open(path) {
             Ok(file) => (file, false),
             Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -252,6 +272,7 @@ impl Journal {
             id,
             layout: recorded,
             len,
+            torn,
             groups,
             header,
         } = parse(&bytes)?;
@@ -260,8 +281,10 @@ impl Journal {
                 "journal: node, membership or partition layout changed".into(),
             ));
         }
-        if len < bytes.len() as u64 {
+        let mut reserved = bytes.len() as u64;
+        if torn {
             file.set_len(len)?;
+            reserved = len;
         }
         // A process kill can leave a complete append or a rewrite rename only in
         // the OS cache. Make the recovered log durable before promoting any store.
@@ -277,6 +300,8 @@ impl Journal {
             id,
             header: header.to_vec(),
             len,
+            reserved,
+            synced: true,
             groups,
             rewrite_at: MIN_REWRITE,
             stopped: false,
@@ -300,6 +325,9 @@ impl Journal {
                 .as_ref()
                 .map(|_| (Instant::now(), journal.len));
             let mut frames = Vec::new();
+            if mem::take(&mut journal.synced) {
+                frames = mark(journal.id);
+            }
             for (id, writes) in groups {
                 for write in writes {
                     journal.write_one(&mut frames, id, write)?;
@@ -368,8 +396,12 @@ impl Journal {
         if frames.is_empty() {
             return Ok(());
         }
-        self.file.write_all(frames)?;
+        self.file.write_all_at(frames, self.len)?;
         self.len += frames.len() as u64;
+        if self.len > self.reserved {
+            self.file.write_all_at(&vec![0; RESERVE], self.len)?;
+            self.reserved = self.len + RESERVE as u64;
+        }
         // A large snapshot must not stay resident while the next group archives.
         if frames.capacity() > 2 * APPEND_TARGET {
             *frames = Vec::new();
@@ -442,6 +474,7 @@ impl Journal {
     pub(crate) fn sync(&mut self) -> Result<()> {
         let start = self.sample.as_ref().map(|_| Instant::now());
         self.change(Self::sync_or_rewrite)?;
+        self.synced = true;
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
             let elapsed = start.elapsed();
             sample.syncs += 1;
@@ -498,6 +531,8 @@ impl Journal {
                 span.at = at;
             }
         }
+        let len = bytes.len() as u64;
+        bytes.resize(bytes.len() + RESERVE, 0);
         let new = self.path.with_extension("rewriting");
         let file = OpenOptions::new()
             .read(true)
@@ -512,7 +547,8 @@ impl Journal {
         // A renamed file survives a machine crash only once its directory entry is on disk too.
         sync_dir(&self.path)?;
         self.file = file;
-        self.len = bytes.len() as u64;
+        self.len = len;
+        self.reserved = bytes.len() as u64;
         Ok(())
     }
 
