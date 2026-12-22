@@ -6,6 +6,7 @@ mod append;
 mod layout;
 mod next;
 mod power_cut;
+mod random;
 
 pub(super) fn entry(index: u64, term: u64) -> Entry {
     Entry {
