@@ -5,7 +5,7 @@ use std::sync::mpsc::{Sender, channel};
 use super::*;
 use crate::record::{RequestId, put_bytes};
 use crate::testing::COUNTER;
-use crate::{Cluster, Partition, Template, TenantId};
+use crate::{AgentId, Cluster, Partition, Template, TenantId};
 
 const LIMIT: Duration = Duration::from_secs(5);
 

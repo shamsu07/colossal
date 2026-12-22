@@ -11,7 +11,8 @@ use rustls::{ClientConnection, StreamOwned};
 
 use super::Cluster;
 use super::auth::{Principal, Tls, require_loopback};
-use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
+use super::connection::MAX_FRAME;
+use super::server::CONNECT_TIMEOUT;
 use super::wire::{Reply, Request};
 use crate::agent::{AgentId, Handle, State};
 use crate::partition::Partition;

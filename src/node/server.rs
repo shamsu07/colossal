@@ -4,8 +4,8 @@
 //! sends what it produces, framed as in `record`. External addresses require mutual TLS.
 //! Plaintext mode trusts every local caller, including peers.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::rc::Rc;
@@ -15,29 +15,24 @@ use raft::eraftpb::MessageType;
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
+use self::dispatch::Dispatch;
 use super::Node;
-use super::auth::{Channel, Principal, Tls, require_loopback};
-use super::buffer::{Buffer, Pool};
+use super::auth::{Channel, Tls, require_loopback};
+use super::buffer::Pool;
+use super::connection::{Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use super::writer::Writer;
 use crate::gateway::Gateways;
 use crate::journal::{Journal, JournalSample};
 use crate::worker::Workers;
-use crate::{AgentId, Call, CallId, Error, Result};
+use crate::{Call, Error, Result};
 
 /// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
 const TICK: Duration = Duration::from_millis(100);
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long to wait before connecting again to a peer that refused.
 const RECONNECT: Duration = Duration::from_secs(1);
-/// Bounds what a peer or client can make a node allocate.
-pub(super) const MAX_FRAME: u64 = 64 << 20;
-/// A connection with more than this waiting to be sent is given up on.
-const MAX_UNSENT: usize = (64 << 20) + 8;
-/// Return to Raft and the workers even if one peer can keep the socket readable.
-const READ_BUDGET: usize = 256 << 10;
-const READ_SIZE: usize = 64 << 10;
 const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
@@ -295,85 +290,6 @@ impl Node {
     }
 }
 
-/// Hold one committed ID per waiting agent. The request bytes stay in the invocation until
-/// the gateway has space. Recheck ownership and ID since a leader may change while queued.
-#[derive(Default)]
-struct Dispatch {
-    queue: VecDeque<AgentId>,
-    ids: BTreeMap<AgentId, CallId>,
-    results: VecDeque<(Call, Vec<u8>)>,
-}
-
-impl Dispatch {
-    fn enqueue(&mut self, calls: Vec<Call>) {
-        for call in calls {
-            if self.ids.insert(call.agent, call.id).is_none() {
-                self.queue.push_back(call.agent);
-            }
-        }
-    }
-
-    /// A completed provider call must never be issued again just because its partition
-    /// is full. Keep its result until that partition makes room.
-    fn resume(&mut self, node: &mut Node) -> Result<()> {
-        for _ in 0..self.results.len() {
-            let (call, result) = self.results.pop_front().expect("one turn per result");
-            match node.resume(&call, &result) {
-                Ok(()) => {}
-                Err(Error::Busy) => self.results.push_back((call, result)),
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
-    fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<()> {
-        use std::collections::BTreeSet;
-
-        use crate::Partition;
-
-        // A retained result still owns one gateway slot and both bodies.
-        // Skip only the partitions that have not consumed their results yet.
-        let depth = node.cluster.depth;
-        let mut paused = BTreeSet::new();
-        let mut requests = 0;
-        let mut replies = 0;
-        for (call, reply) in &self.results {
-            paused.insert(Partition::of(call.agent, depth));
-            requests += call.request.len();
-            replies += reply.len();
-        }
-        gateways.dispatch(replies)?;
-        for _ in 0..self.queue.len() {
-            if gateways.capacity() <= self.results.len() {
-                break;
-            }
-            let id = self.queue[0];
-            // A checkpoint defers this group's Raft messages, including
-            // higher terms. Recheck the call after applying those messages.
-            if paused.contains(&Partition::of(id, depth)) || node.runtime(id).store().is_none() {
-                self.queue.rotate_left(1);
-                continue;
-            }
-            if let Some(call) = node.runtime(id).releasable(id)
-                && call.id == self.ids[&id]
-            {
-                match gateways.start_reserving(call, requests, replies) {
-                    Ok(()) => {}
-                    Err(Error::Busy) => {
-                        self.queue.rotate_left(1);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            self.ids.remove(&id);
-            self.queue.pop_front();
-        }
-        Ok(())
-    }
-}
-
 struct Server {
     /// Raft frame bytes accepted per group while the previous batch syncs.
     read_ahead: [usize; 1 << super::MAX_DEPTH],
@@ -394,18 +310,17 @@ struct Server {
     scratch: Box<[u8]>,
 }
 
-struct Connection {
-    tls: Option<Box<Channel>>,
-    stream: TcpStream,
-    received: Buffer,
-    unsent: Buffer,
-    write_budget: usize,
-    overflow: bool,
-    /// Whether to read this turn: the socket is ready, or the last read stopped early.
-    readable: bool,
-}
-
 impl Server {
+    /// Wraps a socket accepted, or dialled to `peer`.
+    fn connection(&self, stream: TcpStream, peer: Option<u64>) -> io::Result<Connection> {
+        let tls = self
+            .tls
+            .as_ref()
+            .map(|tls| Channel::new(tls, peer))
+            .transpose()?;
+        Connection::open(stream, &self.input, &self.output, tls)
+    }
+
     fn bind(id: u64, nodes: &BTreeMap<u64, SocketAddr>, tls: Option<Tls>) -> Result<Self> {
         let address = nodes.get(&id).ok_or(Error::NotMember(id))?;
         let listener = TcpListener::bind(address)?;
@@ -432,7 +347,7 @@ impl Server {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if self.accepted.len() < MAX_CONNECTIONS
-                        && let Ok(connection) = Connection::new(stream, self, None)
+                        && let Ok(connection) = self.connection(stream, None)
                     {
                         self.connections += 1;
                         self.accepted.insert(self.connections, connection);
@@ -666,7 +581,7 @@ impl Server {
             return;
         };
         let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
-            .and_then(|stream| Connection::new(stream, self, Some(peer)));
+            .and_then(|stream| self.connection(stream, Some(peer)));
         let Ok(connection) = connected else {
             self.refused.insert(peer, Instant::now());
             return;
@@ -675,401 +590,8 @@ impl Server {
     }
 }
 
-impl Connection {
-    fn new(stream: TcpStream, server: &Server, peer: Option<u64>) -> io::Result<Self> {
-        let tls = server
-            .tls
-            .as_ref()
-            .map(|tls| Channel::new(tls, peer))
-            .transpose()?;
-        Self::open(stream, &server.input, &server.output, tls)
-    }
-
-    fn open(
-        stream: TcpStream,
-        input: &Pool,
-        output: &Pool,
-        tls: Option<Channel>,
-    ) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        stream.set_nodelay(true)?;
-        Ok(Self {
-            stream,
-            tls: tls.map(Box::new),
-            received: input.buffer(),
-            unsent: output.buffer(),
-            write_budget: READ_BUDGET,
-            overflow: false,
-            readable: true,
-        })
-    }
-
-    /// A handshake is read every turn, so that one that stalls times out.
-    fn wants_read(&self) -> bool {
-        self.readable
-            || self
-                .tls
-                .as_ref()
-                .is_some_and(|tls| tls.principal().is_none())
-    }
-
-    fn wants_write(&self) -> bool {
-        let pending = !self.unsent.bytes().is_empty();
-        self.tls
-            .as_ref()
-            .map_or(pending, |tls| tls.wants_write(pending))
-    }
-
-    fn can_receive_snapshot(&self) -> bool {
-        self.tls
-            .as_ref()
-            .is_none_or(|tls| matches!(tls.principal(), Some(Principal::Peer(_))))
-    }
-
-    fn dispatch(&mut self, id: u64, node: &mut Node, mut request: Request) -> Result<()> {
-        if let Some(channel) = &self.tls
-            && !channel
-                .principal()
-                .is_some_and(|sender| sender.authorize(node, &mut request))
-        {
-            self.send(&Reply::Failed("access denied".into()).encode());
-            return Ok(());
-        }
-        node.receive(id, request)
-    }
-
-    /// Reads what has arrived. False once the other end has closed or the connection broke.
-    fn receive(&mut self, buffer: &mut [u8]) -> bool {
-        self.readable = true;
-        let mut encrypted = READ_BUDGET;
-        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
-        while budget > 0 {
-            let size = buffer.len().min(budget);
-            let read = match &mut self.tls {
-                Some(channel) => {
-                    channel.read(&mut self.stream, &mut buffer[..size], &mut encrypted)
-                }
-                None => self.stream.read(&mut buffer[..size]),
-            };
-            match read {
-                Ok(0) => return false,
-                Ok(read) => {
-                    if !self.received.append(&buffer[..read], MAX_UNSENT) {
-                        return false;
-                    }
-                    budget -= read;
-                    // A short read emptied the socket, and polling tells when there is more. TLS
-                    // may still hold decrypted bytes, which polling can't see.
-                    if read < size && self.tls.is_none() {
-                        self.readable = false;
-                        return true;
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    // TLS also stops when its budget is spent, with the rest still to read.
-                    self.readable = encrypted == 0;
-                    return true;
-                }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    /// The whole frames received so far. `None` for a frame too large to take, which ends the
-    /// connection.
-    fn frames(&mut self) -> Vec<Option<Vec<u8>>> {
-        let mut frames = Vec::new();
-        let mut at = 0;
-        while let Some(len) = self.received.bytes()[at..].first_chunk() {
-            let len = u64::from_le_bytes(*len);
-            let Some(len) = usize::try_from(len).ok().filter(|_| len <= MAX_FRAME) else {
-                frames.push(None);
-                break;
-            };
-            let Some(frame) = self.received.bytes().get(at + 8..at + 8 + len) else {
-                break;
-            };
-            frames.push(Some(frame.to_vec()));
-            at += 8 + len;
-        }
-        self.received.consume(at);
-        frames
-    }
-
-    fn send(&mut self, frame: &[u8]) {
-        if !self.overflow {
-            self.overflow = !self
-                .unsent
-                .append(&(frame.len() as u64).to_le_bytes(), MAX_UNSENT)
-                || !self.unsent.append(frame, MAX_UNSENT);
-        }
-    }
-
-    /// Writes what the network takes now. False if the connection broke, or too much waits.
-    fn flush(&mut self) -> bool {
-        if self.overflow {
-            return false;
-        }
-        let mut sent = 0;
-        let end = self.write_budget.min(self.unsent.bytes().len());
-        while sent < end || self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
-            let bytes = &self.unsent.bytes()[sent..end];
-            let write = match &mut self.tls {
-                Some(channel) => channel.write(&mut self.stream, bytes),
-                None => self.stream.write(bytes),
-            };
-            match write {
-                Ok(0) => return false,
-                Ok(written) => sent += written,
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        self.write_budget -= sent;
-        self.unsent.consume(sent);
-        true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::record::put_bytes;
-
-    #[test]
-    fn queue_samples_report_the_charged_bytes_without_the_event() {
-        use crate::{Cluster, Template, TenantId};
-
-        let dir = tempfile::tempdir().unwrap();
-        let cluster = Cluster {
-            depth: 0,
-            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-        };
-        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-        let id = AgentId(1);
-        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-        node.runtime(id).campaign().unwrap();
-        node.propose().unwrap();
-        node.runtime(id).send(id, b"private").unwrap();
-        let mut sample = Vec::new();
-        node.write_queues(&mut sample).unwrap();
-        let sample = String::from_utf8(sample).unwrap();
-        let (timestamp, fields) = sample
-            .strip_prefix("queue unix_ms=")
-            .unwrap()
-            .split_once(' ')
-            .unwrap();
-        assert!(timestamp.parse::<u64>().is_ok());
-        assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
-    }
-
-    #[test]
-    fn journal_samples_count_shared_syncs_and_reset() {
-        use crate::Cluster;
-
-        let dir = tempfile::tempdir().unwrap();
-        let cluster = Cluster {
-            depth: 1,
-            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-        };
-        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-        let mut log = Vec::new();
-        node.write_syncs(&mut log).unwrap();
-        assert!(log.is_empty());
-        node.journal.as_mut().unwrap().sample = Some(JournalSample::default());
-        for runtime in node.partitions.values_mut() {
-            runtime.campaign().unwrap();
-        }
-        node.propose().unwrap();
-        node.write_syncs(&mut log).unwrap();
-        let sample = String::from_utf8(log).unwrap();
-        assert!(sample.starts_with("journal unix_ms="));
-        assert!(sample.contains(" node=1 bytes="));
-        assert!(!sample.contains(" bytes=0 "));
-        assert!(sample.contains(" appends=1 "));
-        assert!(sample.contains(" compactions=0 syncs=1 "));
-
-        node.propose().unwrap();
-        let mut log = Vec::new();
-        node.write_syncs(&mut log).unwrap();
-        assert!(String::from_utf8(log).unwrap().ends_with(
-            "bytes=0 appends=0 append_us=0 compactions=0 syncs=0 sync_us=0 max_sync_us=0 rewrites=0\n"
-        ));
-    }
-
-    #[test]
-    fn a_busy_partition_keeps_its_result_without_blocking_other_gateways() {
-        use crate::agent::{Output, Status};
-        use crate::{Cluster, Partition, Template, TenantId};
-
-        let dir = tempfile::tempdir().unwrap();
-        let cluster = Cluster {
-            depth: 1,
-            nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-        };
-        let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-        let first = AgentId(0);
-        let second = AgentId(2);
-        assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
-        for id in [first, second] {
-            node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-            let runtime = node.runtime(id);
-            runtime.campaign().unwrap();
-        }
-        node.propose().unwrap();
-        for id in [first, second] {
-            node.runtime(id).send(id, b"request").unwrap();
-        }
-        for job in node.take_jobs().unwrap() {
-            node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
-        }
-        let mut calls = node.propose().unwrap();
-        calls.sort_by_key(|call| call.agent);
-        assert_eq!(calls.len(), 2);
-        let mut dispatch = Dispatch::default();
-        dispatch.results.push_back((calls[0].clone(), vec![7]));
-        dispatch.enqueue(calls);
-        let mut gateways = Gateways::new(dir.path());
-        dispatch.start(&mut node, &mut gateways).unwrap();
-        assert_eq!(dispatch.queue, [first]);
-        let sent = gateways.take_results();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0.agent, second);
-
-        dispatch.resume(&mut node).unwrap();
-        dispatch.start(&mut node, &mut gateways).unwrap();
-        assert!(dispatch.results.is_empty());
-        assert!(dispatch.queue.is_empty());
-        assert!(gateways.take_results().is_empty(), "first call sent twice");
-    }
-
-    #[test]
-    fn a_replaced_leader_drops_its_scan_before_reading_the_closed_store() {
-        use crate::Partition;
-        use raft::eraftpb::{ConfState, Message, Snapshot, SnapshotMetadata};
-
-        let dir = tempfile::tempdir().unwrap();
-        let group = Partition::ALL;
-        let mut node = crate::node::tests::elected_nodes(dir.path())
-            .into_values()
-            .find(|n| n.serves(group).is_some())
-            .unwrap();
-        let term = node.serves(group).unwrap();
-        let peer = (1..=3).find(|id| *id != node.id).unwrap();
-        let mut server = Server::bind(node.id, &node.cluster.nodes, None).unwrap();
-        let socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
-        server.listener.set_nonblocking(false).unwrap();
-        let (mut reader, _) = server.listener.accept().unwrap();
-        reader
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        server
-            .peers
-            .insert(peer, Connection::new(socket, &server, Some(peer)).unwrap());
-
-        let mut message = Message {
-            from: node.id,
-            to: peer,
-            term,
-            snapshot: Some(Snapshot {
-                data: Vec::new(),
-                metadata: Some(SnapshotMetadata {
-                    conf_state: Some(ConfState::from((vec![1, 2, 3], vec![]))),
-                    index: 1000,
-                    term,
-                }),
-            }),
-            ..Message::default()
-        };
-        message.set_msg_type(MessageType::MsgSnapshot);
-        let runtime = node.partitions.get_mut(&group).unwrap();
-        let mut scan = Outgoing::start(
-            group,
-            Box::new(message.clone()),
-            runtime.store_mut().unwrap().rows().unwrap(),
-        )
-        .unwrap();
-        scan.next().unwrap();
-        server.outgoing = Some(scan);
-
-        message.term += 1;
-        message.from = peer;
-        message.to = node.id;
-        let stage = runtime.store().unwrap().stage().unwrap();
-        runtime.receive_staged(message, stage).unwrap();
-        node.propose().unwrap();
-        assert_eq!(node.journal.as_ref().unwrap().store_range(0), (1000, 1000));
-        server.send(&mut node).unwrap();
-        assert!(server.outgoing.is_none());
-        assert_eq!(reader.read(&mut [0]).unwrap(), 0, "sent an obsolete block");
-    }
-
-    #[test]
-    fn repeated_flushes_share_one_turns_write_budget() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        reader
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut writer = Connection::open(
-            listener.accept().unwrap().0,
-            &Pool::new(),
-            &Pool::new(),
-            None,
-        )
-        .unwrap();
-        writer.write_budget = 9;
-        writer.send(&[1]);
-        writer.send(&[2]);
-        assert!(writer.flush());
-        assert!(writer.flush());
-        assert_eq!(writer.unsent.bytes().len(), 9);
-        writer.write_budget = READ_BUDGET;
-        assert!(writer.flush());
-        let mut replies = [0; 18];
-        reader.read_exact(&mut replies).unwrap();
-        assert_eq!((replies[8], replies[17]), (1, 2));
-    }
-
-    #[test]
-    fn frames_larger_than_a_read_budget_span_turns() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut reader = Connection::open(
-            listener.accept().unwrap().0,
-            &Pool::new(),
-            &Pool::new(),
-            None,
-        )
-        .unwrap();
-        let payload = vec![7; READ_BUDGET * 2];
-        let mut bytes = Vec::new();
-        put_bytes(&mut bytes, &payload);
-        bytes.extend((MAX_FRAME + 1).to_le_bytes());
-        let sender = std::thread::spawn(move || writer.write_all(&bytes).unwrap());
-        let mut frames = Vec::new();
-        let mut turns = 0;
-        let start = Instant::now();
-        while frames.len() < 2 {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            let before = reader.received.bytes().len();
-            let open = reader.receive(&mut vec![0; READ_SIZE]);
-            assert!(reader.received.bytes().len() - before <= READ_BUDGET);
-            frames.extend(reader.frames());
-            turns += 1;
-            if !open {
-                break;
-            }
-            std::thread::yield_now();
-        }
-        sender.join().unwrap();
-        assert!(turns >= 3);
-        assert_eq!(frames, [Some(payload), None]);
-    }
-}
-
+mod dispatch;
 #[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod tests;
