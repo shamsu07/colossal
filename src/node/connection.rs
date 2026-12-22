@@ -109,15 +109,14 @@ impl Connection {
                     }
                     budget -= read;
                     // A short read emptied the socket, and polling tells when there is more. TLS
-                    // may still hold decrypted bytes, which polling can't see.
+                    // takes the socket's bytes in smaller pieces.
                     if read < size && self.tls.is_none() {
                         self.readable = false;
                         return true;
                     }
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    // TLS also stops when its budget is spent, with the rest still to read.
-                    self.readable = encrypted == 0;
+                    self.readable = false;
                     return true;
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
