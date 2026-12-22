@@ -353,6 +353,8 @@ struct Server {
     output: Pool,
     nodes: BTreeMap<u64, SocketAddr>,
     listener: TcpListener,
+    /// Whether a connection may be waiting to be accepted.
+    dialled: bool,
     /// Connections from peers and clients, by a number of our own.
     accepted: BTreeMap<u64, Connection>,
     connections: u64,
@@ -387,6 +389,7 @@ impl Server {
             output: Pool::new(),
             nodes: nodes.clone(),
             listener,
+            dialled: false,
             accepted: BTreeMap::new(),
             connections: 0,
             peers: BTreeMap::new(),
@@ -445,20 +448,22 @@ impl Server {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err).into()),
         }
-        let ready: Vec<bool> = fds[first..]
-            .iter()
-            .map(|fd| !fd.revents().is_empty())
-            .collect();
+        let mut ready = fds[first - 1..].iter().map(|fd| !fd.revents().is_empty());
+        let dialled = ready.next().expect("the listener is polled");
+        let ready: Vec<bool> = ready.collect();
         let connections = self.accepted.values_mut().chain(self.peers.values_mut());
         for (connection, ready) in connections.zip(ready) {
             connection.readable |= ready;
             connection.write_budget = READ_BUDGET;
         }
+        self.dialled = dialled;
         Ok(())
     }
 
     fn receive(&mut self, node: &mut Node) -> Result<()> {
-        self.accept();
+        if mem::take(&mut self.dialled) {
+            self.accept();
+        }
         self.incoming.expire();
         let ready: Vec<u64> = self
             .accepted

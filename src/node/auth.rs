@@ -229,6 +229,8 @@ pub(super) struct Channel {
     expected: Option<u64>,
     opened: Instant,
     principal: Option<Principal>,
+    /// Whether the last read emptied the socket. Polling tells when there is more.
+    drained: bool,
 }
 
 impl Channel {
@@ -243,6 +245,7 @@ impl Channel {
             expected,
             opened: Instant::now(),
             principal: None,
+            drained: false,
         })
     }
 
@@ -270,7 +273,7 @@ impl Channel {
                     result => return result,
                 }
             }
-            if *budget == 0 {
+            if *budget == 0 || std::mem::take(&mut self.drained) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let bytes = self.session.read_tls(&mut stream.take(*budget as u64))?;
@@ -278,6 +281,8 @@ impl Channel {
                 return Ok(0);
             }
             *budget -= bytes;
+            // rustls asks for at least this much.
+            self.drained = bytes < 4 << 10;
             self.session
                 .process_new_packets()
                 .map_err(io::Error::other)?;
