@@ -66,6 +66,15 @@ fn fake_worker(dir: &Path, script: &str) -> PathBuf {
 }
 
 #[test]
+fn a_worker_that_is_slow_to_start_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fake_worker(dir.path(), "exec sleep 60");
+    let script = fs::read_to_string(&program).unwrap();
+    fs::write(&program, script.replace("printf", "sleep 3; printf")).unwrap();
+    Worker::start(&program).unwrap();
+}
+
+#[test]
 fn workers_that_stop_reading_or_answering_return_a_host_fault_in_time() {
     // More than a pipe holds, so a worker that doesn't read can't take it.
     let job = || job(&vec![0; 1 << 20], b"", Vec::new(), None);
