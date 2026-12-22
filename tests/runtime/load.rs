@@ -121,11 +121,17 @@ fn large_state_snapshot() {
         .path()
         .join(leader.to_string())
         .join("journal.archive/0");
-    let archived: u64 = fs::read_dir(archive)
-        .unwrap()
-        .map(|file| file.unwrap().metadata().unwrap().len())
-        .sum();
-    assert!(archived >= mib << 20, "only {archived} bytes archived");
+    timed_phase("archive", 10, move || {
+        let archived = || -> u64 {
+            let files = fs::read_dir(&archive).unwrap();
+            files
+                .map(|file| file.unwrap().metadata().unwrap().len())
+                .sum()
+        };
+        while archived() < mib << 20 {
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
 
     // No other voter can form a quorum with the leader. A new committed
     // marker proves the missing replica accepted the compacted prefix.
