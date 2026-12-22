@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use raft::eraftpb::Entry;
 
-use super::{Group, HEADER, decode, next_frame, push_frame, read_span};
+use super::HEADER;
+use super::frame::{next_frame, push_frame};
+use super::groups::{Group, decode, read_span};
 use crate::{Error, Result};
 
 pub(crate) fn directory(path: &Path) -> Result<bool> {
