@@ -281,6 +281,8 @@ impl Journal {
             Err(err) => return Err(err.into()),
         };
         let mut file = Locked::at(file, path)?;
+        // A failed write can leave its pages in the cache, where they pass for durable.
+        uncache_after(&file, 0);
         let bytes = if new {
             let mut id = [0; 16];
             getrandom::fill(&mut id).map_err(io::Error::other)?;
