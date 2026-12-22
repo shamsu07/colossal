@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> &nbsp;·&nbsp;
+  <a href="#run-a-cluster">Run a cluster</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#documentation">Documentation</a> &nbsp;·&nbsp;
   <a href="#contributing">Contributing</a>
@@ -76,6 +77,43 @@ done:     10000 of 10000 agents counted to 2 in 1.26s
 The elapsed time above is from one run. The check is that **every counter reaches 2**.
 See the [demo driver](src/main.rs) and the counter in [Rust](agents/counter/src/lib.rs)
 or [Go](agents/counter-go/main.go).
+
+## Run a cluster
+
+Three nodes on one machine, an agent, and a stand-in for the service that the agent calls:
+
+```sh
+cargo build --release --locked --bins --examples
+cargo build --release --locked --target wasm32-unknown-unknown \
+  --manifest-path agents/counter/Cargo.toml --target-dir target/agents
+
+mkdir -p target/cluster
+printf '1\tamount\thttp://127.0.0.1:8080/\tunused\n' > target/cluster/endpoints
+NODES=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
+AGENT=1:1:target/agents/wasm32-unknown-unknown/release/counter.wasm
+
+./target/release/examples/provider 127.0.0.1:8080 &
+for id in 1 2 3; do
+  ./target/release/colossal node "target/cluster/$id" "$id" 0 "$NODES" \
+    --idempotent-endpoints target/cluster/endpoints "$AGENT" &
+done
+./target/release/examples/send 0 "$NODES" 1 increment
+```
+
+`AGENT` is agent 1 of tenant 1, and the endpoints file gives tenant 1 a tool named `amount`: its URL
+and the bearer token to send. The `0` makes one partition (`3` would make eight). `send` prints
+`{"count": "1"}`. Stop a node and send again, and the other two carry on from there:
+
+```sh
+pkill -f "colossal node target/cluster/1"
+./target/release/examples/send 0 "$NODES" 1 increment
+```
+
+Start node 1 again with the same command and it catches up. To stop everything, run
+`pkill -f target/cluster; pkill -f examples/provider`.
+
+The other commands work on a stopped node: `backup`, `restore`, `replay` and `migrate-single`. Run
+`colossal` with no arguments to see what each one takes.
 
 ## How it works
 
