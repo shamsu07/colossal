@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,7 +22,10 @@ jobs:
           persist-credentials: false
       # Installs the toolchain, components and Wasm target that rust-toolchain.toml pins.
       - run: rustup toolchain install --no-self-update
-      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler openssl
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler openssl
+      - if: runner.os == 'macOS'
+        run: brew install protobuf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
@@ -35,3 +42,18 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Simulate faults over 200 seeds
+        env:
+          COLOSSAL_SEEDS: "200"
+        run: cargo test --release --locked --test runtime simulation

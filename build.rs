@@ -9,7 +9,13 @@ fn main() {
     let target_dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets it")).join("agents");
 
     let status = Command::new(env::var_os("CARGO").expect("cargo sets it"))
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
         .arg("--manifest-path")
         .arg(root.join("agents/counter/Cargo.toml"))
         .arg("--target-dir")
@@ -22,5 +28,8 @@ fn main() {
 
     let wasm = target_dir.join("wasm32-unknown-unknown/release/counter.wasm");
     println!("cargo::rustc-env=COUNTER_WASM={}", wasm.display());
-    println!("cargo::rerun-if-changed=agents/counter");
+    // Not the whole directory: a build run inside it leaves a `target` there.
+    for input in ["Cargo.toml", "Cargo.lock", "src"] {
+        println!("cargo::rerun-if-changed=agents/counter/{input}");
+    }
 }
