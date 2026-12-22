@@ -20,7 +20,8 @@ release will list what changed for operators and for agent authors.
 - The journal ends in zeros, and each batch starts with a mark, on a page of its own. This build
   opens the version 2 journals that earlier builds wrote and rewrites them as version 3, which
   those builds refuse. Take a backup first if you may need to go back.
-- Commits are faster under load: ready sockets only, buffered store writes, and compaction that no
-  longer reads the journal back. The [measurements](docs/measurements.md) have the numbers.
+- Commits are faster: up to three journal syncs at once, ready sockets only, buffered store writes,
+  and compaction that no longer reads the journal back. The [measurements](docs/measurements.md)
+  have the numbers.
 - `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a
   directory of its own.
