@@ -23,10 +23,10 @@ pub(super) fn compact(
     range: std::ops::RangeInclusive<u64>,
     term: u64,
 ) -> Write {
-    let snapshot = Arc::new(snapshot(*range.end()));
+    let metadata = snapshot(*range.end()).take_metadata();
     let trimmed: Vec<_> = range.map(|index| entry(index, term)).collect();
     archive.append(&trimmed).unwrap();
-    Write::Compact(snapshot)
+    Write::Compact(metadata)
 }
 
 pub(super) fn snapshot(index: u64) -> Snapshot {
@@ -166,7 +166,7 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     journal.rewrite().unwrap();
     drop(journal);
     let (_, saved) = Journal::open(&path).unwrap();
-    assert_eq!(saved[&0].snapshot, snapshot(1));
+    assert_eq!(saved[&0].snapshot, stored(snapshot(1).take_metadata()));
     assert_eq!(saved[&0].entries, [entry(2, 1), entry(3, 1), entry(4, 1)]);
     assert_eq!(saved[&7].entries, [entry(1, 2), large, entry(3, 2)]);
 }
@@ -273,7 +273,9 @@ fn a_streamed_checkpoint_is_required_before_and_after_rewrite() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
-    journal.write(0, vec![Write::Install(snapshot(9))]).unwrap();
+    journal
+        .write(0, vec![Write::Install(snapshot(9).take_metadata())])
+        .unwrap();
     journal.sync().unwrap();
     assert_eq!(journal.store_range(0), (9, 9));
     drop(journal);
@@ -501,19 +503,35 @@ fn a_compacted_log_starts_from_its_snapshot() {
     let Saved {
         snapshot: kept,
         entries,
+        stored: held,
         ..
     } = saved(&path, 0);
-    assert_eq!(kept, snapshot(3));
+    assert_eq!(kept, stored(snapshot(3).take_metadata()));
+    assert!(held);
     assert_eq!(entries, [entry(4, 1), entry(5, 2), entry(6, 2)]);
 
     // Compacting again, through the last entry, leaves only the snapshot.
     drop(journal);
     let mut journal = open(&path);
     journal
-        .write(0, vec![Write::Compact(Arc::new(snapshot(6)))])
+        .write(0, vec![Write::Compact(snapshot(6).take_metadata())])
         .unwrap();
     let saved = saved(&path, 0);
-    assert_eq!((saved.snapshot, saved.entries), (snapshot(6), Vec::new()));
+    let kept = stored(snapshot(6).take_metadata());
+    assert_eq!((saved.snapshot, saved.entries), (kept, Vec::new()));
+}
+
+#[test]
+fn an_older_files_compaction_keeps_the_data_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let mut journal = open(&path);
+    journal.write(0, vec![entries(1..=2, 1)]).unwrap();
+    let mut frames = Vec::new();
+    journal.frame(&mut frames, COMPACT, 0, &snapshot(1));
+    journal.append(&mut frames).unwrap();
+    let saved = saved(&path, 0);
+    assert_eq!((saved.snapshot, saved.stored), (snapshot(1), false));
 }
 
 #[test]
@@ -531,6 +549,7 @@ fn a_restored_snapshot_replaces_the_whole_log() {
     journal.write(0, vec![entries(10..=10, 2)]).unwrap();
 
     let saved = saved(&path, 0);
+    assert!(!saved.stored);
     assert_eq!(
         (saved.snapshot, saved.entries),
         (snapshot(9), vec![entry(10, 2)])
@@ -615,7 +634,7 @@ fn a_rewrite_keeps_what_is_live() {
     let (journal, saved) = Journal::open(&path).unwrap();
     assert_eq!(journal.id(), id);
     assert_eq!(journal.store_range(0), (2, 5));
-    assert_eq!(saved[&0].snapshot, snapshot(2));
+    assert_eq!(saved[&0].snapshot, stored(snapshot(2).take_metadata()));
     assert_eq!(saved[&0].entries, [entry(3, 1), entry(4, 1), entry(5, 1)]);
     assert_eq!(saved[&5].entries, [entry(1, 1), entry(2, 2)]);
     assert_eq!(saved[&5].state, state);

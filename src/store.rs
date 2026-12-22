@@ -1,6 +1,6 @@
-//! Agents' state on disk: what their finished invocations wrote, as far as the log has committed.
-//! The log supplies checkpoint bounds. Transfers scan a pinned view and build the replacement
-//! on disk in bounded batches (L6-D4).
+//! Agents' state on disk: what their finished invocations wrote, as far as the log has committed,
+//! and the snapshots of everything else that the log starts from. The log supplies checkpoint
+//! bounds. Transfers scan a pinned view and build the replacement on disk in bounded batches (L6-D4).
 //!
 //! A write is durable once a later [`Unsynced::sync`] returns. Each commit binds the values to a
 //! journal, partition, and applied index. Each write sets keys to what the log says and none
@@ -37,6 +37,10 @@ const STATE: TableDefinition<(u64, &str), &str> = TableDefinition::new("state");
 /// One row, in the same transaction as the last write.
 const POSITION: TableDefinition<(), (u128, u64, u64)> = TableDefinition::new("position");
 
+/// The state the log starts from, less what agents wrote, by the last entry it covers. Kept here,
+/// since writing megabytes to the journal would hold up every group's commits.
+const SNAPSHOT: TableDefinition<u64, &[u8]> = TableDefinition::new("snapshot");
+
 /// Cache per store. A node with 16 partitions allows 256 MiB plus one receiving store.
 const CACHE: usize = 16 << 20;
 
@@ -61,9 +65,16 @@ pub(crate) struct Store {
 pub(crate) struct Unsynced(Arc<Database>);
 
 impl Unsynced {
-    pub(crate) fn sync(&self) -> Result<(), Error> {
+    /// Makes the store durable, with `snapshot` through entry `index`. The durable log starts from
+    /// the one through `start` or, once more of it is durable, from a later one, so those stay.
+    pub(crate) fn sync(&self, start: u64, index: u64, snapshot: &[u8]) -> Result<(), Error> {
+        let transaction = self.0.begin_write()?;
+        let mut snapshots = transaction.open_table(SNAPSHOT)?;
+        snapshots.retain(|kept, _| kept >= start)?;
+        snapshots.insert(index, snapshot)?;
+        drop(snapshots);
         // A durable commit covers the ones before it.
-        Ok(self.0.begin_write()?.commit()?)
+        Ok(transaction.commit()?)
     }
 }
 
@@ -131,6 +142,11 @@ impl Store {
             recent: BTreeMap::new(),
             bytes: 0,
         })
+    }
+
+    /// The snapshot through entry `index`, which the log starts from.
+    pub(crate) fn snapshot(&self, index: u64) -> Result<Vec<u8>> {
+        read_snapshot(&*self.database, self.group, index)
     }
 
     /// What agent `id`'s finished invocations wrote.
@@ -237,7 +253,7 @@ fn initialize(database: &Database, journal: u128, group: u64) -> Result<(), Erro
     Ok(())
 }
 
-fn position(database: &impl ReadableDatabase) -> Result<Option<(u128, u64, u64)>, Error> {
+fn position(database: &dyn ReadableDatabase) -> Result<Option<(u128, u64, u64)>, Error> {
     let transaction = database.begin_read()?;
     transaction.open_table(STATE)?;
     let table = transaction.open_table(POSITION)?;
@@ -246,7 +262,7 @@ fn position(database: &impl ReadableDatabase) -> Result<Option<(u128, u64, u64)>
 }
 
 fn checkpoint(
-    database: &impl ReadableDatabase,
+    database: &dyn ReadableDatabase,
     journal: u128,
     group: u64,
     minimum: u64,
@@ -263,20 +279,34 @@ fn checkpoint(
     Ok(index)
 }
 
+fn read_snapshot(database: &dyn ReadableDatabase, group: u64, index: u64) -> Result<Vec<u8>> {
+    let table = database.begin_read().map_err(Error::from)?;
+    let table = table.open_table(SNAPSHOT).map_err(Error::from)?;
+    let bytes = table.get(index).map_err(Error::from)?;
+    bytes.map(|bytes| bytes.value().to_vec()).ok_or_else(|| {
+        RuntimeError::Corrupt(format!("store for group {group}: no snapshot {index}"))
+    })
+}
+
 /// Check every checkpoint, including those a fresh node could rebuild. After a
 /// process kill redb can require recovery even with a complete journal. Exercise
 /// normal recovery on a disposable copy and preserve the staged bytes exactly.
+/// Returns the snapshot through entry `snapshot`, for the caller to check.
 pub(crate) fn verify_staged(
     path: &Path,
     journal: u128,
     group: u64,
-    minimum: u64,
-    maximum: u64,
-) -> Result<()> {
+    (minimum, maximum): (u64, u64),
+    snapshot: Option<u64>,
+) -> Result<Option<Vec<u8>>> {
+    let read = |database: &dyn ReadableDatabase| {
+        checkpoint(database, journal, group, minimum, maximum)?;
+        snapshot
+            .map(|index| read_snapshot(database, group, index))
+            .transpose()
+    };
     match ReadOnlyDatabase::open(path).map_err(Error::from) {
-        Ok(database) => {
-            checkpoint(&database, journal, group, minimum, maximum)?;
-        }
+        Ok(database) => read(&database),
         Err(Error::RepairAborted) => {
             let scratch = path.with_extension("recovery");
             let mut copy = File::create_new(&scratch)?;
@@ -285,13 +315,13 @@ pub(crate) fn verify_staged(
             let mut builder = Database::builder();
             builder.set_cache_size(CACHE);
             let database = builder.open(&scratch).map_err(Error::from)?;
-            checkpoint(&database, journal, group, minimum, maximum)?;
+            let snapshot = read(&database)?;
             drop(database);
             std::fs::remove_file(scratch)?;
+            Ok(snapshot)
         }
-        Err(err) => return Err(err.into()),
+        Err(err) => Err(err.into()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -361,7 +391,7 @@ mod tests {
         write(&mut store, 2, &large);
         assert!(store.bytes >= BUFFER, "waits for the disk");
         assert_eq!(store.state(AgentId(1)).unwrap()["a"], large);
-        checkpoint.sync().unwrap();
+        checkpoint.sync(0, 1, b"").unwrap();
         let crashed = dir.path().join("crashed");
         std::fs::copy(&path, &crashed).unwrap();
         let crashed = Store::open(&crashed, 5, 0, 1, 1).unwrap();
@@ -381,13 +411,37 @@ mod tests {
         store
             .write(4, vec![(AgentId(u64::MAX), state(&[("a", "1")]))])
             .unwrap();
-        store.checkpoint(3).unwrap().sync().unwrap();
+        store.checkpoint(3).unwrap().sync(0, 3, b"").unwrap();
         drop(store);
         let store = Store::open(&path, 5, 0, 4, 4).unwrap();
         assert_eq!(
             store.state(AgentId(u64::MAX)).unwrap(),
             state(&[("a", "1")])
         );
+    }
+
+    #[test]
+    fn a_store_keeps_every_snapshot_the_durable_log_may_start_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
+        let large = vec![7; 3 << 20];
+        for (start, index, snapshot) in [(0, 2, &large[..]), (0, 4, b"4"), (2, 6, b"6")] {
+            let checkpoint = store.checkpoint(index).unwrap();
+            checkpoint.sync(start, index, snapshot).unwrap();
+        }
+        drop(store);
+        let mut store = Store::open(&path, 5, 0, 6, 6).unwrap();
+        assert_eq!(store.snapshot(2).unwrap(), large);
+        assert_eq!(store.snapshot(4).unwrap(), b"4");
+        assert_eq!(store.snapshot(6).unwrap(), b"6");
+        store.checkpoint(8).unwrap().sync(6, 8, b"8").unwrap();
+        assert!(matches!(store.snapshot(4), Err(RuntimeError::Corrupt(_))));
+        assert_eq!(store.snapshot(6).unwrap(), b"6");
+        drop(store);
+        let staged = |index| verify_staged(&path, 5, 0, (8, 8), index);
+        assert_eq!(staged(Some(8)).unwrap().unwrap(), b"8");
+        assert!(matches!(staged(Some(4)), Err(RuntimeError::Corrupt(_))));
     }
 
     #[test]
@@ -400,7 +454,7 @@ mod tests {
             .unwrap()
             .checkpoint(4)
             .unwrap()
-            .sync()
+            .sync(0, 4, b"")
             .unwrap();
         for (id, group, lo, hi) in [(6, 0, 4, 4), (5, 1, 4, 4), (5, 0, 5, 6), (5, 0, 0, 3)] {
             assert!(matches!(

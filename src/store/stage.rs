@@ -10,7 +10,7 @@ use std::sync::Arc;
 use redb::{Database, Durability, Error, ReadOnlyDatabase, WriteTransaction};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 
-use super::{CACHE, STATE, Store, checkpoint, sync_parent};
+use super::{CACHE, SNAPSHOT, STATE, Store, checkpoint, sync_parent};
 use crate::{AgentId, Error as RuntimeError, Result};
 
 /// Bound dirty pages even for many tiny rows by charging the row header too.
@@ -135,11 +135,15 @@ impl Stage {
     }
 
     /// Make all batches and the checkpoint durable before exposing the ready name.
-    pub(crate) fn prepare(mut self, index: u64) -> Result<()> {
+    pub(crate) fn prepare(mut self, index: u64, snapshot: &[u8]) -> Result<()> {
         if index == 0 {
             return Err(RuntimeError::Corrupt("snapshot at index zero".into()));
         }
         let transaction = self.flush(None)?;
+        let snapshots = transaction.open_table(SNAPSHOT);
+        let mut snapshots = snapshots.map_err(Error::from)?;
+        snapshots.insert(index, snapshot).map_err(Error::from)?;
+        drop(snapshots);
         self.store.applied = index;
         self.store.commit(transaction)?;
         let database = Arc::into_inner(self.store.database).expect("a stage takes no checkpoints");
@@ -215,7 +219,7 @@ mod tests {
         let mut store = Store::open(path, 5, 0, 0, 0).unwrap();
         let old = State::from([("old".into(), "value".into())]);
         store.write(4, vec![(AgentId(1), old)]).unwrap();
-        store.checkpoint(4).unwrap().sync().unwrap();
+        store.checkpoint(4).unwrap().sync(0, 4, b"").unwrap();
         store
     }
 
@@ -228,7 +232,7 @@ mod tests {
         let store = original(&path);
         let stage = store.stage().unwrap();
         require_settled(&path, 5, 0).unwrap();
-        stage.prepare(8).unwrap();
+        stage.prepare(8, b"8").unwrap();
         drop(store);
         assert!(matches!(
             require_settled(&path, 5, 0),
@@ -262,8 +266,8 @@ mod tests {
         drop(first);
         assert!(!receiving.exists());
 
-        store.stage().unwrap().prepare(8).unwrap();
-        assert!(store.stage().unwrap().prepare(9).is_err());
+        store.stage().unwrap().prepare(8, b"8").unwrap();
+        assert!(store.stage().unwrap().prepare(9, b"9").is_err());
         assert!(!receiving.exists());
         drop(store);
         recover(&path, 5, 0, 8).unwrap();
@@ -278,7 +282,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
         let store = original(&path);
-        store.stage().unwrap().prepare(8).unwrap();
+        store.stage().unwrap().prepare(8, b"8").unwrap();
         drop(store);
         let receiving = scratch(&path, 5, 0);
         fs::write(&receiving, b"incomplete").unwrap();
@@ -302,7 +306,7 @@ mod tests {
         let large = "v".repeat(BATCH);
         stage.insert(AgentId(4003), "a", &large).unwrap();
         stage.insert(AgentId(4003), "b", "tail").unwrap();
-        stage.prepare(8).unwrap();
+        stage.prepare(8, b"8").unwrap();
         drop(store);
         recover(&path, 5, 0, 8).unwrap();
         recover(&path, 5, 0, 8).unwrap();
@@ -333,7 +337,7 @@ mod tests {
         let outbound = store.rows().unwrap();
         let mut stage = store.stage().unwrap();
         stage.insert(AgentId(1), "new", "value").unwrap();
-        stage.prepare(8).unwrap();
+        stage.prepare(8, b"8").unwrap();
         assert!(store.activate(7).is_err());
         assert_eq!(store.state(AgentId(1)).unwrap()["old"], "value");
         store.activate(8).unwrap();
@@ -341,7 +345,8 @@ mod tests {
         drop(outbound);
         let expected = State::from([("new".into(), "value".into())]);
         assert_eq!(store.state(AgentId(1)).unwrap(), expected);
-        store.checkpoint(9).unwrap().sync().unwrap();
+        assert_eq!(store.snapshot(8).unwrap(), b"8");
+        store.checkpoint(9).unwrap().sync(8, 9, b"").unwrap();
         drop(store);
         let store = Store::open(&path, 5, 0, 9, 9).unwrap();
         assert_eq!(store.state(AgentId(1)).unwrap(), expected);
@@ -355,7 +360,11 @@ mod tests {
             drop(original(&path));
             let ready = scratch(&path, 5, 0).with_extension("ready");
             let mut wrong = Store::open(&ready, journal, group, 0, 0).unwrap();
-            wrong.checkpoint(index).unwrap().sync().unwrap();
+            wrong
+                .checkpoint(index)
+                .unwrap()
+                .sync(0, index, b"")
+                .unwrap();
             drop(wrong);
             assert!(matches!(
                 recover(&path, 5, 0, 8),

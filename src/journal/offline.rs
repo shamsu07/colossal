@@ -19,6 +19,8 @@ pub(crate) struct Inspection {
     pub(crate) id: u128,
     pub(crate) partitions: u64,
     groups: BTreeMap<u64, Group>,
+    /// The last entry covered by each snapshot that a group's store holds.
+    stored: BTreeMap<u64, u64>,
 }
 
 impl Inspection {
@@ -53,9 +55,13 @@ impl Inspection {
         }
         let partitions = 1 << layout[0];
         let mut groups = BTreeMap::new();
+        let mut stored = BTreeMap::new();
         for (group, (saved, spans)) in parsed.groups {
             if group >= partitions {
                 return Err(Error::WrongPartition);
+            }
+            if saved.stored {
+                stored.insert(group, saved.snapshot.get_metadata().index);
             }
             check(&saved.snapshot.data)?;
             for entry in saved.entries {
@@ -68,18 +74,17 @@ impl Inspection {
             id: parsed.id,
             partitions,
             groups,
+            stored,
         })
     }
 
-    /// The required checkpoint range and the last index trimmed into the archive.
-    pub(crate) fn bounds(&self, group: u64) -> (u64, u64, u64) {
-        self.groups.get(&group).map_or((0, 0, 0), |group| {
-            (
-                group.minimum,
-                group.covered + group.entries.len() as u64,
-                group.covered,
-            )
-        })
+    pub(crate) fn store_range(&self, group: u64) -> (u64, u64) {
+        self.groups.get(&group).map_or((0, 0), Group::store_range)
+    }
+
+    /// The last entry covered by the snapshot the group's log starts from, if its store holds it.
+    pub(crate) fn stored(&self, group: u64) -> Option<u64> {
+        self.stored.get(&group).copied()
     }
 
     pub(crate) fn check_archive(

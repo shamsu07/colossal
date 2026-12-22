@@ -284,6 +284,41 @@ fn a_partition_goes_on_while_its_checkpoint_syncs() {
 }
 
 #[test]
+fn a_checkpoint_keeps_the_snapshot_that_the_durable_log_starts_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let crashed = tempfile::tempdir().unwrap();
+    let (mut node, mut server) = alone(dir.path());
+    let id = AgentId(1);
+    stalled(|writer, release| {
+        let mut commit = |node: &mut Node, len| {
+            node.runtime(id).send(id, &vec![0; len])?;
+            node.start_sync(writer, &mut server)?;
+            release.send(()).unwrap();
+            finish(node, writer)
+        };
+        commit(&mut node, 1 << 20)?;
+        node.runtime(id).finish_checkpoint()?;
+        commit(&mut node, 2 << 20)?;
+        let mut second = node.runtime(id).take_checkpoint().expect("a full log");
+        commit(&mut node, 4 << 20)?;
+        let (covered, _) = node.journal.as_ref().unwrap().store_range(0);
+        assert!(covered > 0);
+
+        // The third is durable before the journal has recorded the second.
+        second.sync()?;
+        node.runtime(id).checkpointed(second)?;
+        node.runtime(id).tick()?;
+        let mut third = node.runtime(id).take_checkpoint().expect("a full log");
+        third.sync()?;
+        for file in ["journal", "partition-0.store"] {
+            std::fs::copy(dir.path().join(file), crashed.path().join(file))?;
+        }
+        Ok(())
+    });
+    Node::open(crashed.path(), 1, node.cluster.clone()).unwrap();
+}
+
+#[test]
 fn a_checkpoint_that_fails_stops_the_node() {
     let dir = tempfile::tempdir().unwrap();
     let (mut node, mut server) = alone(dir.path());

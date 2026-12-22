@@ -136,6 +136,8 @@ pub struct Runtime {
 
 /// What must be durable before the log is trimmed. The partition goes on while it is synced.
 pub(crate) struct Checkpoint {
+    /// The last entry covered by the snapshot that the durable log started from.
+    start: u64,
     index: u64,
     snapshot: Vec<u8>,
     /// What the snapshot covers.
@@ -146,7 +148,7 @@ pub(crate) struct Checkpoint {
 
 impl Checkpoint {
     pub(crate) fn sync(&mut self) -> Result<()> {
-        self.store.sync()?;
+        self.store.sync(self.start, self.index, &self.snapshot)?;
         self.archive.append(&self.entries)
     }
 }
@@ -156,14 +158,14 @@ impl Checkpoint {
 pub(crate) struct Install {
     index: u64,
     store: Box<Store>,
-    stage: Option<Box<Stage>>,
+    stage: Option<(Box<Stage>, Vec<u8>)>,
 }
 
 impl Install {
     /// The new store must be recoverable before the journal's frame reaches disk.
     pub(crate) fn prepare(&mut self) -> Result<()> {
-        let stage = self.stage.take().expect("prepared once");
-        stage.prepare(self.index)
+        let (stage, snapshot) = self.stage.take().expect("prepared once");
+        stage.prepare(self.index, &snapshot)
     }
 
     /// Only a durable BASE can select a new live store.
@@ -190,7 +192,7 @@ impl Runtime {
     /// A runtime that shares a node's journal, which holds `saved` of its log. Its changes leave
     /// what they journal for the node to take (see [`Runtime::take_writes`]).
     pub(crate) fn with_log(
-        saved: Saved,
+        mut saved: Saved,
         store: &Path,
         partition: Partition,
         node: u64,
@@ -200,6 +202,9 @@ impl Runtime {
         let (minimum, maximum) = journal.store_range(partition.prefix);
         store::recover(store, journal.id(), partition.prefix, minimum)?;
         let store = Store::open(store, journal.id(), partition.prefix, minimum, maximum)?;
+        if saved.stored {
+            saved.snapshot.data = store.snapshot(saved.snapshot.get_metadata().index)?;
+        }
         Ok(Self {
             partition,
             replica: Replica::new(saved, node, members, partition.prefix)?,
@@ -452,12 +457,14 @@ impl Runtime {
             if let Write::Restore(snapshot) = write
                 && let Some((index, stage)) = self.pending_install.take()
             {
-                assert_eq!(snapshot.get_metadata().index, index);
-                *write = Write::Install(mem::take(snapshot));
+                let metadata = snapshot.take_metadata();
+                assert_eq!(metadata.index, index);
+                let data = mem::take(&mut snapshot.data);
+                *write = Write::Install(metadata);
                 install = Some(Install {
                     index,
                     store: self.store.take().expect("one outstanding batch"),
-                    stage: Some(stage),
+                    stage: Some((stage, data)),
                 });
             }
         }

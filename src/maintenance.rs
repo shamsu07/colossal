@@ -134,8 +134,10 @@ impl Files {
     fn verify_stores(&self, stage: &Path) -> Result<()> {
         for group in 0..self.journal.partitions {
             let path = stage.join(format!("partition-{group}.store"));
-            let (min, max, _) = self.journal.bounds(group);
-            store::verify_staged(&path, self.journal.id, group, min, max)?;
+            let range = self.journal.store_range(group);
+            let index = self.journal.stored(group);
+            let snapshot = store::verify_staged(&path, self.journal.id, group, range, index)?;
+            decode(&snapshot.unwrap_or_default())?;
         }
         Ok(())
     }

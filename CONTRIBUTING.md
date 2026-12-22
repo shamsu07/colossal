@@ -59,9 +59,9 @@ record the same confirmation from the contributor in the review.
 | `partition::channels` | Messages from one group to another: order, retries and credit. No I/O. |
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, what to write before what may go out, and messages. No I/O. |
-| `journal` | A node's Raft logs, in one file for all its groups: each group's entries, the snapshot they start from and its hard state, and the archive of what compaction trims, on disk. Knows nothing of agents. |
+| `journal` | A node's Raft logs, in one file for all its groups: each group's entries, the position of the snapshot they start from and its hard state, and the archive of what compaction trims, on disk. Knows nothing of agents. |
 | `journal::offline` | Reading a stopped node's files for backup and replay. Never writes. |
-| `store` | Agents' state on disk, as far as the log has committed. Knows nothing of the log. |
+| `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 

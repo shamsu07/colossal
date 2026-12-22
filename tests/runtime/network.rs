@@ -144,8 +144,8 @@ fn multiblock_snapshot(cold: bool) {
     // The only other possible voter must now have the snapshot and later entries.
     client.send(counter, b"two").unwrap();
     wait_for(&mut client, counter, 2);
-    let journal = nodes.data(lagging).join("journal");
-    assert!(journal.metadata().unwrap().len() >= 5 << 20);
+    let store = nodes.data(lagging).join("partition-0.store");
+    assert!(store.metadata().unwrap().len() >= 5 << 20);
     assert_eq!(nodes.archived(lagging), 0, "caught up without a snapshot");
 }
 

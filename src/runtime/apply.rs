@@ -145,6 +145,7 @@ impl Runtime {
         if let Some((index, snapshot)) = self.unsaved.take_if(|(index, _)| *index <= applied) {
             let store = self.store.as_mut().ok_or(Error::Stopped)?;
             self.checkpoint = Some(Checkpoint {
+                start: self.replica.durable_start(),
                 index,
                 snapshot,
                 entries: self.replica.covered(index),

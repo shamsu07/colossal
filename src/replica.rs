@@ -21,7 +21,6 @@
 
 use std::collections::VecDeque;
 use std::mem;
-use std::sync::Arc;
 
 use raft::eraftpb::{
     ConfState, Entry, HardState, Message, MessageType, Snapshot, SnapshotMetadata,
@@ -45,6 +44,7 @@ struct Submitted {
     number: Option<u64>,
     replies: usize,
     snapshot: bool,
+    start: u64,
 }
 
 pub(crate) struct Replica {
@@ -59,6 +59,8 @@ pub(crate) struct Replica {
     /// The last ready whose writes aren't durable yet, if any.
     unpersisted: Option<u64>,
     submitted: Option<Submitted>,
+    /// The last entry covered by the snapshot that the durable log starts from.
+    start: u64,
     /// Set while a leader's snapshot has replaced the log but isn't durable yet. raft-rs counts the
     /// snapshot as applied only once it is durable, and an election before then would look for
     /// entries it replaced. So the replica doesn't tick, campaign or take messages meanwhile, as
@@ -84,9 +86,11 @@ impl Replica {
             snapshot,
             entries,
             mut state,
+            stored: _,
         } = saved;
+        let start = snapshot.get_metadata().index;
         // The saved commit index can lag, and a snapshot holds only what has committed.
-        state.commit = state.commit.max(snapshot.get_metadata().index);
+        state.commit = state.commit.max(start);
         // A process can die between a complete snapshot/entry and its HardState.
         // A term observed in the durable log is a lower bound on our current term.
         let last_term = entries
@@ -99,7 +103,7 @@ impl Replica {
         let storage = Log {
             state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
             bytes: entries.iter().map(|entry| entry.data.len()).sum(),
-            snapshot: Arc::new(snapshot),
+            snapshot,
             trimmed: Vec::new(),
             entries,
         };
@@ -124,6 +128,7 @@ impl Replica {
             confirmed: 0,
             unpersisted: None,
             submitted: None,
+            start,
             restoring: false,
             held: Vec::new(),
             outbox: Vec::new(),
@@ -324,6 +329,7 @@ impl Replica {
             number: self.unpersisted,
             replies: self.held.len(),
             snapshot: self.restoring,
+            start: self.snapshot().0,
         });
         mem::take(&mut self.writes)
     }
@@ -343,6 +349,7 @@ impl Replica {
             .submitted
             .take()
             .expect("one completion per journal batch");
+        self.start = batch.start;
         if let Some(number) = batch.number {
             self.node.on_persist_ready(number);
         }
@@ -423,6 +430,11 @@ impl Replica {
         (snapshot.get_metadata().index, &snapshot.data)
     }
 
+    /// The last entry covered by the snapshot that the log would start from after a crash.
+    pub(crate) fn durable_start(&self) -> u64 {
+        self.start
+    }
+
     /// Whether the entries after the snapshot have outgrown it, so that taking another is worth
     /// its cost.
     pub(crate) fn wants_snapshot(&self, floor: usize) -> bool {
@@ -444,16 +456,16 @@ impl Replica {
     /// they built. raft-rs may read entries after what it has applied again, so they stay.
     pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
         let log = self.node.store();
-        let snapshot = Arc::new(Snapshot {
+        let metadata = SnapshotMetadata {
+            conf_state: Some(log.state.conf_state.clone()),
+            index,
+            term: log.term(index)?,
+        };
+        self.writes.push(Write::Compact(metadata.clone()));
+        self.node.mut_store().compact(Snapshot {
             data: state,
-            metadata: Some(SnapshotMetadata {
-                conf_state: Some(log.state.conf_state.clone()),
-                index,
-                term: log.term(index)?,
-            }),
+            metadata: Some(metadata),
         });
-        self.node.mut_store().compact(snapshot.clone());
-        self.writes.push(Write::Compact(snapshot));
         Ok(())
     }
 }
@@ -463,8 +475,7 @@ impl Replica {
 struct Log {
     /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
     state: RaftState,
-    /// Shared with the journal's writer, since it can be megabytes.
-    snapshot: Arc<Snapshot>,
+    snapshot: Snapshot,
     /// What the last compaction trimmed. A follower that is behind by less catches up from these
     /// rather than from a copy of the whole store.
     trimmed: Vec<Entry>,
@@ -495,7 +506,7 @@ impl Log {
         }
     }
 
-    fn compact(&mut self, snapshot: Arc<Snapshot>) {
+    fn compact(&mut self, snapshot: Snapshot) {
         let covered = self.position(snapshot.get_metadata().index + 1);
         self.trimmed = self.entries.drain(..covered).collect();
         let trimmed = self.trimmed.iter().map(|entry| entry.data.len());
@@ -522,7 +533,7 @@ impl Log {
         self.trimmed.clear();
         self.entries.clear();
         self.bytes = 0;
-        self.snapshot = Arc::new(snapshot);
+        self.snapshot = snapshot;
     }
 }
 
@@ -579,7 +590,7 @@ impl Storage for Log {
                 StorageError::SnapshotTemporarilyUnavailable,
             ));
         }
-        Ok(Snapshot::clone(&self.snapshot))
+        Ok(self.snapshot.clone())
     }
 }
 

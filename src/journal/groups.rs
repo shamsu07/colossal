@@ -37,6 +37,13 @@ pub(super) struct Span {
 }
 
 impl Group {
+    /// The entries the group's store may be at, first and last. It must cover the last local
+    /// compaction and may contain only entries the file holds. A restored snapshot includes the
+    /// agents' state, so it needs nothing of the store.
+    pub(super) fn store_range(&self) -> (u64, u64) {
+        (self.minimum, self.covered + self.entries.len() as u64)
+    }
+
     /// Places entry `index`, which replaces any from there on. Fails if the log has no place for
     /// it.
     pub(super) fn entry(&mut self, index: u64, span: Span) -> Result<()> {
@@ -172,6 +179,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
                     }
                     saved.entries.clear();
                 }
+                // Older files hold the data of a compaction's snapshot too.
+                saved.stored = kind != RESTORE && snapshot.data.is_empty();
                 saved.snapshot = snapshot;
             }
             _ => return Err(Error::Corrupt(format!("journal: frame of kind {kind}"))),

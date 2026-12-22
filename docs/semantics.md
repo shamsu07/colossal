@@ -134,7 +134,8 @@ group and applied index in the same redb transaction as the writes. The store mu
 last local compaction and cannot lead the log. A missing required store fails startup. A shared
 write failure stops the node.
 
-Compaction syncs the store and archives trimmed entries before recording the snapshot. A leader
+Compaction syncs the store, with the snapshot in it, and archives trimmed entries before the
+journal records where the log now starts. A store without that snapshot fails startup. A leader
 keeps what its last compaction trimmed in memory. A follower that is behind by less catches up from
 those entries, and one further behind gets a copy of the store.
 A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice

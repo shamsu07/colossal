@@ -16,11 +16,15 @@ struct Disk {
     log: (usize, Vec<Entry>),
 }
 
-/// Node `id`'s replica as its journal in `dir` holds it, and the journal.
-fn open(dir: &Path, id: u64) -> (Replica, Disk) {
+/// Node `id`'s replica as its journal in `dir` holds it, and the journal. `committed` stands in for
+/// the store.
+fn open(dir: &Path, id: u64, committed: &[Entry]) -> (Replica, Disk) {
     let (journal, mut saved) = Journal::open(&dir.join(id.to_string())).unwrap();
-    let saved = saved.remove(&0).unwrap_or_default();
+    let mut saved = saved.remove(&0).unwrap_or_default();
     let covered = usize::try_from(saved.snapshot.get_metadata().index).unwrap();
+    if saved.stored {
+        saved.snapshot.data = built(&committed[..covered]);
+    }
     let log = (covered, saved.entries.clone());
     let replica = Replica::new(saved, id, &MEMBERS, 0).unwrap();
     (replica, Disk { journal, log })
@@ -58,6 +62,7 @@ fn recovery_uses_the_durable_log_term_without_committing_the_tail() {
                 vote: 2,
                 commit: 4,
             },
+            stored: false,
         };
         let replica = Replica::new(saved, 1, &MEMBERS, 0).unwrap();
         assert_eq!(replica.term(), term);
@@ -94,7 +99,7 @@ fn random_faults_never_change_a_committed_entry() {
     let dir = tempfile::tempdir().unwrap();
     let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
     for id in MEMBERS {
-        let (replica, disk) = open(dir.path(), id);
+        let (replica, disk) = open(dir.path(), id, &[]);
         nodes.insert(id, replica);
         disks.insert(id, disk);
     }
@@ -120,7 +125,7 @@ fn random_faults_never_change_a_committed_entry() {
             // The node crashes, losing what it hadn't written, and restarts from its journal.
             8 => {
                 disks.remove(&id);
-                let (replica, disk) = open(dir.path(), id);
+                let (replica, disk) = open(dir.path(), id, &committed);
                 nodes.insert(id, replica);
                 disks.insert(id, disk);
             }
@@ -201,7 +206,7 @@ fn a_follower_behind_by_one_compaction_needs_no_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
     for id in MEMBERS {
-        let (replica, disk) = open(dir.path(), id);
+        let (replica, disk) = open(dir.path(), id, &[]);
         nodes.insert(id, replica);
         disks.insert(id, disk);
     }

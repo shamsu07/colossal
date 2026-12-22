@@ -114,7 +114,9 @@ fn compaction_alone_cannot_acknowledge_a_later_ready() {
         [Write::Compact(..)]
     ));
     append(&mut replica, 2, 1, 2);
+    assert_eq!((replica.snapshot().0, replica.durable_start()), (1, 0));
     assert!(finish(&mut replica).is_empty());
+    assert_eq!(replica.durable_start(), 1);
     assert_eq!(replica.applied(), 1);
     submit(&mut replica);
     assert_eq!(finish(&mut replica), [(1, 2)]);

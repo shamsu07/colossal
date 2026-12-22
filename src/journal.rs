@@ -23,8 +23,9 @@
 //! append-only file on the same rule. A server prepares that file ahead, zeros and all, as etcd
 //! does its next segment, and moves to it early rather than hold up a sync to write more zeros.
 //!
-//! Before a compaction is written, its caller must have put the entries it trims in the group's
-//! [`Archive`], so that the group's whole history stays on disk for replay (L2-D5, L7-D1).
+//! Before a compaction is written, its caller must have put the snapshot in the group's store, since
+//! megabytes of it here would hold up every group's commits. The entries it trims must be in the
+//! group's [`Archive`], so that its whole history stays on disk for replay (L2-D5, L7-D1).
 //!
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.
@@ -49,11 +50,10 @@ use std::io::{self, ErrorKind, Write as _};
 use std::mem;
 use std::os::unix::fs::{FileExt as _, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use prost::Message;
-use raft::eraftpb::{Entry, HardState, Snapshot};
+use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};
 
 use crate::{Error, Result};
 
@@ -126,6 +126,8 @@ pub(crate) struct JournalSample {
 #[derive(Debug, Default)]
 pub(crate) struct Saved {
     pub(crate) snapshot: Snapshot,
+    /// Whether the snapshot's data is in the group's store and not here.
+    pub(crate) stored: bool,
     pub(crate) entries: Vec<Entry>,
     pub(crate) state: HardState,
 }
@@ -136,14 +138,23 @@ pub(crate) enum Write {
     /// Replaces the entries from the first one's index on.
     Entries(Vec<Entry>),
     State(HardState),
-    /// Starts the log from a snapshot of what the entries it covers built. The entries are all that
-    /// the log holds through the snapshot, and the group's [`Archive`] already has them.
-    Compact(Arc<Snapshot>),
+    /// Starts the log from a snapshot of what the entries it covers built, which the group's store
+    /// already has. The entries are all that the log holds through the snapshot, and the group's
+    /// [`Archive`] already has them.
+    Compact(SnapshotMetadata),
     /// Starts the log from a snapshot that a leader sent in place of entries this log lacks or
     /// holds differently.
     Restore(Snapshot),
-    /// As Restore, with the peer's state in a durable checkpoint instead of the frame.
-    Install(Snapshot),
+    /// As Restore, with the snapshot in a durable store instead of the frame.
+    Install(SnapshotMetadata),
+}
+
+/// A snapshot whose data is in the group's store.
+fn stored(metadata: SnapshotMetadata) -> Snapshot {
+    Snapshot {
+        data: Vec::new(),
+        metadata: Some(metadata),
+    }
 }
 
 /// Keep the lock through validation, repair and replacement, even on early errors.
@@ -214,12 +225,8 @@ impl Journal {
         Self::open_at(path, node, depth, Some(prefix), members)
     }
 
-    /// The store must cover the last local compaction and may contain only entries present in
-    /// this file. A peer's snapshot includes state and needs no local compaction checkpoint.
     pub(crate) fn store_range(&self, id: u64) -> (u64, u64) {
-        self.groups.get(&id).map_or((0, 0), |group| {
-            (group.minimum, group.covered + group.entries.len() as u64)
-        })
+        self.groups.get(&id).map_or((0, 0), Group::store_range)
     }
 
     pub(crate) fn id(&self) -> u128 {
@@ -373,10 +380,11 @@ impl Journal {
                 let span = self.frame(frames, STATE, id, &state);
                 self.groups.entry(id).or_default().state = Some(span);
             }
-            Write::Compact(snapshot) => {
-                let span = self.frame(frames, COMPACT, id, &*snapshot);
+            Write::Compact(metadata) => {
+                let index = metadata.index;
+                let span = self.frame(frames, COMPACT, id, &stored(metadata));
                 let group = self.groups.entry(id).or_default();
-                let covered = group.compact(snapshot.get_metadata().index, span);
+                let covered = group.compact(index, span);
                 covered.expect("the log holds what a snapshot covers");
                 if let Some(sample) = &mut self.sample {
                     sample.compactions += 1;
@@ -387,10 +395,10 @@ impl Journal {
                 let group = self.groups.entry(id).or_default();
                 group.restore(snapshot.get_metadata().index, span);
             }
-            Write::Install(snapshot) => {
-                let span = self.frame(frames, BASE, id, &snapshot);
+            Write::Install(metadata) => {
+                let index = metadata.index;
+                let span = self.frame(frames, BASE, id, &stored(metadata));
                 let group = self.groups.entry(id).or_default();
-                let index = snapshot.get_metadata().index;
                 group.restore(index, span);
                 group.minimum = index;
             }

@@ -41,11 +41,13 @@ The TCP server gives one writer thread exclusive ownership of the locked journal
 for each batch. The writer writes the journal and completes its sync or rewrite, and
 activates any newly installed store before returning the batch.
 
-A second thread syncs what a compaction relies on: the group's store, and the entries it
-will trim, which go to the archive. The group goes on committing, applying and serving
-meanwhile. Once both are durable, the group trims its log in its next journal batch. The
-same thread prepares the store of an incoming snapshot. A failure on either thread stops
-the whole node. The embedded APIs complete these operations one after the other.
+A second thread syncs what a compaction relies on: the group's store, with the snapshot its
+log will start from, and the entries it will trim, which go to the archive. The group goes on
+committing, applying and serving meanwhile. Once both are durable, the group trims its log in
+its next journal batch, which records only the snapshot's position. The store keeps the older
+snapshot until that batch is durable. The same thread prepares the store of an incoming
+snapshot. A failure on either thread stops the whole node. The embedded APIs complete these
+operations one after the other.
 
 The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
 to write. Opening, backup and replay read as far as the zeros.
@@ -84,7 +86,7 @@ incoming snapshot blocks still run on the TCP thread.
 
 Upgrade all voters together. The TCP snapshot protocol now streams store rows
 separately from Raft metadata. Older peer frames cannot install a snapshot on
-this server. The on-disk journal still uses the existing checkpoint format.
+this server.
 
 A follower writes an incoming snapshot to a fresh `.colossal-*.receiving`
 file in the node directory. Only after verification and Raft acceptance does it
