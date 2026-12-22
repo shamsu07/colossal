@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
-use super::{Requests, apply, digest_of};
+use super::apply::apply;
+use super::requests::{Requests, digest_of};
 use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
 use crate::journal;
 use crate::partition::Partition;
