@@ -154,10 +154,7 @@ fn multiblock_snapshot(cold: bool) {
 #[test]
 fn restoring_all_voters_preserves_authenticated_retries_and_mail() {
     let relay = AgentId(1);
-    let counter = (2..100)
-        .map(AgentId)
-        .find(|&id| !Partition::of(relay, 1).holds(id))
-        .unwrap();
+    let counter = elsewhere(relay);
     let mut nodes =
         Nodes::with_tenants(1, &[(relay, &super::relay()), (counter, &tally())], 1, true);
     let root = nodes.dir.path().to_owned();
@@ -237,10 +234,7 @@ fn restoring_all_voters_preserves_authenticated_retries_and_mail() {
 #[test]
 fn node_processes_carry_mail_and_outlast_their_leaders() {
     let relay = AgentId(1);
-    let counter = (2..100)
-        .map(AgentId)
-        .find(|&id| !Partition::of(relay, 1).holds(id))
-        .unwrap();
+    let counter = elsewhere(relay);
     let mut nodes = Nodes::start(1, &[(relay, &super::relay()), (counter, &super::tally())]);
     let mut client = Client::new(nodes.cluster.clone());
     let handle = client.grant(relay, counter).unwrap();

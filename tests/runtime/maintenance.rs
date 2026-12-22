@@ -1,4 +1,4 @@
-//! Stopped-node maintenance through the operator CLI.
+//! Stopped-node maintenance through the operator COLOSSAL.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,9 +13,8 @@ use prost::Message;
 use raft::eraftpb::{ConfState, Entry, HardState, Snapshot, SnapshotMetadata};
 use redb::{Database, TableDefinition};
 
-use super::{TENANT, WORKER, tally};
+use super::{COLOSSAL, TENANT, WORKER, tally};
 
-const CLI: &str = env!("CARGO_BIN_EXE_colossal");
 const AGENT: AgentId = AgentId(1);
 const ARCHIVE: &str = "journal.archive/0/00000000000000000001";
 
@@ -69,7 +68,7 @@ fn a_backup_keeps_every_store_archive_and_retry_key() {
     fs::write(source.join("unrelated"), b"do not copy").unwrap();
 
     for (cmd, from, to) in [("backup", &source, &copy), ("restore", &copy, &target)] {
-        let output = Command::new(CLI)
+        let output = Command::new(COLOSSAL)
             .arg(cmd)
             .arg(from)
             .arg(to)
@@ -244,7 +243,7 @@ fn legacy_import_requires_single_voter_history_and_reproduced_state() {
         let source = root.path().join(format!("old-{id}"));
         legacy(&source, voters, value);
         let before = fs::read(source.join("partition-0.store")).unwrap();
-        let output = Command::new(CLI)
+        let output = Command::new(COLOSSAL)
             .arg("migrate-single")
             .arg(&source)
             .arg(&imported)
@@ -263,7 +262,7 @@ fn legacy_import_requires_single_voter_history_and_reproduced_state() {
     let restored = root.path().join("restored");
     backup(&imported, &copy).unwrap();
     restore(&copy, &restored).unwrap();
-    let replayed = Command::new(CLI)
+    let replayed = Command::new(COLOSSAL)
         .arg("replay")
         .arg(restored.join("journal"))
         .arg("0")

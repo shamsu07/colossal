@@ -2,7 +2,6 @@
 //! The three nodes run as real processes on loopback and require mutual TLS.
 
 use std::fs;
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::thread;
@@ -10,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use colossal::{AgentId, Client, Cluster, Error, Gateways, Node, RequestId};
 
-use super::{WORKER, tally};
+use super::processes::{localhost_cluster, node_list};
+use super::{COLOSSAL, WORKER, tally};
 
-const NODE: &str = env!("CARGO_BIN_EXE_colossal");
 const IDENTITIES: &str = "node 1 node-1.pem
 node 2 node-2.pem
 node 3 node-3.pem
@@ -113,27 +112,14 @@ impl Drop for Processes {
 }
 
 fn start(root: &Path) -> (Cluster, Processes) {
-    let sockets: Vec<_> = (1..=3)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: (1..)
-            .zip(sockets.iter().map(|s| s.local_addr().unwrap()))
-            .collect(),
-    };
-    let addresses = cluster
-        .nodes
-        .iter()
-        .map(|(id, addr)| format!("{id}={addr}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let (cluster, sockets) = localhost_cluster(0);
+    let addresses = node_list(&cluster);
     let wasm = root.join("tally.wasm");
     fs::write(&wasm, tally()).unwrap();
     let mut children = Processes(Vec::new());
     for (id, socket) in (1..).zip(sockets) {
         drop(socket);
-        let node = Command::new(NODE)
+        let node = Command::new(COLOSSAL)
             .arg("node")
             .arg(root.join(format!("data-{id}")))
             .args([&id.to_string(), "0", &addresses, "--tls"])
@@ -160,7 +146,7 @@ fn only_loopback_can_use_the_unauthenticated_transport() {
     };
     let mut node = Node::open(dir.path(), 1, cluster.clone()).unwrap();
     assert!(matches!(
-        node.serve(Path::new(WORKER), Gateways::new(Path::new(NODE))),
+        node.serve(Path::new(WORKER), Gateways::new(Path::new(COLOSSAL))),
         Err(Error::Refused(_))
     ));
     assert!(matches!(

@@ -15,10 +15,7 @@ struct Pair {
 impl Pair {
     fn new() -> Self {
         let relay = AgentId(1);
-        let counter = (2..100)
-            .map(AgentId)
-            .find(|&id| !Partition::of(relay, 1).holds(id))
-            .unwrap();
+        let counter = elsewhere(relay);
         Self {
             dir: tempfile::tempdir().unwrap(),
             relay,

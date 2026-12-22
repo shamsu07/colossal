@@ -11,7 +11,27 @@ use colossal::{Client, Cluster};
 
 use super::*;
 
-const NODE: &str = env!("CARGO_BIN_EXE_colossal");
+/// Nodes 1 to 3 on ports the system chose a moment ago, which nothing else on localhost should
+/// take first. Each port is free once its listener drops.
+pub(super) fn localhost_cluster(depth: u8) -> (Cluster, Vec<TcpListener>) {
+    let listeners: Vec<_> = (0..3)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let nodes = (1..)
+        .zip(&listeners)
+        .map(|(id, listener)| (id, listener.local_addr().unwrap()))
+        .collect();
+    (Cluster { nodes, depth }, listeners)
+}
+
+/// The cluster's nodes, as `colossal node` takes them.
+pub(super) fn node_list(cluster: &Cluster) -> String {
+    let nodes = cluster.nodes.iter();
+    let nodes: Vec<_> = nodes
+        .map(|(id, address)| format!("{id}={address}"))
+        .collect();
+    nodes.join(",")
+}
 
 /// Node processes 1 to 3, killed when dropped.
 pub(super) struct Nodes {
@@ -39,24 +59,9 @@ impl Nodes {
         if authenticated {
             super::auth::certificates(dir.path());
         }
-        // Ports the system chose a moment ago, which nothing else on localhost should take first.
-        let listeners: Vec<_> = (0..3)
-            .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-            .collect();
-        let nodes = (1..).zip(&listeners);
-        let cluster = Cluster {
-            nodes: nodes
-                .map(|(id, listener)| (id, listener.local_addr().unwrap()))
-                .collect(),
-            depth,
-        };
+        let (cluster, listeners) = localhost_cluster(depth);
         drop(listeners);
-        let addresses: Vec<String> = cluster
-            .nodes
-            .iter()
-            .map(|(id, address)| format!("{id}={address}"))
-            .collect();
-        let mut args = vec![depth.to_string(), addresses.join(",")];
+        let mut args = vec![depth.to_string(), node_list(&cluster)];
         // A file for each program, so the agents that run one share its template.
         let mut programs: Vec<&[u8]> = Vec::new();
         let path = |program: usize| dir.path().join(format!("{program}.wasm"));
@@ -104,7 +109,7 @@ impl Nodes {
     /// Starts node `id`, or starts it again from its journal.
     pub(super) fn restart(&mut self, id: u64) {
         let dir = self.data(id);
-        let mut command = Command::new(NODE);
+        let mut command = Command::new(COLOSSAL);
         command
             .arg("node")
             .arg(dir)

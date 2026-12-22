@@ -21,7 +21,7 @@ process tests from the remaining [Linux host trials](linux-checks.md).
 |---|---|---|
 | 1. Replay after eviction | Start a fresh Wasm instance and reconstruct the open invocation from its recorded steps. | [Replay](../tests/runtime/replay.rs) |
 | 2. Survive restarts | Recover queued events, pending calls, received results and committed state. Keep the journal and its matching stores together. | [Recovery](../tests/runtime/recovery.rs) |
-| 3. Many agents | Each agent handles one invocation at a time. A wait releases the worker and keeps the mailbox ordered. | [Runtime](../tests/runtime/main.rs) |
+| 3. Many agents | Each agent handles one invocation at a time. A wait releases the worker and keeps the mailbox ordered. | [Runtime](../tests/runtime/invocations.rs) |
 | 4. Deterministic steps | Meter guest instructions and host copies. Record time, random seed, results and outcomes, including steps with no output. | [Worker](../src/worker.rs) |
 | 5. Messaging | Require a capability. Deliver a committed message or one bounce. Preserve order and deduplicate retries. | [Partitions](../tests/runtime/partitions.rs) |
 | 6. External calls | Give a configured HTTP provider a stable idempotency key. Persist a response before relying on the continuation. | [Gateway](../tests/runtime/gateway.rs) |
