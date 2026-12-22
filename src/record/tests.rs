@@ -1,4 +1,7 @@
 use super::*;
+use crate::Error;
+use crate::agent::{MAX_OUTPUTS, Output, Status};
+use crate::partition::Letter;
 
 #[test]
 fn a_step_holds_no_more_outputs_than_a_worker_may_return() {
