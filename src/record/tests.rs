@@ -1,20 +1,19 @@
 use super::*;
 
 #[test]
-fn historical_steps_remain_readable_beyond_the_worker_output_limit() {
+fn a_step_holds_no_more_outputs_than_a_worker_may_return() {
     let mut bytes = Vec::new();
     encode_inputs(&mut bytes, None, 0, [0; 32]);
-    let start = bytes.len();
-    let outputs = vec![
-        Output::Put {
-            key: "k".into(),
-            value: "v".into()
-        };
-        crate::agent::MAX_OUTPUTS + 1
-    ];
-    encode_outcome(&mut bytes, Status::Done, &outputs);
-    assert!(decode_outcome(Reader(&bytes[start..])).is_err());
-    assert_eq!(decode_step(Reader(&bytes)).unwrap().outputs, outputs);
+    let output = Output::Put {
+        key: "k".into(),
+        value: "v".into(),
+    };
+    let mut full = bytes.clone();
+    let outputs = vec![output.clone(); MAX_OUTPUTS];
+    encode_outcome(&mut full, Status::Done, &outputs);
+    assert_eq!(decode_step(Reader(&full)).unwrap().outputs, outputs);
+    encode_outcome(&mut bytes, Status::Done, &vec![output; MAX_OUTPUTS + 1]);
+    assert!(decode_step(Reader(&bytes)).is_err());
 }
 
 fn sample() -> Vec<Record> {

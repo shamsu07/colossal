@@ -14,7 +14,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Event, Handle, Output, State, Status, Step, TenantId};
+use crate::agent::{AgentId, Event, Handle, MAX_OUTPUTS, Output, State, Status, Step, TenantId};
 use crate::partition::{ChannelRecord, Letter, Partition};
 use crate::{Error, Result};
 
@@ -585,12 +585,10 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
 
 pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
     let (result, time, seed) = decode_inputs(&mut step)?;
-    // Unbound, pre-shared journals can predate the count limit. Decode those
-    // steps for migration checks without relaxing the worker response limit.
     if step.0.len() > 8 << 20 {
         return Err(corrupt("oversized step outcome"));
     }
-    let (status, outputs) = read_outcome(step, usize::MAX)?;
+    let (status, outputs) = decode_outcome(step)?;
     Ok(Step {
         result,
         time,
@@ -610,11 +608,7 @@ pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Vec<u8>>, i
     Ok((result, time, step.array()?))
 }
 
-pub(crate) fn decode_outcome(outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
-    read_outcome(outcome, crate::agent::MAX_OUTPUTS)
-}
-
-fn read_outcome(mut outcome: Reader<'_>, limit: usize) -> Result<(Status, Vec<Output>)> {
+pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
     let status = match outcome.byte()? {
         0 => Status::Waiting,
         1 => Status::Done,
@@ -623,7 +617,7 @@ fn read_outcome(mut outcome: Reader<'_>, limit: usize) -> Result<(Status, Vec<Ou
     };
     let mut outputs = Vec::new();
     while !outcome.0.is_empty() {
-        if outputs.len() == limit {
+        if outputs.len() == MAX_OUTPUTS {
             return Err(corrupt("too many step outputs"));
         }
         outputs.push(match outcome.byte()? {
