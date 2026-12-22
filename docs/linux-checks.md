@@ -149,7 +149,7 @@ inboxes and histories near the [metadata limit](limits.md). Stop one follower,
 compact past its last index, bring it back and require it in a quorum for fresh
 writes. Restart the recovered voter and check every value. Record the encoded
 metadata and state sizes separately, peak RSS, disk use on both peers, recovery
-time and final state. The [local trial](measurements.md#large-state-recovery)
+time and final state. The [local trial](measurements.md#large-state)
 covers one host. Repeat with the deployment's actual disks and network.
 
 ## Loss of a machine

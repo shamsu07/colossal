@@ -108,7 +108,7 @@ single partition, or run a `Node` and use a `Client` over TCP. External connecti
 | See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Architecture and design goals](docs/design/architecture.md) |
 | Configure a cluster | [Peer identity and tenant access](docs/transport.md) · [Resource limits](docs/limits.md) |
 | Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/semantics.md#offline-replay) |
-| Evaluate performance and failure recovery | [Measurements](docs/measurements.md#kernel-validation) · [Linux test procedure](docs/linux-checks.md) |
+| Evaluate performance and failure recovery | [Measurements](docs/measurements.md) · [Linux test procedure](docs/linux-checks.md) |
 
 ## Contributing
 

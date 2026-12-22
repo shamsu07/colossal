@@ -2,14 +2,14 @@
 
 **Stage 10 is in progress. All five freeze gates are open.** The [architecture](design/architecture.md)
 defines the targets. The [production checklist](#before-production) also covers the operator
-work needed for 1.0.0. The [measurements](measurements.md#kernel-validation) separate local
-process tests from the remaining [Linux host trials](linux-checks.md).
+work needed for 1.0.0. The [measurements](measurements.md) come from one machine. The [Linux host
+trials](linux-checks.md) remain.
 
 ## Freeze criteria
 
 | Gate | Checked locally | Required before freeze |
 |---|---|---|
-| Commit latency | Compared replication timing, warm-up, compaction, journal batching and the [dedicated writer](measurements.md#dedicated-journal-writer). | Run the complete matrix on three independent disks and machines. Meet G3.2 under light and heavy load. |
+| Commit latency | With a RAM volume per node, one to 64 clients on one and eight partitions [commit](measurements.md#commit-latency) within 1.32 ms at p50 and 3.06 ms at p99. That is inside the cloud bound before any network delay, and outside the bare-metal one. | Say what rate counts as heavy load. Run the complete matrix on three machines with their own drives and meet G3.2. |
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. | Measure total resident memory and queue growth at saturation. Recover representative large partitions while measuring metadata size and disk headroom. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and macOS sandbox tests. | Pass the worker and gateway isolation drills on each target Linux kernel. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. | Repeat sustained load and machine power loss with a surviving quorum, then force the recovered voter to participate. |
@@ -25,7 +25,7 @@ process tests from the remaining [Linux host trials](linux-checks.md).
 | 4. Deterministic steps | Meter guest instructions and host copies. Record time, random seed, results and outcomes, including steps with no output. | [Worker](../src/worker.rs) |
 | 5. Messaging | Require a capability. Deliver a committed message or one bounce. Preserve order and deduplicate retries. | [Partitions](../tests/runtime/partitions.rs) |
 | 6. External calls | Give a configured HTTP provider a stable idempotency key. Persist a response before relying on the continuation. | [Gateway](../tests/runtime/gateway.rs) |
-| 7. Cost | Measure startup, execution, replay and memory for Rust and Go guests. | [Historical measurements](measurements.md) |
+| 7. Cost | Measure startup, execution, replay and memory for Rust and Go guests. | [Measurements](measurements.md#cost-of-a-step) |
 | 8. Replication | Recover committed work across leader replacement within a fixed Raft group. | [Replica](../src/replica.rs) and [simulation](../tests/runtime/simulation.rs) |
 | 9. Isolation | Keep guest execution in tenant-specific workers. Keep credentials in the trusted node and tenant gateway. | [Isolation](../tests/runtime/isolation.rs) |
 | 10. Scale and operations | Run a partitioned cluster over TCP, bound work, recover snapshots, verify histories and measure applied work. | Local checks pass. The [three-machine run](measurements.md#three-machine-procedure) is open. |
