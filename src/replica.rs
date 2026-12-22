@@ -328,10 +328,6 @@ impl Replica {
         mem::take(&mut self.writes)
     }
 
-    pub(crate) fn installing(&self) -> bool {
-        self.submitted.as_ref().is_some_and(|batch| batch.snapshot)
-    }
-
     pub(crate) fn submitted(&self) -> bool {
         self.submitted.is_some()
     }

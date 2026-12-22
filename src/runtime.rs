@@ -390,40 +390,42 @@ impl Runtime {
     }
 
     /// A shared journal must complete this batch before taking another one.
-    pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Checkpoint>) {
-        let mut writes = self.replica.take_writes();
-        if let Some((index, _)) = &self.pending_install {
-            let restore = writes
-                .iter_mut()
-                .find(|write| matches!(write, Write::Restore(_)))
-                .expect("Raft queued a snapshot before preparing its store");
-            if let Write::Restore(snapshot) = restore {
-                assert_eq!(snapshot.get_metadata().index, *index);
-                *restore = Write::Install(mem::take(snapshot));
-            }
-        }
-        let checkpoint = self.take_checkpoint(&writes);
-        (writes, checkpoint)
-    }
-
+    ///
     /// Only groups with a store barrier need to suspend application. Ordinary
     /// appends keep the store on the event loop, including during journal sync.
-    fn take_checkpoint(&mut self, writes: &[Write]) -> Option<Checkpoint> {
-        let compact = writes.iter().rev().find_map(|write| match write {
-            Write::Compact(snapshot, _) => Some(snapshot.get_metadata().index),
-            _ => None,
-        });
-        if compact.is_none() && self.pending_install.is_none() {
-            return None;
+    pub(crate) fn take_writes(&mut self) -> (Vec<Write>, Option<Checkpoint>) {
+        let mut writes = self.replica.take_writes();
+        let mut compact = None;
+        let mut staged = None;
+        for write in &mut writes {
+            match write {
+                Write::Compact(snapshot, _) => compact = Some(snapshot.get_metadata().index),
+                Write::Restore(snapshot) => {
+                    // Without a staged store, the snapshot carries the agents' state itself.
+                    if let Some((index, stage)) = self.pending_install.take() {
+                        assert_eq!(snapshot.get_metadata().index, index);
+                        *write = Write::Install(mem::take(snapshot));
+                        staged = Some((index, stage));
+                    }
+                }
+                Write::Entries(_) | Write::State(_) | Write::Install(_) => {}
+            }
         }
-        let (install, stage) = self.pending_install.take().unzip();
-        assert!(install.is_none() || self.replica.installing());
-        Some(Checkpoint {
+        assert!(
+            self.pending_install.is_none(),
+            "Raft queued a snapshot before preparing its store"
+        );
+        if compact.is_none() && staged.is_none() {
+            return (writes, None);
+        }
+        let (install, stage) = staged.unzip();
+        let checkpoint = Checkpoint {
             store: self.store.take().expect("one outstanding batch"),
             compact,
             install,
             stage,
-        })
+        };
+        (writes, Some(checkpoint))
     }
 
     pub(crate) fn return_store(&mut self, checkpoint: Checkpoint) {
