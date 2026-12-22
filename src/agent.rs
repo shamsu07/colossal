@@ -89,25 +89,43 @@ pub(crate) enum Event {
 }
 
 impl Event {
+    fn message(&self) -> &[u8] {
+        let (Self::Message(message) | Self::Bounced { message, .. }) = self;
+        message
+    }
+
     /// What the event takes of memory while it waits.
     pub(crate) fn footprint(&self) -> usize {
-        let (Self::Message(message) | Self::Bounced { message, .. }) = self;
-        footprint(message)
+        footprint(self.message())
     }
 
     pub(crate) fn envelope(&self) -> usize {
-        self.footprint() + ROUTING_BYTES
+        envelope(self.message())
     }
 }
 
 /// A fixed charge for the envelope, so a compiler's enum layout cannot change a tenant's
 /// available credit across replicas. Covers the handle and a three-word byte buffer.
 const EVENT_OVERHEAD: usize = 32;
-pub(crate) const ROUTING_BYTES: usize = 96;
+const ROUTING_BYTES: usize = 96;
 
 /// The backlog charge for `message` while it waits as an event or as mail.
 pub(crate) fn footprint(message: &[u8]) -> usize {
     EVENT_OVERHEAD + message.len()
+}
+
+/// The charge for `message` against a partition's budget, which includes routing metadata even
+/// when the message is still local.
+pub(crate) fn envelope(message: &[u8]) -> usize {
+    footprint(message) + ROUTING_BYTES
+}
+
+/// A fixed charge for each key of a state, beside the key and its value.
+pub(crate) const PAIR_OVERHEAD: usize = 64;
+
+/// What a key and its value count toward [`MAX_STATE`].
+pub(crate) fn pair_footprint(key: &str, value: &str) -> usize {
+    PAIR_OVERHEAD + key.len() + value.len()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +207,7 @@ impl Job {
             .state
             .iter()
             .chain(changes.clone())
-            .map(|(key, value)| 64 + key.len() + value.len())
+            .map(|(key, value)| pair_footprint(key, value))
             .sum();
         if upper <= MAX_STATE {
             return true;
@@ -197,10 +215,10 @@ impl Job {
         let mut writes: BTreeMap<_, _> = changes.collect();
         let mut size = 0;
         for (key, value) in &self.state {
-            size += 64 + key.len() + writes.remove(key).unwrap_or(value).len();
+            size += pair_footprint(key, writes.remove(key).unwrap_or(value));
         }
         for (key, value) in writes {
-            size += 64 + key.len() + value.len();
+            size += pair_footprint(key, value);
         }
         size <= MAX_STATE
     }
@@ -413,7 +431,7 @@ impl Agent {
         let state: usize = job
             .state
             .iter()
-            .map(|(key, value)| 64 + key.len() + value.len())
+            .map(|(key, value)| pair_footprint(key, value))
             .sum();
         let bytes = state
             + job.event.envelope()

@@ -10,9 +10,11 @@ use std::{io, mem};
 use sha2::{Digest, Sha256};
 
 use super::requests::digest_of;
-use super::{MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_RESULTS, Receipt, Release, Runtime};
-use crate::agent::{Agent, AgentId, Call, Event, Handle, TenantId, footprint};
-use crate::partition::{Admission, Letter, Mail, Partition, envelope};
+use super::{
+    MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_RESULT, MAX_RESULTS, Receipt, Release, Runtime,
+};
+use crate::agent::{Agent, AgentId, Call, Event, Handle, TenantId, envelope, footprint};
+use crate::partition::{Admission, Letter, Mail, Partition};
 use crate::record::{AgentRecord, Record, RequestId};
 use crate::{Error, Result};
 
@@ -70,7 +72,7 @@ impl Runtime {
             return Err(Error::WrongPartition);
         }
         if self.usage.grants >= MAX_GRANTS
-            || (!self.agents.contains_key(&holder) && self.queued() + 128 > MAX_QUEUE)
+            || (!self.agents.contains_key(&holder) && self.queued() + envelope(&[]) > MAX_QUEUE)
         {
             return Err(Error::Busy);
         }
@@ -273,7 +275,7 @@ impl Runtime {
             .agents
             .get_mut(&call.agent)
             .ok_or(Error::NoAgent(call.agent))?;
-        if agent.tenant() != call.tenant || result.len() > 8 << 20 {
+        if agent.tenant() != call.tenant || result.len() > MAX_RESULT {
             return Err(Error::Refused(
                 "invalid call tenant or oversized result".into(),
             ));

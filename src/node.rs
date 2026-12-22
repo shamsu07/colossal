@@ -549,7 +549,7 @@ impl Node {
                             Ok(state) => {
                                 self.read_bytes += state
                                     .iter()
-                                    .map(|(k, v)| 64 + k.len() + v.len())
+                                    .map(|(k, v)| crate::agent::pair_footprint(k, v))
                                     .sum::<usize>();
                                 Reply::State(state)
                             }

@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::agent::{AgentId, Handle, TenantId, footprint};
+use crate::agent::{AgentId, Handle, TenantId, envelope, footprint};
 
 /// The agents whose ids hash to `prefix` in their top `depth` bits: one Raft group's share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -564,11 +564,6 @@ impl Outbox {
         self.unacked.push_back(unacked);
         mail
     }
-}
-
-/// The partition budget includes routing metadata even when a message is still local.
-pub(crate) fn envelope(message: &[u8]) -> usize {
-    footprint(message) + crate::agent::ROUTING_BYTES
 }
 
 impl Unacked {

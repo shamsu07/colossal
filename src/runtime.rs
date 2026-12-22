@@ -57,6 +57,9 @@ const SPLIT_AT: usize = 32 << 20;
 
 /// The byte budget for a tenant's queued input and held mail on this partition.
 const MAX_BACKLOG: usize = 16 << 20;
+const MAX_TEMPLATE: usize = 16 << 20;
+/// What one external call may return.
+const MAX_RESULT: usize = 8 << 20;
 
 #[derive(Default)]
 struct Usage {
@@ -225,7 +228,7 @@ impl Runtime {
         if !self.partition.holds(id) {
             return Err(Error::WrongPartition);
         }
-        if template.wasm().len() > 16 << 20 {
+        if template.wasm().len() > MAX_TEMPLATE {
             return Err(Error::Unsupported("templates over 16 MiB"));
         }
         if let Some(&expected) = self.bindings.get(&id)

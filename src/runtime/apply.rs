@@ -9,7 +9,7 @@ use std::mem;
 
 use super::requests::{Requests, digest_of};
 use super::{Receipt, Release, Runtime, Usage};
-use crate::agent::{Agent, AgentId, Event, State, Status, Step};
+use crate::agent::{Agent, AgentId, Event, State, Status, Step, envelope};
 use crate::partition::{Channels, Letter, Mail};
 use crate::record::{self, AgentRecord, Batch, Record};
 use crate::{Error, Result};
@@ -353,12 +353,13 @@ impl Usage {
     }
 }
 
+/// A parked record is charged an empty envelope beside what it holds.
 pub(super) fn parked_bytes(record: &AgentRecord) -> usize {
     match record {
         AgentRecord::Event(event) => event.envelope(),
-        AgentRecord::Response(result) => 128 + result.len(),
-        AgentRecord::Step(step) | AgentRecord::Rejected(step) => 128 + step.footprint(),
-        AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => 128,
+        AgentRecord::Response(result) => envelope(result),
+        AgentRecord::Step(step) | AgentRecord::Rejected(step) => envelope(&[]) + step.footprint(),
+        AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => envelope(&[]),
     }
 }
 

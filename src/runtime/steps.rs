@@ -12,8 +12,8 @@ use super::{
     MAX_BACKLOG, MAX_HISTORIES, MAX_JOB_BYTES, MAX_JOBS, MAX_PENDING, MAX_QUEUE, Release, Runtime,
     SPLIT_AT,
 };
-use crate::agent::{AgentId, Answer, Call, Event, Handle, Job, State, Status, TenantId};
-use crate::partition::{Letter, envelope};
+use crate::agent::{AgentId, Answer, Call, Event, Handle, Job, State, Status, TenantId, envelope};
+use crate::partition::Letter;
 use crate::store::StateView;
 use crate::worker::Workers;
 use crate::{Error, Result};

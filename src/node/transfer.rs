@@ -8,7 +8,7 @@ use raft::eraftpb::{Message, MessageType};
 
 use super::auth::Principal;
 use super::{Node, Request};
-use crate::agent::MAX_STATE;
+use crate::agent::{MAX_STATE, PAIR_OVERHEAD, pair_footprint};
 use crate::record::{self, MAX_SNAPSHOT, Reader};
 use crate::store::{Rows, Stage};
 use crate::{AgentId, Error, Partition, Result};
@@ -276,7 +276,7 @@ impl Decoder {
             let value_len = usize::try_from(header.u64()?).map_err(|_| invalid())?;
             let size = key_len
                 .checked_add(value_len)
-                .filter(|n| *n <= MAX_STATE - 64)
+                .filter(|n| *n <= MAX_STATE - PAIR_OVERHEAD)
                 .ok_or_else(invalid)?;
             let count = bytes.len().min(24 + size - self.row.len());
             self.row.extend_from_slice(&bytes[..count]);
@@ -297,7 +297,7 @@ impl Decoder {
             if self.previous != Some(agent) {
                 self.charge = 0;
             }
-            self.charge += 64 + size;
+            self.charge += pair_footprint(key, value);
             if self.charge > MAX_STATE {
                 return Err(invalid());
             }
