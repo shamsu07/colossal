@@ -183,9 +183,23 @@ impl Nodes {
         nodes
     }
 
+    /// Where node `id` keeps its data. Nodes that share a drive wait for each other's syncs, so
+    /// `COLOSSAL_LOAD_DIRS=/a,/b,/c` gives each its own.
+    fn data(&self, id: u64) -> PathBuf {
+        let cluster = self.dir.path();
+        match env::var("COLOSSAL_LOAD_DIRS") {
+            Ok(dirs) => {
+                let index = usize::try_from(id - 1).unwrap();
+                let drive = dirs.split(',').nth(index).expect("a directory per node");
+                Path::new(drive).join(cluster.file_name().unwrap())
+            }
+            Err(_) => cluster.join(id.to_string()),
+        }
+    }
+
     /// Starts node `id`, or starts it again from its journal.
     fn restart(&mut self, id: u64) {
-        let dir = self.dir.path().join(id.to_string());
+        let dir = self.data(id);
         let mut command = Command::new(NODE);
         command
             .arg("node")
@@ -213,6 +227,9 @@ impl Drop for Nodes {
         for child in self.running.values_mut() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        for id in 1..=3 {
+            let _ = fs::remove_dir_all(self.data(id));
         }
     }
 }
