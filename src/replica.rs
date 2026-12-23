@@ -460,9 +460,16 @@ impl Replica {
                 let covered = message.get_snapshot().get_metadata().index;
                 self.recovering.insert(message.to, covered);
                 self.snapshots.push(message);
-            } else {
-                self.outbox.push(message);
+                continue;
             }
+            // A node that was stopped finds many heartbeats waiting, and the leader would send it
+            // the entries that it lacks again for each answer. The last answer covers the others.
+            let answer = MessageType::MsgHeartbeatResponse;
+            if message.msg_type() == answer {
+                self.outbox
+                    .retain(|it| it.msg_type() != answer || it.to != message.to);
+            }
+            self.outbox.push(message);
         }
     }
 

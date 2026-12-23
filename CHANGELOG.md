@@ -26,6 +26,9 @@ release will list what changed for operators and for agent authors.
   whole store after any compaction.
 - A node that comes back after a power cut can vote again within seconds. Its peers used to wait for
   TCP to notice that their old connections were dead, which could take a minute.
+- A node that was frozen for seconds no longer makes a leader's memory jump when it goes on. It
+  answered every heartbeat that had come meanwhile, and the leader sent it the same entries again for
+  each answer. In one run that took 1 GiB for half a minute.
 - Leaders spread out again after a fault. Each partition prefers one node, and whichever node leads
   it instead hands it back within about 30 seconds of that node catching up. One node could end up
   leading most partitions until the next fault.
