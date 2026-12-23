@@ -111,7 +111,7 @@ impl Runtime {
         self.store
             .as_mut()
             .ok_or(Error::Stopped)?
-            .write(self.replica.applied(), mem::take(&mut self.unwritten))?;
+            .write(self.replica.applied(), mem::take(&mut self.unwritten));
         Ok(())
     }
 
@@ -154,7 +154,7 @@ impl Runtime {
                 requests,
                 entries,
                 trimmed,
-                store: store.checkpoint(index)?,
+                store: store.checkpoint(index),
                 archive: self.archive.take().expect("one checkpoint at a time"),
             });
         }

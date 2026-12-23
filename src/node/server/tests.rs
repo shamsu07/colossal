@@ -197,7 +197,7 @@ fn a_snapshot_waits_until_the_store_has_synced() {
         server.outgoing.is_some()
     };
     let store = node.partitions.get_mut(&group).unwrap().store_mut();
-    let syncing = store.unwrap().checkpoint(0).unwrap();
+    let syncing = store.unwrap().checkpoint(0);
     assert!(!send(&mut node));
     drop(syncing);
     assert!(send(&mut node));

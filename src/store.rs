@@ -22,12 +22,13 @@ pub(crate) use stage::{Stage, recover, require_settled};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use redb::{
     Database, Durability, Error, ReadOnlyDatabase, ReadOnlyTable, ReadableDatabase, ReadableTable,
-    TableDefinition,
+    TableDefinition, WriteTransaction,
 };
 
 use crate::agent::{AgentId, State};
@@ -47,40 +48,58 @@ const SNAPSHOT: TableDefinition<u64, (u32, &[u8])> = TableDefinition::new("snaps
 /// Cache per store. A node with 16 partitions allows 256 MiB plus one receiving store.
 const CACHE: usize = 16 << 20;
 
-/// What a store keeps in memory before it writes to the database. A commit's writes are small,
-/// and a transaction for each would cost more than the steps that made them.
-const BUFFER: usize = 1 << 20;
-
 pub(crate) struct Store {
     database: Arc<Database>,
     path: PathBuf,
     journal: u128,
     group: u64,
     applied: u64,
-    /// What the last flush left, once something has read it.
+    /// The database as it was before `syncing`, once something has read it.
     table: OnceCell<ReadOnlyTable<(u64, &'static str), &'static str>>,
-    /// The latest values, which the database doesn't hold yet.
-    recent: BTreeMap<AgentId, State>,
-    /// At least what `recent` takes: overwritten values count until the next flush.
-    bytes: usize,
+    /// The last checkpoint's values, which the database may not hold yet.
+    syncing: Arc<Writes>,
+    /// Later values. They take up no more than the log since that checkpoint, which holds them too.
+    recent: Writes,
 }
 
-/// What a store held when its checkpoint was taken, and maybe later writes. The store can be used
-/// while this is made durable.
-pub(crate) struct Unsynced(Arc<Database>);
+type Writes = BTreeMap<AgentId, State>;
+
+/// What a store held when its checkpoint was taken. The store can be used while this is written
+/// and made durable, which waits for the disk.
+pub(crate) struct Unsynced {
+    database: Arc<Database>,
+    writes: Arc<Writes>,
+    position: (u128, u64, u64),
+}
 
 impl Unsynced {
     /// Makes the store durable, with `snapshot` through entry `index`. The durable log starts from
     /// the one through `start` or, once more of it is durable, from a later one, so those stay.
     pub(crate) fn sync(&self, start: u64, index: u64, snapshot: &[u8]) -> Result<(), Error> {
-        let transaction = self.0.begin_write()?;
+        let transaction = self.database.begin_write()?;
         let mut snapshots = transaction.open_table(SNAPSHOT)?;
         snapshots.retain(|kept, _| kept >= start)?;
         snapshots.insert(index, (crc32fast::hash(snapshot), snapshot))?;
         drop(snapshots);
         // A durable commit covers the ones before it.
-        Ok(transaction.commit()?)
+        commit(transaction, &self.writes, self.position)
     }
+}
+
+fn commit(
+    transaction: WriteTransaction,
+    writes: &Writes,
+    position: (u128, u64, u64),
+) -> Result<(), Error> {
+    let mut table = transaction.open_table(STATE)?;
+    for (id, state) in writes {
+        for (key, value) in state {
+            table.insert((id.0, key.as_str()), value.as_str())?;
+        }
+    }
+    drop(table);
+    transaction.open_table(POSITION)?.insert((), position)?;
+    Ok(transaction.commit()?)
 }
 
 fn sync_parent(path: &Path) -> std::io::Result<()> {
@@ -121,8 +140,8 @@ impl Store {
             group,
             applied,
             table: OnceCell::new(),
-            recent: BTreeMap::new(),
-            bytes: 0,
+            syncing: Arc::default(),
+            recent: Writes::new(),
         })
     }
 
@@ -148,8 +167,10 @@ impl Store {
             }
             state.insert(key.to_owned(), value.value().to_owned());
         }
-        if let Some(recent) = self.recent.get(&id) {
-            state.extend(recent.clone());
+        for writes in [&*self.syncing, &self.recent] {
+            if let Some(later) = writes.get(&id) {
+                state.extend(later.clone());
+            }
         }
         Ok(state)
     }
@@ -179,22 +200,18 @@ impl Store {
     }
 
     /// Sets each agent's keys to the values it is paired with, which entries through `index` wrote.
-    pub(crate) fn write(&mut self, index: u64, writes: Vec<(AgentId, State)>) -> Result<(), Error> {
+    pub(crate) fn write(&mut self, index: u64, writes: Vec<(AgentId, State)>) {
         if writes.is_empty() {
-            return Ok(());
+            return;
+        }
+        if !self.syncing.is_empty() && !self.is_syncing() {
+            self.settle();
         }
         // Recovery can reapply committed entries already present on disk.
         self.applied = self.applied.max(index);
         for (id, state) in writes {
-            let bytes = state.iter().map(|(key, value)| key.len() + value.len());
-            self.bytes += bytes.sum::<usize>();
             self.recent.entry(id).or_default().extend(state);
         }
-        // redb has one writer, so a flush during a sync would wait for the disk.
-        if self.bytes < BUFFER || self.is_syncing() {
-            return Ok(());
-        }
-        self.flush()
     }
 
     /// Whether an [`Unsynced`] is out.
@@ -202,37 +219,38 @@ impl Store {
         Arc::strong_count(&self.database) > 1
     }
 
-    /// Takes every write so far, through entry `index`, to be made durable.
-    pub(crate) fn checkpoint(&mut self, index: u64) -> Result<Unsynced, Error> {
+    /// Takes every write so far, through entry `index`, to be made durable. The last checkpoint
+    /// must be.
+    pub(crate) fn checkpoint(&mut self, index: u64) -> Unsynced {
         self.applied = self.applied.max(index);
-        self.flush()?;
-        Ok(Unsynced(self.database.clone()))
+        self.settle();
+        self.syncing = Arc::new(mem::take(&mut self.recent));
+        Unsynced {
+            database: self.database.clone(),
+            writes: self.syncing.clone(),
+            position: self.position(),
+        }
+    }
+
+    /// The database holds the last checkpoint's values by now.
+    fn settle(&mut self) {
+        assert!(!self.is_syncing(), "one checkpoint at a time");
+        self.syncing = Arc::default();
+        self.table.take();
     }
 
     /// Moves the recent values to the database, where the next durable commit covers them.
     fn flush(&mut self) -> Result<(), Error> {
-        self.table.take();
+        self.settle();
         let mut transaction = self.database.begin_write()?;
         transaction.set_durability(Durability::None)?;
-        {
-            let mut table = transaction.open_table(STATE)?;
-            for (id, state) in &self.recent {
-                for (key, value) in state {
-                    table.insert((id.0, key.as_str()), value.as_str())?;
-                }
-            }
-        }
-        self.commit(transaction)?;
+        commit(transaction, &self.recent, self.position())?;
         self.recent.clear();
-        self.bytes = 0;
         Ok(())
     }
 
-    fn commit(&self, transaction: redb::WriteTransaction) -> Result<(), Error> {
-        transaction
-            .open_table(POSITION)?
-            .insert((), (self.journal, self.group, self.applied))?;
-        Ok(transaction.commit()?)
+    fn position(&self) -> (u128, u64, u64) {
+        (self.journal, self.group, self.applied)
     }
 }
 
@@ -337,18 +355,14 @@ mod tests {
     fn a_write_sets_keys_and_leaves_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
-        store
-            .write(1, vec![(AgentId(1), state(&[("a", "1"), ("b", "1")]))])
-            .unwrap();
-        store
-            .write(
-                2,
-                vec![
-                    (AgentId(1), state(&[("b", "2")])),
-                    (AgentId(2), state(&[("a", "3")])),
-                ],
-            )
-            .unwrap();
+        store.write(1, vec![(AgentId(1), state(&[("a", "1"), ("b", "1")]))]);
+        store.write(
+            2,
+            vec![
+                (AgentId(1), state(&[("b", "2")])),
+                (AgentId(2), state(&[("a", "3")])),
+            ],
+        );
         assert_eq!(
             store.state(AgentId(1)).unwrap(),
             state(&[("a", "1"), ("b", "2")])
@@ -381,15 +395,18 @@ mod tests {
         let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
         let write = |store: &mut Store, index, value: &str| {
             let writes = vec![(AgentId(1), state(&[("a", value)]))];
-            store.write(index, writes).unwrap();
+            store.write(index, writes);
         };
         write(&mut store, 1, "1");
-        let checkpoint = store.checkpoint(1).unwrap();
-        let large = "2".repeat(BUFFER);
-        write(&mut store, 2, &large);
-        assert!(store.bytes >= BUFFER, "waits for the disk");
-        assert_eq!(store.state(AgentId(1)).unwrap()["a"], large);
+        store.write(1, vec![(AgentId(2), state(&[("a", "1")]))]);
+        let checkpoint = store.checkpoint(1);
+        let written = position(&*store.database).unwrap().unwrap().2;
+        assert_eq!(written, 0, "only `sync` waits for the disk");
+        assert_eq!(store.state(AgentId(1)).unwrap()["a"], "1");
+        write(&mut store, 2, "2");
+        assert_eq!(store.state(AgentId(1)).unwrap()["a"], "2");
         checkpoint.sync(0, 1, b"").unwrap();
+        assert_eq!(store.state(AgentId(1)).unwrap()["a"], "2");
         let crashed = dir.path().join("crashed");
         std::fs::copy(&path, &crashed).unwrap();
         let crashed = Store::open(&crashed, 5, 0, 1, 1).unwrap();
@@ -397,8 +414,9 @@ mod tests {
 
         drop(checkpoint);
         write(&mut store, 3, "3");
-        assert_eq!(store.bytes, 0);
+        assert!(store.syncing.is_empty(), "the database has them");
         assert_eq!(store.state(AgentId(1)).unwrap()["a"], "3");
+        assert_eq!(store.state(AgentId(2)).unwrap()["a"], "1");
     }
 
     #[test]
@@ -406,10 +424,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
         let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
-        store
-            .write(4, vec![(AgentId(u64::MAX), state(&[("a", "1")]))])
-            .unwrap();
-        store.checkpoint(3).unwrap().sync(0, 3, b"").unwrap();
+        store.write(4, vec![(AgentId(u64::MAX), state(&[("a", "1")]))]);
+        store.checkpoint(3).sync(0, 3, b"").unwrap();
         drop(store);
         let store = Store::open(&path, 5, 0, 4, 4).unwrap();
         assert_eq!(
@@ -425,7 +441,7 @@ mod tests {
         let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
         let large = vec![7; 3 << 20];
         for (start, index, snapshot) in [(0, 2, &large[..]), (0, 4, b"4"), (2, 6, b"6")] {
-            let checkpoint = store.checkpoint(index).unwrap();
+            let checkpoint = store.checkpoint(index);
             checkpoint.sync(start, index, snapshot).unwrap();
         }
         drop(store);
@@ -433,7 +449,7 @@ mod tests {
         assert_eq!(store.snapshot(2).unwrap(), large);
         assert_eq!(store.snapshot(4).unwrap(), b"4");
         assert_eq!(store.snapshot(6).unwrap(), b"6");
-        store.checkpoint(8).unwrap().sync(6, 8, b"8").unwrap();
+        store.checkpoint(8).sync(6, 8, b"8").unwrap();
         assert!(matches!(store.snapshot(4), Err(RuntimeError::Corrupt(_))));
         assert_eq!(store.snapshot(6).unwrap(), b"6");
         drop(store);
@@ -448,7 +464,7 @@ mod tests {
         let path = dir.path().join("store");
         let mut store = Store::open(&path, 5, 0, 0, 0).unwrap();
         let snapshot = [7; 100];
-        let checkpoint = store.checkpoint(4).unwrap();
+        let checkpoint = store.checkpoint(4);
         checkpoint.sync(0, 4, &snapshot).unwrap();
         drop((checkpoint, store));
         let mut bytes = std::fs::read(&path).unwrap();
@@ -469,7 +485,6 @@ mod tests {
         Store::open(&path, 5, 0, 0, 0)
             .unwrap()
             .checkpoint(4)
-            .unwrap()
             .sync(0, 4, b"")
             .unwrap();
         for (id, group, lo, hi) in [(6, 0, 4, 4), (5, 1, 4, 4), (5, 0, 5, 6), (5, 0, 0, 3)] {

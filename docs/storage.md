@@ -52,7 +52,7 @@ A batch goes alone if the file must first grow or be rewritten, or if it install
 store. The writer then has exclusive ownership of the locked journal. It completes the sync or
 rewrite, and activates the new store before returning the batch.
 
-Another thread syncs what a compaction relies on: the group's store, with the snapshot its
+Another thread writes and syncs what a compaction relies on: the group's store, with the snapshot its
 log will start from, and the entries it will trim, which go to the archive. The group goes on
 committing, applying and serving meanwhile. Once both are durable, the group trims its log in
 its next journal batch, which records only the snapshot's position. The store keeps the older
@@ -98,8 +98,9 @@ A follower that installs a snapshot lends its store until its journal batch is d
 It defers incoming Raft messages within its [read budget](limits.md), and its ticks,
 until the new store is live. Other groups keep running. Every batch still waits for
 the ones before it, and all threads share the drive. A stalled device can therefore
-delay commits across the node. Normal store reads, buffered updates and decoding
-incoming snapshot blocks still run on the TCP thread.
+delay commits across the node. The TCP thread still reads the stores and decodes incoming
+snapshot blocks. It leaves writing to them to the checkpoint thread, since a write waits
+too once the drive is far enough behind.
 
 ## Peer snapshot recovery
 

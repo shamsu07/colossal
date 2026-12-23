@@ -83,17 +83,13 @@ mod tests {
     fn rows_pin_the_view_before_the_first_read_and_through_later_writes() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
-        store
-            .write(1, vec![row(258, "é", "旧"), row(0, "", "")])
-            .unwrap();
+        store.write(1, vec![row(258, "é", "旧"), row(0, "", "")]);
         let mut rows = store.rows().unwrap();
-        store.write(2, vec![row(0, "", "new")]).unwrap();
+        store.write(2, vec![row(0, "", "new")]);
         let mut first = Vec::new();
         rows.fill(&mut first, 24).unwrap();
         assert_eq!(first, [0; 24]);
-        store
-            .write(3, vec![row(258, "é", "new"), row(259, "a", "b")])
-            .unwrap();
+        store.write(3, vec![row(258, "é", "new"), row(259, "a", "b")]);
         let mut second = Vec::new();
         for limit in 1..=32 {
             rows.fill(&mut second, limit).unwrap();

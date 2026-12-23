@@ -69,7 +69,7 @@ fn interrupted_streams_never_splice_peers_or_publish_partial_rows() {
     let node = open(dir.path());
     let mut source = Store::open(&dir.path().join("source"), 8, 0, 0, 0).unwrap();
     let state = State::from([("é".into(), "v".repeat(CHUNK * 2))]);
-    source.write(31, vec![(AgentId(9), state.clone())]).unwrap();
+    source.write(31, vec![(AgentId(9), state.clone())]);
     let mut sender = sender(&mut source);
     let mut receiver = Incoming::default();
     let mut frames = Vec::new();
