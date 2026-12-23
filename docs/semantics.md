@@ -118,7 +118,8 @@ same key. It waits up to 100 ms the first time and twice as long each time after
 Each wait is cut by up to half, by the call's ID, so that calls that failed together spread out.
 Resolving the host's name and connecting to it may take 10 seconds each before that counts as a
 failure too. The gateway gives up ten minutes after the call began. Then, or at once after a
-redirect, any other 4xx or a result over 8 MiB, the call has failed.
+redirect, any other 4xx or a result over 8 MiB, the call has failed. If the gateway process itself
+stops, the node makes its calls once more in a new one, with the same keys and ten more minutes.
 
 A failed call resumes its agent with an input of its own, tag 3 and the reason as text, where a
 result has tag 1. The agent decides what to do: call again, answer without it, or finish. It is

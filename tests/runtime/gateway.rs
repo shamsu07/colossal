@@ -522,3 +522,41 @@ fn a_node_serves_more_connections_than_it_may_open_files_at_first() {
     node.wait().unwrap();
     result.unwrap();
 }
+
+#[test]
+fn a_stopped_gateways_calls_are_made_once_more_with_the_same_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("running");
+    let program = fake_worker(
+        dir.path(),
+        &format!(r#"echo $$ > {}; exec {COLOSSAL} "$@""#, running.display()),
+    );
+    let kills = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let (left, seen) = (Arc::clone(&kills), Arc::clone(&keys));
+    let url = api(move |key, stream| {
+        seen.lock().unwrap().push(key);
+        if left.load(Ordering::Relaxed) > 0 {
+            left.fetch_sub(1, Ordering::Relaxed);
+            let gateway = fs::read_to_string(&running).unwrap();
+            let kill = Command::new("kill").args(["-9", gateway.trim()]).status();
+            assert!(kill.unwrap().success());
+        } else {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
+                .unwrap();
+        }
+    });
+    let mut gateways = Gateways::new(Path::new(&program));
+    gateways.add_endpoint(TENANT, "test", &url, CREDENTIAL);
+
+    kills.store(1, Ordering::Relaxed);
+    let result = make(&mut gateways, &call(1, TENANT, b"test"));
+    assert_eq!(result.unwrap(), b"1");
+    kills.store(2, Ordering::Relaxed);
+    assert!(matches!(
+        make(&mut gateways, &call(2, TENANT, b"test")),
+        Err(Error::CallFailed(reason)) if reason == "the gateway stopped"
+    ));
+    assert_eq!(*keys.lock().unwrap(), [1, 1, 2, 2]);
+}

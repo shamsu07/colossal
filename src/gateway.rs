@@ -2,7 +2,8 @@
 //! and credentials and nothing else of the node's (L5-D8). Agents never see them either.
 //!
 //! The node never waits on a call: it sends calls to the gateway and polls for their results, as
-//! it does for workers' answers.
+//! it does for workers' answers. A gateway that stops is replaced, and the calls it had are made once
+//! more, with the same ids. Those that a second gateway stops with have failed.
 //!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
 //! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
@@ -59,7 +60,7 @@ pub struct Gateways {
     endpoints: HashMap<TenantId, Vec<u8>>,
     running: HashMap<TenantId, Running>,
     /// A call retains its slot and key until its result is collected.
-    pending: HashMap<CallId, Call>,
+    pending: HashMap<CallId, Pending>,
     pending_bytes: usize,
     /// Calls that wait for their tenant to have fewer on the way. Few tenants can be at that limit,
     /// so a turn of the caller's loop costs little however many calls wait.
@@ -67,6 +68,12 @@ pub struct Gateways {
     results: Vec<(CallId, Result<Vec<u8>>)>,
     /// The bytes of replies collected that their partitions have yet to take.
     retained: usize,
+}
+
+struct Pending {
+    call: Call,
+    /// Whether a gateway has stopped with it.
+    retry: bool,
 }
 
 /// A tenant's gateway, and the calls it makes.
@@ -190,7 +197,7 @@ impl Gateways {
     /// Starts `call` beside `retained` bytes of requests whose results wait for partition space.
     pub(crate) fn start_beside(&mut self, call: Call, retained: usize) -> Result<()> {
         if let Some(previous) = self.pending.get(&call.id) {
-            if previous != &call {
+            if previous.call != call {
                 return Err(Error::CallFailed("conflicting call id".into()));
             }
             return Ok(());
@@ -205,13 +212,12 @@ impl Gateways {
         }
         let (id, tenant) = (call.id, call.tenant);
         self.pending_bytes += bytes;
+        self.pending.insert(id, Pending { call, retry: false });
         if !self.endpoints.contains_key(&tenant) {
             self.results.push((id, Err(Failure::Missing.error())));
-            self.pending.insert(id, call);
             return Ok(());
         }
         self.queued.entry(tenant).or_default().push_back(id);
-        self.pending.insert(id, call);
         if let Err(error) = self.dispatch() {
             // The new call was last in its queue. A startup error leaves it undispatched.
             if let Some(queued) = self.queued.get_mut(&tenant) {
@@ -248,7 +254,8 @@ impl Gateways {
         mem::take(&mut self.results)
             .into_iter()
             .map(|(id, result)| {
-                let call = self.pending.remove(&id).expect("a result owns its slot");
+                let Pending { call, .. } =
+                    self.pending.remove(&id).expect("a result owns its slot");
                 self.pending_bytes -= call.request.len();
                 (call, result)
             })
@@ -299,9 +306,15 @@ impl Gateways {
         for tenant in broken {
             // It may be compromised, so it makes nothing more.
             let gateway = self.running.remove(&tenant).expect("listed above");
-            for (id, _) in gateway.out {
-                let stopped = Error::CallFailed("the gateway stopped".into());
-                self.results.push((id, Err(stopped)));
+            let queued = self.queued.entry(tenant).or_default();
+            for (id, _) in gateway.out.into_iter().rev() {
+                let pending = self.pending.get_mut(&id).expect("a call out has its slot");
+                if mem::replace(&mut pending.retry, true) {
+                    let stopped = Error::CallFailed("the gateway stopped".into());
+                    self.results.push((id, Err(stopped)));
+                } else {
+                    queued.push_front(id);
+                }
             }
         }
     }
@@ -322,7 +335,7 @@ impl Gateways {
             while gateway.out.len() < PER_TENANT
                 && let Some(id) = queued.pop_front()
             {
-                gateway.send(id, &self.pending[&id].request);
+                gateway.send(id, &self.pending[&id].call.request);
             }
         }
         Ok(())
