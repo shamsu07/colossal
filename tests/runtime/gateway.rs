@@ -377,7 +377,7 @@ fn oversized_results_and_redirects_cannot_become_call_successes() {
     gateways.add_endpoint(TENANT, "test", &url, CREDENTIAL);
     assert!(matches!(
         make(&mut gateways, &call(1, TENANT, b"test")),
-        Err(Error::CallFailed(reason)) if reason == "provider outcome unknown"
+        Err(Error::CallFailed(reason)) if reason == "refused with status 302"
     ));
     assert!(matches!(
         make(&mut gateways, &call(2, TENANT, b"test")),
@@ -411,7 +411,7 @@ fn a_call_outlasts_a_providers_passing_failures_but_not_a_refusal() {
     assert_eq!(result.unwrap(), b"1");
     assert!(matches!(
         make(&mut gateways, &call(2, TENANT, b"test")),
-        Err(Error::CallFailed(reason)) if reason == "provider outcome unknown"
+        Err(Error::CallFailed(reason)) if reason == "refused with status 404"
     ));
     let [first, second, third, _] = responder.join().unwrap();
     assert_eq!([&second, &third], [&first, &first]);

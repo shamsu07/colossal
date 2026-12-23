@@ -125,10 +125,11 @@ stops, the node makes its calls once more in a new one, with the same keys and t
 
 A failed call resumes its agent with an input of its own, tag 3 and the reason as text, where a
 result has tag 1. The agent decides what to do: call again, answer without it, or finish. It is
-journaled like a result, so the agent hears the same after a failover and in a replay. Unless the
-reason is that no endpoint is configured, the call may have taken effect at the provider. Calling
-again makes a new call with a new key. An agent that doesn't know the tag traps, which ends that
-invocation and lets the agent take its next event.
+journaled like a result, so the agent hears the same after a failover and in a replay. The reason
+`refused with status 404` means that the provider answered so for this key, and `provider outcome
+unknown` that time ran out, so the provider may or may not have acted. Nothing else that the provider
+said is passed on. Calling again makes a new call with a new key. An agent that doesn't know the tag
+traps, which ends that invocation and lets the agent take its next event.
 
 For a provider without idempotency, a trusted embedder can use `Runtime::claim_call`.
 Use a fresh token, propose the claim and wait for `Receipt::Committed(token)` before making

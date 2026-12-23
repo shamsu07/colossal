@@ -57,7 +57,9 @@ pub fn serve_gateway() -> Result<()> {
             let body = request.bytes()?.to_vec();
             let gateway = &gateway;
             let thread = thread::Builder::new();
-            let made = thread.spawn_scoped(scope, move || answer(id, &gateway.call(id, &body)));
+            let made = thread.spawn_scoped(scope, move || {
+                answer(id, &gateway.call(id, &body, Instant::now() + CALL_TIME));
+            });
             if made.is_err() {
                 answer(id, &Err(Failure::Unavailable));
             }
@@ -76,7 +78,11 @@ fn answer(id: CallId, result: &Result<Reply<'_>, Failure>) {
         }
         Err(Failure::Missing) => head.push(code::MISSING),
         Err(Failure::Insecure) => head.push(code::INSECURE),
-        Err(Failure::Provider) => head.push(code::PROVIDER),
+        Err(Failure::Refused(status)) => {
+            head.push(code::REFUSED);
+            head.extend(status.to_le_bytes());
+        }
+        Err(Failure::Unknown) => head.push(code::UNKNOWN),
         Err(Failure::Oversized) => head.push(code::OVERSIZED),
         Err(Failure::Unavailable) => head.push(code::UNAVAILABLE),
     }
@@ -198,16 +204,14 @@ impl Gateway {
         Ok(gateway)
     }
 
-    /// The provider deduplicates by key, so a failure that may pass is tried again for as long as
-    /// the node waits.
-    fn call(&self, id: CallId, request: &[u8]) -> Result<Reply<'_>, Failure> {
+    /// The provider deduplicates by key, so a failure that may pass is tried again until `deadline`.
+    fn call(&self, id: CallId, request: &[u8], deadline: Instant) -> Result<Reply<'_>, Failure> {
         let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
             Some(newline) => (&request[..newline], &request[newline + 1..]),
             None => (request, &[][..]),
         };
         let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
         let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
-        let deadline = Instant::now() + CALL_TIME;
         let mut retries = 0;
         loop {
             if let Some(reply) = self.attempt(&uri, endpoint, id, body, deadline)? {
@@ -215,7 +219,7 @@ impl Gateway {
             }
             let wait = retry_after(id, retries);
             if deadline.saturating_duration_since(Instant::now()) <= wait {
-                return Err(Failure::Provider);
+                return Err(Failure::Unknown);
             }
             thread::sleep(wait);
             retries += 1;
@@ -244,7 +248,8 @@ impl Gateway {
         let mut response = match sent {
             Ok(response) if response.status().is_success() => response,
             Err(ureq::Error::StatusCode(408 | 429 | 500..)) => return Ok(None),
-            Ok(_) | Err(ureq::Error::StatusCode(_)) => return Err(Failure::Provider),
+            Ok(redirect) => return Err(Failure::Refused(redirect.status().as_u16())),
+            Err(ureq::Error::StatusCode(status)) => return Err(Failure::Refused(status)),
             Err(_) => return Ok(None),
         };
         let most = match response.body().content_length() {
@@ -266,7 +271,7 @@ impl Gateway {
         let mut read = reader.read_to_end(&mut body);
         let mut room = None;
         if body.len() == SMALL_REPLY {
-            room = Some(self.room.take(most, deadline).ok_or(Failure::Provider)?);
+            room = Some(self.room.take(most, deadline).ok_or(Failure::Unknown)?);
             body.reserve_exact(most + 1 - SMALL_REPLY);
             reader.set_limit((MAX_BODY + 1 - SMALL_REPLY) as u64);
             read = reader.read_to_end(&mut body);
@@ -288,7 +293,28 @@ fn retry_after(id: CallId, retries: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use super::*;
+    use crate::record::put_bytes;
+
+    #[test]
+    fn a_provider_that_never_answers_leaves_the_outcome_unknown() {
+        // It takes connections, but nothing reads them.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        for address in [silent.local_addr(), gone] {
+            let mut endpoints = Vec::new();
+            for field in ["lookup", &format!("http://{}", address.unwrap()), "key"] {
+                put_bytes(&mut endpoints, field.as_bytes());
+            }
+            endpoints.push(0);
+            let gateway = Gateway::new(Reader(&endpoints)).unwrap();
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let result = gateway.call(CallId(1), b"lookup", deadline);
+            assert!(matches!(result, Err(Failure::Unknown)));
+        }
+    }
 
     #[test]
     fn calls_that_fail_together_spread_out_and_slow_down() {

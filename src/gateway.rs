@@ -398,35 +398,39 @@ impl fmt::Debug for Gateways {
 enum Failure {
     Missing,
     Insecure,
-    Provider,
+    /// The provider answered with this status, and trying again wouldn't change it.
+    Refused(u16),
+    /// Time ran out, and any of the attempts may have reached the provider.
+    Unknown,
     Oversized,
     Unavailable,
 }
 
 impl Failure {
     fn error(self) -> Error {
-        let reason = match self {
-            Self::Missing => "no configured endpoint",
-            Self::Insecure => "invalid or insecure endpoint",
-            Self::Provider => "provider outcome unknown",
-            Self::Oversized => "provider response exceeds 8 MiB",
-            Self::Unavailable => "gateway thread unavailable",
-        };
-        Error::CallFailed(reason.into())
+        Error::CallFailed(match self {
+            Self::Missing => "no configured endpoint".into(),
+            Self::Insecure => "invalid or insecure endpoint".into(),
+            Self::Refused(status) => format!("refused with status {status}"),
+            Self::Unknown => "provider outcome unknown".into(),
+            Self::Oversized => "provider response exceeds 8 MiB".into(),
+            Self::Unavailable => "gateway thread unavailable".into(),
+        })
     }
 }
 
-/// How a call went, after its id in a gateway's answer: the body follows `OK`, and the rest are
-/// [`Failure`]s.
+/// How a call went, after its id in a gateway's answer: the body follows `OK`, the status follows
+/// `REFUSED`, and nothing follows the other [`Failure`]s.
 mod code {
     pub(super) const OK: u8 = 0;
     pub(super) const MISSING: u8 = 1;
     pub(super) const INSECURE: u8 = 2;
-    pub(super) const PROVIDER: u8 = 3;
+    pub(super) const UNKNOWN: u8 = 3;
     pub(super) const OVERSIZED: u8 = 4;
     pub(super) const UNAVAILABLE: u8 = 5;
+    pub(super) const REFUSED: u8 = 6;
     /// Not how it went, but what it has received since the last part: a [`Preview`](super::Preview).
-    pub(super) const PART: u8 = 6;
+    pub(super) const PART: u8 = 7;
 }
 
 /// What a gateway says of a call.
@@ -443,7 +447,8 @@ fn decode(frame: &[u8]) -> Result<(CallId, Said)> {
         code::OK => Said::Result(Ok(frame.bytes()?.to_vec())),
         code::MISSING => failed(Failure::Missing),
         code::INSECURE => failed(Failure::Insecure),
-        code::PROVIDER => failed(Failure::Provider),
+        code::REFUSED => failed(Failure::Refused(u16::from_le_bytes(frame.array()?))),
+        code::UNKNOWN => failed(Failure::Unknown),
         code::OVERSIZED => failed(Failure::Oversized),
         code::UNAVAILABLE => failed(Failure::Unavailable),
         code::PART => Said::Part(Preview::decode(&mut frame)?),
