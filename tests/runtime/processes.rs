@@ -102,16 +102,19 @@ impl Nodes {
     pub(super) fn silent_provider(&mut self) -> TcpListener {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", silent.local_addr().unwrap());
-        self.endpoints(&format!("1\tamount\t{url}\tnone\n"));
+        self.endpoints(
+            "--idempotent-endpoints",
+            &format!("1\tamount\t{url}\tnone\n"),
+        );
         silent
     }
 
-    /// Gives the nodes the endpoints in `lines`.
-    pub(super) fn endpoints(&mut self, lines: &str) {
+    /// Gives the nodes the endpoints in `lines`, with the `flag` that says what kind they are.
+    pub(super) fn endpoints(&mut self, flag: &str, lines: &str) {
         let file = self.dir.path().join("endpoints");
         fs::write(&file, lines).unwrap();
-        let flag = "--idempotent-endpoints".to_owned();
-        self.args.splice(2..2, [flag, file.display().to_string()]);
+        let endpoints = [flag.into(), file.display().to_string()];
+        self.args.splice(2..2, endpoints);
     }
 
     pub(super) fn started(mut self) -> Self {
@@ -169,6 +172,13 @@ impl Nodes {
         }
         let child = command.args(&self.args[2..]).spawn().unwrap();
         self.running.insert(id, child);
+    }
+
+    /// The agents, as `colossal node` and `colossal replay` take them.
+    pub(super) fn agents(&self) -> &[String] {
+        let is_agent = |arg: &String| arg.contains(".wasm");
+        let first = self.args.iter().position(is_agent).unwrap();
+        &self.args[first..]
     }
 
     pub(super) fn kill(&mut self, id: u64) {

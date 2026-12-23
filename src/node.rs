@@ -35,6 +35,7 @@ use crate::{Error, Result};
 
 mod auth;
 mod buffer;
+mod claims;
 mod client;
 mod connection;
 mod previews;
@@ -47,6 +48,7 @@ mod writer;
 
 use replies::MAX_RECEIPTS;
 
+pub use claims::ClaimedCall;
 pub use client::Client;
 pub use wire::{Reply, Request};
 
@@ -90,6 +92,7 @@ pub struct Node {
     /// The bytes of state and previews in `replies`.
     read_bytes: usize,
     previews: previews::Previews,
+    claims: claims::Claims,
 }
 
 impl Node {
@@ -133,6 +136,7 @@ impl Node {
             replies: Vec::new(),
             read_bytes: 0,
             previews: previews::Previews::default(),
+            claims: claims::Claims::default(),
         })
     }
 
@@ -178,7 +182,7 @@ impl Node {
             }
         }
         self.stopped = false;
-        Ok(())
+        self.tick_claims()
     }
 
     /// Takes `request`, which arrived on `connection`, a number of the caller's that replies to it
@@ -186,7 +190,10 @@ impl Node {
     pub fn receive(&mut self, connection: u64, request: Request) -> Result<()> {
         self.check_running()?;
         match request {
-            Request::Send { .. } | Request::Grant { .. } | Request::GrantOnce { .. }
+            Request::Send { .. }
+            | Request::Grant { .. }
+            | Request::GrantOnce { .. }
+            | Request::Settle { .. }
                 if self.held.len() >= MAX_RECEIPTS =>
             {
                 self.replies.push((connection, Reply::Busy));
@@ -248,8 +255,32 @@ impl Node {
                 from,
             } => {
                 let reply = self.show_preview(agent, stream, from);
-                let reply = self.reply_or_refuse(agent, reply);
+                let partition = Partition::of(agent, self.cluster.depth);
+                let reply = self.reply_or_refuse(partition, reply);
                 self.replies.push((connection, reply));
+            }
+            Request::Answered {
+                agent,
+                call,
+                response,
+            } => self.take_answer(agent, call, &response),
+            Request::Calls {
+                partition,
+                from,
+                tenant,
+            } => {
+                let reply = self.list_calls(partition, from, tenant);
+                let reply = self.reply_or_refuse(partition, reply);
+                self.replies.push((connection, reply));
+            }
+            Request::Settle {
+                agent,
+                call,
+                response,
+                by,
+            } => {
+                let taken = self.settle(agent, call, response, by);
+                self.reply_once_committed(connection, agent, taken.map(|()| Reply::Done));
             }
         }
         Ok(())

@@ -22,7 +22,8 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 
 use self::history::History;
-pub(crate) use self::history::{Ran, Response, Step};
+pub use self::history::Response;
+pub(crate) use self::history::{Ran, Step};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -400,10 +401,7 @@ impl Agent {
             None if self.history.steps().is_empty() && !self.inbox.is_empty() => None,
             None => return Ok(None),
         };
-        let since_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
-        let time = i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?;
+        let time = now()?;
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
         let job = self
@@ -593,6 +591,14 @@ impl Agent {
             Status::Failed | Status::Refused => false,
         }
     }
+}
+
+/// Nanoseconds since the Unix epoch.
+pub(crate) fn now() -> Result<i64> {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(i64::try_from(since_epoch.as_nanos()).map_err(io::Error::other)?)
 }
 
 /// Drawn from a stream of the step's seed that `rt.random` never reads, so the agent cannot predict

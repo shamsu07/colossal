@@ -84,17 +84,19 @@ impl Node {
                 self.held.insert(token, (connection, agent, reply));
             }
             Err(err) => {
-                let reply = self.reply_or_refuse(agent, Err(err));
+                let partition = Partition::of(agent, self.cluster.depth);
+                let reply = self.reply_or_refuse(partition, Err(err));
                 self.replies.push((connection, reply));
             }
         }
     }
 
-    pub(super) fn reply_or_refuse(&mut self, agent: AgentId, answer: Result<Reply>) -> Reply {
+    pub(super) fn reply_or_refuse(&self, partition: Partition, answer: Result<Reply>) -> Reply {
         match answer {
             Ok(reply) => reply,
-            Err(Error::NotServing) => Reply::NotLeader(self.runtime(agent).leader()),
+            Err(Error::NotServing) => Reply::NotLeader(self.partitions[&partition].leader()),
             Err(Error::Busy) => Reply::Busy,
+            Err(Error::Refused(reason)) => Reply::Failed(reason),
             Err(err) => Reply::Failed(err.to_string()),
         }
     }
@@ -114,9 +116,6 @@ impl Node {
     /// Only receipts released by an applied commit or by loss of leadership.
     /// Requests held for a future commit stay in their runtime.
     pub(super) fn collect_receipts(&mut self) {
-        if self.held.is_empty() {
-            return;
-        }
         for receipt in self
             .partitions
             .values_mut()
@@ -126,6 +125,7 @@ impl Node {
                 Receipt::Committed(token) => (token, true),
                 Receipt::Unknown(token) => (token, false),
             };
+            self.claims.decide(token, committed);
             if let Some((connection, _, reply)) = self.held.remove(&token) {
                 if let Some(timing) = &mut self.timing {
                     timing.release(token, committed);

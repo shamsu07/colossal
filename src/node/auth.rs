@@ -22,6 +22,8 @@ use crate::{AgentId, Error, RequestId, Result, TenantId};
 pub(super) enum Principal {
     Peer(u64),
     Client(u64, TenantId),
+    /// Settles the calls of a tenant's agents, and does nothing else.
+    Operator(u64, TenantId),
 }
 
 impl Principal {
@@ -33,18 +35,24 @@ impl Principal {
                 id != node.id
                     && match request {
                         Request::Raft(_, message) => message.from == id,
-                        Request::Mail(_) => true,
+                        Request::Mail(_) | Request::Answered { .. } => true,
                         Request::Grant { .. }
                         | Request::GrantOnce { .. }
                         | Request::Send { .. }
                         | Request::State(_)
-                        | Request::Preview { .. } => false,
+                        | Request::Preview { .. }
+                        | Request::Calls { .. }
+                        | Request::Settle { .. } => false,
                     }
             }
             Self::Client(id, tenant) => {
                 let mut owns = |agent: AgentId| node.runtime(agent).tenant(agent) == Some(tenant);
                 let allowed = match request {
-                    Request::Raft(..) | Request::Mail(_) => false,
+                    Request::Raft(..)
+                    | Request::Mail(_)
+                    | Request::Answered { .. }
+                    | Request::Calls { .. }
+                    | Request::Settle { .. } => false,
                     Request::State(agent)
                     | Request::Send { agent, .. }
                     | Request::Preview { agent, .. } => owns(*agent),
@@ -59,6 +67,24 @@ impl Principal {
                 }
                 allowed
             }
+            Self::Operator(id, tenant) => match request {
+                Request::Calls { tenant: only, .. } => {
+                    *only = Some(tenant);
+                    true
+                }
+                Request::Settle { agent, by, .. } => {
+                    *by = Some(id);
+                    node.runtime(*agent).tenant(*agent) == Some(tenant)
+                }
+                Request::Raft(..)
+                | Request::Mail(_)
+                | Request::Answered { .. }
+                | Request::Grant { .. }
+                | Request::GrantOnce { .. }
+                | Request::Send { .. }
+                | Request::State(_)
+                | Request::Preview { .. } => false,
+            },
         }
     }
 }
@@ -105,7 +131,7 @@ impl Tls {
         let local = identities.get(&fingerprint(&cert)).copied();
         match (local_node, local) {
             (Some(id), Some(Principal::Peer(peer))) if id == peer => {}
-            (None, Some(Principal::Client(..))) => {}
+            (None, Some(Principal::Client(..) | Principal::Operator(..))) => {}
             _ => {
                 return Err(Error::Refused(
                     "TLS identity does not match local role".into(),
@@ -201,12 +227,17 @@ fn load_identities(
                 }
                 (Principal::Peer(id), file)
             }
-            ["client", id, tenant, file] => {
+            [role @ ("client" | "operator"), id, tenant, file] => {
                 let id = number(id)?;
                 if !clients.insert(id) {
                     return Err(bad());
                 }
-                (Principal::Client(id, TenantId(number(tenant)?)), file)
+                let tenant = TenantId(number(tenant)?);
+                let principal = match *role {
+                    "operator" => Principal::Operator(id, tenant),
+                    _ => Principal::Client(id, tenant),
+                };
+                (principal, file)
             }
             _ => return Err(bad()),
         };

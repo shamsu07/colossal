@@ -415,7 +415,8 @@ impl Simulation {
             | Reply::Failed(_)
             | Reply::Busy
             | Reply::Pending
-            | Reply::Preview(_)) => {
+            | Reply::Preview(_)
+            | Reply::Calls(_)) => {
                 panic!("unexpected {reply:?}")
             }
         }

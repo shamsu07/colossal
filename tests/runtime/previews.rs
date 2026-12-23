@@ -56,9 +56,10 @@ fn a_client_watches_a_reply_arrive_and_start_over() {
         stream.write_all(b"4\r\none \r\n").unwrap();
         sent.send(()).unwrap();
     });
-    nodes.endpoints(&format!(
-        "1\ttold\t{plain}\tnone\n2\ttold\t{streaming}\tnone\tstream\n"
-    ));
+    nodes.endpoints(
+        "--idempotent-endpoints",
+        &format!("1\ttold\t{plain}\tnone\n2\ttold\t{streaming}\tnone\tstream\n"),
+    );
     let nodes = nodes.started();
     let mut client = Client::new(nodes.cluster.clone());
     assert_eq!(client.preview(watched, 0, 0).unwrap(), None);

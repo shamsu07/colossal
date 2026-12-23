@@ -96,10 +96,13 @@ impl Node {
         let mut next = Instant::now() + TICK;
         let mut checked = Instant::now();
         let mut pending = checked;
+        let mut claimed = false;
         loop {
             let sync = !self.syncing.is_empty() && self.next_sync > checked;
             let sync = sync.then_some(self.next_sync);
-            let deadlines = [workers.deadline(), gateways.deadline(), sync];
+            // Nothing else may wake the loop to journal what it claimed at its end.
+            let claims = claimed.then_some(checked);
+            let deadlines = [workers.deadline(), gateways.deadline(), sync, claims];
             let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
             let previous = self.tokens;
             server.wait(
@@ -148,12 +151,7 @@ impl Node {
                 self.previews.add(call, &part);
             }
             for (call, result) in gateways.take_results() {
-                dispatch.returned(self, &call);
-                match result {
-                    Ok(result) => dispatch.results.push_back((call, result)),
-                    Err(Error::CallFailed(reason)) => self.fail(&call, &reason)?,
-                    Err(err) => return Err(err),
-                }
+                dispatch.returned(self, call, result)?;
             }
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
@@ -166,7 +164,7 @@ impl Node {
             };
             dispatch.enqueue(self, calls);
             server.send(self)?;
-            dispatch.start(self, &mut gateways)?;
+            claimed = dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;
             for job in self.take_within(workers.room())? {
                 workers.start(job)?;

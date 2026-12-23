@@ -11,7 +11,7 @@ use super::requests::{Requests, digest_of};
 use super::{Checkpoint, Receipt, Release, Runtime, Usage};
 use crate::agent::{Agent, AgentId, Event, Response, State, Step, envelope};
 use crate::partition::{Channels, Letter, Mail};
-use crate::record::{self, AgentRecord, Batch, Record};
+use crate::record::{self, AgentRecord, Batch, Record, Settled};
 use crate::{Error, Result};
 
 impl Runtime {
@@ -340,7 +340,9 @@ impl Runtime {
 pub(super) fn parked_bytes(record: &AgentRecord) -> usize {
     match record {
         AgentRecord::Event(event) => event.envelope(),
-        AgentRecord::Response(response) => envelope(&[]) + response.len(),
+        AgentRecord::Response(response) | AgentRecord::Settled(Settled { response, .. }) => {
+            envelope(&[]) + response.len()
+        }
         AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) => envelope(&[]) + ran.footprint(),
         AgentRecord::Step(step) => envelope(&[]) + step.footprint(),
         AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => envelope(&[]),
@@ -375,7 +377,7 @@ pub(super) fn apply(
             return settle(agent, step, backlog, usage);
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog, usage),
-        AgentRecord::Response(response) => {
+        AgentRecord::Response(response) | AgentRecord::Settled(Settled { response, .. }) => {
             usage.results += response.len();
             agent.respond(response);
         }

@@ -109,6 +109,7 @@ The gateway uses HTTPS, allows plain HTTP on loopback for testing and refuses re
 Register only providers that deduplicate `Idempotency-Key` atomically and return the original
 result for the entire recovery window. A crash after remote acceptance and before local
 commit can cause another HTTP attempt. A stable key alone cannot prevent duplicate charges.
+Give the others a [file of their own](#providers-that-would-act-twice).
 
 The gateway tracks queued, active and undrained calls by ID. Per node it admits 1,024 calls and
 64 MiB of requests, and a tenant has at most 256 calls on the way. Each request or
@@ -134,14 +135,51 @@ unknown` that time ran out, so the provider may or may not have acted. Nothing e
 said is passed on. Calling again makes a new call with a new key. An agent that doesn't know the tag
 traps, which ends that invocation and lets the agent take its next event.
 
-For a provider without idempotency, a trusted embedder can use `Runtime::claim_call`.
+### Providers that would act twice
+
+A provider that ignores `Idempotency-Key` pays or books again when a call is repeated. Put its line
+in the file that `--once-endpoints FILE` names, after any `--idempotent-endpoints`. The lines have
+the same fields, and a name of a tenant's can be in only one of the two files.
+
+The leader commits a claim on such a call before it sends it, which costs each call one more commit.
+No node sends a claimed call that another may have sent. The gateway tries again only if it couldn't
+connect or the provider answered 429, for up to ten minutes. A failure that the agent hears of means
+that the provider did not act: any other 4xx except 408, or `provider could not be reached`.
+
+After anything else the provider may have acted: a lost connection, a 408, a 5xx, a redirect, a reply
+over 8 MiB, ten minutes without an answer or a crash. The call is then held, and its agent waits
+through restarts and failovers until an operator has looked it up at the provider and settled it.
+
+```sh
+colossal calls DEPTH NODES --tls DIR list
+colossal calls DEPTH NODES --tls DIR show AGENT
+colossal calls DEPTH NODES --tls DIR settle AGENT CALL --happened REPLY_FILE
+colossal calls DEPTH NODES --tls DIR settle AGENT CALL --did-not-happen "no such payment"
+```
+
+`DEPTH` and `NODES` are as for `colossal node`, and `DIR` holds the certificate of an
+[operator](transport.md#authority-and-retries). `list` prints each call without an answer, and `show`
+adds its request. `settle` takes the call's ID, which the provider got as `Idempotency-Key`. With
+`--happened` the agent gets the file as the provider's reply. With `--did-not-happen` it gets a
+failure with that reason, of at most 1 KiB, and may call again. The journal keeps the operator's ID,
+the time and the outcome, and [`colossal replay`](#offline-replay) prints them. If `settle` says that the
+request may or may not have taken effect, look at `list` again: a settled call is gone from it.
+
+Only a call that `list` shows as `held` can be settled. One that shows as `sending` may still be on
+its way. A new leader can't tell what became of the calls that an earlier one claimed, so it shows
+them as `sending` for its first ten minutes and five seconds. If the earlier one gets an answer by then,
+it passes it on and the call needs no operator. A machine that freezes just before it sends a call
+can still send it when it wakes, however late. Before you settle a call after a failover, make sure
+that the old leader answers again or is switched off.
+
+A trusted embedder that makes its own calls can use `Runtime::claim_call` for such a provider.
 Use a fresh token, propose the claim and wait for `Receipt::Committed(token)` before making
 one submission. Never send on an unknown receipt. A crash after commitment can leave zero
 or one physical submissions. The new leader keeps the call paused, through restarts and
 compaction, until it receives evidence: inspect `uncertain_call`, check the provider's receipt,
 and supply the result via `resume`, or what went wrong via `fail`, and `propose`.
 This cannot revoke an earlier host's authority to send. Fence that host before authorizing
-a replacement outside the runtime. The node CLI accepts only idempotent providers.
+a replacement outside the runtime.
 
 ### Watching a reply
 
@@ -205,10 +243,11 @@ and to self-contained snapshots used by embedded callers.
 
 Run `colossal replay DIR/journal DEPTH ID:TENANT:WASM ...` on a stopped copy. Supply the
 original tenant and module. Replay runs the selected agents from recorded input and compares
-the outcomes without invoking providers. Mismatched revisions are reported without executing
-the replacement. A missing history, gap, divergence, unproven tail or zero executed steps gives
-a nonzero exit. A persisted commit index can lag a live quorum. An unverified tail needs
-independent evidence. A follower that installed a peer snapshot can lack earlier history.
+the outcomes without invoking providers. It also prints the calls that operators settled.
+Mismatched revisions are reported without executing the replacement. A missing history, gap,
+divergence, unproven tail or zero executed steps gives a nonzero exit. A persisted commit index can
+lag a live quorum. An unverified tail needs independent evidence. A follower that installed a peer
+snapshot can lack earlier history.
 
 Replay builds each agent's state from entry 1. On a node that has deleted its oldest history under
 [`--keep-history`](storage.md#history-on-disk) it runs nothing, reports that entry 1 is missing and

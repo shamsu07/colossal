@@ -1,7 +1,7 @@
 # Node and client authentication
 
 Use `colossal node DIR ID DEPTH NODES --tls TLS_DIR AGENT...` on every node.
-Place `--tls` before the optional `--idempotent-endpoints`. In Rust, use
+Place `--tls` before the optional endpoint files. In Rust, use
 `Node::serve_tls(worker, gateways, dir)` and `Client::with_tls(cluster, dir)`.
 
 Every connection uses mutual TLS 1.3, including connections between nodes.
@@ -29,7 +29,7 @@ by the process owner alone.
 | `identities` | One whitespace-separated binding per line |
 | Files named in `identities` | Public leaf certificates in this directory |
 
-For example, a three-node cluster with two client principals in tenant 7
+For example, a three-node cluster with two client principals and an operator in tenant 7
 can use this allowlist.
 
 ```text
@@ -38,22 +38,28 @@ node 2 node-2.pem
 node 3 node-3.pem
 client 10 7 warehouse.pem
 client 11 7 support.pem
+operator 12 7 on-call.pem
 ```
 
-The client fields are the principal ID, tenant ID and certificate filename.
-All nodes must have the same bindings. Each client needs the node bindings and
+The client and operator fields are the principal ID, tenant ID and certificate filename.
+Clients and operators share one set of IDs, and an operator's certificate is issued like a client's.
+All nodes must have the same bindings. Each client or operator needs the node bindings and
 its own binding. Include the local certificate in the allowlist. Its filename
 can be `cert.pem`. Duplicate certificates, repeated principal IDs and missing
 nodes fail startup. A CA-issued certificate without a pin cannot send requests.
 
 ## Authority and retries
 
-- A peer can deliver mail and Raft messages. The sender ID on a Raft message
+- A peer can deliver mail, Raft messages and the answers to calls it
+  [sent once](semantics.md#providers-that-would-act-twice). The sender ID on a Raft message
   must match the TLS peer. A peer cannot issue client commands. Nodes remain
   trusted with all replicated state.
 - A client can send to and read any registered agent of its tenant. Both
   endpoints of a grant must belong to that tenant. Unknown and out-of-scope
   agents return the same denial. No per-agent roles are enforced.
+- An operator can list and [settle](semantics.md#providers-that-would-act-twice) the calls of its
+  tenant's agents, and nothing else. A client can do neither. The journal keeps the principal ID of
+  the operator who settled a call, so give each person their own.
 - The node derives each logged retry key from the principal number, tenant
   number and caller's request ID. A retry on another connection, or after a
   certificate rotation, retains the key within the normal retry window.

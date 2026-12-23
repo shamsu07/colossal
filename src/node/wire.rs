@@ -3,10 +3,13 @@
 use prost::Message as _;
 use raft::eraftpb::Message;
 
-use crate::agent::{AgentId, Handle, State, TenantId};
+use super::ClaimedCall;
+use crate::agent::{AgentId, CallId, Handle, Response, State, TenantId};
 use crate::gateway::Preview;
 use crate::partition::{Mail, Partition};
-use crate::record::{Reader, RequestId, put_bytes, put_letter, put_partition, put_rooms};
+use crate::record::{
+    Reader, RequestId, put_bytes, put_letter, put_partition, put_response, put_rooms,
+};
 use crate::{Error, Result};
 
 /// The kind byte of a [`Request`].
@@ -20,6 +23,9 @@ mod request {
     pub(super) const BLOCKED: u8 = 6;
     pub(super) const GRANT_ONCE: u8 = 7;
     pub(super) const PREVIEW: u8 = 8;
+    pub(super) const ANSWERED: u8 = 9;
+    pub(super) const CALLS: u8 = 10;
+    pub(super) const SETTLE: u8 = 11;
 }
 
 /// The kind byte of a [`Reply`].
@@ -33,6 +39,7 @@ mod reply {
     pub(super) const BUSY: u8 = 6;
     pub(super) const PENDING: u8 = 7;
     pub(super) const PREVIEW: u8 = 8;
+    pub(super) const CALLS: u8 = 9;
 }
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -66,6 +73,28 @@ pub enum Request {
         stream: u64,
         from: u64,
     },
+    /// What came of a call to a once endpoint, from the node that made it, which leads no more.
+    Answered {
+        agent: AgentId,
+        call: CallId,
+        response: Response,
+    },
+    /// See [`Client::calls`](super::Client::calls).
+    Calls {
+        partition: Partition,
+        from: AgentId,
+        /// The only tenant whose calls to list. A node takes it from the connection, not the
+        /// request.
+        tenant: Option<TenantId>,
+    },
+    /// See [`Client::settle`](super::Client::settle).
+    Settle {
+        agent: AgentId,
+        call: CallId,
+        response: Response,
+        /// The operator who settles it. A node takes it from the connection, not the request.
+        by: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +115,8 @@ pub enum Reply {
     Pending,
     /// `None` if nothing has come of a reply that the agent waits for.
     Preview(Option<Preview>),
+    /// By agent. Ask again from the agent after the last one until there are none.
+    Calls(Vec<ClaimedCall>),
 }
 
 impl Request {
@@ -98,7 +129,9 @@ impl Request {
                     | request::GRANT
                     | request::STATE
                     | request::GRANT_ONCE
-                    | request::PREVIEW)
+                    | request::PREVIEW
+                    | request::CALLS
+                    | request::SETTLE)
             )
         )
     }
@@ -111,41 +144,7 @@ impl Request {
                 put_partition(&mut out, *partition);
                 out.extend(message.encode_to_vec());
             }
-            Self::Mail(Mail::Message {
-                from,
-                to,
-                seq,
-                agent,
-                letter,
-            }) => {
-                out.push(request::MESSAGE);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend(seq.to_le_bytes());
-                out.extend(agent.0.to_le_bytes());
-                put_letter(&mut out, letter);
-            }
-            Self::Mail(Mail::Ack {
-                from,
-                to,
-                through,
-                rooms,
-            }) => {
-                out.push(request::ACK);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend(through.to_le_bytes());
-                put_rooms(&mut out, rooms);
-            }
-            Self::Mail(Mail::Blocked { from, to, tenants }) => {
-                out.push(request::BLOCKED);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend((tenants.len() as u64).to_le_bytes());
-                for tenant in tenants {
-                    out.extend(tenant.0.to_le_bytes());
-                }
-            }
+            Self::Mail(mail) => put_mail(&mut out, mail),
             Self::Send {
                 request,
                 agent,
@@ -184,6 +183,36 @@ impl Request {
                 for field in [agent.0, *stream, *from] {
                     out.extend(field.to_le_bytes());
                 }
+            }
+            Self::Answered {
+                agent,
+                call,
+                response,
+            } => {
+                out.push(request::ANSWERED);
+                out.extend(agent.0.to_le_bytes());
+                out.extend(call.0.to_le_bytes());
+                put_response(&mut out, response);
+            }
+            Self::Calls {
+                partition,
+                from,
+                tenant: _,
+            } => {
+                out.push(request::CALLS);
+                put_partition(&mut out, *partition);
+                out.extend(from.0.to_le_bytes());
+            }
+            Self::Settle {
+                agent,
+                call,
+                response,
+                by: _,
+            } => {
+                out.push(request::SETTLE);
+                out.extend(agent.0.to_le_bytes());
+                out.extend(call.0.to_le_bytes());
+                put_response(&mut out, response);
             }
         }
         out
@@ -236,6 +265,22 @@ impl Request {
                 stream: frame.u64()?,
                 from: frame.u64()?,
             },
+            request::ANSWERED => Self::Answered {
+                agent: AgentId(frame.u64()?),
+                call: CallId(frame.u128()?),
+                response: frame.response()?,
+            },
+            request::CALLS => Self::Calls {
+                partition: frame.partition()?,
+                from: AgentId(frame.u64()?),
+                tenant: None,
+            },
+            request::SETTLE => Self::Settle {
+                agent: AgentId(frame.u64()?),
+                call: CallId(frame.u128()?),
+                response: frame.response()?,
+                by: None,
+            },
             _ => return Err(corrupt("request kind")),
         })
     }
@@ -274,6 +319,12 @@ impl Reply {
                     preview.encode(&mut out);
                 }
             }
+            Self::Calls(calls) => {
+                out.push(reply::CALLS);
+                for call in calls {
+                    call.encode(&mut out);
+                }
+            }
         }
         out
     }
@@ -300,8 +351,56 @@ impl Reply {
             reply::PENDING => Self::Pending,
             reply::PREVIEW if frame.0.is_empty() => Self::Preview(None),
             reply::PREVIEW => Self::Preview(Some(Preview::decode(&mut frame)?)),
+            reply::CALLS => {
+                let mut calls = Vec::new();
+                while !frame.0.is_empty() {
+                    calls.push(ClaimedCall::decode(&mut frame)?);
+                }
+                Self::Calls(calls)
+            }
             _ => return Err(corrupt("reply kind")),
         })
+    }
+}
+
+/// A mail's kind byte, then its body.
+fn put_mail(out: &mut Vec<u8>, mail: &Mail) {
+    match mail {
+        Mail::Message {
+            from,
+            to,
+            seq,
+            agent,
+            letter,
+        } => {
+            out.push(request::MESSAGE);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend(seq.to_le_bytes());
+            out.extend(agent.0.to_le_bytes());
+            put_letter(out, letter);
+        }
+        Mail::Ack {
+            from,
+            to,
+            through,
+            rooms,
+        } => {
+            out.push(request::ACK);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend(through.to_le_bytes());
+            put_rooms(out, rooms);
+        }
+        Mail::Blocked { from, to, tenants } => {
+            out.push(request::BLOCKED);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend((tenants.len() as u64).to_le_bytes());
+            for tenant in tenants {
+                out.extend(tenant.0.to_le_bytes());
+            }
+        }
     }
 }
 

@@ -6,8 +6,10 @@
 //! more, with the same ids. Those that a second gateway stops with have failed.
 //!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
-//! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
-//! and return the original result for as long as an outstanding call can be recovered.
+//! goes out as `Idempotency-Key`. An endpoint must atomically deduplicate this key and return the
+//! original result for as long as an outstanding call can be recovered. One that doesn't is a once
+//! endpoint: its calls are tried again only if the provider can't have acted, and a call that it may
+//! have acted on without saying so ends with [`Error::OutcomeUnknown`].
 
 mod preview;
 mod process;
@@ -16,7 +18,7 @@ pub use preview::Preview;
 pub use process::serve_gateway;
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -36,10 +38,10 @@ const MAX_BODY: usize = 8 << 20;
 const MAX_RESULT: usize = 16 + 1 + 8 + MAX_BODY;
 /// How long one call may take, with all its attempts. A model can take minutes over a long answer, and
 /// its provider's SDK waits as long by default.
-const CALL_TIME: Duration = Duration::from_mins(10);
+pub(crate) const CALL_TIME: Duration = Duration::from_mins(10);
 /// A gateway answers every call within `CALL_TIME`, made or failed. One that takes this much longer,
 /// while the node reads what it says, has stopped.
-const GRACE: Duration = Duration::from_secs(5);
+pub(crate) const GRACE: Duration = Duration::from_secs(5);
 /// Calls from `start` until their results are collected, on the way and queued.
 const MAX_PENDING: usize = 1_024;
 const MAX_PENDING_BYTES: usize = 64 << 20;
@@ -60,6 +62,8 @@ pub struct Gateways {
     program: PathBuf,
     /// Each tenant's endpoints, as its gateway is sent them.
     endpoints: HashMap<TenantId, Vec<u8>>,
+    /// The kind of each endpoint, by its tenant and name.
+    kinds: HashMap<TenantId, HashMap<Vec<u8>, Kind>>,
     running: HashMap<TenantId, Running>,
     /// A call retains its slot and key until its result is collected.
     pending: HashMap<CallId, Pending>,
@@ -74,8 +78,18 @@ pub struct Gateways {
     retained: usize,
 }
 
+/// What sending a call again to an endpoint does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Nothing, since it knows the call's key.
+    Idempotent,
+    /// It may act again.
+    Once,
+}
+
 struct Pending {
     call: Call,
+    kind: Kind,
     /// Whether a gateway has stopped with it.
     retry: bool,
 }
@@ -111,7 +125,7 @@ impl Running {
     /// error means that it broke.
     fn exchange(
         &mut self,
-        answers: &mut Vec<(CallId, Result<Vec<u8>>)>,
+        answers: &mut Vec<(CallId, Result<Vec<u8>, Failure>)>,
         parts: &mut Vec<(CallId, Preview)>,
     ) -> Result<()> {
         for frame in self.child.exchange(MAX_RESULT)? {
@@ -142,6 +156,7 @@ impl Gateways {
         Self {
             program: program.to_path_buf(),
             endpoints: HashMap::new(),
+            kinds: HashMap::new(),
             running: HashMap::new(),
             pending: HashMap::new(),
             pending_bytes: 0,
@@ -157,15 +172,18 @@ impl Gateways {
     /// result throughout the recovery window. Use HTTPS, or loopback HTTP in tests. Register
     /// all endpoints before starting calls.
     pub fn add_endpoint(&mut self, tenant: TenantId, name: &str, url: &str, credential: &str) {
-        self.add(tenant, [name, url, credential], false);
+        self.add(tenant, [name, url, credential], false, Kind::Idempotent);
     }
 
-    fn add(&mut self, tenant: TenantId, fields: [&str; 3], streams: bool) {
+    fn add(&mut self, tenant: TenantId, fields: [&str; 3], streams: bool, kind: Kind) {
         let endpoints = self.endpoints.entry(tenant).or_default();
         for field in fields {
             put_bytes(endpoints, field.as_bytes());
         }
         endpoints.push(streams.into());
+        endpoints.push((kind == Kind::Once).into());
+        let kinds = self.kinds.entry(tenant).or_default();
+        kinds.insert(fields[0].into(), kind);
     }
 
     /// Adds the endpoints in `lines`, each a tenant, name, URL and credential separated by tabs,
@@ -174,7 +192,20 @@ impl Gateways {
     /// line that is malformed, repeats a tenant's name or has a URL no gateway would call is an
     /// error that gives only its number, since it may hold a credential.
     pub fn add_endpoints(&mut self, lines: &str) -> Result<()> {
-        let mut seen = HashSet::new();
+        self.add_lines(lines, Kind::Idempotent)
+    }
+
+    /// Like [`Gateways::add_endpoints`], for endpoints that would act on a repeated call again. A
+    /// [`Node`](crate::Node) sends each call to one at most once, after claiming it in the log, and
+    /// a failure that it tells an agent means that the provider did not act. If the provider may
+    /// have acted without saying so, the call is held until an operator settles it (see
+    /// [`Client::settle`](crate::Client::settle)). A caller without a node must claim a call itself
+    /// before it starts it (see [`Runtime::claim_call`](crate::Runtime::claim_call)).
+    pub fn add_once_endpoints(&mut self, lines: &str) -> Result<()> {
+        self.add_lines(lines, Kind::Once)
+    }
+
+    fn add_lines(&mut self, lines: &str, kind: Kind) -> Result<()> {
         for (number, line) in lines.lines().enumerate() {
             if line.is_empty() {
                 continue;
@@ -195,14 +226,24 @@ impl Gateways {
             if fields
                 .iter()
                 .any(|field| field.is_empty() || field.chars().any(char::is_control))
-                || !seen.insert((tenant, name))
+                || self.kind(tenant, name.as_bytes()).is_some()
                 || secure_uri(url).is_none()
             {
                 return Err(invalid().into());
             }
-            self.add(tenant, [name, url, credential], streams);
+            self.add(tenant, [name, url, credential], streams, kind);
         }
         Ok(())
+    }
+
+    fn kind(&self, tenant: TenantId, name: &[u8]) -> Option<Kind> {
+        self.kinds.get(&tenant)?.get(name).copied()
+    }
+
+    /// Whether `call` must be claimed before it starts (see [`Gateways::add_once_endpoints`]).
+    pub(crate) fn sends_once(&self, call: &Call) -> bool {
+        let (name, _) = split_request(&call.request);
+        self.kind(call.tenant, name) == Some(Kind::Once)
     }
 
     /// Remaining call slots, including those that can queue. Even when a slot is available,
@@ -246,9 +287,16 @@ impl Gateways {
             return Err(Error::Busy);
         }
         let (id, tenant) = (call.id, call.tenant);
+        let (name, _) = split_request(&call.request);
+        let kind = self.kind(tenant, name);
+        let pending = Pending {
+            call,
+            kind: kind.unwrap_or(Kind::Idempotent),
+            retry: false,
+        };
         self.pending_bytes += bytes;
-        self.pending.insert(id, Pending { call, retry: false });
-        if !self.endpoints.contains_key(&tenant) {
+        self.pending.insert(id, pending);
+        if kind.is_none() {
             self.results.push((id, Err(Failure::Missing.error())));
             return Ok(());
         }
@@ -338,7 +386,14 @@ impl Gateways {
             let exchanged = gateway.exchange(&mut answers, &mut self.parts);
             let replies = answers.iter().flat_map(|(_, result)| result);
             held += replies.map(Vec::len).sum::<usize>();
-            self.results.append(&mut answers);
+            self.results.extend(answers.into_iter().map(|(id, result)| {
+                let kind = self.pending[&id].kind;
+                let result = result.map_err(|failure| match (failure, kind) {
+                    (Failure::Unknown, Kind::Once) => Error::OutcomeUnknown,
+                    (failure, _) => failure.error(),
+                });
+                (id, result)
+            }));
             let late = gateway.deadline().is_some_and(|deadline| deadline <= now);
             if exchanged.is_err() || late {
                 broken.push(*tenant);
@@ -350,7 +405,9 @@ impl Gateways {
             let queued = self.queued.entry(tenant).or_default();
             for (id, _) in gateway.out.into_iter().rev() {
                 let pending = self.pending.get_mut(&id).expect("a call out has its slot");
-                if mem::replace(&mut pending.retry, true) {
+                if pending.kind == Kind::Once {
+                    self.results.push((id, Err(Error::OutcomeUnknown)));
+                } else if mem::replace(&mut pending.retry, true) {
                     let stopped = Error::CallFailed("the gateway stopped".into());
                     self.results.push((id, Err(stopped)));
                 } else {
@@ -410,9 +467,11 @@ impl fmt::Debug for Gateways {
 enum Failure {
     Missing,
     Insecure,
+    /// No attempt got as far as sending the request.
+    Unreachable,
     /// The provider answered with this status, and trying again wouldn't change it.
     Refused(u16),
-    /// Time ran out, and any of the attempts may have reached the provider.
+    /// An attempt may have reached the provider, and trying again won't tell, or time ran out.
     Unknown,
     Oversized,
     Unavailable,
@@ -423,6 +482,7 @@ impl Failure {
         Error::CallFailed(match self {
             Self::Missing => "no configured endpoint".into(),
             Self::Insecure => "invalid or insecure endpoint".into(),
+            Self::Unreachable => "provider could not be reached".into(),
             Self::Refused(status) => format!("refused with status {status}"),
             Self::Unknown => "provider outcome unknown".into(),
             Self::Oversized => "provider response exceeds 8 MiB".into(),
@@ -443,18 +503,19 @@ mod code {
     pub(super) const REFUSED: u8 = 6;
     /// Not how it went, but what it has received since the last part: a [`Preview`](super::Preview).
     pub(super) const PART: u8 = 7;
+    pub(super) const UNREACHABLE: u8 = 8;
 }
 
 /// What a gateway says of a call.
 enum Said {
     Part(Preview),
-    Result(Result<Vec<u8>>),
+    Result(Result<Vec<u8>, Failure>),
 }
 
 fn decode(frame: &[u8]) -> Result<(CallId, Said)> {
     let mut frame = Reader(frame);
     let id = CallId(frame.u128()?);
-    let failed = |failure: Failure| Said::Result(Err(failure.error()));
+    let failed = |failure| Said::Result(Err(failure));
     let said = match frame.byte()? {
         code::OK => Said::Result(Ok(frame.bytes()?.to_vec())),
         code::MISSING => failed(Failure::Missing),
@@ -463,6 +524,7 @@ fn decode(frame: &[u8]) -> Result<(CallId, Said)> {
         code::UNKNOWN => failed(Failure::Unknown),
         code::OVERSIZED => failed(Failure::Oversized),
         code::UNAVAILABLE => failed(Failure::Unavailable),
+        code::UNREACHABLE => failed(Failure::Unreachable),
         code::PART => Said::Part(Preview::decode(&mut frame)?),
         _ => return Err(Error::Corrupt("gateway: unknown result".into())),
     };
@@ -470,6 +532,14 @@ fn decode(frame: &[u8]) -> Result<(CallId, Said)> {
         return Err(Error::Corrupt("gateway: trailing result data".into()));
     }
     Ok((id, said))
+}
+
+/// The endpoint's name in `request`, and what to POST to it.
+fn split_request(request: &[u8]) -> (&[u8], &[u8]) {
+    match request.iter().position(|&byte| byte == b'\n') {
+        Some(newline) => (&request[..newline], &request[newline + 1..]),
+        None => (request, &[]),
+    }
 }
 
 /// `url` parsed, if a credential may be sent there: over HTTPS, or to this host.
@@ -514,6 +584,25 @@ mod tests {
     }
 
     #[test]
+    fn a_name_belongs_to_one_kind_of_endpoint() {
+        let mut gateways = Gateways::new(Path::new("unused"));
+        let line = "1\tpay\thttps://example.com/\tkey\n";
+        gateways.add_endpoints(line).unwrap();
+        assert!(gateways.add_once_endpoints(line).is_err());
+        let other = "2\tpay\thttps://example.com/\tkey\n";
+        gateways.add_once_endpoints(other).unwrap();
+        let pays = |tenant| Call {
+            tenant: TenantId(tenant),
+            request: b"pay\n100".to_vec(),
+            ..call(1)
+        };
+        assert_eq!(
+            [1, 2].map(|id| gateways.sends_once(&pays(id))),
+            [false, true]
+        );
+    }
+
+    #[test]
     fn retained_requests_and_pending_calls_share_one_byte_budget() {
         let mut gateways = Gateways::new(Path::new("unused"));
         let retained = MAX_PENDING_BYTES - 1;
@@ -533,7 +622,11 @@ mod tests {
         let mut answer = 1_u128.to_le_bytes().to_vec();
         answer.push(code::MISSING);
         let mut gateways = scripted(dir.path(), &answer);
-        gateways.start(call(1)).unwrap();
+        let lookup = Call {
+            request: b"lookup".to_vec(),
+            ..call(1)
+        };
+        gateways.start(lookup).unwrap();
         let gateway = gateways.running.get_mut(&TenantId(1)).unwrap();
         gateway.out[0].1 -= CALL_TIME + GRACE;
         gateway.unread -= GRACE;

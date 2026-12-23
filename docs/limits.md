@@ -64,6 +64,7 @@ previously created with greater depth need their original build and layout.
 | Replies in a gateway process | 64 MiB for replies over 256 KiB, plus 256 KiB for every other call | A larger reply waits until its bytes are free: its `Content-Length`, or 8 MiB if it gives none. It holds them until the node has read it. |
 | Silence from a node that a client waits on | 2 seconds | The client tries the next node. One that is only slow says every half second that it is there, once per connection. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
+| Calls listed for operators | 1 MiB a page, or one larger call. They share the 64 MiB of state replies. | Return `Busy` if the budget is used up. |
 | Raft appends a leader sends ahead of a peer's answers | 16 per partition, of 1 MiB or one larger entry each | Wait for an answer. A heartbeat's answer lets one more go. |
 | Raft read-ahead during journal sync | 32 MiB of encoded entries per follower or group installing a snapshot, plus the last whole frame (up to 64 MiB) | Drop excess entries for that group until the writer returns. Raft retries. Heartbeats and other groups on the same socket still get through. |
 | TCP connections | 1,024 accepted per node | Close new ones. A node also closes its connection to a peer that has sent it nothing for 5 seconds, and dials again when it has something to send. |

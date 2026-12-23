@@ -19,6 +19,21 @@ fn a_step_holds_no_more_outputs_than_a_worker_may_return() {
     assert!(decode_step(Reader(&bytes)).is_err());
 }
 
+fn settled_sample() -> Vec<Record> {
+    let settled = |by, response| {
+        let settled = Settled {
+            by,
+            time: 1_700_000_000_400_000_000,
+            response,
+        };
+        Record::Agent(AgentId(1), AgentRecord::Settled(settled))
+    };
+    vec![
+        settled(Some(9), Response::Answer(b"1".to_vec())),
+        settled(None, Response::Failed("no order".into())),
+    ]
+}
+
 fn sample() -> Vec<Record> {
     let waiting = Ran {
         time: 1_700_000_000_000_000_000,
@@ -226,17 +241,20 @@ fn encode(records: &[Record]) -> Vec<u8> {
 
 #[test]
 fn records_decode_as_they_were_encoded() {
-    assert_eq!(decode(&encode(&sample())).unwrap(), sample());
+    for records in [sample(), settled_sample()] {
+        assert_eq!(decode(&encode(&records)).unwrap(), records);
+    }
 }
 
 /// Journals on disk hold these bytes, so a change here needs a new format version.
 #[test]
 fn the_encoding_never_changes() {
-    let bytes = encode(&sample());
-    assert_eq!(
-        (bytes.len(), crc32fast::hash(&bytes)),
-        (1326, 3_053_463_924)
-    );
+    let summary = |records: &[Record]| {
+        let bytes = encode(records);
+        (bytes.len(), crc32fast::hash(&bytes))
+    };
+    assert_eq!(summary(&sample()), (1326, 3_053_463_924));
+    assert_eq!(summary(&settled_sample()), (85, 874_469_585));
 }
 
 #[test]

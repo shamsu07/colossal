@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::requests::digest_of;
 use super::{
-    MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_RESULT, MAX_RESULTS, Receipt, Release, Runtime,
+    MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_REASON, MAX_RESULT, MAX_RESULTS, Receipt, Release,
+    Runtime,
 };
 use crate::agent::{
     Agent, AgentId, Call, CallId, Event, Handle, Response, TenantId, envelope, footprint,
@@ -282,8 +283,7 @@ impl Runtime {
     /// Like [`Runtime::resume`] for a `call` that brought no result. The agent is told `reason`,
     /// of at most 1 KiB, and decides what to do. Say in it whether the call may have taken effect.
     pub fn fail(&mut self, call: &Call, reason: &str) -> Result<()> {
-        // Small enough to need no room, so that a failure never has to wait for any.
-        if reason.len() > 1 << 10 {
+        if reason.len() > MAX_REASON {
             return Err(Error::Refused("oversized reason".into()));
         }
         self.check_waiting(call)?;
@@ -308,59 +308,6 @@ impl Runtime {
         self.batch.append_response(id, &response);
         self.wake(id);
         self.apply_to(id, AgentRecord::Response(response));
-    }
-
-    /// Reserve one attempt for a trusted host whose provider cannot deduplicate.
-    /// Use a fresh receipt token. Propose the claim and submit the call only after
-    /// [`Receipt::Committed`] for that token. Never submit on [`Receipt::Unknown`].
-    /// A committed claim survives failover as an uncertain call until a verified
-    /// result arrives, even if the host crashed before sending anything.
-    pub fn claim_call(&mut self, call: &Call, token: u64) -> Result<()> {
-        self.check_serving()?;
-        if self.agents.get(&call.agent).is_some_and(Agent::uncertain) {
-            return Err(Error::NotWaiting {
-                agent: call.agent,
-                call: call.id,
-            });
-        }
-        self.mark_uncertain(call)?;
-        self.receipt(token);
-        Ok(())
-    }
-
-    /// Pauses reissue of a call whose outcome is unknown. Propose the change before relying
-    /// on it. A crash before commitment still requires downstream idempotency.
-    pub fn mark_uncertain(&mut self, call: &Call) -> Result<()> {
-        self.check_serving()?;
-        self.split_entry();
-        let agent = self
-            .agents
-            .get_mut(&call.agent)
-            .ok_or(Error::NoAgent(call.agent))?;
-        if agent.pending_call().as_ref() != Some(call) {
-            return Err(Error::NotWaiting {
-                agent: call.agent,
-                call: call.id,
-            });
-        }
-        if !agent.uncertain() {
-            self.batch.append_uncertain(call.agent);
-            agent.mark_uncertain();
-        }
-        Ok(())
-    }
-
-    /// On the leader, inspect the call awaiting reconciliation. After checking the provider
-    /// by call ID, pass its confirmed result to [`Runtime::resume`], or what went wrong to
-    /// [`Runtime::fail`], and propose it.
-    pub fn uncertain_call(&self, id: AgentId) -> Result<Option<Call>> {
-        self.check_serving()?;
-        let agent = self.agents.get(&id).ok_or(Error::NoAgent(id))?;
-        Ok(if agent.uncertain() {
-            agent.pending_call()
-        } else {
-            None
-        })
     }
 
     /// On the leader, the call that agent `id` waits on.
@@ -394,7 +341,7 @@ impl Runtime {
         mem::take(&mut self.receipts)
     }
 
-    fn check_serving(&self) -> Result<()> {
+    pub(super) fn check_serving(&self) -> Result<()> {
         if self.stopped {
             return Err(Error::Stopped);
         }

@@ -47,14 +47,14 @@ mod store;
 mod testing;
 mod worker;
 
-pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, State, Template, TenantId};
+pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, Response, State, Template, TenantId};
 pub use error::{Error, Result};
 pub use gateway::{Gateways, Preview, serve_gateway};
 pub use maintenance::{backup, restore};
-pub use node::{Client, Cluster, Node, Reply, Request};
+pub use node::{ClaimedCall, Client, Cluster, Node, Reply, Request};
 pub use partition::{Letter, Mail, Partition};
 pub use raft::eraftpb::Message;
 pub use record::RequestId;
-pub use runtime::{Divergence, Receipt, Replay, Runtime, replay};
+pub use runtime::{Divergence, Receipt, Replay, Runtime, Settlement, replay};
 pub use sandbox::{Sandbox, lock_down};
 pub use worker::{Workers, serve_worker};
