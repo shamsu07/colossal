@@ -13,15 +13,11 @@
 //! turn from the cluster's ids, and every `BALANCE` ticks a node hands the partitions it leads to
 //! the nodes they prefer, as Kafka does with preferred replicas.
 //!
-//! A client hears that its input was taken only once it has committed (see [`Runtime::receipt`]).
-//! A state request waits until a quorum confirms the leader and that leader has applied the
-//! committed log through the read index. Reads in one batch share a round of heartbeats.
-//!
 //! The partitions share one journal, so that one sync makes durable what all of them wrote since
 //! the last (L2-D2). [`Node::propose`] syncs, once the caller has handed the node what arrived: the
 //! more that arrives between syncs, the more each one carries, as in a group commit.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::Path;
@@ -33,7 +29,7 @@ use raft::raw_node::is_local_msg;
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
 use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
-use crate::runtime::{Receipt, Runtime};
+use crate::runtime::Runtime;
 use crate::worker::Room;
 use crate::{Error, Result};
 
@@ -42,25 +38,22 @@ mod buffer;
 mod client;
 mod connection;
 mod previews;
+mod replies;
 mod server;
 mod timing;
 mod transfer;
 mod wire;
 mod writer;
 
+use replies::MAX_RECEIPTS;
+
 pub use client::Client;
 pub use wire::{Reply, Request};
 
 const RESEND: u64 = 10;
 const BALANCE: u64 = 300;
-/// Maximum pending reads on an isolated partition.
-const MAX_READS: usize = 1_024;
-/// Reserve enough headroom for a single largest state before reading it.
-const MAX_READ_BYTES: usize = 64 << 20;
 /// A node hosts all partitions, including their caches and independent queue budgets.
 pub(crate) const MAX_DEPTH: u8 = 4;
-/// Bound even repeated retries that consume no new event bytes.
-const MAX_RECEIPTS: usize = 4_096;
 
 /// A cluster's nodes, and the depth of its partitions. Every node and client of it must agree.
 #[derive(Debug, Clone)]
@@ -90,27 +83,13 @@ pub struct Node {
     /// Receipt token to connection, agent and pending reply.
     held: BTreeMap<u64, (u64, AgentId, Reply)>,
     timing: Option<Box<timing::Timing>>,
-    reads: BTreeMap<Partition, Reads>,
+    reads: BTreeMap<Partition, replies::Reads>,
     tokens: u64,
     messages: Vec<(u64, Request)>,
     replies: Vec<(u64, Reply)>,
     /// The bytes of state and previews in `replies`.
     read_bytes: usize,
     previews: previews::Previews,
-}
-
-#[derive(Default)]
-struct Reads {
-    queue: VecDeque<Read>,
-    /// The last token for which we have sent a quorum request.
-    sent: u64,
-}
-
-struct Read {
-    connection: u64,
-    agent: AgentId,
-    token: u64,
-    term: u64,
 }
 
 impl Node {
@@ -262,25 +241,7 @@ impl Node {
                 };
                 self.reply_once_committed(connection, holder, taken.map(Reply::Granted));
             }
-            Request::State(agent) => {
-                let partition = Partition::of(agent, self.cluster.depth);
-                let runtime = &self.partitions[&partition];
-                let reads = self.reads.entry(partition).or_default();
-                if !runtime.is_serving() {
-                    self.replies
-                        .push((connection, Reply::NotLeader(runtime.leader())));
-                } else if reads.queue.len() >= MAX_READS {
-                    self.replies.push((connection, Reply::Busy));
-                } else {
-                    self.tokens += 1;
-                    reads.queue.push_back(Read {
-                        agent,
-                        connection,
-                        token: self.tokens,
-                        term: runtime.term(),
-                    });
-                }
-            }
+            Request::State(agent) => self.read_state(connection, agent),
             Request::Preview {
                 agent,
                 stream,
@@ -394,13 +355,8 @@ impl Node {
         let mut calls = Vec::new();
         for (partition, runtime) in &mut self.partitions {
             if runtime.is_serving() {
-                if let Some(reads) = self.reads.get_mut(partition)
-                    && let Some(last) = reads.queue.back()
-                    && last.term == runtime.term()
-                    && last.token > reads.sent
-                {
-                    runtime.read_index(last.token);
-                    reads.sent = last.token;
+                if let Some(reads) = self.reads.get_mut(partition) {
+                    reads.confirm(runtime);
                 }
                 calls.extend(runtime.propose()?);
                 // Raft lets a serving leader replicate entries while its own disk syncs.
@@ -508,13 +464,6 @@ impl Node {
         self.partitions[&partition].state(id)
     }
 
-    /// The connections with an answer to come.
-    fn waiting(&self) -> BTreeSet<u64> {
-        let receipts = self.held.values().map(|(connection, ..)| *connection);
-        let reads = self.reads.values().flat_map(|reads| &reads.queue);
-        receipts.chain(reads.map(|read| read.connection)).collect()
-    }
-
     /// The term in which this node serves `partition`'s lead, if it does.
     pub fn serves(&self, partition: Partition) -> Option<u64> {
         self.check_running().ok()?;
@@ -529,74 +478,10 @@ impl Node {
             .expect("a node holds every partition")
     }
 
-    fn reply_once_committed(&mut self, connection: u64, agent: AgentId, taken: Result<Reply>) {
-        match taken {
-            Ok(reply) => {
-                self.tokens += 1;
-                let token = self.tokens;
-                if let Some(timing) = &mut self.timing {
-                    timing.admit(token);
-                }
-                self.runtime(agent).receipt(token);
-                self.held.insert(token, (connection, agent, reply));
-            }
-            Err(err) => {
-                let reply = self.reply_or_refuse(agent, Err(err));
-                self.replies.push((connection, reply));
-            }
-        }
-    }
-
-    fn reply_or_refuse(&mut self, agent: AgentId, answer: Result<Reply>) -> Reply {
-        match answer {
-            Ok(reply) => reply,
-            Err(Error::NotServing) => Reply::NotLeader(self.runtime(agent).leader()),
-            Err(Error::Busy) => Reply::Busy,
-            Err(err) => Reply::Failed(err.to_string()),
-        }
-    }
-
     /// Mail that a partition doesn't take now is sent again later.
     fn deliver(&mut self, mail: Mail) {
         if let Some(runtime) = self.partitions.get_mut(&mail.to()) {
             let _ = runtime.deliver(mail);
-        }
-    }
-
-    /// A fresh send can share a sync with a fast step on the same agent.
-    /// The agent may still be processing an older event in its inbox.
-    fn lone_input_since(&self, previous: u64) -> Option<AgentId> {
-        if self.held.len() == 1
-            && let Some((&token, (_, agent, Reply::Done))) = self.held.first_key_value()
-            && token > previous
-        {
-            return Some(*agent);
-        }
-        None
-    }
-
-    /// Only receipts released by an applied commit or by loss of leadership.
-    /// Requests held for a future commit stay in their runtime.
-    fn collect_receipts(&mut self) {
-        if self.held.is_empty() {
-            return;
-        }
-        for receipt in self
-            .partitions
-            .values_mut()
-            .flat_map(Runtime::take_receipts)
-        {
-            let (token, committed) = match receipt {
-                Receipt::Committed(token) => (token, true),
-                Receipt::Unknown(token) => (token, false),
-            };
-            if let Some((connection, _, reply)) = self.held.remove(&token) {
-                if let Some(timing) = &mut self.timing {
-                    timing.release(token, committed);
-                }
-                let reply = if committed { reply } else { Reply::Unknown };
-                self.replies.push((connection, reply));
-            }
         }
     }
 
@@ -612,33 +497,7 @@ impl Node {
             }
             mail.extend(runtime.take_mail());
         }
-        for (partition, reads) in &mut self.reads {
-            let runtime = &self.partitions[partition];
-            while let Some(read) = reads.queue.front() {
-                let reply = if !runtime.is_serving() || runtime.term() != read.term {
-                    Reply::NotLeader(runtime.leader())
-                } else if read.token <= runtime.confirmed_read() {
-                    if self.read_bytes > MAX_READ_BYTES - crate::agent::MAX_STATE {
-                        Reply::Busy
-                    } else {
-                        match runtime.state(read.agent) {
-                            Ok(state) => {
-                                self.read_bytes += state
-                                    .iter()
-                                    .map(|(k, v)| crate::agent::pair_footprint(k, v))
-                                    .sum::<usize>();
-                                Reply::State(state)
-                            }
-                            Err(err) => Reply::Failed(err.to_string()),
-                        }
-                    }
-                } else {
-                    break;
-                };
-                self.replies.push((read.connection, reply));
-                reads.queue.pop_front();
-            }
-        }
+        self.collect_reads();
         self.collect_receipts();
         for mail in mail {
             match self.partitions.get(&mail.to()).and_then(Runtime::leader) {

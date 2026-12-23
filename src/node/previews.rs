@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::{MAX_READ_BYTES, Node, Reply};
+use super::replies::MAX_READ_BYTES;
+use super::{Node, Reply};
 use crate::agent::{AgentId, CallId};
 use crate::gateway::Preview;
 use crate::{Error, Result};
