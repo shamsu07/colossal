@@ -285,6 +285,42 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
 }
 
 #[test]
+fn a_follower_that_takes_no_more_entries_still_answers_heartbeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, cluster) = follower(dir.path());
+    let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
+    let mut socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    let request = |message| Request::Raft(Partition::ALL, Box::new(message));
+    stalled(|writer, release| {
+        node.receive(0, request(append(1, Vec::new())))?;
+        node.start_sync(writer, &mut server)?;
+        node.next_sync = Instant::now() + 2 * LIMIT;
+        server.read_ahead[0] = READ_AHEAD;
+        let mut heartbeat = Message {
+            from: 1,
+            to: 2,
+            term: 7,
+            ..Message::default()
+        };
+        heartbeat.set_msg_type(MessageType::MsgHeartbeat);
+        write_frame(&mut socket, &request(heartbeat).encode())?;
+        let deadline = Instant::now() + LIMIT;
+        let answer = loop {
+            assert!(Instant::now() < deadline);
+            server.wait(writer.poll_fds(0).into_iter(), deadline)?;
+            server.receive(&mut node)?;
+            if let Some((1, Request::Raft(_, message))) = node.take_messages().pop() {
+                break message.msg_type();
+            }
+        };
+        assert_eq!(answer, MessageType::MsgHeartbeatResponse);
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        Ok(())
+    });
+}
+
+#[test]
 fn a_follower_takes_a_window_of_large_appends_during_a_sync() {
     let dir = tempfile::tempdir().unwrap();
     let (mut node, cluster) = follower(dir.path());

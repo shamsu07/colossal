@@ -533,9 +533,11 @@ impl Server {
                         peer.heard = now;
                     }
                     // Multiplexed peers can be carrying heartbeats for healthy groups.
-                    // Limit what each follower takes (plus a final whole frame) behind the
-                    // writer. Raft retries excess messages on its own.
+                    // Limit the entries that each follower takes (plus a final whole frame) behind
+                    // the writer. Raft retries the rest on its own. Without an answer to its
+                    // heartbeats, a leader would step down.
                     if let Request::Raft(group, message) = &request
+                        && message.msg_type() == MessageType::MsgAppend
                         && let Some(runtime) = node.partitions.get(group)
                         && (runtime.store().is_none()
                             || !node.can_sync() && !runtime.leads(message.term))
