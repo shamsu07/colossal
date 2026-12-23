@@ -81,22 +81,31 @@ fn an_instance_sees_nothing_of_the_one_before_it() {
     }
 }
 
-/// A stand-in for the worker program, which runs `script` after saying it is ready.
+/// A stand-in for the worker program, which runs `script`.
 fn fake_worker(dir: &Path, script: &str) -> PathBuf {
     let program = dir.join("worker");
-    let ready = r"printf '\000\000\000\000\000\000\000\000'";
-    fs::write(&program, format!("#!/bin/sh\n{ready}; {script}\n")).unwrap();
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     program
 }
 
 #[test]
-fn a_worker_that_is_slow_to_start_is_waited_for() {
-    let dir = tempfile::tempdir().unwrap();
-    let program = fake_worker(dir.path(), "exec sleep 60");
-    let script = fs::read_to_string(&program).unwrap();
-    fs::write(&program, script.replace("printf", "sleep 3; printf")).unwrap();
-    Worker::start(&program).unwrap();
+fn a_worker_that_is_slow_to_start_holds_up_no_other() {
+    let (slow, quick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let answer = |attempt| format!("printf '{}'; exec sleep 60", done(attempt));
+    let mut workers = Workers::new(&fake_worker(
+        slow.path(),
+        &format!("sleep 1; {}", answer(1)),
+    ));
+    workers.cores = 2;
+    workers.start(step_for(1, 1)).unwrap();
+    workers.program = fake_worker(quick.path(), &answer(2));
+    assert_eq!(workers.run(step_for(2, 2)).unwrap().agent, AgentId(2));
+    assert_eq!(workers.busy().count(), 1, "the first is still starting");
+    while workers.answers.is_empty() {
+        workers.wait().unwrap();
+    }
+    assert_eq!(workers.take_answers()[0].agent, AgentId(1));
 }
 
 #[test]

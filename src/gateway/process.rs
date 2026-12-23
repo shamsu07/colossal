@@ -19,7 +19,7 @@ use super::{
 };
 use crate::Result;
 use crate::agent::CallId;
-use crate::record::{Reader, read_frame, write_frame};
+use crate::record::{Reader, read_frame};
 use crate::sandbox::{Sandbox, lock_down};
 
 /// How long resolving a host's name may take, and then connecting to it, before the next attempt.
@@ -40,7 +40,6 @@ const MAX_REPLIES: usize = 64 << 20;
 pub fn serve_gateway() -> Result<()> {
     raise_open_files()?;
     lock_down(Sandbox::Gateway)?;
-    write_frame(&mut io::stdout().lock(), &[])?;
     let mut requests = io::stdin().lock();
     let gateway = Gateway::new(Reader(&read_frame(&mut requests, u64::MAX)?))?;
     thread::scope(|scope| {

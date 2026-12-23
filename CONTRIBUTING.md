@@ -52,7 +52,7 @@ record the same confirmation from the contributor in the review.
 | `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: running each tenant's steps in its own, sharing the cores fairly between tenants, and the protocol. |
-| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it once it has started. |
+| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
 | `sandbox` | Locking a worker or gateway process down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
 | `partition` | How agents are spread over Raft groups. No I/O. |

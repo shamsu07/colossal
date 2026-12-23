@@ -203,7 +203,7 @@ impl Workers {
                     Ok(None) | Err(_) => {
                         fault = Some(Error::Worker {
                             agent: out.job.agent,
-                            reason: "worker stopped responding or broke the protocol twice",
+                            reason: "worker failed twice; its stderr may say why",
                         });
                     }
                 }
@@ -432,7 +432,6 @@ pub fn serve_worker() -> Result<()> {
     lock_down(Sandbox::Worker)?;
     let mut requests = io::stdin().lock();
     let mut answers = io::stdout().lock();
-    write_frame(&mut answers, &[])?;
     let mut templates = Vec::new();
     loop {
         let request = match read_frame(&mut requests, MAX_REQUEST as u64) {

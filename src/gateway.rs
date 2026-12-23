@@ -499,10 +499,10 @@ mod tests {
         }
     }
 
-    /// Gateways whose program says it is ready, gives `answer`, and then says nothing.
+    /// Gateways whose program gives `answer`, and then says nothing.
     fn scripted(dir: &Path, answer: &[u8]) -> Gateways {
         let program = dir.join("gateway");
-        let mut said = vec![0; 8];
+        let mut said = Vec::new();
         put_bytes(&mut said, answer);
         let said: Vec<_> = said.iter().map(|byte| format!("\\{byte:03o}")).collect();
         let script = format!("#!/bin/sh\nprintf '{}'; exec sleep 60\n", said.concat());

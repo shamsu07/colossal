@@ -282,9 +282,7 @@ mod tests {
     fn a_tenant_with_many_waiting_calls_does_not_hold_up_another() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("gateway");
-        // It says that it is ready, and then nothing.
-        let script = r"printf '\000\000\000\000\000\000\000\000'; exec sleep 60";
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         // One partition runs out of room for histories first, and two let the tenant reach its limit.
         for depth in [0, 1] {

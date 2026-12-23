@@ -546,10 +546,14 @@ halfway and restarted 3 or 4 s later.
   as many of them as crashes.
 - The driver and agents of `b7c1f73`, on the same kernel and with similar faults, called 46 agents
   stuck, one for each reply that was over 8 MiB or unreadable.
-- **Two of twelve runs stalled, and we don't know why.** Twenty seconds or more after the restart,
-  every partition went 4 to 5 s without an answer in one run, and many clients over 10 s in the other.
-  The first lost nothing. The second ended the driver, which now waits for a leader. Other builds and
-  tests were using the Mac.
+- **Two of twelve runs stalled.** Twenty seconds or more after the restart, every partition went 4 to
+  5 s without an answer in one run, and many clients over 10 s in the other. The first lost nothing.
+  The second ended the driver, which now waits for a leader. Other builds and tests were using the Mac.
+- We couldn't make a run stall again. The likely cause is that a node waited for each worker process to
+  start, up to 10 s, and did nothing else. With a worker program that takes 1.5 s to start, a small mix
+  finished 31 events in 38 s, and in each kind half of them took over 27 s to commit, as nodes kept
+  losing their partitions. Nodes don't wait any more. The same mix, with the same kill, then finished
+  4,077, and its longest commit took 1.2 s.
 
 To compare with the tables above, note what has changed in the agents since:
 

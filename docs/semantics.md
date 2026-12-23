@@ -80,9 +80,8 @@ It stops after eight passes, a pass with no answers, or a 500 µs scheduling win
 writer is free, one new input and its only warm step can share a sync via an extra pipe poll
 of up to 50 µs. The OS can wake the node later. The time check cannot interrupt an individual
 pass. Cold starts and retries can overlap a pending sync. Workers retire after 30 seconds idle.
-Each startup handshake can still block the next turn for up to ten seconds, and a worker that
-takes longer stops the node.
-Each run or replay step has a ten-second host deadline in addition to guest fuel.
+The node goes on while a worker starts. Each run or replay step has a ten-second host deadline in
+addition to guest fuel, and a new worker starts and compiles the module within it.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
 an 8 MiB encoded answer. Execution profile 3 limits final state and open history to 16 MiB
 each and requires an invocation to finish by step 64. A budget rejection terminates that

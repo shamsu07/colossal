@@ -41,6 +41,8 @@ release will list what changed for operators and for agent authors.
 - When a gateway process stops, the node makes its calls once more in a new one, with the same keys.
   All of them used to fail.
 - A gateway process stops as soon as its node does. It used to go on until its calls were done.
+- A node goes on while a worker or gateway process starts. On a busy machine the wait could stall it
+  long enough to lose its partitions, and then stall the node that took them over.
 - A tenant can have 256 calls on the way at once on each node, up from 16, and a node 1,024, up from
   64. A gateway keeps as many connections open for the next calls. Nodes and gateways raise their own
   soft limit on open files to 4,096, so give them a hard limit of at least that.
