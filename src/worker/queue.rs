@@ -61,6 +61,45 @@ impl Queue {
     pub(super) fn len(&self) -> usize {
         self.waiting.values().map(VecDeque::len).sum()
     }
+
+    pub(super) fn jobs(&self) -> impl Iterator<Item = &Job> {
+        self.waiting.values().flatten()
+    }
+}
+
+/// Whose steps the workers have room for. Each tenant has places of its own, so that one whose steps
+/// fill them holds up no other: the queue puts the other's first.
+pub(crate) struct Room {
+    /// What a tenant may have there.
+    each: usize,
+    /// What may still come from tenants that have some there. One without always gets a place, and
+    /// its partitions bound how many such tenants there are.
+    left: usize,
+    here: HashMap<TenantId, usize>,
+}
+
+impl Room {
+    pub(crate) fn new(each: usize, left: usize) -> Self {
+        Self {
+            each,
+            left,
+            here: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn unlimited() -> Self {
+        Self::new(usize::MAX, usize::MAX)
+    }
+
+    pub(crate) fn fits(&self, tenant: TenantId) -> bool {
+        let here = self.here.get(&tenant);
+        here.is_none_or(|&steps| steps < self.each && self.left > 0)
+    }
+
+    pub(crate) fn take(&mut self, tenant: TenantId) {
+        self.left = self.left.saturating_sub(1);
+        *self.here.entry(tenant).or_default() += 1;
+    }
 }
 
 #[cfg(test)]

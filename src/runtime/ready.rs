@@ -25,8 +25,10 @@ impl Ready {
         waiting.push_back(agent);
     }
 
-    pub(super) fn pop(&mut self) -> Option<AgentId> {
-        let tenant = self.turns.pop_front()?;
+    /// The next agent whose tenant `fits`.
+    pub(super) fn pop(&mut self, fits: impl Fn(TenantId) -> bool) -> Option<AgentId> {
+        let next = self.turns.iter().position(|&tenant| fits(tenant))?;
+        let tenant = self.turns.remove(next)?;
         let waiting = self.waiting.get_mut(&tenant)?;
         let agent = waiting.pop_front()?;
         if waiting.is_empty() {
@@ -54,10 +56,11 @@ mod tests {
             ready.insert(TenantId(1), AgentId(agent));
         }
         ready.insert(TenantId(2), AgentId(4));
-        assert_eq!(ready.pop(), Some(AgentId(1)));
+        assert_eq!(ready.pop(|_| true), Some(AgentId(1)));
         // Back at once, but behind the tenant's others.
         ready.insert(TenantId(1), AgentId(1));
-        let order: Vec<_> = std::iter::from_fn(|| ready.pop()).map(|id| id.0).collect();
-        assert_eq!(order, [4, 2, 3, 1]);
+        assert_eq!(ready.pop(|tenant| tenant == TenantId(1)), Some(AgentId(2)));
+        let order: Vec<_> = std::iter::from_fn(|| ready.pop(|_| true)).collect();
+        assert_eq!(order, [4, 3, 1].map(AgentId));
     }
 }

@@ -56,8 +56,11 @@ under `rt.failed`: `1798029584717033000 failed` after a trap or a broken rule, i
 it, and later successes leave it. The agent can read it to start over or tell its user, and
 overwrite it. A client sees it in `Client::state`.
 
-The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
-through partitions and ready agents. The worker queue accounts for time used per tenant.
+The server runs one step per core at once, on at most 16 cores. A tenant can have two per core
+running and queued. The server holds 64 in all, and past that takes one from each tenant that has
+none. It rotates through partitions, tenants and ready agents. The queue runs the tenant that has
+used the least time first. So a tenant that is always busy delays another's step by the rest of a
+step, not by its own backlog. Steps are not preempted.
 Before proposing, the server can reuse idle workers with the tenant's module already loaded.
 It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. If the
 writer is free, one new input and its only warm step can share a sync via an extra pipe poll

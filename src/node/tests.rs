@@ -323,11 +323,38 @@ fn limited_dispatch_rotates_between_busy_partitions() {
         }
     }
     node.propose().unwrap();
-    assert!(node.take_up_to(0).unwrap().is_empty());
+    let mut full = Room::new(1, 0);
+    full.take(TenantId(1));
+    assert!(node.take_within(full).unwrap().is_empty());
     for partition in Partition::all(1).chain(Partition::all(1)) {
-        let jobs = node.take_up_to(1).unwrap();
+        let jobs = node.take_within(Room::new(1, 0)).unwrap();
         assert_eq!(jobs.len(), 1);
         assert!(partition.holds(jobs[0].agent));
     }
     assert!(node.take_jobs().unwrap().is_empty());
+}
+
+#[test]
+fn a_tenant_busy_in_every_partition_holds_up_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
+    for _ in 0..40 {
+        node.tick().unwrap();
+        node.propose().unwrap();
+    }
+    let template = Template::new(COUNTER);
+    let [busy, other] = [1, 2].map(TenantId);
+    for partition in Partition::all(1) {
+        let mut agents = (1..).map(AgentId).filter(|id| partition.holds(*id));
+        for tenant in [busy, busy, other] {
+            let agent = agents.next().unwrap();
+            node.add(agent, tenant, &template).unwrap();
+            node.runtime(agent).send(agent, b"").unwrap();
+        }
+    }
+    let mut room = Room::new(1, 0);
+    room.take(busy);
+    let jobs = node.take_within(room).unwrap();
+    let tenants: Vec<_> = jobs.iter().map(|job| job.tenant).collect();
+    assert_eq!(tenants, [other]);
 }

@@ -478,7 +478,9 @@ each node. Keeping up to 64 fixed that, for about 100 MiB more memory.
 intact, and every proper event they got finished as well.
 
 **A noisy neighbour.** Beside 200 agents that never stop computing, a team of 50 waited 820 ms and
-3.8 s for its answers. Now tenants take turns within a partition, and it waits 82 ms and 1.1 s.
+3.8 s for its answers. With tenants taking turns within a partition it waited 82 ms and 1.1 s. Now
+each tenant has places of its own at the workers, and it waits 17 and 40 ms. Beside 100 agents that
+loop until their fuel runs out, about 150 ms, it waits 39 and 166 ms.
 
 ### Faults
 

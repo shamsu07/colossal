@@ -17,50 +17,51 @@ use crate::agent::{
 };
 use crate::partition::Letter;
 use crate::store::Store;
-use crate::worker::Workers;
+use crate::worker::{Room, Workers};
 use crate::{Error, Result};
 
 impl Runtime {
     /// Starts a bounded wave of ready steps for the caller to run and bring back to
     /// [`Runtime::finish`]. Only the serving leader runs agents.
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
-        self.take_up_to(usize::MAX)
+        self.take_within(&mut Room::unlimited())
     }
 
-    /// Load only jobs that workers have capacity to accept.
-    pub(crate) fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+    /// Load only jobs that workers have room to accept.
+    pub(crate) fn take_within(&mut self, room: &mut Room) -> Result<Vec<Job>> {
         if self.stopped {
             return Err(Error::Stopped);
         }
         // A failed state read can strand jobs already removed from the ready set.
-        let jobs = self.start_jobs(limit);
-        self.stopped = jobs.is_err();
-        jobs
+        self.stopped = true;
+        let mut jobs = Vec::new();
+        while let Some(job) = self.start_job(room)? {
+            jobs.push(job);
+        }
+        self.stopped = false;
+        Ok(jobs)
     }
 
-    fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
-        let mut jobs = Vec::new();
+    fn start_job(&mut self, room: &mut Room) -> Result<Option<Job>> {
         while self.serving
             && let Some(store) = self.store.as_deref()
-            && jobs.len() < limit
             && self.usage.jobs < MAX_JOBS
             && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
             && !self.is_full()
-            && let Some(id) = self.ready.pop()
+            && let Some(id) = self.ready.pop(|tenant| room.fits(tenant))
         {
             if let Some(agent) = self.agents.get_mut(&id) {
                 let unstored = &self.unstored;
                 if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
                     self.usage.job_bytes += agent.job_bytes();
                     self.usage.jobs += 1;
-                    jobs.push(job);
+                    self.bind(id);
+                    room.take(job.tenant);
+                    return Ok(Some(job));
                 }
             }
         }
-        for job in &jobs {
-            self.bind(job.agent);
-        }
-        Ok(jobs)
+        Ok(None)
     }
 
     /// Notes that `id`, if this node has it, may have a step to start.
@@ -175,15 +176,10 @@ impl Runtime {
     /// A worker that doesn't start leaves its step out for good, so the runtime stops.
     pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
         self.change(|runtime| {
-            loop {
-                let jobs = runtime.start_jobs(1)?;
-                if jobs.is_empty() {
-                    return runtime.propose_batch();
-                }
-                for job in jobs {
-                    runtime.journal_step(workers.run(job)?);
-                }
+            while let Some(job) = runtime.start_job(&mut Room::unlimited())? {
+                runtime.journal_step(workers.run(job)?);
             }
+            runtime.propose_batch()
         })?;
         Ok(mem::take(&mut self.released))
     }
@@ -317,7 +313,7 @@ mod tests {
             runtime.add(id, TenantId(tenant), &template).unwrap();
             runtime.send(id, b"go").unwrap();
         }
-        let jobs = runtime.take_up_to(2).unwrap();
+        let jobs = runtime.take_within(&mut Room::new(1, 0)).unwrap();
         let tenants: Vec<_> = jobs.iter().map(|job| job.tenant.0).collect();
         assert_eq!(tenants, [1, 2]);
     }

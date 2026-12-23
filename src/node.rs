@@ -30,6 +30,7 @@ use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
 use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
+use crate::worker::Room;
 use crate::{Error, Result};
 
 mod auth;
@@ -272,30 +273,31 @@ impl Node {
     /// Steps for workers to run, from every partition this node serves (see
     /// [`Runtime::take_jobs`]).
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
-        self.take_up_to(usize::MAX)
+        self.take_within(Room::unlimited())
     }
 
     /// Resume after the last partition served. A busy partition may fill a batch, never all
     /// future batches while another partition has work.
-    fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+    fn take_within(&mut self, mut room: Room) -> Result<Vec<Job>> {
         self.check_running()?;
         self.stopped = true;
         let mut jobs = Vec::new();
         let count = self.partitions.len() as u64;
-        for _ in 0..count {
-            if jobs.len() == limit {
-                break;
-            }
+        let first = self.next_partition;
+        for prefix in (first..count).chain(0..first) {
             let partition = Partition {
                 depth: self.cluster.depth,
-                prefix: self.next_partition,
+                prefix,
             };
-            self.next_partition = (self.next_partition + 1) % count;
             let runtime = self
                 .partitions
                 .get_mut(&partition)
                 .expect("a node holds every partition");
-            jobs.extend(runtime.take_up_to(limit - jobs.len())?);
+            let taken = runtime.take_within(&mut room)?;
+            if !taken.is_empty() {
+                self.next_partition = (prefix + 1) % count;
+            }
+            jobs.extend(taken);
         }
         self.stopped = false;
         Ok(jobs)

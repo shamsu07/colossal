@@ -153,7 +153,7 @@ impl Node {
             server.send(self)?;
             dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;
-            for job in self.take_up_to(workers.capacity())? {
+            for job in self.take_within(workers.room())? {
                 workers.start(job)?;
             }
         }
@@ -266,7 +266,7 @@ impl Node {
             if Instant::now() >= until {
                 break;
             }
-            let jobs = self.take_up_to(workers.capacity())?;
+            let jobs = self.take_within(workers.room())?;
             let lone_input = self.can_sync()
                 && pass == 0
                 && matches!(jobs.as_slice(), [job] if job.response.is_none()

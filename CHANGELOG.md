@@ -38,7 +38,8 @@ release will list what changed for operators and for agent authors.
   Without it nothing deletes any, as before. A node that has deleted some can still be backed up and
   restored, and `colossal backup` prints the entry each such partition's history starts from. Leave
   the option off on [one node](docs/storage.md#history-on-disk), since replay needs all of it.
-- Tenants take turns within a partition, however many busy agents each has.
+- Tenants take turns on the cores, however many busy agents each has. A tenant with nothing running
+  goes next, however much another has waiting in however many partitions.
 - Up to 64 worker processes stay ready between steps. A node with more tenants than twice its cores
   used to spend its time starting workers.
 - The journal ends in zeros, and each batch starts with a mark, on a page of its own. This build

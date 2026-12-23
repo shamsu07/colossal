@@ -219,7 +219,7 @@ fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
     workers.enqueue(step_for(1, 1)).unwrap();
     workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
     assert_eq!(workers.attempt, 0);
-    assert_eq!(workers.capacity(), 1);
+    assert!(workers.room().fits(TenantId(1)));
 
     workers.step_time = Duration::ZERO;
     workers.dispatch().unwrap();
@@ -227,11 +227,11 @@ fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
     assert_eq!(workers.retry.len(), 1);
     let now = Instant::now();
     assert_eq!(workers.lone_step_deadline(now, now + SECOND), None);
-    assert_eq!(workers.capacity(), 1);
-    workers.enqueue(step_for(2, 2)).unwrap();
+    assert!(workers.room().fits(TenantId(1)));
+    workers.enqueue(step_for(2, 1)).unwrap();
     workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
     assert_eq!(workers.attempt, 1);
-    assert_eq!(workers.capacity(), 0);
+    assert!(!workers.room().fits(TenantId(1)));
 
     workers.dispatch().unwrap();
     assert_eq!(workers.attempt, 2);
@@ -247,8 +247,28 @@ fn a_step_waits_for_a_free_core_whichever_tenant_it_is_for() {
     workers.start(step_for(1, 1)).unwrap();
     workers.start(step_for(2, 2)).unwrap();
     assert_eq!((workers.busy().count(), workers.queue.len()), (1, 1));
-    assert_eq!(workers.capacity(), 0);
-    assert!(matches!(workers.start(step_for(3, 3)), Err(Error::Busy)));
+}
+
+#[test]
+fn a_tenant_whose_steps_fill_its_places_leaves_others_theirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+    workers.cores = 1;
+    let steps = u64::try_from(MAX_STEPS).unwrap();
+    for step in 0..steps {
+        workers.start(step_for(step, step / 2)).unwrap();
+        if step % 2 == 1 {
+            let more = workers.start(step_for(steps, step / 2));
+            assert!(matches!(more, Err(Error::Busy)));
+        }
+    }
+    workers.start(step_for(steps, steps)).unwrap();
+    let more = workers.start(step_for(steps + 1, steps));
+    assert!(
+        matches!(more, Err(Error::Busy)),
+        "only its first gets in now"
+    );
+    assert_eq!(workers.busy().count(), 1);
 }
 
 pub(super) const SECOND: Duration = Duration::from_secs(1);
