@@ -114,7 +114,9 @@ commit can cause another HTTP attempt. A stable key alone cannot prevent duplica
 The gateway tracks queued, active and undrained calls by ID. Per node it admits 1,024 calls and
 64 MiB of requests, and a tenant has at most 256 calls on the way. Each request or
 result is limited to 8 MiB. Large replies wait for room in their gateway and in the node, which
-have [budgets](limits.md#node-and-transfer-budgets) for them. Excess work waits by agent and call ID.
+have [budgets](limits.md#node-and-transfer-budgets) for them. Of the calls that wait, the tenant with
+the fewest on the way goes next, and its oldest invocation before its others. An invocation's history
+takes memory until it ends, so a partition with little room left for histories has few calls out.
 A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
 same key. It waits up to 100 ms the first time and twice as long each time after, up to 20 seconds.
 Each wait is cut by up to half, by the call's ID, so that calls that failed together spread out.

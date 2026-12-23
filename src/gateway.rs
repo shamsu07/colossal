@@ -44,7 +44,7 @@ const GRACE: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 1_024;
 const MAX_PENDING_BYTES: usize = 64 << 20;
 /// A tenant's calls on the way, each on a thread of its gateway. A tenant can't take all the slots.
-const PER_TENANT: usize = 256;
+pub(crate) const PER_TENANT: usize = 256;
 /// Past this many gateways, starting one stops those that are idle.
 const MAX_IDLE: usize = 64;
 /// Replies the node may hold, those for a busy partition included, before it stops reading more.
@@ -217,6 +217,19 @@ impl Gateways {
         self.start_beside(call, 0)
     }
 
+    /// How many bytes the next call's request may have beside `retained` (see
+    /// [`Gateways::start_beside`]).
+    pub(crate) fn request_room(&self, retained: usize) -> usize {
+        (MAX_PENDING_BYTES - self.pending_bytes).saturating_sub(retained)
+    }
+
+    /// How many calls `tenant` has on the way.
+    pub(crate) fn calls_out(&self, tenant: TenantId) -> usize {
+        self.running
+            .get(&tenant)
+            .map_or(0, |gateway| gateway.out.len())
+    }
+
     /// Starts `call` beside `retained` bytes of requests whose results wait for partition space.
     pub(crate) fn start_beside(&mut self, call: Call, retained: usize) -> Result<()> {
         if let Some(previous) = self.pending.get(&call.id) {
@@ -229,8 +242,7 @@ impl Gateways {
         if bytes > MAX_BODY {
             return Err(Error::CallFailed("request exceeds 8 MiB".into()));
         }
-        let room = (MAX_PENDING_BYTES - self.pending_bytes).saturating_sub(retained);
-        if self.capacity() == 0 || bytes > room {
+        if self.capacity() == 0 || bytes > self.request_room(retained) {
             return Err(Error::Busy);
         }
         let (id, tenant) = (call.id, call.tenant);

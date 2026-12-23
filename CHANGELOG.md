@@ -44,6 +44,9 @@ release will list what changed for operators and for agent authors.
 - A tenant can have 256 calls on the way at once on each node, up from 16, and a node 1,024, up from
   64. A gateway keeps as many connections open for the next calls. Nodes and gateways raise their own
   soft limit on open files to 4,096, so give them a hard limit of at least that.
+- When calls wait, those of the invocations that began first go first, and a tenant with many of them
+  no longer holds up another. A partition that runs short of room for the histories of open
+  invocations makes fewer calls at once, so that it can finish what it has started.
 - Replies to calls count toward a node's memory by their real size, where each call used to reserve
   8 MiB. A gateway process takes in at most 64 MiB of large replies at once.
 - Clients can watch a model's answer arrive with `Client::preview`, before the agent has it whole. An

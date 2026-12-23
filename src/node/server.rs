@@ -109,7 +109,8 @@ impl Node {
                     .chain(writer.poll_fds(self.syncing.start)),
                 deadline,
             )?;
-            dispatch.enqueue(self.complete_sync(writer)?);
+            let calls = self.complete_sync(writer)?;
+            dispatch.enqueue(self, calls);
             server.receive(self)?;
             // A quorum reply can commit an already durable input. Flush its
             // receipt before the next batch can block on a different disk sync.
@@ -147,6 +148,7 @@ impl Node {
                 self.previews.add(call, &part);
             }
             for (call, result) in gateways.take_results() {
+                dispatch.returned(self, &call);
                 match result {
                     Ok(result) => dispatch.results.push_back((call, result)),
                     Err(Error::CallFailed(reason)) => self.fail(&call, &reason)?,
@@ -156,12 +158,13 @@ impl Node {
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
             checked = Instant::now();
-            dispatch.enqueue(if self.can_sync() {
+            let calls = if self.can_sync() {
                 self.start_sync(writer, &mut server)?
             } else {
                 // A follower's disk may be ready before this one is.
                 self.replicate(&mut server)?
-            });
+            };
+            dispatch.enqueue(self, calls);
             server.send(self)?;
             dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;

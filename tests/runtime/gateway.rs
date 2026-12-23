@@ -122,19 +122,22 @@ fn a_node_uses_its_tenant_endpoint_file() {
             depth: 0,
             nodes: [(1, address)].into(),
         });
-        client.send(AgentId(1), b"increment").unwrap();
+        // More than a partition may have out, so each that returns must make room.
+        for _ in 0..300 {
+            client.send(AgentId(1), b"increment").unwrap();
+        }
         let started = Instant::now();
         while client
             .state(AgentId(1))
             .unwrap()
             .get("count")
             .map(String::as_str)
-            != Some("1")
+            != Some("300")
         {
-            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(started.elapsed() < Duration::from_secs(30));
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(keys.lock().unwrap().len(), 1);
+        assert_eq!(keys.lock().unwrap().len(), 300);
     });
     let _ = node.kill();
     node.wait().unwrap();

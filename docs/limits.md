@@ -8,8 +8,8 @@ eight partitions can hold 512 MiB of charged events and mail across all tenants.
 | --- | ---: | --- |
 | One tenant in one partition | 16 MiB admission threshold for inboxes and held mail, including 32 bytes per message | Client input gets `Busy`. An agent message can bounce. Bounces and parked records assigned on registration can take a tenant over this threshold. |
 | All inboxes, parked records and outbound mail in a partition | 64 MiB, including 128 bytes per message | New client input stops at 48 MiB. Incoming mail that cannot fit gets no acknowledgement and retries. |
-| Outstanding invocation histories in a partition | 64 MiB | A step asking to wait beyond this budget fails before its call is released. |
-| Results accepted by a partition and awaiting continuation | 32 MiB | The server keeps excess replies and pauses new gateway admissions for that partition until it can retry them. Already queued calls can still start. |
+| Outstanding invocation histories in a partition | 64 MiB | A partition has at most one call out for each 256 KiB left, and may always have one. A step asking to wait beyond this budget fails before its call is released. |
+| Results accepted by a partition and awaiting continuation | 32 MiB | The server keeps excess replies and pauses new gateway admissions for that partition until it can retry them. Calls on the way go on. |
 | Jobs handed out by a partition | 16 jobs and 128 MiB of charged inputs | Further jobs stay ready. A new job needs 64 MiB of headroom before loading state. |
 | Uncommitted records in a partition | 64 MiB admission threshold | New input and job starts pause. Already running steps, responses and reconciliation markers can add bytes beyond this threshold. |
 | A partition's log while a checkpoint syncs | 64 MiB admission threshold | New input and job starts pause, as above. A follower drops appends until the checkpoint is done, and the leader sends them again. |
@@ -56,7 +56,7 @@ previously created with greater depth need their original build and layout.
 | Scope | Limit | Pressure response |
 |---|---|---|
 | Pending write receipts | 4,096 per node, including duplicate retries | New sends and grants return `Busy`. |
-| Gateway calls | 1,024 slots and 64 MiB of requests per node, including calls with retained replies. 256 calls on the way per tenant. | Additional calls wait by ID. Shared capacity can fill across partitions. |
+| Gateway calls | 1,024 slots and 64 MiB of requests per node, including calls with retained replies. 256 calls on the way per tenant. | Additional calls wait. The tenant with the fewest on the way goes next, with the call whose invocation began first. Shared capacity can fill across partitions. |
 | Gateway processes | One per tenant with calls on the way, and up to 64 including idle ones | Starting one more stops the idle ones. |
 | Open files | A node and each gateway raise their soft limit to 4,096, or to the hard limit if that is lower | A node that cannot open a worker's or gateway's pipes stops. It leaves new connections waiting. |
 | Gateway replies in the node | 512 MiB per node, counting the replies that wait for a busy partition, plus the one being read from each gateway | Stop reading from gateways until partitions take some. |

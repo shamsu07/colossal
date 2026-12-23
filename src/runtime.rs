@@ -395,6 +395,16 @@ impl Runtime {
         !self.stopped && self.serving
     }
 
+    /// When agent `id`'s open invocation began.
+    pub(crate) fn began(&self, id: AgentId) -> Option<i64> {
+        Some(self.agents.get(&id)?.steps().first()?.time)
+    }
+
+    /// How many bytes the histories of open invocations may still grow by.
+    pub(crate) fn history_room(&self) -> usize {
+        MAX_HISTORIES.saturating_sub(self.usage.histories)
+    }
+
     /// The node that leads this partition's group, as far as this node knows.
     pub fn leader(&self) -> Option<u64> {
         self.replica.leader()
