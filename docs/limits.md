@@ -70,6 +70,13 @@ previously created with greater depth need their original build and layout.
 | TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
 | TCP snapshot streams | One incoming and one outgoing transfer per server. Each allows 256 MiB of Raft metadata plus streamed state rows. | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
 
+Added up from these limits, calls take at most 640 MiB in the node for requests, complete replies and
+previews, and up to 8 MiB more for each gateway it is reading a reply from. A gateway process takes
+about 272 MiB: 64 MiB of large replies, 64 MiB for 256 small ones, 80 MiB of buffers for 256 TLS
+connections in use and 256 idle ones, and the node's whole 64 MiB of requests. All gateways together
+hold at most 8 MiB of reply for each of the 1,024 calls. That is 8 GiB, which takes 128 tenants that
+get only the largest replies, all at once.
+
 TCP sends a pinned view of committed state in ordered blocks of at most 128 KiB.
 The receiver checks row order, partition, UTF-8, the 16 MiB per-agent budget and
 the final checksum before handing the snapshot to Raft. The receiving slot stays
