@@ -9,6 +9,10 @@
 //! heartbeats repair lost messages. Sending what is unacknowledged again every `RESEND` ticks
 //! repairs lost mail.
 //!
+//! A fault moves leaders, and Raft never moves them back. So each partition prefers a node, taken in
+//! turn from the cluster's ids, and every `BALANCE` ticks a node hands the partitions it leads to
+//! the nodes they prefer, as Kafka does with preferred replicas.
+//!
 //! A client hears that its input was taken only once it has committed (see [`Runtime::receipt`]).
 //! A state request waits until a quorum confirms the leader and that leader has applied the
 //! committed log through the read index. Reads in one batch share a round of heartbeats.
@@ -47,6 +51,7 @@ pub use client::Client;
 pub use wire::{Reply, Request};
 
 const RESEND: u64 = 10;
+const BALANCE: u64 = 300;
 /// Maximum pending reads on an isolated partition.
 const MAX_READS: usize = 1_024;
 /// Reserve enough headroom for a single largest state before reading it.
@@ -170,13 +175,19 @@ impl Node {
         self.stopped = true;
         self.ticks += 1;
         let can_sync = self.can_sync();
-        for runtime in self.partitions.values_mut() {
+        let preferred = self.cluster.nodes.keys().cycle();
+        for ((partition, runtime), &preferred) in self.partitions.iter_mut().zip(preferred) {
             // A stalled follower must not accumulate elections behind a
             // second unsynced Ready. Leaders still check their quorum.
             if runtime.store().is_none()
                 || (!can_sync && !runtime.is_serving() && runtime.queued_for_disk())
             {
                 continue;
+            }
+            // One at a time, so that a node doesn't lose or gain all its load at once.
+            let turn = self.ticks + partition.prefix * RESEND;
+            if preferred != self.id && turn.is_multiple_of(BALANCE) {
+                runtime.hand_over(preferred);
             }
             runtime.tick()?;
             if self.ticks.is_multiple_of(RESEND) {

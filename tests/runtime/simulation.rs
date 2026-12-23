@@ -2,8 +2,8 @@
 //! `TigerBeetle`. A seed drives every choice the test makes: how often messages are lost, repeated
 //! and delayed, how long steps take, which nodes are cut off, crash and restart, and when clients
 //! send and give up waiting. Safety is checked after every tick. Then the faults stop, and the
-//! cluster must finish its work in bounded time, with every node agreeing and every event taken
-//! exactly once.
+//! cluster must finish its work in bounded time, with every node agreeing, every event taken
+//! exactly once and every partition led by the node it prefers.
 //!
 //! `COLOSSAL_SEEDS=n` runs seeds 0 to n - 1 instead of a few, and `COLOSSAL_SEED=s` runs seed s.
 
@@ -460,10 +460,14 @@ impl Simulation {
         }
     }
 
-    /// Every client has heard that all its events committed, every node agrees on every agent, and
-    /// each tally has counted them all.
+    /// Every client has heard that all its events committed, every node agrees on every agent, each
+    /// tally has counted them all, and leaders have spread out.
     fn is_finished(&mut self) -> bool {
         if self.clients.iter().any(|client| client.done < EVENTS) {
+            return false;
+        }
+        let mut preferred = Partition::all(1).zip(NODES);
+        if preferred.any(|(partition, id)| self.node(id).unwrap().serves(partition).is_none()) {
             return false;
         }
         let agents: Vec<AgentId> = self.agents.iter().map(|(agent, _)| *agent).collect();
@@ -493,6 +497,7 @@ impl Simulation {
                 client.done
             ));
         }
+        report.push(format!("led by {:?}", self.leaders));
         report.join("; ")
     }
 

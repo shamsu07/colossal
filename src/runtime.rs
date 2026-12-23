@@ -303,6 +303,12 @@ impl Runtime {
         })
     }
 
+    /// See [`Replica::hand_over`]. Only a [`Node`](crate::Node) moves leaders: whoever drives a
+    /// runtime on its own chooses one with [`Runtime::campaign`].
+    pub(crate) fn hand_over(&mut self, node: u64) {
+        self.replica.hand_over(node);
+    }
+
     /// Advances the leader's clock, which sends heartbeats. Call it regularly on every node.
     pub fn tick(&mut self) -> Result<()> {
         self.change(|node| {

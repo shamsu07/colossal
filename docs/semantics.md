@@ -10,6 +10,16 @@ A fixed hash of the agent ID selects the partition. Every node holds every parti
 partition elects its own leader. More partitions allow independent leaders and do not add
 storage capacity. Placement and membership are fixed.
 
+A fault moves leaders to other nodes. So that they spread out again, each partition prefers one
+node: partition `n` prefers the one at position `n` modulo the number of nodes, in order of node ID.
+Every 30 seconds a node that leads a partition hands it to the node that the partition prefers. It
+does so only if that node answers and, within a second, has every entry logged until then.
+While the lead moves, the old leader takes input but proposes none of it. If the lead has not moved
+after a second, the old leader proposes it. If it has, senders hear that the outcome is unknown and
+send the input again under the same request ID, as `Client` does. As after any change of leader,
+steps that were running start over, and calls without a recorded result go out again with the same
+idempotency key. A program that drives a `Runtime` itself chooses its leaders.
+
 The sender journals each message with the step that produced it. New delivery, periodic resend
 and acknowledgement all stop at the committed sequence. A leader that loses its quorum cannot
 send a speculative payload under a sequence its successor will reuse. The receiver journals

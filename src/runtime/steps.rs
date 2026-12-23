@@ -196,6 +196,10 @@ impl Runtime {
         if !self.serving {
             return Err(Error::NotServing);
         }
+        // What was taken waits. If the lead moves, it is discarded, as for any deposed leader.
+        if self.replica.is_handing_over() {
+            return self.catch_up();
+        }
         if !self.batch.is_empty() {
             self.seal();
         }

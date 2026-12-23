@@ -520,7 +520,8 @@ cut off at 35, and at 45 the model and tools went away for 2 s.
   of that run's 2,242,651 events finished.
 - Each node kept 7.5–7.9 GiB of files and wrote about 70 GiB to its drive.
 - **Leaders didn't spread out again.** By the end one node led nothing and another made 84% of the
-  calls. The wait of a chat for a call slot rose from about 2 s at p50 to 31 s.
+  calls. The wait of a chat for a call slot rose from about 2 s at p50 to 31 s. Nodes now
+  [hand leaders back](semantics.md#partitions-and-delivery), and we haven't run the hour again since.
 
 ## Three-machine procedure
 

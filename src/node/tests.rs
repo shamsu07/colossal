@@ -1,4 +1,7 @@
+use raft::eraftpb::{Message, MessageType};
+
 use super::*;
+use crate::agent::Status;
 use crate::journal::history;
 use crate::record::RequestId;
 use crate::testing::COUNTER;
@@ -126,28 +129,171 @@ fn legacy_or_missing_node_logs_cannot_start_a_new_history() {
     }
 }
 
-pub(super) fn elected_nodes(path: &Path) -> BTreeMap<u64, Node> {
-    let mut nodes: BTreeMap<_, _> = (1..=3)
-        .map(|id| {
-            let mut node =
-                Node::open(&path.join(id.to_string()), id, cluster(0, &[1, 2, 3])).unwrap();
-            node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
-                .unwrap();
-            (id, node)
-        })
-        .collect();
-    for _ in 0..60 {
-        let mut sent = Vec::new();
-        for node in nodes.values_mut() {
-            node.tick().unwrap();
-            node.propose().unwrap();
-            sent.extend(node.take_messages());
-        }
-        for (to, request) in sent {
-            nodes.get_mut(&to).unwrap().receive(0, request).unwrap();
+fn open_nodes(path: &Path, depth: u8) -> BTreeMap<u64, Node> {
+    let open = |id: u64| {
+        let dir = path.join(id.to_string());
+        let mut node = Node::open(&dir, id, cluster(depth, &[1, 2, 3])).unwrap();
+        node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
+            .unwrap();
+        (id, node)
+    };
+    (1..=3).map(open).collect()
+}
+
+/// Ticks every node, then delivers what they send, except what `lose` takes.
+fn tick(nodes: &mut BTreeMap<u64, Node>, mut lose: impl FnMut(&Message) -> bool) {
+    let mut sent = Vec::new();
+    for node in nodes.values_mut() {
+        node.tick().unwrap();
+        node.propose().unwrap();
+        sent.extend(node.take_messages());
+    }
+    for (to, request) in sent {
+        let is_lost = matches!(&request, Request::Raft(_, message) if lose(message));
+        if !is_lost && let Some(node) = nodes.get_mut(&to) {
+            node.receive(0, request).unwrap();
         }
     }
+}
+
+pub(super) fn elected_nodes(path: &Path) -> BTreeMap<u64, Node> {
+    let mut nodes = open_nodes(path, 0);
+    for _ in 0..60 {
+        tick(&mut nodes, |_| false);
+    }
     nodes
+}
+
+/// The nodes that serve partitions of depth 2, in the partitions' order.
+fn leaders(nodes: &BTreeMap<u64, Node>) -> Vec<Option<u64>> {
+    let serving = |partition| nodes.values().find(|it| it.serves(partition).is_some());
+    let partitions = Partition::all(2);
+    partitions.map(|it| Some(serving(it)?.id)).collect()
+}
+
+#[test]
+fn leaders_spread_out_again_once_a_node_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = open_nodes(dir.path(), 2);
+    let spread = [1, 2, 3, 1].map(Some);
+    for _ in 0..2 * BALANCE {
+        tick(&mut nodes, |_| false);
+    }
+    assert_eq!(leaders(&nodes), spread);
+
+    let away = nodes.remove(&1).unwrap();
+    for _ in 0..2 * BALANCE {
+        tick(&mut nodes, |_| false);
+    }
+    let without = leaders(&nodes);
+    assert_eq!(without[1..3], spread[1..3]);
+    assert!(without.iter().all(Option::is_some));
+
+    nodes.insert(1, away);
+    for _ in 0..2 * BALANCE {
+        tick(&mut nodes, |_| false);
+    }
+    assert_eq!(leaders(&nodes), spread);
+}
+
+fn send(request: u128) -> Request {
+    Request::Send {
+        request: RequestId(request),
+        agent: AgentId(1),
+        event: vec![],
+    }
+}
+
+/// Three nodes with one partition, which prefers node 1 and which node 2 leads.
+fn led_by_another(path: &Path) -> BTreeMap<u64, Node> {
+    let mut nodes = open_nodes(path, 0);
+    let runtime = nodes.get_mut(&2).unwrap().runtime(AgentId(1));
+    runtime.campaign().unwrap();
+    for _ in 0..5 {
+        tick(&mut nodes, |_| false);
+    }
+    assert!(nodes[&2].serves(Partition::ALL).is_some());
+    nodes
+}
+
+#[test]
+fn a_leader_goes_on_while_the_preferred_node_is_down_or_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = led_by_another(dir.path());
+    let term = nodes[&2].serves(Partition::ALL);
+    // Down, node 1 lacks nothing, since nothing is logged.
+    for _ in 0..BALANCE + RESEND {
+        tick(&mut nodes, |message| {
+            assert_ne!(message.msg_type(), MessageType::MsgTimeoutNow);
+            message.from == 1 || message.to == 1
+        });
+    }
+    // Behind, it answers heartbeats. Were the lead on its way, input would wait.
+    for input in 0..BALANCE / 2 {
+        let leader = nodes.get_mut(&2).unwrap();
+        leader.receive(1, send(input.into())).unwrap();
+        for _ in 0..2 {
+            tick(&mut nodes, |message| {
+                message.to == 1 && message.msg_type() == MessageType::MsgAppend
+            });
+        }
+        let replies = nodes.get_mut(&2).unwrap().take_replies();
+        assert_eq!(replies, [(1, Reply::Done)], "input {input}");
+    }
+    assert_eq!(nodes[&2].serves(Partition::ALL), term);
+}
+
+#[test]
+fn input_offered_while_the_lead_moves_is_taken_once() {
+    for completes in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut nodes = led_by_another(dir.path());
+        let mut order = None;
+        for _ in 0..=BALANCE {
+            tick(&mut nodes, |message| {
+                let is_order = message.msg_type() == MessageType::MsgTimeoutNow;
+                if is_order {
+                    order = Some(message.clone());
+                }
+                is_order
+            });
+            if order.is_some() {
+                break;
+            }
+        }
+        let order = order.expect("node 2 hands over");
+
+        let old = nodes.get_mut(&2).unwrap();
+        old.receive(1, send(1)).unwrap();
+        old.propose().unwrap();
+        assert_eq!(old.take_replies(), []);
+        if completes {
+            let order = Request::Raft(Partition::ALL, Box::new(order));
+            nodes.get_mut(&1).unwrap().receive(0, order).unwrap();
+        }
+        for _ in 0..20 {
+            tick(&mut nodes, |_| false);
+        }
+        let mut replies = nodes.get_mut(&2).unwrap().take_replies();
+        if completes {
+            assert_eq!(replies, [(1, Reply::Unknown)]);
+            let new = nodes.get_mut(&1).unwrap();
+            new.receive(1, send(1)).unwrap();
+            tick(&mut nodes, |_| false);
+            tick(&mut nodes, |_| false);
+            replies = nodes.get_mut(&1).unwrap().take_replies();
+        }
+        assert_eq!(replies, [(1, Reply::Done)]);
+
+        let leader = nodes.get_mut(if completes { &1 } else { &2 }).unwrap();
+        for jobs in [1, 0] {
+            let started = leader.take_jobs().unwrap();
+            assert_eq!(started.len(), jobs);
+            for job in started {
+                leader.finish(job.answer(Status::Done, vec![]));
+            }
+        }
+    }
 }
 
 #[test]

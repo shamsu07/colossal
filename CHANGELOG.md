@@ -26,6 +26,9 @@ release will list what changed for operators and for agent authors.
   whole store after any compaction.
 - A node that comes back after a power cut can vote again within seconds. Its peers used to wait for
   TCP to notice that their old connections were dead, which could take a minute.
+- Leaders spread out again after a fault. Each partition prefers one node, and whichever node leads
+  it instead hands it back within about 30 seconds of that node catching up. One node could end up
+  leading most partitions until the next fault.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
   408, 429 or 5xx, for up to 30 seconds.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
