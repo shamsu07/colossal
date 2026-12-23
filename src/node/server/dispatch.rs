@@ -51,7 +51,8 @@ impl Dispatch {
             requests += call.request.len();
             replies += reply.len();
         }
-        gateways.dispatch(replies)?;
+        gateways.retain(replies);
+        gateways.dispatch()?;
         for _ in 0..self.queue.len() {
             if gateways.capacity() <= self.results.len() {
                 break;
@@ -64,7 +65,7 @@ impl Dispatch {
             if let Some(call) = node.runtime(id).releasable(id)
                 && call.id == self.ids[&id]
             {
-                match gateways.start_reserving(call, requests, replies) {
+                match gateways.start_beside(call, requests) {
                     Ok(()) => {}
                     Err(Error::Busy) => {
                         self.queue.rotate_left(1);

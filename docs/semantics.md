@@ -107,8 +107,8 @@ commit can cause another HTTP attempt. A stable key alone cannot prevent duplica
 
 The gateway tracks queued, active and undrained calls by ID. Per node it admits 256 calls and
 64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
-result is limited to 8 MiB. Active calls reserve space for their largest possible responses
-in a 512 MiB budget shared with retained replies. Excess work waits by agent and call ID.
+result is limited to 8 MiB. Large replies wait for room in their gateway and in the node, which
+have [budgets](limits.md#node-and-transfer-budgets) for them. Excess work waits by agent and call ID.
 A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
 same key. It waits 100 ms the first time and twice as long each time after, up to 5 seconds, and
 gives up 30 seconds after the first attempt. Then, or at once after a redirect, any other 4xx or a

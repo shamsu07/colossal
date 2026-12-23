@@ -57,7 +57,8 @@ previously created with greater depth need their original build and layout.
 |---|---|---|
 | Pending write receipts | 4,096 per node, including duplicate retries | New sends and grants return `Busy`. |
 | Gateway calls | 256 slots and 64 MiB of requests per node, including calls with retained replies | Additional calls wait by ID. Shared capacity can fill across partitions. |
-| Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
+| Gateway replies in the node | 512 MiB per node, counting the replies that wait for a busy partition, plus the one being read from each gateway | Stop reading from gateways until partitions take some. |
+| Replies in a gateway process | 64 MiB for replies over 64 KiB, plus 64 KiB for every other call | A larger reply waits until its bytes are free: its `Content-Length`, or 8 MiB if it gives none. It holds them until the node has read it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
 | Raft appends a leader sends ahead of a peer's answers | 16 per partition, of 1 MiB or one larger entry each | Wait for an answer. A heartbeat's answer lets one more go. |
 | Raft read-ahead during journal sync | 32 MiB of encoded entries per follower or group installing a snapshot, plus the last whole frame (up to 64 MiB) | Drop excess entries for that group until the writer returns. Raft retries. Heartbeats and other groups on the same socket still get through. |
@@ -93,8 +94,8 @@ on [three AWS machines](measurements.md#recovery-on-three-machines) a copy took 
 caught up while the partition logged 12 MiB/s, and didn't at 25 MiB/s.
 
 Process memory also includes allocator capacity,
-registered agents and templates, Raft and storage copies, snapshots, transport, replay and worker
-processes. Size the deployment for those costs and measure peak resident memory under the expected
+registered agents and templates, Raft and storage copies, snapshots, transport, replay, and worker and
+gateway processes. Size the deployment for those costs and measure peak resident memory under the expected
 workload.
 
 A busy server's journal takes 64 MiB on disk, or more while over 32 MiB of it is live. The file

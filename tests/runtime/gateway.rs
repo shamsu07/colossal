@@ -1,8 +1,12 @@
 //! Gateway processes making agents' calls.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use colossal::{CallId, Gateways};
 
@@ -37,12 +41,43 @@ fn amount_api() -> (String, Arc<Mutex<Vec<String>>>) {
     (url, keys)
 }
 
+/// A local API with a thread for each connection, on which `answer` replies to the request with the
+/// given idempotency key. Returns its URL.
+fn api(answer: impl Fn(u64, &mut &TcpStream) + Send + Sync + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answer = Arc::new(answer);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let answer = Arc::clone(&answer);
+            thread::spawn(move || {
+                for line in BufReader::new(&stream).lines().map_while(Result::ok) {
+                    if let Some(key) = line.strip_prefix("idempotency-key: ") {
+                        answer(u64::from_str_radix(key, 16).unwrap(), &mut &stream);
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// Waits until `count` is `expected`, and a little longer to see that it goes no further.
+fn settles_at(count: &AtomicUsize, expected: usize) {
+    let started = Instant::now();
+    while count.load(Ordering::Relaxed) < expected {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(count.load(Ordering::Relaxed), expected);
+}
+
 #[test]
 fn a_node_uses_its_tenant_endpoint_file() {
     use colossal::{Client, Cluster};
-    use std::net::TcpListener;
     use std::process::Command;
-    use std::time::{Duration, Instant};
 
     let dir = tempfile::tempdir().unwrap();
     let wasm = dir.path().join("counter.wasm");
@@ -362,4 +397,38 @@ fn a_call_outlasts_a_providers_passing_failures_but_not_a_refusal() {
     ));
     let [first, second, third, _] = responder.join().unwrap();
     assert_eq!([&second, &third], [&first, &first]);
+}
+
+#[test]
+fn large_replies_wait_for_room_and_all_arrive() {
+    let taken = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&taken);
+    let url = api(move |key, stream| {
+        // One reply in two doesn't say how long it is.
+        let head = match key % 2 {
+            0 => "HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\n\r\n",
+            _ => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        };
+        stream.write_all(head.as_bytes()).unwrap();
+        let body = vec![u8::try_from(key).unwrap(); 8 << 20];
+        stream.write_all(&body).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        sent.fetch_add(1, Ordering::Relaxed);
+    });
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
+    gateways.add_endpoint(TENANT, "large", &url, CREDENTIAL);
+    let capacity = gateways.capacity();
+    for id in 1..=12 {
+        gateways.start(call(id, TENANT, b"large")).unwrap();
+    }
+    // The node collects nothing yet, so the gateway holds all it takes: 64 MiB.
+    settles_at(&taken, 8);
+    while gateways.capacity() < capacity {
+        for (made, result) in gateways.wait().unwrap() {
+            let byte = u8::try_from(made.agent.0).unwrap();
+            let body = result.unwrap();
+            assert_eq!(body.len(), 8 << 20);
+            assert!(body.iter().all(|&each| each == byte));
+        }
+    }
 }

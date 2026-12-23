@@ -31,6 +31,8 @@ release will list what changed for operators and for agent authors.
   leading most partitions until the next fault.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
   408, 429 or 5xx, for up to 30 seconds.
+- Replies to calls count toward a node's memory by their real size, where each call used to reserve
+  8 MiB. A gateway process takes in at most 64 MiB of large replies at once.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
   operator stepped in. Embedders tell it with `Runtime::fail` or `Node::fail`.
 - A step can compute for about 150 ms, ten times as long as before. All the steps of an invocation
