@@ -188,17 +188,20 @@ Write for a reader who knows Rust and has the design open.
 - Turn off default features and enable only what we use.
 - `Cargo.lock` is committed.
 
-### Before distributing binaries
+## Releases
 
-Review the exact target, features, and locked versions for each release artifact.
-Use `cargo metadata --locked --format-version 1` for declared licenses and
-`cargo tree --locked --target <target-triple> --edges normal` as a starting point.
-Check what the build actually includes, especially native libraries, embedded data,
-and the [counter Wasm module](build.rs) built under its own lockfile.
+[`scripts/package.sh`](scripts/package.sh) builds the Linux programs and packs them with
+[LICENSE](LICENSE), [NOTICE](NOTICE) and the licenses of the crates and the Rust library in them.
+The [release workflow](.github/workflows/release.yml) runs it.
 
-Include [LICENSE](LICENSE), [NOTICE](NOTICE), and the license texts, attributions,
-and other materials required by the shipped components. Record the review with
-the release. If it includes the rhino, include the [logo terms](README.md#license).
+1. Set the version in `Cargo.toml` and in the README's download, and give it a section in the
+   [changelog](CHANGELOG.md). That section becomes the release's text, so its links name the tag.
+2. Review the licenses that changed since the last release: `licenses/crates.txt` in the package lists
+   them all. Check what a crate brings along, such as C code and data, and the
+   [counter Wasm module](build.rs), which has its own lockfile. Say in the pull request what you found.
+   A package with the rhino needs the [logo terms](README.md#license).
+3. Once `main` has passed CI, push the tag, such as `v0.1.0`. The workflow runs the demo from the
+   package and drafts the release. Read the draft, then publish it.
 
 ## Workflow
 

@@ -1,0 +1,59 @@
+name: release
+
+# A version's tag drafts a release, for a maintainer to read and publish.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/package.sh]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # Not the latest: the programs need this system's glibc or a later one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+      - run: scripts/package.sh
+      - name: Run the demo from the package
+        run: |
+          tar --extract --gzip --file target/package/*.tar.gz --directory "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/colossal-*/
+          ./colossal --version
+          ./colossal demo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: target/package/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - name: Draft the release with its part of the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v version="$version" '/^## /{on = $2 == version; next} on' CHANGELOG.md >notes.md
+          [[ -s notes.md ]]
+          gh release create "$GITHUB_REF_NAME" "colossal-$version-x86_64-linux.tar.gz" \
+            --draft --verify-tag --title "Colossal $version" --notes-file notes.md
