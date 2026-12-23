@@ -47,7 +47,7 @@ fn amount_api() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// A local API with a thread for each connection, on which `answer` replies to the request with the
 /// given idempotency key. Returns its URL.
-fn api(answer: impl Fn(u64, &mut &TcpStream) + Send + Sync + 'static) -> String {
+pub(super) fn api(answer: impl Fn(u128, &mut &TcpStream) + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let answer = Arc::new(answer);
@@ -58,7 +58,7 @@ fn api(answer: impl Fn(u64, &mut &TcpStream) + Send + Sync + 'static) -> String 
             thread::spawn(move || {
                 for line in BufReader::new(&stream).lines().map_while(Result::ok) {
                     if let Some(key) = line.strip_prefix("idempotency-key: ") {
-                        answer(u64::from_str_radix(key, 16).unwrap(), &mut &stream);
+                        answer(u128::from_str_radix(key, 16).unwrap(), &mut &stream);
                     }
                 }
             });

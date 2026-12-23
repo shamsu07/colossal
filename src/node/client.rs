@@ -16,6 +16,7 @@ use super::auth::{Principal, Tls, require_loopback};
 use super::connection::MAX_FRAME;
 use super::wire::{Reply, Request};
 use crate::agent::{AgentId, Handle, State};
+use crate::gateway::Preview;
 use crate::partition::Partition;
 use crate::record::{RequestId, read_frame, write_frame};
 use crate::{Error, Result};
@@ -143,6 +144,27 @@ impl Client {
         }
     }
 
+    /// What has come so far of the reply that agent `id` waits for, from byte `from` of `stream` on:
+    /// ask from 0 of 0 first, and then from the end of the last answer. The bytes are the
+    /// provider's own. Expect gaps, as only the latest 64 KiB are kept, and another `stream` when
+    /// the reply starts over, which makes what came before void.
+    ///
+    /// `None` if nothing has come, which is always so for an endpoint that doesn't stream (see
+    /// [`Gateways::add_endpoints`](crate::Gateways::add_endpoints)) and once the reply is whole.
+    /// Its end may never show here, and the agent may yet do something else with it, so take the
+    /// answer from [`Client::state`].
+    pub fn preview(&mut self, id: AgentId, stream: u64, from: u64) -> Result<Option<Preview>> {
+        let request = Request::Preview {
+            agent: id,
+            stream,
+            from,
+        };
+        match self.request(id, &request)? {
+            Reply::Preview(preview) => Ok(preview),
+            reply => Err(unexpected(&reply)),
+        }
+    }
+
     /// The node that last answered for agent `id`'s partition, which led it then.
     pub fn leader(&self, id: AgentId) -> Option<u64> {
         let partition = Partition::of(id, self.cluster.depth);
@@ -164,7 +186,7 @@ impl Client {
             let at = nodes.iter().position(|&each| each == node).unwrap_or(0);
             nodes[(at + 1) % nodes.len()]
         };
-        let reads = matches!(request, Request::State(_));
+        let reads = matches!(request, Request::State(_) | Request::Preview { .. });
         let keyed = matches!(request, Request::Send { .. } | Request::GrantOnce { .. });
         let mut unsure = false;
         let frame = request.encode();

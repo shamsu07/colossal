@@ -380,10 +380,7 @@ impl Agent {
 
     /// Fails unless the agent waits on call `id`.
     pub(crate) fn check_waiting(&self, id: CallId) -> Result<()> {
-        if self
-            .pending_request()
-            .is_some_and(|(pending, _)| pending == id)
-        {
+        if self.open_call() == Some(id) {
             return Ok(());
         }
         Err(Error::NotWaiting {
@@ -563,6 +560,11 @@ impl Agent {
             id,
             request: request.to_vec(),
         })
+    }
+
+    /// The call that the agent waits on.
+    pub(crate) fn open_call(&self) -> Option<CallId> {
+        self.pending_request().map(|(id, _)| id)
     }
 
     fn pending_request(&self) -> Option<(CallId, &[u8])> {

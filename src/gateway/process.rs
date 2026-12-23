@@ -13,7 +13,10 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CALL_TIME, Failure, MAX_BODY, PER_TENANT, code, raise_open_files, secure_uri};
+use super::preview::Watched;
+use super::{
+    CALL_TIME, Failure, MAX_BODY, PER_TENANT, Preview, code, raise_open_files, secure_uri,
+};
 use crate::Result;
 use crate::agent::CallId;
 use crate::record::{Reader, read_frame, write_frame};
@@ -25,8 +28,9 @@ const CONNECT_TIME: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_millis(100);
 /// As in the AWS SDKs: a tenant's 256 calls must not bury a provider that is coming back.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
-/// What each reply may hold without asking.
-const SMALL_REPLY: usize = 64 << 10;
+/// What each reply may hold without asking. A model's streamed answer doesn't say how long it is, so
+/// past this it would hold 8 MiB for as long as it takes, and only eight could at once.
+const SMALL_REPLY: usize = 256 << 10;
 /// What the replies over `SMALL_REPLY` may hold together.
 const MAX_REPLIES: usize = 64 << 20;
 
@@ -76,6 +80,15 @@ fn answer(id: CallId, result: &Result<Reply<'_>, Failure>) {
     }
     // If the node has gone, nothing waits for the answer.
     let _ = write_answer(&head, body);
+}
+
+/// Tells the node what call `id` has received since the last time.
+fn tell(id: CallId, part: &Preview) {
+    let mut frame = id.0.to_le_bytes().to_vec();
+    frame.push(code::PART);
+    part.encode(&mut frame);
+    // As for an answer.
+    let _ = write_answer(&frame, &[]);
 }
 
 /// Writes one frame from where its parts are, since a copy would double what a large reply takes.
@@ -144,6 +157,8 @@ struct Endpoint {
     url: String,
     /// A bearer token.
     credential: String,
+    /// Whether the node hears of a reply while it arrives.
+    streams: bool,
 }
 
 impl Gateway {
@@ -174,6 +189,7 @@ impl Gateway {
             let endpoint = Endpoint {
                 url: endpoints.string()?,
                 credential: endpoints.string()?,
+                streams: endpoints.byte()? != 0,
             };
             gateway.endpoints.insert(name, endpoint);
         }
@@ -192,7 +208,7 @@ impl Gateway {
         let deadline = Instant::now() + CALL_TIME;
         let mut retries = 0;
         loop {
-            if let Some(reply) = self.attempt(&uri, &endpoint.credential, id, body, deadline)? {
+            if let Some(reply) = self.attempt(&uri, endpoint, id, body, deadline)? {
                 return Ok(reply);
             }
             let wait = retry_after(id, retries);
@@ -208,7 +224,7 @@ impl Gateway {
     fn attempt(
         &self,
         uri: &ureq::http::Uri,
-        credential: &str,
+        endpoint: &Endpoint,
         id: CallId,
         body: &[u8],
         deadline: Instant,
@@ -220,7 +236,7 @@ impl Gateway {
             .config()
             .timeout_global(Some(left))
             .build()
-            .header("Authorization", format!("Bearer {credential}"))
+            .header("Authorization", format!("Bearer {}", endpoint.credential))
             .header("Idempotency-Key", id.to_string())
             .send(body);
         let mut response = match sent {
@@ -236,7 +252,14 @@ impl Gateway {
         if most > MAX_BODY {
             return Err(Failure::Oversized);
         }
-        let mut reader = response.body_mut().as_reader().take(SMALL_REPLY as u64);
+        let reply = response.body_mut().as_reader();
+        let reply: Box<dyn Read> = if endpoint.streams {
+            let watched = Watched::new(reply, |part: &Preview| tell(id, part));
+            Box::new(watched.map_err(|_| Failure::Unavailable)?)
+        } else {
+            Box::new(reply)
+        };
+        let mut reader = reply.take(SMALL_REPLY as u64);
         let mut body = Vec::new();
         let mut read = reader.read_to_end(&mut body);
         let mut room = None;

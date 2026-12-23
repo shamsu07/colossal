@@ -41,6 +41,7 @@ mod auth;
 mod buffer;
 mod client;
 mod connection;
+mod previews;
 mod server;
 mod timing;
 mod transfer;
@@ -93,7 +94,9 @@ pub struct Node {
     tokens: u64,
     messages: Vec<(u64, Request)>,
     replies: Vec<(u64, Reply)>,
+    /// The bytes of state and previews in `replies`.
     read_bytes: usize,
+    previews: previews::Previews,
 }
 
 #[derive(Default)]
@@ -150,6 +153,7 @@ impl Node {
             messages: Vec::new(),
             replies: Vec::new(),
             read_bytes: 0,
+            previews: previews::Previews::default(),
         })
     }
 
@@ -276,6 +280,15 @@ impl Node {
                         term: runtime.term(),
                     });
                 }
+            }
+            Request::Preview {
+                agent,
+                stream,
+                from,
+            } => {
+                let reply = self.show_preview(agent, stream, from);
+                let reply = self.reply_or_refuse(agent, reply);
+                self.replies.push((connection, reply));
             }
         }
         Ok(())
@@ -448,7 +461,10 @@ impl Node {
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_running()?;
         match self.runtime(call.agent).resume(call, result) {
-            Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => Ok(()),
+            Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => {
+                self.previews.remove(call.id);
+                Ok(())
+            }
             Err(err) => Err(err),
         }
     }
@@ -458,7 +474,10 @@ impl Node {
     pub fn fail(&mut self, call: &Call, reason: &str) -> Result<()> {
         self.check_running()?;
         match self.runtime(call.agent).fail(call, reason) {
-            Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => Ok(()),
+            Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => {
+                self.previews.remove(call.id);
+                Ok(())
+            }
             Err(err) => Err(err),
         }
     }

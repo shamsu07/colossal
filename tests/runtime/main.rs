@@ -11,6 +11,7 @@ mod load;
 mod maintenance;
 mod network;
 mod partitions;
+mod previews;
 mod processes;
 mod recovery;
 mod replay;

@@ -9,8 +9,10 @@
 //! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
 //! and return the original result for as long as an outstanding call can be recovered.
 
+mod preview;
 mod process;
 
+pub use preview::Preview;
 pub use process::serve_gateway;
 
 use std::collections::hash_map::Entry;
@@ -66,6 +68,8 @@ pub struct Gateways {
     /// so a turn of the caller's loop costs little however many calls wait.
     queued: HashMap<TenantId, VecDeque<CallId>>,
     results: Vec<(CallId, Result<Vec<u8>>)>,
+    /// What calls to streaming endpoints have received since the last look.
+    parts: Vec<(CallId, Preview)>,
     /// The bytes of replies collected that their partitions have yet to take.
     retained: usize,
 }
@@ -103,14 +107,24 @@ impl Running {
         self.out.push_back((id, Instant::now()));
     }
 
-    /// Adds what it has answered since to `answers`. An error means that it broke.
-    fn exchange(&mut self, answers: &mut Vec<(CallId, Result<Vec<u8>>)>) -> Result<()> {
+    /// Adds what it has answered since to `answers`, and what it has of other answers to `parts`. An
+    /// error means that it broke.
+    fn exchange(
+        &mut self,
+        answers: &mut Vec<(CallId, Result<Vec<u8>>)>,
+        parts: &mut Vec<(CallId, Preview)>,
+    ) -> Result<()> {
         for frame in self.child.exchange(MAX_RESULT)? {
-            let (id, result) = decode_result(&frame)?;
+            let (id, said) = decode(&frame)?;
             let at = self.out.iter().position(|(out, _)| *out == id);
             let at = at.ok_or_else(|| Error::Corrupt("gateway: unexpected call id".into()))?;
-            self.out.remove(at);
-            answers.push((id, result));
+            match said {
+                Said::Part(part) => parts.push((id, part)),
+                Said::Result(result) => {
+                    self.out.remove(at);
+                    answers.push((id, result));
+                }
+            }
         }
         Ok(())
     }
@@ -133,6 +147,7 @@ impl Gateways {
             pending_bytes: 0,
             queued: HashMap::new(),
             results: Vec::new(),
+            parts: Vec::new(),
             retained: 0,
         }
     }
@@ -142,16 +157,22 @@ impl Gateways {
     /// result throughout the recovery window. Use HTTPS, or loopback HTTP in tests. Register
     /// all endpoints before starting calls.
     pub fn add_endpoint(&mut self, tenant: TenantId, name: &str, url: &str, credential: &str) {
+        self.add(tenant, [name, url, credential], false);
+    }
+
+    fn add(&mut self, tenant: TenantId, fields: [&str; 3], streams: bool) {
         let endpoints = self.endpoints.entry(tenant).or_default();
-        for field in [name, url, credential] {
+        for field in fields {
             put_bytes(endpoints, field.as_bytes());
         }
+        endpoints.push(streams.into());
     }
 
     /// Adds the endpoints in `lines`, each a tenant, name, URL and credential separated by tabs,
-    /// as [`Gateways::add_endpoint`] does. A line that is malformed, repeats a tenant's name or has
-    /// a URL no gateway would call is an error that gives only its number, since it may hold a
-    /// credential.
+    /// as [`Gateways::add_endpoint`] does. Clients of a tenant may watch its replies arrive from an
+    /// endpoint with a fifth field, `stream` (see [`Client::preview`](crate::Client::preview)). A
+    /// line that is malformed, repeats a tenant's name or has a URL no gateway would call is an
+    /// error that gives only its number, since it may hold a credential.
     pub fn add_endpoints(&mut self, lines: &str) -> Result<()> {
         let mut seen = HashSet::new();
         for (number, line) in lines.lines().enumerate() {
@@ -165,19 +186,21 @@ impl Gateways {
                 )
             };
             let fields: Vec<_> = line.split('\t').collect();
-            let [tenant, name, url, credential] = fields.as_slice() else {
-                return Err(invalid().into());
+            let (tenant, name, url, credential, streams) = match *fields.as_slice() {
+                [tenant, name, url, credential] => (tenant, name, url, credential, false),
+                [tenant, name, url, credential, "stream"] => (tenant, name, url, credential, true),
+                _ => return Err(invalid().into()),
             };
             let tenant = TenantId(tenant.parse().map_err(|_| invalid())?);
             if fields
                 .iter()
                 .any(|field| field.is_empty() || field.chars().any(char::is_control))
-                || !seen.insert((tenant, *name))
+                || !seen.insert((tenant, name))
                 || secure_uri(url).is_none()
             {
                 return Err(invalid().into());
             }
-            self.add_endpoint(tenant, name, url, credential);
+            self.add(tenant, [name, url, credential], streams);
         }
         Ok(())
     }
@@ -246,8 +269,14 @@ impl Gateways {
                 Err(err) => return Err(io::Error::from(err).into()),
             }
             self.pump();
+            self.parts.clear();
         }
         Ok(self.take_results())
+    }
+
+    /// What calls have received of their replies since the last time.
+    pub(crate) fn take_parts(&mut self) -> Vec<(CallId, Preview)> {
+        mem::take(&mut self.parts)
     }
 
     pub(crate) fn take_results(&mut self) -> Vec<(Call, Result<Vec<u8>>)> {
@@ -294,7 +323,7 @@ impl Gateways {
                 continue;
             }
             let mut answers = Vec::new();
-            let exchanged = gateway.exchange(&mut answers);
+            let exchanged = gateway.exchange(&mut answers, &mut self.parts);
             let replies = answers.iter().flat_map(|(_, result)| result);
             held += replies.map(Vec::len).sum::<usize>();
             self.results.append(&mut answers);
@@ -396,24 +425,34 @@ mod code {
     pub(super) const PROVIDER: u8 = 3;
     pub(super) const OVERSIZED: u8 = 4;
     pub(super) const UNAVAILABLE: u8 = 5;
+    /// Not how it went, but what it has received since the last part: a [`Preview`](super::Preview).
+    pub(super) const PART: u8 = 6;
 }
 
-fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
+/// What a gateway says of a call.
+enum Said {
+    Part(Preview),
+    Result(Result<Vec<u8>>),
+}
+
+fn decode(frame: &[u8]) -> Result<(CallId, Said)> {
     let mut frame = Reader(frame);
     let id = CallId(frame.u128()?);
-    let result = match frame.byte()? {
-        code::OK => Ok(frame.bytes()?.to_vec()),
-        code::MISSING => Err(Failure::Missing.error()),
-        code::INSECURE => Err(Failure::Insecure.error()),
-        code::PROVIDER => Err(Failure::Provider.error()),
-        code::OVERSIZED => Err(Failure::Oversized.error()),
-        code::UNAVAILABLE => Err(Failure::Unavailable.error()),
+    let failed = |failure: Failure| Said::Result(Err(failure.error()));
+    let said = match frame.byte()? {
+        code::OK => Said::Result(Ok(frame.bytes()?.to_vec())),
+        code::MISSING => failed(Failure::Missing),
+        code::INSECURE => failed(Failure::Insecure),
+        code::PROVIDER => failed(Failure::Provider),
+        code::OVERSIZED => failed(Failure::Oversized),
+        code::UNAVAILABLE => failed(Failure::Unavailable),
+        code::PART => Said::Part(Preview::decode(&mut frame)?),
         _ => return Err(Error::Corrupt("gateway: unknown result".into())),
     };
     if !frame.0.is_empty() {
         return Err(Error::Corrupt("gateway: trailing result data".into()));
     }
-    Ok((id, result))
+    Ok((id, said))
 }
 
 /// `url` parsed, if a credential may be sent there: over HTTPS, or to this host.

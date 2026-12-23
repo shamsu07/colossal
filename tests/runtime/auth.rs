@@ -181,6 +181,7 @@ fn authenticated_nodes_restrict_tenants_and_scope_retries() {
         first.grant(own, other).map(drop),
         first.grant(other, own).map(drop),
         first.state(AgentId(99)).map(drop),
+        first.preview(other, 0, 0).map(drop),
     ] {
         assert!(matches!(result, Err(Error::Refused(reason)) if reason == "access denied"));
     }

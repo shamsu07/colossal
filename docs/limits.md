@@ -60,7 +60,8 @@ previously created with greater depth need their original build and layout.
 | Gateway processes | One per tenant with calls on the way, and up to 64 including idle ones | Starting one more stops the idle ones. |
 | Open files | A node and each gateway raise their soft limit to 4,096, or to the hard limit if that is lower | A node that cannot open a worker's or gateway's pipes stops. It leaves new connections waiting. |
 | Gateway replies in the node | 512 MiB per node, counting the replies that wait for a busy partition, plus the one being read from each gateway | Stop reading from gateways until partitions take some. |
-| Replies in a gateway process | 64 MiB for replies over 64 KiB, plus 64 KiB for every other call | A larger reply waits until its bytes are free: its `Content-Length`, or 8 MiB if it gives none. It holds them until the node has read it. |
+| Previews of replies in the node | The latest 64 KiB of each, so 64 MiB for 1,024 calls. Answers to clients share the 64 MiB of state replies. | A client that falls behind sees a gap. Return `Busy` if the budget is used up. |
+| Replies in a gateway process | 64 MiB for replies over 256 KiB, plus 256 KiB for every other call | A larger reply waits until its bytes are free: its `Content-Length`, or 8 MiB if it gives none. It holds them until the node has read it. |
 | Silence from a node that a client waits on | 2 seconds | The client tries the next node. One that is only slow says every half second that it is there, once per connection. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
 | Raft appends a leader sends ahead of a peer's answers | 16 per partition, of 1 MiB or one larger entry each | Wait for an answer. A heartbeat's answer lets one more go. |

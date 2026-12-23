@@ -49,7 +49,7 @@ mod worker;
 
 pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, State, Template, TenantId};
 pub use error::{Error, Result};
-pub use gateway::{Gateways, serve_gateway};
+pub use gateway::{Gateways, Preview, serve_gateway};
 pub use maintenance::{backup, restore};
 pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Letter, Mail, Partition};

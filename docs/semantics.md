@@ -50,7 +50,7 @@ Flushes on one socket share a 256 KiB application write budget per poll turn.
   silence it takes the node for gone and tries the next one, with the same request ID if it was a
   send or a grant. It makes up to 200 tries.
 - External listeners and clients require [mutual TLS](transport.md). A client can read,
-  send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
+  watch, send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
   pinned peer can send Raft traffic or mail. Plaintext loopback trusts every local process.
 - Pending receipts are limited to 4,096 per node. A batch of state replies has a 64 MiB
   allowance across partitions. Excess reads get `Busy` before loading another large state.
@@ -96,10 +96,12 @@ for both rules.
 ### HTTP contract
 
 Pass `--idempotent-endpoints FILE` before agent specifications on every node. Each line contains
-four tab-separated fields in this order, with no header.
+four tab-separated fields in this order, with no header. A fifth field, `stream`, lets clients
+[watch its replies arrive](#watching-a-reply).
 
 ```text
 1	amount	https://provider.example/amount	BEARER_TOKEN
+1	model	https://provider.example/model	BEARER_TOKEN	stream
 ```
 
 Keep this file private and outside version control. Every node must agree on tenant, endpoint
@@ -136,6 +138,21 @@ compaction, until it receives evidence: inspect `uncertain_call`, check the prov
 and supply the result via `resume`, or what went wrong via `fail`, and `propose`.
 This cannot revoke an earlier host's authority to send. Fence that host before authorizing
 a replacement outside the runtime. The node CLI accepts only idempotent providers.
+
+### Watching a reply
+
+`Client::preview` shows what has come so far of the reply that an agent waits for, such as a model's
+answer that streams in over a minute. It is off for an endpoint until its line ends in `stream`,
+since clients then see the provider's bytes as they are, before the agent does.
+
+Only the committed result counts. The agent gets it whole, in one input, and nothing of a preview is
+journaled, replicated or replayed. The leader answers from memory without asking a quorum. It keeps
+the latest 64 KiB, and drops them once the reply is whole, so the end may never show. When the reply
+starts over, after a lost connection or on a new leader, it has another stream number, and what
+came before is void. Take the answer from `Client::state`.
+
+A client asks again for more, from where it got to. The gateway passes on each piece as it comes, up
+to 50 a second for each call.
 
 ## Admission
 

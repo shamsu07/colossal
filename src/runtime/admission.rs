@@ -13,7 +13,9 @@ use super::requests::digest_of;
 use super::{
     MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_RESULT, MAX_RESULTS, Receipt, Release, Runtime,
 };
-use crate::agent::{Agent, AgentId, Call, Event, Handle, Response, TenantId, envelope, footprint};
+use crate::agent::{
+    Agent, AgentId, Call, CallId, Event, Handle, Response, TenantId, envelope, footprint,
+};
 use crate::partition::{Admission, Letter, Mail, Partition};
 use crate::record::{AgentRecord, Record, RequestId};
 use crate::{Error, Result};
@@ -359,6 +361,13 @@ impl Runtime {
         } else {
             None
         })
+    }
+
+    /// On the leader, the call that agent `id` waits on.
+    pub(crate) fn open_call(&self, id: AgentId) -> Result<Option<CallId>> {
+        self.check_serving()?;
+        let agent = self.agents.get(&id).ok_or(Error::NoAgent(id))?;
+        Ok(agent.open_call())
     }
 
     pub(crate) fn releasable(&self, id: AgentId) -> Option<Call> {

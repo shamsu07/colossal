@@ -37,14 +37,17 @@ impl Principal {
                         Request::Grant { .. }
                         | Request::GrantOnce { .. }
                         | Request::Send { .. }
-                        | Request::State(_) => false,
+                        | Request::State(_)
+                        | Request::Preview { .. } => false,
                     }
             }
             Self::Client(id, tenant) => {
                 let mut owns = |agent: AgentId| node.runtime(agent).tenant(agent) == Some(tenant);
                 let allowed = match request {
                     Request::Raft(..) | Request::Mail(_) => false,
-                    Request::State(agent) | Request::Send { agent, .. } => owns(*agent),
+                    Request::State(agent)
+                    | Request::Send { agent, .. }
+                    | Request::Preview { agent, .. } => owns(*agent),
                     Request::Grant { holder, target }
                     | Request::GrantOnce { holder, target, .. } => owns(*holder) && owns(*target),
                 };

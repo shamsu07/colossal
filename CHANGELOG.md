@@ -43,6 +43,8 @@ release will list what changed for operators and for agent authors.
   soft limit on open files to 4,096, so give them a hard limit of at least that.
 - Replies to calls count toward a node's memory by their real size, where each call used to reserve
   8 MiB. A gateway process takes in at most 64 MiB of large replies at once.
+- Clients can watch a model's answer arrive with `Client::preview`, before the agent has it whole. An
+  endpoint opts in with a fifth field, `stream`. See [watching a reply](docs/semantics.md#watching-a-reply).
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
   operator stepped in. Embedders tell it with `Runtime::fail` or `Node::fail`.
 - A step can compute for about 150 ms, ten times as long as before. All the steps of an invocation

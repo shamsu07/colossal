@@ -143,6 +143,9 @@ impl Node {
             for answer in workers.take_answers() {
                 self.finish(answer);
             }
+            for (call, part) in gateways.take_parts() {
+                self.previews.add(call, &part);
+            }
             for (call, result) in gateways.take_results() {
                 match result {
                     Ok(result) => dispatch.results.push_back((call, result)),
