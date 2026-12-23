@@ -50,6 +50,12 @@ an interrupted job once with the same inputs and a fresh attempt ID. Repeated fa
 divergence stops execution and preserves the accepted event for recovery. A guest trap or
 fuel exhaustion ends that invocation.
 
+An invocation that ends without finishing leaves its time and how it ended in the agent's state,
+under `rt.failed`: `1798029584717033000 failed` after a trap or a broken rule, in nanoseconds since
+1970, and `refused` where its partition had no room for what a step did. A later failure replaces
+it, and later successes leave it. The agent can read it to start over or tell its user, and
+overwrite it. A client sees it in `Client::state`.
+
 The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
 through partitions and ready agents. The worker queue accounts for time used per tenant.
 Before proposing, the server can reuse idle workers with the tenant's module already loaded.

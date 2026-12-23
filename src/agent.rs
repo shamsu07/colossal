@@ -57,6 +57,12 @@ pub type State = BTreeMap<String, String>;
 pub(crate) const MAX_STATE: usize = 16 << 20;
 pub(crate) const MAX_OUTPUTS: usize = 4096;
 
+/// Where an agent's state says when an invocation last failed, and how, so that neither the agent
+/// nor its client has to guess why an event had no effect.
+const FAILED: &str = "rt.failed";
+/// What a state leaves free, so that this always fits.
+const FAILED_ROOM: usize = 128;
+
 /// An external call an agent waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -138,8 +144,11 @@ pub(crate) enum Status {
     Waiting,
     /// Commits the invocation's writes.
     Done,
-    /// A trap. Discards the invocation's writes.
+    /// A trap, or a broken rule. Discards the invocation's writes.
     Failed,
+    /// The partition had no room for what the step did. Discards the writes too. Never what a
+    /// worker returns.
+    Refused,
 }
 
 /// An agent's next step, for a worker to run (see [`Workers`](crate::Workers)).
@@ -203,7 +212,8 @@ impl Job {
             .chain(changes.clone())
             .map(|(key, value)| pair_footprint(key, value))
             .sum();
-        if upper <= MAX_STATE {
+        let limit = MAX_STATE - FAILED_ROOM;
+        if upper <= limit {
             return true;
         }
         let mut writes: BTreeMap<_, _> = changes.collect();
@@ -214,7 +224,7 @@ impl Job {
         for (key, value) in writes {
             size += pair_footprint(key, value);
         }
-        size <= MAX_STATE
+        size <= limit
     }
 }
 
@@ -327,7 +337,7 @@ impl Agent {
     }
 
     /// Applies a journaled step without running any code. If the step ends an invocation, returns
-    /// the event it handled and what it wrote, which is nothing unless it finished.
+    /// the event it handled and what that writes: if it failed, only that it did.
     pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
         self.response = None;
         self.uncertain = false;
@@ -346,7 +356,15 @@ impl Agent {
                     }
                 }
             }
-            Status::Failed => self.history = History::default(),
+            Status::Failed | Status::Refused => {
+                self.history = History::default();
+                let how = if step.status == Status::Failed {
+                    "failed"
+                } else {
+                    "refused"
+                };
+                writes.insert(FAILED.into(), format!("{} {how}", step.time));
+            }
         }
         let event = self.inbox.pop_front()?;
         // A single burst must not leave a large allocation on every idle agent.
@@ -570,7 +588,7 @@ impl Agent {
         match status {
             Status::Waiting => calls == 1,
             Status::Done => calls == 0,
-            Status::Failed => false,
+            Status::Failed | Status::Refused => false,
         }
     }
 }

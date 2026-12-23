@@ -91,7 +91,7 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
     out.push(match status {
         Status::Waiting => 0,
         Status::Done => 1,
-        Status::Failed => 2,
+        Status::Failed | Status::Refused => 2,
     });
     for output in outputs {
         match output {

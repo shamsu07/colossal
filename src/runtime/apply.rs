@@ -371,7 +371,7 @@ pub(super) fn apply(
             return settle(agent, step, backlog, usage);
         }
         AgentRecord::Rejected(ran) => {
-            let step = restore(agent, ran).abort();
+            let step = restore(agent, ran).refuse();
             return settle(agent, step, backlog, usage);
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog, usage),
@@ -393,7 +393,7 @@ pub(super) fn apply(
     State::new()
 }
 
-/// Returns what the step wrote, which is nothing unless it finished an invocation.
+/// Returns what the step wrote, which is nothing unless it ended an invocation.
 pub(super) fn settle(
     agent: &mut Agent,
     step: Step,

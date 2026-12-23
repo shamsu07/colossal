@@ -43,7 +43,7 @@ fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
 #[test]
 fn the_state_limit_counts_replacements_once() {
     let mut agent = agent();
-    let value = "x".repeat(MAX_STATE - 65);
+    let value = "x".repeat(MAX_STATE - FAILED_ROOM - 65);
     let job = agent
         .start(|| Ok(State::from([("a".into(), value)])))
         .unwrap()
@@ -59,6 +59,26 @@ fn the_state_limit_counts_replacements_once() {
         job.answer(Status::Done, vec![put("a"), put("b")]).status,
         Status::Done
     );
+}
+
+#[test]
+fn a_full_state_still_has_room_to_say_that_an_invocation_failed() {
+    for status in [Status::Failed, Status::Refused] {
+        let mut agent = agent();
+        let (_, writes) = agent
+            .settle(Step {
+                response: None,
+                time: i64::MAX,
+                seed: [0; 32],
+                status,
+                outputs: vec![],
+            })
+            .unwrap();
+        let [(key, value)] = writes.iter().collect::<Vec<_>>()[..] else {
+            panic!("only the failure is written")
+        };
+        assert!(pair_footprint(key, value) <= FAILED_ROOM, "{value}");
+    }
 }
 
 #[test]

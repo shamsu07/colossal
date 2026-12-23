@@ -516,7 +516,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
             kind::UNCERTAIN => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
             kind::OLD_REJECTED => Record::Agent(
                 AgentId(record.u64()?),
-                AgentRecord::Step(decode_step(record)?.abort()),
+                AgentRecord::Step(decode_step(record)?.refuse()),
             ),
             kind::RAN => Record::Agent(
                 AgentId(record.u64()?),

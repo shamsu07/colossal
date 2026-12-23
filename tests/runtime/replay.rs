@@ -40,7 +40,7 @@ fn run(runtime: &mut Runner, rounds: u64) -> u64 {
         }
         assert!(runtime.run().unwrap().is_empty());
     }
-    assert!(runtime.state(AgentId(4)).unwrap().is_empty());
+    assert!(runtime.state(AgentId(4)).unwrap()["rt.failed"].ends_with(" failed"));
     rounds * 6
 }
 

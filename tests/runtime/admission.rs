@@ -39,10 +39,12 @@ fn an_invocation_that_never_finishes_releases_its_queue_and_replays() {
     }
     assert!(runtime.run().unwrap().is_empty());
     drop(runtime);
-    let expected = BTreeMap::from([("good".into(), "good".into())]);
     let mut restored = open(&path, &[&wasm]);
     assert!(restored.run().unwrap().is_empty());
-    assert_eq!(restored.state(id).unwrap(), expected);
+    let state = restored.state(id).unwrap();
+    assert_eq!(state["good"], "good");
+    assert!(state["rt.failed"].ends_with(" refused"));
+    assert_eq!(state.len(), 2, "no writes of the first event");
     drop(restored);
     let mut workers = Workers::new(Path::new(WORKER));
     let agents = [(id, TENANT, Template::new(&wasm))];

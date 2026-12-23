@@ -108,7 +108,7 @@ impl Runtime {
             // The worker outcome still belongs to replay. Never publish an effect or
             // commit writes from a step the partition lacked room to keep.
             self.batch.append_rejected(id, &ran);
-            step.abort()
+            step.refuse()
         } else {
             self.batch.append_ran(id, &ran);
             step

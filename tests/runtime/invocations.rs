@@ -301,7 +301,9 @@ fn endless_loop_runs_out_of_fuel_and_fails() {
     runtime.send(AgentId(1), b"go").unwrap();
 
     assert!(runtime.run().unwrap().is_empty());
-    assert!(runtime.state(AgentId(1)).unwrap().is_empty());
+    let state = runtime.state(AgentId(1)).unwrap();
+    assert!(state["rt.failed"].ends_with(" failed"));
+    assert_eq!(state.len(), 1);
 }
 
 #[test]

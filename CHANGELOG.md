@@ -30,6 +30,8 @@ release will list what changed for operators and for agent authors.
   408, 429 or 5xx, for up to 30 seconds.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
   operator stepped in. Embedders tell it with `Runtime::fail` or `Node::fail`.
+- An agent's state says when an invocation last ended without finishing, under `rt.failed`. Nothing
+  used to say so.
 - `colossal node ... --keep-history GIB` bounds the history that a node keeps on disk for replay.
   Without it nothing deletes any, as before. A node that has deleted some can still be backed up and
   restored, and `colossal backup` prints the entry each such partition's history starts from. Leave

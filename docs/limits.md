@@ -28,7 +28,9 @@ plus its input result and each output's payload plus 64 bytes. Once a call is an
 request costs 32 bytes, for a digest, unless it is the invocation's longest so far. An agent that
 sends its model the whole conversation again each time therefore holds about two copies of it: the
 results, and the longest request. Step 64 must finish.
-The final state can occupy 16 MiB, counting each distinct key and value plus 64 bytes.
+The final state can occupy 16 MiB, counting each distinct key and value plus 64 bytes. The last
+128 bytes are kept free for `rt.failed`, which says when an invocation last
+[ended without finishing](semantics.md#workers-and-calls).
 Repeated writes to one key count once in final state. These limits leave room in a 64 MiB
 worker request for the event, all earlier waits and an 8 MiB call result.
 
@@ -38,7 +40,7 @@ when replaying a single agent. Every replica discards the invocation's staged wr
 consumes its event and skips that step's effects. State overflow fails the invocation
 before accepting the final step. Calls or messages released by previous committed steps
 remain effective. A committed input receipt alone cannot establish that an invocation
-succeeded.
+succeeded. One that didn't is in the agent's state, under `rt.failed`.
 
 ## Node and transfer budgets
 

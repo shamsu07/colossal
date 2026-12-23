@@ -58,8 +58,8 @@ impl Step {
         self.response.as_ref().map_or(0, Response::len) + outputs_footprint(&self.outputs)
     }
 
-    pub(crate) fn abort(mut self) -> Self {
-        self.status = Status::Failed;
+    pub(crate) fn refuse(mut self) -> Self {
+        self.status = Status::Refused;
         self.outputs = Vec::new();
         self
     }

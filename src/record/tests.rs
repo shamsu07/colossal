@@ -253,9 +253,9 @@ fn a_step_that_an_older_log_rejected_still_reads() {
         put_u64s(out, [1]);
         encode_step(out, &step);
     });
-    let aborted = AgentRecord::Step(step.abort());
+    let refused = AgentRecord::Step(step.refuse());
     let decoded = decode(batch.as_bytes()).unwrap();
-    assert_eq!(decoded, [Record::Agent(AgentId(1), aborted)]);
+    assert_eq!(decoded, [Record::Agent(AgentId(1), refused)]);
 }
 
 #[test]
