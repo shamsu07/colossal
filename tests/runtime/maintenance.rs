@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use colossal::{
-    AgentId, Cluster, Node, Reply, Request, RequestId, Template, Workers, backup, restore,
+    AgentId, Cluster, Error, Node, Reply, Request, RequestId, Template, Workers, backup, restore,
 };
 
 use super::{COLOSSAL, TENANT, WORKER, tally};
@@ -149,6 +149,17 @@ fn damaged_or_incomplete_copies_never_publish() {
         assert!(!target.exists());
         fs::write(file, good).unwrap();
     }
+    let manifest = copy.join("backup.sha256");
+    let good = fs::read(&manifest).unwrap();
+    let mut newer = good.clone();
+    newer[7] = 2;
+    fs::write(&manifest, newer).unwrap();
+    assert!(matches!(
+        restore(&copy, &target),
+        Err(Error::Unsupported(_))
+    ));
+    assert!(!target.exists());
+    fs::write(manifest, good).unwrap();
     fs::remove_file(copy.join(ARCHIVE)).unwrap();
     assert!(restore(&copy, &target).is_err());
     symlink(source.join(ARCHIVE), copy.join(ARCHIVE)).unwrap();
