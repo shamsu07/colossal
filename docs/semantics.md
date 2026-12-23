@@ -110,9 +110,11 @@ The gateway tracks queued, active and undrained calls by ID. Per node it admits 
 result is limited to 8 MiB. Large replies wait for room in their gateway and in the node, which
 have [budgets](limits.md#node-and-transfer-budgets) for them. Excess work waits by agent and call ID.
 A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
-same key. It waits 100 ms the first time and twice as long each time after, up to 5 seconds, and
-gives up 30 seconds after the first attempt. Then, or at once after a redirect, any other 4xx or a
-result over 8 MiB, the call has failed.
+same key. It waits up to 100 ms the first time and twice as long each time after, up to 20 seconds.
+Each wait is cut by up to half, by the call's ID, so that calls that failed together spread out.
+Resolving the host's name and connecting to it may take 10 seconds each before that counts as a
+failure too. The gateway gives up ten minutes after the call began. Then, or at once after a
+redirect, any other 4xx or a result over 8 MiB, the call has failed.
 
 A failed call resumes its agent with an input of its own, tag 3 and the reason as text, where a
 result has tag 1. The agent decides what to do: call again, answer without it, or finish. It is

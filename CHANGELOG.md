@@ -30,7 +30,9 @@ release will list what changed for operators and for agent authors.
   it instead hands it back within about 30 seconds of that node catching up. One node could end up
   leading most partitions until the next fault.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
-  408, 429 or 5xx, for up to 30 seconds.
+  408, 429 or 5xx.
+- A call may take ten minutes, up from 30 seconds, with all its attempts. An agent can wait for a long
+  model answer, and for a provider that is gone for some minutes.
 - A tenant can have 256 calls on the way at once on each node, up from 16, and a node 1,024, up from
   64. A gateway keeps as many connections open for the next calls. Nodes and gateways raise their own
   soft limit on open files to 4,096, so give them a hard limit of at least that.

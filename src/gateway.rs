@@ -31,8 +31,9 @@ use crate::{Error, Result};
 /// The runtime must be able to journal any result we accept.
 const MAX_BODY: usize = 8 << 20;
 const MAX_RESULT: usize = 16 + 1 + 8 + MAX_BODY;
-/// How long one call may take, sending included.
-const CALL_TIME: Duration = Duration::from_secs(30);
+/// How long one call may take, with all its attempts. A model can take minutes over a long answer, and
+/// its provider's SDK waits as long by default.
+const CALL_TIME: Duration = Duration::from_mins(10);
 /// A gateway answers every call within `CALL_TIME`, made or failed. One that takes this much longer,
 /// while the node reads what it says, has stopped.
 const GRACE: Duration = Duration::from_secs(5);

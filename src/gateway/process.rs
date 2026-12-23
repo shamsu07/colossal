@@ -19,9 +19,12 @@ use crate::agent::CallId;
 use crate::record::{Reader, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
 
-/// Between a call's first two attempts. Each later wait is twice as long.
+/// How long resolving a host's name may take, and then connecting to it, before the next attempt.
+const CONNECT_TIME: Duration = Duration::from_secs(10);
+/// The most to wait between a call's first two attempts. Each later wait is twice as long.
 const RETRY_AFTER: Duration = Duration::from_millis(100);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
+/// As in the AWS SDKs: a tenant's 256 calls must not bury a provider that is coming back.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
 /// What each reply may hold without asking.
 const SMALL_REPLY: usize = 64 << 10;
 /// What the replies over `SMALL_REPLY` may hold together.
@@ -148,6 +151,8 @@ impl Gateway {
         let config = ureq::Agent::config_builder()
             // Never follow a redirect: a server must not steer a credential elsewhere.
             .max_redirects(0)
+            .timeout_resolve(Some(CONNECT_TIME))
+            .timeout_connect(Some(CONNECT_TIME))
             // Calls in step may all go to one host. A new connection costs a TLS handshake.
             .max_idle_connections(PER_TENANT)
             .max_idle_connections_per_host(PER_TENANT)
@@ -185,16 +190,17 @@ impl Gateway {
         let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
         let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
         let deadline = Instant::now() + CALL_TIME;
-        let mut wait = RETRY_AFTER;
+        let mut retries = 0;
         loop {
             if let Some(reply) = self.attempt(&uri, &endpoint.credential, id, body, deadline)? {
                 return Ok(reply);
             }
+            let wait = retry_after(id, retries);
             if deadline.saturating_duration_since(Instant::now()) <= wait {
                 return Err(Failure::Provider);
             }
             thread::sleep(wait);
-            wait = (2 * wait).min(MAX_RETRY_AFTER);
+            retries += 1;
         }
     }
 
@@ -244,5 +250,26 @@ impl Gateway {
             return Err(Failure::Oversized);
         }
         Ok(read.is_ok().then_some(Reply { body, _room: room }))
+    }
+}
+
+/// How long call `id` waits before it is tried again, after `retries` earlier times: from half of the
+/// most to all of it, by its id, which is random, so that calls that failed together spread out.
+fn retry_after(id: CallId, retries: u32) -> Duration {
+    let most = RETRY_AFTER.saturating_mul(2_u32.saturating_pow(retries));
+    let part = u32::try_from(id.0 % 1_000).expect("less than 1,000");
+    most.min(MAX_RETRY_AFTER) * (1_000 + part) / 2_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_that_fail_together_spread_out_and_slow_down() {
+        let waits = |retries| [0, 500].map(|id| retry_after(CallId(id), retries).as_millis());
+        assert_eq!(waits(0), [50, 75]);
+        assert_eq!(waits(5), [1_600, 2_400]);
+        assert_eq!(waits(100), [10_000, 15_000]);
     }
 }

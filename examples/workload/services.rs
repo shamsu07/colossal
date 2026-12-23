@@ -5,7 +5,7 @@
 //!
 //! - `error`: status 500, `limit`: status 429
 //! - `drop`: hangs up without an answer, `half`: hangs up in the middle of it
-//! - `slow`: takes 40 seconds, longer than a gateway waits
+//! - `slow`: takes 40 seconds
 //! - `huge`: an answer over 8 MiB, `junk`: one that the agent can't read
 
 use std::collections::{BTreeMap, HashSet};
