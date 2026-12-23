@@ -498,8 +498,9 @@ loop until their fuel runs out, about 150 ms, it waits 39 and 166 ms.
 - After a kill the longest commit took 1.6 s. When the leader went silent instead, clients waited
   out their 10-second reply timeout. They now leave a node after
   [2 seconds of silence](semantics.md#network-and-retries), which we haven't measured on AWS.
-- A call that takes over 30 seconds, or a reply over 8 MiB, still pauses its agent until an operator
-  steps in. An agent that crashes on a reply loses that event, and its user isn't told.
+- A call that took over 30 seconds, or a reply over 8 MiB, paused its agent until an operator stepped
+  in. An agent that crashed on a reply lost that event, and its user wasn't told. Both
+  [are told now](#every-event-accounted-for).
 - **Too many open tool loops fail.** With 300 at once, 86 were ended: each holds its whole history
   until it finishes, and a partition has room for [64 MiB](limits.md). The nodes took up to 1.8 GiB.
 
@@ -523,6 +524,42 @@ cut off at 35, and at 45 the model and tools went away for 2 s.
 - **Leaders didn't spread out again.** By the end one node led nothing and another made 84% of the
   calls. The wait of a chat for a call slot rose from about 2 s at p50 to 31 s. Nodes now
   [hand leaders back](semantics.md#partitions-and-delivery), and we haven't run the hour again since.
+
+### Every event accounted for
+
+The kernel now tells an agent that its call failed, and says in the agent's state when an event
+failed. So the users count how each event ended. One is stuck if it has neither an answer nor a
+failure in half an hour, divided by the speed, or in a minute if that is longer. Only the kernel can
+have lost it.
+
+These runs are from the Mac, at `fd0b420`, with three nodes. A node that led partitions was killed
+halfway and restarted 3 or 4 s later.
+
+| Run | Answered | Answered with a failed call | Failed | Refused | Stuck |
+|---|---:|---:|---:|---:|---:|
+| 224 agents of all seven kinds for 60 s, ten times faster, 2% of calls meet a fault | 16,247 | 55 | 470 | 0 | 0 |
+| 308 agents for 50 s, three times faster, 6% of calls slow and 2% with another fault | 6,773 | 35 | 121 | 0 | 0 |
+| 250 tool loops and a team of 20 for 40 s in one partition, 20 times faster | 7,502 | 0 | 0 | 307 | 0 |
+
+- Of the failed events, 558 are the misbehaving agents' own. The other 33 are agents that crashed on a
+  reply they couldn't read. Four runs with such replies kept the services' totals, and each had exactly
+  as many of them as crashes.
+- The driver and agents of `b7c1f73`, on the same kernel and with similar faults, called 46 agents
+  stuck, one for each reply that was over 8 MiB or unreadable.
+- **Two of twelve runs stalled, and we don't know why.** Twenty seconds or more after the restart,
+  every partition went 4 to 5 s without an answer in one run, and many clients over 10 s in the other.
+  The first lost nothing. The second ended the driver, which now waits for a leader. Other builds and
+  tests were using the Mac.
+
+To compare with the tables above, note what has changed in the agents since:
+
+- A computing event takes ten times the work, over 95% of a step's fuel and about 120 ms on the Mac.
+  In the mix `all` its users pause ten times as long. `9bb6088` still has the short steps.
+- A slow call takes 15 times as long as it would have, up to five minutes for the model. It took 40 s
+  at any speed.
+- A misbehaving agent handles its event when its user asks again. It used to get a bad event and a
+  proper one together.
+- The times and `done` leave out events that were answered with a failed call.
 
 ## Three-machine procedure
 
