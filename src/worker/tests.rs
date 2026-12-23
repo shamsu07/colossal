@@ -171,6 +171,20 @@ fn warm_dispatch_respects_the_tenant_order_and_deadline() {
 }
 
 #[test]
+fn tenants_keep_their_idle_workers_until_there_are_too_many() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+    workers.cores = 1;
+    let tenants = u64::try_from(MAX_WORKERS).unwrap() + 1;
+    for tenant in 1..=tenants {
+        workers.start(step_for(tenant, tenant)).unwrap();
+        workers.running.get_mut(&TenantId(tenant)).unwrap()[0].out = None;
+    }
+    assert_eq!(workers.running.len(), MAX_WORKERS);
+    assert!(!workers.running.contains_key(&TenantId(1)));
+}
+
+#[test]
 fn only_a_single_running_step_gets_a_bounded_poll() {
     let dir = tempfile::tempdir().unwrap();
     let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));

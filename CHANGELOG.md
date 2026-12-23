@@ -21,6 +21,8 @@ release will list what changed for operators and for agent authors.
   whole store after any compaction.
 - A node that comes back after a power cut can vote again within seconds. Its peers used to wait for
   TCP to notice that their old connections were dead, which could take a minute.
+- Up to 64 worker processes stay ready between steps. A node with more tenants than twice its cores
+  used to spend its time starting workers.
 - The journal ends in zeros, and each batch starts with a mark, on a page of its own. This build
   opens the version 2 journals that earlier builds wrote and rewrites them as version 3, which
   those builds refuse. Take a backup first if you may need to go back.

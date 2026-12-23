@@ -14,7 +14,7 @@ eight partitions can hold 512 MiB of charged events and mail across all tenants.
 | Uncommitted records in a partition | 64 MiB admission threshold | New input and job starts pause. Already running steps, responses and reconciliation markers can add bytes beyond this threshold. |
 | A partition's log while a checkpoint syncs | 64 MiB admission threshold | New input and job starts pause, as above. A follower drops appends until the checkpoint is done, and the leader sends them again. |
 | Capability grants in a partition | 100,000 | A fresh grant gets `Busy`. Existing keyed retries keep their handles while in the retry window. There is no revocation yet. |
-| Worker processes per pool | Up to 16 running, up to twice the running limit including idle processes | At most one additional wave waits. |
+| Worker processes per pool | One running per core, up to 16. Up to 64 including idle processes | At most one additional wave waits. A tenant without a process takes the place of the one idle longest. |
 
 A proposal splits into entries between operations after 32 MiB. An invocation step and
 all messages it sends stay in one entry. Each entry releases its own effects and receipts

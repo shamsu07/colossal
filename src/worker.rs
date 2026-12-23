@@ -44,6 +44,9 @@ use queue::Queue;
 
 // One running and one queued wave, each with its own copies of state and history.
 const MAX_CORES: usize = 16;
+/// Processes at once, idle ones included. An idle one costs memory, but a tenant that lost its own
+/// waits for a new one to start and compile its agents again.
+const MAX_WORKERS: usize = 64;
 const MAX_TEMPLATES: usize = 128;
 const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 const IDLE_TIME: Duration = Duration::from_secs(30);
@@ -317,7 +320,7 @@ impl Workers {
 
     /// A burst across many tenants must not leave a process per tenant.
     fn make_room(&mut self) {
-        if self.running.values().map(Vec::len).sum::<usize>() < 2 * self.cores {
+        if self.running.values().map(Vec::len).sum::<usize>() < MAX_WORKERS {
             return;
         }
         let oldest = self
