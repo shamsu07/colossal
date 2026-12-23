@@ -24,7 +24,7 @@ use super::connection::{self, Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use super::writer::{self, Barrier, Work, Writer};
-use crate::gateway::Gateways;
+use crate::gateway::{Gateways, raise_open_files};
 use crate::journal::JournalSample;
 use crate::worker::Workers;
 use crate::{Call, Error, Result};
@@ -61,6 +61,7 @@ impl Node {
 
     fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
+        raise_open_files()?;
         let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
         let result = Writer::run(writer::persist, |writer| {
             self.run_server(server, worker, gateways, writer)

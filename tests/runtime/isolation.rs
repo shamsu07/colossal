@@ -39,8 +39,8 @@ fn an_agent_reaches_only_agents_it_holds_a_capability_for() {
 /// What a worker prints once it has locked itself down.
 const READY: &str = r"printf '\000\000\000\000\000\000\000\000'";
 
-/// A stand-in for the worker program, which runs `script`.
-fn fake_worker(dir: &Path, script: &str) -> String {
+/// A stand-in for the worker program, or for the gateway's, which runs `script`.
+pub(super) fn fake_worker(dir: &Path, script: &str) -> String {
     let program = dir.join("worker");
     fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();

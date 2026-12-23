@@ -13,7 +13,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CALL_TIME, Failure, MAX_BODY, code, secure_uri};
+use super::{CALL_TIME, Failure, MAX_BODY, PER_TENANT, code, raise_open_files, secure_uri};
 use crate::Result;
 use crate::agent::CallId;
 use crate::record::{Reader, read_frame, write_frame};
@@ -31,6 +31,7 @@ const MAX_REPLIES: usize = 64 << 20;
 /// node sends on stdin, each on a thread of its own, and answers each on stdout as it returns,
 /// until stdin closes.
 pub fn serve_gateway() -> Result<()> {
+    raise_open_files()?;
     lock_down(Sandbox::Gateway)?;
     write_frame(&mut io::stdout().lock(), &[])?;
     let mut requests = io::stdin().lock();
@@ -144,8 +145,17 @@ struct Endpoint {
 
 impl Gateway {
     fn new(mut endpoints: Reader<'_>) -> Result<Self> {
-        // Never follow a redirect: a server must not steer a credential elsewhere.
-        let config = ureq::Agent::config_builder().max_redirects(0).build();
+        let config = ureq::Agent::config_builder()
+            // Never follow a redirect: a server must not steer a credential elsewhere.
+            .max_redirects(0)
+            // Calls in step may all go to one host. A new connection costs a TLS handshake.
+            .max_idle_connections(PER_TENANT)
+            .max_idle_connections_per_host(PER_TENANT)
+            // Every connection holds its buffers, twice over with TLS, even while it is idle. One
+            // must take a response's head whole, which may be 64 KiB.
+            .input_buffer_size(64 << 10)
+            .output_buffer_size(16 << 10)
+            .build();
         let mut gateway = Self {
             http: config.into(),
             endpoints: HashMap::new(),

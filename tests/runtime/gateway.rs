@@ -1,15 +1,19 @@
 //! Gateway processes making agents' calls.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal::{CallId, Gateways};
+use colossal::{CallId, Client, Cluster, Gateways};
+use rustix::process::{Resource, getrlimit, setrlimit};
 
+use super::isolation::fake_worker;
 use super::*;
 
 const CREDENTIAL: &str = "s3cr3t-token";
@@ -63,6 +67,16 @@ fn api(answer: impl Fn(u64, &mut &TcpStream) + Send + Sync + 'static) -> String 
     url
 }
 
+/// Lets this process hold its side of the connections that a test makes.
+fn raise_open_files() {
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.unwrap_or(1_024).min(1_024);
+    if limit.current.is_some_and(|current| current < wanted) {
+        limit.current = Some(wanted);
+        setrlimit(Resource::Nofile, limit).unwrap();
+    }
+}
+
 /// Waits until `count` is `expected`, and a little longer to see that it goes no further.
 fn settles_at(count: &AtomicUsize, expected: usize) {
     let started = Instant::now();
@@ -76,9 +90,6 @@ fn settles_at(count: &AtomicUsize, expected: usize) {
 
 #[test]
 fn a_node_uses_its_tenant_endpoint_file() {
-    use colossal::{Client, Cluster};
-    use std::process::Command;
-
     let dir = tempfile::tempdir().unwrap();
     let wasm = dir.path().join("counter.wasm");
     let config = dir.path().join("providers");
@@ -257,15 +268,15 @@ fn duplicate_calls_keep_one_slot_while_queued_and_in_flight() {
     let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
     let capacity = gateways.capacity();
-    // Fill all sixteen active slots before pumping the pipes. Call 17 must wait.
-    for id in 1..=17 {
+    // One more than a tenant's slots, so the last must wait.
+    for id in 1..=257 {
         let item = call(id, TENANT, b"amount");
         gateways.start(item.clone()).unwrap();
         gateways.start(item).unwrap();
     }
-    assert_eq!(gateways.capacity(), capacity - 17);
+    assert_eq!(gateways.capacity(), capacity - 257);
     assert!(matches!(
-        gateways.start(call(17, TENANT, b"other")),
+        gateways.start(call(257, TENANT, b"other")),
         Err(Error::CallFailed(_))
     ));
     let mut received = Vec::new();
@@ -278,8 +289,8 @@ fn duplicate_calls_keep_one_slot_while_queued_and_in_flight() {
         }
     }
     received.sort_unstable();
-    assert_eq!(received, (1..=17).map(CallId).collect::<Vec<_>>());
-    assert_eq!(keys.lock().unwrap().len(), 17);
+    assert_eq!(received, (1..=257).map(CallId).collect::<Vec<_>>());
+    assert_eq!(keys.lock().unwrap().len(), 257);
 }
 
 #[test]
@@ -431,4 +442,76 @@ fn large_replies_wait_for_room_and_all_arrive() {
             assert!(body.iter().all(|&each| each == byte));
         }
     }
+}
+
+#[test]
+fn hundreds_of_slow_calls_run_at_once_and_the_next_use_their_connections() {
+    const CALLS: usize = 200;
+    raise_open_files();
+    let begun = AtomicUsize::new(0);
+    let connections = Arc::new(Mutex::new(HashSet::new()));
+    let seen = Arc::clone(&connections);
+    let url = api(move |_, stream| {
+        seen.lock().unwrap().insert(stream.peer_addr().unwrap());
+        let started = Instant::now();
+        // No call returns until as many as its round has are here.
+        let round = begun.fetch_add(1, Ordering::Relaxed) / CALLS + 1;
+        while begun.load(Ordering::Relaxed) < round * CALLS {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
+            .unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let program = fake_worker(
+        dir.path(),
+        &format!(r#"ulimit -Sn 64; exec {COLOSSAL} "$@""#),
+    );
+    let mut gateways = Gateways::new(Path::new(&program));
+    gateways.add_endpoint(TENANT, "slow", &url, CREDENTIAL);
+    let capacity = gateways.capacity();
+    for round in 0..2 {
+        for id in 0..CALLS {
+            let id = u64::try_from(round * CALLS + id).unwrap();
+            gateways.start(call(id, TENANT, b"slow")).unwrap();
+        }
+        while gateways.capacity() < capacity {
+            for (_, result) in gateways.wait().unwrap() {
+                assert_eq!(result.unwrap(), b"1");
+            }
+        }
+    }
+    assert_eq!(connections.lock().unwrap().len(), CALLS);
+}
+
+#[test]
+fn a_node_serves_more_connections_than_it_may_open_files_at_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = dir.path().join("counter.wasm");
+    fs::write(&wasm, COUNTER).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut node = Command::new("/bin/sh")
+        .args(["-c", r#"ulimit -Sn 40; exec "$@""#, "sh", COLOSSAL, "node"])
+        .arg(dir.path().join("node"))
+        .args(["1", "0", &format!("1={address}")])
+        .arg(format!("1:1:{}", wasm.display()))
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let cluster = Cluster {
+            depth: 0,
+            nodes: [(1, address)].into(),
+        };
+        let mut clients: Vec<_> = (0..60).map(|_| Client::new(cluster.clone())).collect();
+        for client in &mut clients {
+            client.state(AgentId(1)).unwrap();
+        }
+    });
+    let _ = node.kill();
+    node.wait().unwrap();
+    result.unwrap();
 }

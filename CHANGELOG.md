@@ -31,6 +31,9 @@ release will list what changed for operators and for agent authors.
   leading most partitions until the next fault.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
   408, 429 or 5xx, for up to 30 seconds.
+- A tenant can have 256 calls on the way at once on each node, up from 16, and a node 1,024, up from
+  64. A gateway keeps as many connections open for the next calls. Nodes and gateways raise their own
+  soft limit on open files to 4,096, so give them a hard limit of at least that.
 - Replies to calls count toward a node's memory by their real size, where each call used to reserve
   8 MiB. A gateway process takes in at most 64 MiB of large replies at once.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an

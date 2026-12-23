@@ -105,8 +105,8 @@ Register only providers that deduplicate `Idempotency-Key` atomically and return
 result for the entire recovery window. A crash after remote acceptance and before local
 commit can cause another HTTP attempt. A stable key alone cannot prevent duplicate charges.
 
-The gateway tracks queued, active and undrained calls by ID. Per node it admits 256 calls and
-64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
+The gateway tracks queued, active and undrained calls by ID. Per node it admits 1,024 calls and
+64 MiB of requests, and a tenant has at most 256 calls on the way. Each request or
 result is limited to 8 MiB. Large replies wait for room in their gateway and in the node, which
 have [budgets](limits.md#node-and-transfer-budgets) for them. Excess work waits by agent and call ID.
 A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the

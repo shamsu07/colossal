@@ -21,6 +21,7 @@ use std::{fmt, io, mem};
 
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
+use rustix::process::{Resource, getrlimit, setrlimit};
 
 use crate::agent::{Call, CallId, TenantId};
 use crate::child::Child;
@@ -35,13 +36,19 @@ const CALL_TIME: Duration = Duration::from_secs(30);
 /// A gateway answers every call within `CALL_TIME`, made or failed. One that takes this much longer,
 /// while the node reads what it says, has stopped.
 const GRACE: Duration = Duration::from_secs(5);
-/// One thread per active call. A tenant can't occupy all of them.
-const MAX_ACTIVE: usize = 64;
+/// Calls from `start` until their results are collected, on the way and queued.
+const MAX_PENDING: usize = 1_024;
+const MAX_PENDING_BYTES: usize = 64 << 20;
+/// A tenant's calls on the way, each on a thread of its gateway. A tenant can't take all the slots.
+const PER_TENANT: usize = 256;
+/// Past this many gateways, starting one stops those that are idle.
+const MAX_IDLE: usize = 64;
 /// Replies the node may hold, those for a busy partition included, before it stops reading more.
 const MAX_REPLY_BYTES: usize = 512 << 20;
-const PER_TENANT: usize = 16;
-const MAX_PENDING: usize = 256;
-const MAX_PENDING_BYTES: usize = 64 << 20;
+/// Enough for a node's 1,024 connections and the two pipes of each of 1,024 gateways, and for a
+/// gateway's connections, in use and idle, and its lookups of names. Systems often start a process
+/// with 256 or 1,024, and let it ask for more.
+const OPEN_FILES: u64 = 4_096;
 
 /// Makes agents' calls beside the caller's loop, in a gateway process per tenant that holds only
 /// that tenant's endpoints.
@@ -53,7 +60,9 @@ pub struct Gateways {
     /// A call retains its slot and key until its result is collected.
     pending: HashMap<CallId, Call>,
     pending_bytes: usize,
-    queued: VecDeque<CallId>,
+    /// Calls that wait for their tenant to have fewer on the way. Few tenants can be at that limit,
+    /// so a turn of the caller's loop costs little however many calls wait.
+    queued: HashMap<TenantId, VecDeque<CallId>>,
     results: Vec<(CallId, Result<Vec<u8>>)>,
     /// The bytes of replies collected that their partitions have yet to take.
     retained: usize,
@@ -114,7 +123,7 @@ impl Gateways {
             running: HashMap::new(),
             pending: HashMap::new(),
             pending_bytes: 0,
-            queued: VecDeque::new(),
+            queued: HashMap::new(),
             results: Vec::new(),
             retained: 0,
         }
@@ -193,18 +202,20 @@ impl Gateways {
         if self.capacity() == 0 || bytes > room {
             return Err(Error::Busy);
         }
-        let id = call.id;
+        let (id, tenant) = (call.id, call.tenant);
         self.pending_bytes += bytes;
-        if !self.endpoints.contains_key(&call.tenant) {
+        if !self.endpoints.contains_key(&tenant) {
             self.results.push((id, Err(Failure::Missing.error())));
             self.pending.insert(id, call);
             return Ok(());
         }
-        self.queued.push_back(id);
+        self.queued.entry(tenant).or_default().push_back(id);
         self.pending.insert(id, call);
         if let Err(error) = self.dispatch() {
-            // The new call was last in the queue. A startup error leaves it undispatched.
-            self.queued.retain(|queued| *queued != id);
+            // The new call was last in its queue. A startup error leaves it undispatched.
+            if let Some(queued) = self.queued.get_mut(&tenant) {
+                queued.retain(|queued| *queued != id);
+            }
             self.pending.remove(&id);
             self.pending_bytes -= bytes;
             return Err(error);
@@ -294,34 +305,38 @@ impl Gateways {
         }
     }
 
+    /// Sends each tenant's queued calls as far as it has slots.
     pub(crate) fn dispatch(&mut self) -> Result<()> {
-        let mut active: usize = self.running.values().map(|gateway| gateway.out.len()).sum();
-        for _ in 0..self.queued.len() {
-            if active == MAX_ACTIVE {
-                break;
-            }
-            let id = self.queued[0];
-            let call = &self.pending[&id];
-            if self.running.len() == MAX_ACTIVE && !self.running.contains_key(&call.tenant) {
+        self.queued.retain(|_, queued| !queued.is_empty());
+        for (tenant, queued) in &mut self.queued {
+            if self.running.len() >= MAX_IDLE && !self.running.contains_key(tenant) {
                 self.running.retain(|_, gateway| !gateway.out.is_empty());
             }
-            let gateway = match self.running.entry(call.tenant) {
+            let gateway = match self.running.entry(*tenant) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(Running::start(
-                    &self.program,
-                    &self.endpoints[&call.tenant],
-                )?),
+                Entry::Vacant(entry) => {
+                    entry.insert(Running::start(&self.program, &self.endpoints[tenant])?)
+                }
             };
-            if gateway.out.len() == PER_TENANT {
-                self.queued.rotate_left(1);
-                continue;
+            while gateway.out.len() < PER_TENANT
+                && let Some(id) = queued.pop_front()
+            {
+                gateway.send(id, &self.pending[&id].request);
             }
-            gateway.send(id, &call.request);
-            self.queued.pop_front();
-            active += 1;
         }
         Ok(())
     }
+}
+
+/// Lets this process open `OPEN_FILES`, or as many as the system allows it.
+pub(crate) fn raise_open_files() -> io::Result<()> {
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.unwrap_or(OPEN_FILES).min(OPEN_FILES);
+    if limit.current.is_some_and(|current| current < wanted) {
+        limit.current = Some(wanted);
+        setrlimit(Resource::Nofile, limit)?;
+    }
+    Ok(())
 }
 
 impl fmt::Debug for Gateways {
@@ -331,7 +346,6 @@ impl fmt::Debug for Gateways {
             .field("program", &self.program)
             .field("running", &self.running.len())
             .field("pending", &self.pending.len())
-            .field("queued", &self.queued.len())
             .finish_non_exhaustive()
     }
 }

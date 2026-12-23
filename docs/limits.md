@@ -56,7 +56,9 @@ previously created with greater depth need their original build and layout.
 | Scope | Limit | Pressure response |
 |---|---|---|
 | Pending write receipts | 4,096 per node, including duplicate retries | New sends and grants return `Busy`. |
-| Gateway calls | 256 slots and 64 MiB of requests per node, including calls with retained replies | Additional calls wait by ID. Shared capacity can fill across partitions. |
+| Gateway calls | 1,024 slots and 64 MiB of requests per node, including calls with retained replies. 256 calls on the way per tenant. | Additional calls wait by ID. Shared capacity can fill across partitions. |
+| Gateway processes | One per tenant with calls on the way, and up to 64 including idle ones | Starting one more stops the idle ones. |
+| Open files | A node and each gateway raise their soft limit to 4,096, or to the hard limit if that is lower | A node that cannot open a worker's or gateway's pipes stops. It leaves new connections waiting. |
 | Gateway replies in the node | 512 MiB per node, counting the replies that wait for a busy partition, plus the one being read from each gateway | Stop reading from gateways until partitions take some. |
 | Replies in a gateway process | 64 MiB for replies over 64 KiB, plus 64 KiB for every other call | A larger reply waits until its bytes are free: its `Content-Length`, or 8 MiB if it gives none. It holds them until the node has read it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
