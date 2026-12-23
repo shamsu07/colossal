@@ -313,7 +313,7 @@ mod tests {
         drop(store);
         recover(&path, 5, 0, 8).unwrap();
         recover(&path, 5, 0, 8).unwrap();
-        let mut store = Store::open(&path, 5, 0, 8, 8).unwrap();
+        let store = Store::open(&path, 5, 0, 8, 8).unwrap();
         assert!(store.state(AgentId(1)).unwrap().is_empty());
         let small = State::from([("a".into(), "é".into()), ("雪".into(), String::new())]);
         let mut count = 0;

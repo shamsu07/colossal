@@ -152,14 +152,8 @@ impl Store {
 
     /// What agent `id`'s finished invocations wrote.
     pub(crate) fn state(&self, id: AgentId) -> Result<State, Error> {
-        let table = if let Some(table) = self.table.get() {
-            table
-        } else {
-            let table = self.database.begin_read()?.open_table(STATE)?;
-            self.table.get_or_init(|| table)
-        };
         let mut state = State::new();
-        for pair in table.range((id.0, "")..)? {
+        for pair in self.table()?.range((id.0, "")..)? {
             let (key, value) = pair?;
             let (agent, key) = key.value();
             if agent != id.0 {
@@ -178,25 +172,35 @@ impl Store {
     /// Calls `visit` with each agent that has state, and its state, in order of agent.
     /// Return false and stop the scan as soon as the visitor refuses a row.
     pub(crate) fn each(
-        &mut self,
+        &self,
         mut visit: impl FnMut(AgentId, State) -> bool,
     ) -> Result<bool, Error> {
-        self.flush()?;
-        let transaction = self.database.begin_read()?;
-        let table = transaction.open_table(STATE)?;
-        let mut current: Option<(AgentId, State)> = None;
-        for pair in table.iter()? {
-            let (key, value) = pair?;
-            let (agent, key) = key.value();
-            if let Some((id, state)) = current.take_if(|(id, _)| id.0 != agent)
-                && !visit(id, state)
-            {
+        let mut from = Some(0);
+        while let Some(start) = from {
+            let stored = self.table()?.range((start, "")..)?.next().transpose()?;
+            let stored = stored.map(|(key, _)| AgentId(key.value().0));
+            let waiting = [&*self.syncing, &self.recent].map(|writes| {
+                let (&id, _) = writes.range(AgentId(start)..).next()?;
+                Some(id)
+            });
+            let Some(id) = waiting.into_iter().flatten().chain(stored).min() else {
+                break;
+            };
+            let state = self.state(id)?;
+            if !state.is_empty() && !visit(id, state) {
                 return Ok(false);
             }
-            let (_, state) = current.get_or_insert_with(|| (AgentId(agent), State::new()));
-            state.insert(key.to_owned(), value.value().to_owned());
+            from = id.0.checked_add(1);
         }
-        Ok(current.is_none_or(|(id, state)| visit(id, state)))
+        Ok(true)
+    }
+
+    fn table(&self) -> Result<&ReadOnlyTable<(u64, &'static str), &'static str>, Error> {
+        if let Some(table) = self.table.get() {
+            return Ok(table);
+        }
+        let table = self.database.begin_read()?.open_table(STATE)?;
+        Ok(self.table.get_or_init(|| table))
     }
 
     /// Sets each agent's keys to the values it is paired with, which entries through `index` wrote.
@@ -417,6 +421,37 @@ mod tests {
         assert!(store.syncing.is_empty(), "the database has them");
         assert_eq!(store.state(AgentId(1)).unwrap()["a"], "3");
         assert_eq!(store.state(AgentId(2)).unwrap()["a"], "1");
+    }
+
+    #[test]
+    fn a_scan_finds_every_agent_while_a_checkpoint_syncs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store"), 5, 0, 0, 0).unwrap();
+        let old = || state(&[("a", "1")]);
+        store.write(1, [1, 2, 5].map(|id| (AgentId(id), old())).to_vec());
+        store.checkpoint(1).sync(0, 1, b"").unwrap();
+        store.write(2, vec![(AgentId(2), state(&[("b", "2")]))]);
+        store.write(2, vec![(AgentId(3), old())]);
+        let checkpoint = store.checkpoint(2);
+        store.write(3, vec![(AgentId(3), state(&[("a", "3")]))]);
+        store.write(3, vec![(AgentId(4), State::new())]);
+        store.write(3, vec![(AgentId(u64::MAX), old())]);
+
+        let mut found = Vec::new();
+        let scan = store.each(|id, state| {
+            found.push((id.0, state));
+            true
+        });
+        assert!(scan.unwrap());
+        let expected = [
+            (1, old()),
+            (2, state(&[("a", "1"), ("b", "2")])),
+            (3, state(&[("a", "3")])),
+            (5, old()),
+            (u64::MAX, old()),
+        ];
+        assert_eq!(found, expected);
+        drop(checkpoint);
     }
 
     #[test]
