@@ -198,7 +198,8 @@ through a power cut.
 Every row is outside the bare-metal bound: with one client by 24–28 µs at p50 and 54–75 µs at p99.
 A client sends again as soon as it is answered, so with 64 of them the median is about 64 divided by
 the rate: 100 µs would take some 640,000 commits a second. One event loop per node is far from that,
-and G3.2 doesn't say what rate counts as heavy.
+and G3.2 doesn't say what rate counts as heavy. For v1 the [roadmap](roadmap.md#freeze-criteria)
+counts 64 clients as heavy load.
 
 ### One shared SSD
 
