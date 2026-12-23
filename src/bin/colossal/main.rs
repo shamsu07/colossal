@@ -53,43 +53,8 @@ fn main() -> Result<()> {
             println!("colossal {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [command, dir, id, depth, nodes, agents @ ..] if command == "node" => {
-            let id = parse(id);
-            let cluster = Cluster {
-                nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
-                depth: parse(depth),
-            };
-            let (tls, agents) = match agents {
-                [flag, dir, rest @ ..] if flag == "--tls" => (Some(Path::new(dir)), rest),
-                _ => (None, agents),
-            };
-            let mut gateways = Gateways::new(&env::current_exe()?);
-            let agents = match agents {
-                [flag, file, agents @ ..] if flag == "--idempotent-endpoints" => {
-                    gateways.add_endpoints(&fs::read_to_string(file)?)?;
-                    agents
-                }
-                _ => agents,
-            };
-            let (history, agents) = match agents {
-                [flag, gib, rest @ ..] if flag == "--keep-history" => {
-                    (Some(parse::<u64>(gib)), rest)
-                }
-                _ => (None, agents),
-            };
-            let mut node = Node::open(Path::new(dir), id, cluster)?;
-            if let Some(gib) = history {
-                node.keep_history(gib.saturating_mul(1 << 30));
-            }
-            let mut templates = HashMap::new();
-            for agent in agents {
-                let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
-                node.add(agent, tenant, &template)?;
-            }
-            match tls {
-                Some(dir) => node.serve_tls(&worker()?, gateways, dir),
-                None => node.serve(&worker()?, gateways),
-            }
+        [command, dir, id, depth, nodes, rest @ ..] if command == "node" => {
+            serve(Path::new(dir), parse(id), parse_cluster(depth, nodes), rest)
         }
         [command, from, to] if command == "backup" => {
             let starts = colossal::backup(Path::new(from), Path::new(to))?;
@@ -107,6 +72,28 @@ fn main() -> Result<()> {
             replay(journal, parse(depth), agents)
         }
         _ => usage(),
+    }
+}
+
+fn serve(dir: &Path, id: u64, cluster: Cluster, mut args: &[String]) -> Result<()> {
+    let tls = take_option(&mut args, "--tls");
+    let mut gateways = Gateways::new(&env::current_exe()?);
+    if let Some(file) = take_option(&mut args, "--idempotent-endpoints") {
+        gateways.add_endpoints(&fs::read_to_string(file)?)?;
+    }
+    let history: Option<u64> = take_option(&mut args, "--keep-history").map(parse);
+    let mut node = Node::open(dir, id, cluster)?;
+    if let Some(gib) = history {
+        node.keep_history(gib.saturating_mul(1 << 30));
+    }
+    let mut templates = HashMap::new();
+    for agent in args {
+        let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
+        node.add(agent, tenant, &template)?;
+    }
+    match tls {
+        Some(dir) => node.serve_tls(&worker()?, gateways, Path::new(dir)),
+        None => node.serve(&worker()?, gateways),
     }
 }
 
@@ -269,6 +256,24 @@ fn external_call(request: &[u8]) -> Vec<u8> {
 fn usage() -> ! {
     eprintln!("{USAGE}");
     process::exit(2)
+}
+
+/// The value of the option `name`, if it comes next in `args`.
+fn take_option<'a>(args: &mut &'a [String], name: &str) -> Option<&'a str> {
+    let [flag, value, rest @ ..] = *args else {
+        return None;
+    };
+    (flag == name).then(|| {
+        *args = rest;
+        value.as_str()
+    })
+}
+
+fn parse_cluster(depth: &str, nodes: &str) -> Cluster {
+    Cluster {
+        nodes: nodes.split(',').map(|node| pair(node, '=')).collect(),
+        depth: parse(depth),
+    }
 }
 
 fn parse<T: FromStr>(text: &str) -> T {

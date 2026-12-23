@@ -82,7 +82,7 @@ done:     10000 of 10000 agents counted to 2 in 1.26s
 ```
 
 The elapsed time above is from one run. The check is that **every counter reaches 2**.
-See the [demo driver](src/main.rs) and the counter in [Rust](agents/counter/src/lib.rs)
+See the [demo driver](src/bin/colossal/main.rs) and the counter in [Rust](agents/counter/src/lib.rs)
 or [Go](agents/counter-go/main.go).
 
 ## Run a cluster
