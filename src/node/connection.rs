@@ -230,13 +230,13 @@ mod tests {
 
     #[test]
     fn a_dialled_connection_sends_once_the_other_end_accepts() {
-        let open = |stream| Connection::open(stream, &Pool::new(), &Pool::new(), None).unwrap();
+        let open = |stream| Connection::open(stream, &Pool::new(), &Pool::new(), None);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let start = Instant::now();
         let stream = dial(&address).unwrap();
         assert!(fcntl_getfd(&stream).unwrap().contains(FdFlags::CLOEXEC));
-        let mut connection = open(stream);
+        let mut connection = open(stream).unwrap();
         connection.send(&[7]);
         while !connection.unsent.bytes().is_empty() {
             assert!(connection.receive(&mut [0; 16]) && connection.flush());
@@ -246,8 +246,7 @@ mod tests {
         assert_eq!(read_frame(&mut accepted, MAX_FRAME).unwrap(), [7]);
 
         drop(listener);
-        if let Ok(stream) = dial(&address) {
-            let mut refused = open(stream);
+        if let Ok(mut refused) = dial(&address).and_then(open) {
             while refused.receive(&mut [0; 16]) {
                 assert!(start.elapsed() < Duration::from_secs(5));
             }

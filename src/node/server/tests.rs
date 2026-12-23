@@ -125,7 +125,7 @@ fn a_peer_that_goes_silent_is_dialled_again() {
     write_frame(&mut stream, &request.encode()).unwrap();
     while server.peers[&peer].heard == start {
         assert!(start.elapsed() < SILENCE);
-        server.dialled = true;
+        server.wait(std::iter::empty(), start + SILENCE).unwrap();
         server.receive(&mut node).unwrap();
     }
 
@@ -137,7 +137,7 @@ fn a_peer_that_goes_silent_is_dialled_again() {
     let returned = TcpListener::bind("127.0.0.1:0").unwrap();
     server.nodes.insert(peer, returned.local_addr().unwrap());
     server.connect(peer);
-    returned.accept().unwrap();
+    let _accepted = returned.accept().unwrap();
     server.receive(&mut node).unwrap();
     assert!(server.peers.contains_key(&peer));
 }
