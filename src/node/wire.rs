@@ -111,41 +111,7 @@ impl Request {
                 put_partition(&mut out, *partition);
                 out.extend(message.encode_to_vec());
             }
-            Self::Mail(Mail::Message {
-                from,
-                to,
-                seq,
-                agent,
-                letter,
-            }) => {
-                out.push(request::MESSAGE);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend(seq.to_le_bytes());
-                out.extend(agent.0.to_le_bytes());
-                put_letter(&mut out, letter);
-            }
-            Self::Mail(Mail::Ack {
-                from,
-                to,
-                through,
-                rooms,
-            }) => {
-                out.push(request::ACK);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend(through.to_le_bytes());
-                put_rooms(&mut out, rooms);
-            }
-            Self::Mail(Mail::Blocked { from, to, tenants }) => {
-                out.push(request::BLOCKED);
-                put_partition(&mut out, *from);
-                put_partition(&mut out, *to);
-                out.extend((tenants.len() as u64).to_le_bytes());
-                for tenant in tenants {
-                    out.extend(tenant.0.to_le_bytes());
-                }
-            }
+            Self::Mail(mail) => put_mail(&mut out, mail),
             Self::Send {
                 request,
                 agent,
@@ -302,6 +268,47 @@ impl Reply {
             reply::PREVIEW => Self::Preview(Some(Preview::decode(&mut frame)?)),
             _ => return Err(corrupt("reply kind")),
         })
+    }
+}
+
+/// A mail's kind byte, then its body.
+fn put_mail(out: &mut Vec<u8>, mail: &Mail) {
+    match mail {
+        Mail::Message {
+            from,
+            to,
+            seq,
+            agent,
+            letter,
+        } => {
+            out.push(request::MESSAGE);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend(seq.to_le_bytes());
+            out.extend(agent.0.to_le_bytes());
+            put_letter(out, letter);
+        }
+        Mail::Ack {
+            from,
+            to,
+            through,
+            rooms,
+        } => {
+            out.push(request::ACK);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend(through.to_le_bytes());
+            put_rooms(out, rooms);
+        }
+        Mail::Blocked { from, to, tenants } => {
+            out.push(request::BLOCKED);
+            put_partition(out, *from);
+            put_partition(out, *to);
+            out.extend((tenants.len() as u64).to_le_bytes());
+            for tenant in tenants {
+                out.extend(tenant.0.to_le_bytes());
+            }
+        }
     }
 }
 

@@ -11,15 +11,17 @@
 //! Integers are little-endian; byte strings carry a `u64` length. Workers are sent steps in the
 //! same encoding, and processes frame what they send each other as a byte string.
 
+mod decode;
 mod fields;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use decode::decode;
 pub(crate) use fields::{
     Reader, decode_inputs, decode_outcome, decode_step, encode_inputs, encode_outcome, encode_step,
     put_bytes, put_event, put_letter, put_partition, put_rooms, read_frame, write_frame,
 };
-use fields::{corrupt, decode_ran, put_ran, put_u64s};
+use fields::{put_ran, put_u64s};
 
 use std::{fmt, io};
 
@@ -428,144 +430,4 @@ pub(crate) fn metadata_len(bytes: &[u8]) -> Result<usize> {
         }
     }
     Ok(bytes.len())
-}
-
-pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
-    let mut entry = Reader(bytes);
-    let mut records = Vec::new();
-    while !entry.0.is_empty() {
-        let mut record = Reader(entry.bytes()?);
-        records.push(match record.byte()? {
-            kind::EVENT => {
-                Record::Agent(AgentId(record.u64()?), AgentRecord::Event(record.event()?))
-            }
-            kind::STEP => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Step(decode_step(record)?),
-            ),
-            kind::GRANT => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Grant {
-                    handle: Handle(record.u64()?),
-                    target: AgentId(record.u64()?),
-                    tenant: TenantId(record.u64()?),
-                },
-            ),
-            kind::RECEIVED => Record::Received {
-                from: record.partition()?,
-                seq: record.u64()?,
-                agent: AgentId(record.u64()?),
-                event: record.event()?,
-            },
-            kind::ACKED => Record::Acked {
-                to: record.partition()?,
-                through: record.u64()?,
-                rooms: record.rooms()?,
-            },
-            kind::INPUT => Record::Input {
-                request: RequestId(u128::from_le_bytes(record.array()?)),
-                agent: AgentId(record.u64()?),
-                event: record.bytes()?.to_vec(),
-            },
-            kind::SENT => Record::Sent {
-                sender: AgentId(record.u64()?),
-                tenant: TenantId(record.u64()?),
-                handle: Handle(record.u64()?),
-                to: AgentId(record.u64()?),
-                to_tenant: TenantId(record.u64()?),
-                message: record.bytes()?.to_vec(),
-            },
-            kind::REFUSED => Record::Refused {
-                from: record.partition()?,
-                seq: record.u64()?,
-                sender: AgentId(record.u64()?),
-                handle: Handle(record.u64()?),
-                message: record.bytes()?.to_vec(),
-            },
-            kind::STATE => {
-                let agent = AgentId(record.u64()?);
-                let mut state = State::new();
-                while !record.0.is_empty() {
-                    state.insert(record.string()?, record.string()?);
-                }
-                Record::Agent(agent, AgentRecord::State(state))
-            }
-            kind::REQUEST => Record::Request {
-                request: RequestId(record.u128()?),
-                digest: record.array()?,
-                handle: if record.0.is_empty() {
-                    None
-                } else {
-                    Some(Handle(record.u64()?))
-                },
-            },
-            kind @ kind::OUTBOX..=kind::INBOX => Record::Channel(record.channel(kind)?),
-            kind::BINDING => Record::Binding(
-                AgentId(record.u64()?),
-                TenantId(record.u64()?),
-                record.array()?,
-            ),
-            kind::ANSWER => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Response(Response::Answer(record.bytes()?.to_vec())),
-            ),
-            kind::FAILED => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Response(Response::Failed(record.string()?)),
-            ),
-            kind::UNCERTAIN => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
-            kind::OLD_REJECTED => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Step(decode_step(record)?.refuse()),
-            ),
-            kind::RAN => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Ran(decode_ran(record)?),
-            ),
-            kind::REJECTED => Record::Agent(
-                AgentId(record.u64()?),
-                AgentRecord::Rejected(decode_ran(record)?),
-            ),
-            _ => return Err(corrupt("unknown record kind")),
-        });
-    }
-    Ok(records)
-}
-
-impl Reader<'_> {
-    fn channel(&mut self, kind: u8) -> Result<ChannelRecord> {
-        Ok(match kind {
-            kind::OUTBOX => ChannelRecord::Outbox {
-                to: self.partition()?,
-                acked: self.u64()?,
-            },
-            kind::UNACKED => ChannelRecord::Unacked {
-                tenant: match self.byte()? {
-                    0 => None,
-                    1 => Some(TenantId(self.u64()?)),
-                    _ => return Err(corrupt("unknown credit")),
-                },
-                agent: AgentId(self.u64()?),
-                letter: self.letter()?,
-            },
-            kind::CREDIT => ChannelRecord::Credit {
-                to: self.partition()?,
-                tenant: TenantId(self.u64()?),
-                sent: self.u64()?,
-                acked: self.u64()?,
-                limit: self.u64()?,
-            },
-            kind::HELD => ChannelRecord::Held {
-                tenant: TenantId(self.u64()?),
-                agent: AgentId(self.u64()?),
-                to_tenant: TenantId(self.u64()?),
-                letter: self.letter()?,
-            },
-            kind::INBOX => ChannelRecord::Inbox {
-                from: self.partition()?,
-                last: self.u64()?,
-            },
-            _ => return Err(corrupt("unknown channel record")),
-        })
-    }
 }
