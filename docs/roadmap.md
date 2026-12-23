@@ -1,6 +1,6 @@
 # Roadmap
 
-**Stage 10 is in progress. Four of the five freeze gates are met.** The [architecture](design/architecture.md)
+**Stage 10 is in progress. All five freeze gates are met.** The [architecture](design/architecture.md)
 defines the targets. The [production checklist](#before-production) also covers the operator
 work needed for 1.0.0. The [measurements](measurements.md) come from three machines on AWS and from
 one Mac.
@@ -13,7 +13,7 @@ one Mac.
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. At [full load](measurements.md#memory-at-full-load) on AWS, a node and its workers take 0.6 GiB with small events and up to 2.2 GiB with 1 MiB ones, and queues stay within their limits and drain. A follower [catches up](measurements.md#recovery-on-three-machines) on a partition with a full queue and on one with 1 GiB of state, during load. | Met for loads like these. A follower of a large partition that keeps logging over 256 MiB per copy waits until the load eases. |
 | Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and sandbox tests on macOS. The worker and gateway isolation drills pass on Linux 6.8, 6.12, 6.17 and 7.0. | Met for the [supported kernels](linux-checks.md#supported-kernels), Linux 6.8 and later on x86-64. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. Five [power cuts](measurements.md#faults-and-recovery) on AWS, four during load, lost nothing. The recovered voter then had to take part, which found a slow reconnect that is now fixed. | Met for machines that keep their disks. |
-| Data compatibility | [Backup and restore](storage.md) of three stopped voters. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
+| Data compatibility | [Backup and restore on AWS](measurements.md#backup-and-restore-on-aws): three stopped nodes, each restored on another machine, with every count right. The same from version 2 journals. Tests check that other journal and backup versions are refused, and agents bound to another execution profile. | Met for the [formats listed](storage.md#what-the-formats-support) on network disks. There is no conversion for other layouts and profiles. |
 
 ## Stages
 
@@ -33,7 +33,8 @@ one Mac.
 ## Stage 10
 
 The cluster works as [semantics](semantics.md) describes: partitions, retries, workers, external
-calls, admission, recovery and offline replay. What remains is the evidence below.
+calls, admission, recovery and offline replay. The freeze gates have their evidence. What remains is
+the [production checklist](#before-production).
 
 ### Load and failure testing
 

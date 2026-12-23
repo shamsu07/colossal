@@ -403,6 +403,34 @@ partitions, gave 32,200 commits a second with p50 at 1.83–1.85 ms and p99 at 3
 The system logs show no shutdown before any of the cuts. An EC2 stop doesn't test a drive that loses
 its own write cache, since the volume keeps what it has accepted.
 
+### Backup and restore on AWS
+
+The [recovery drill](storage.md#recovery-drill) on the [AWS machines](#three-machines-on-aws), at
+`0f46b34`, with two tenants on eight partitions. We killed a cluster that had acknowledged 1,259,509
+inputs, backed up each node, and restored each backup on another machine, with the node's ID and TLS
+files.
+
+| Step | Each node |
+|---|---:|
+| Files of the stopped node | 586–610 MiB |
+| Backup | 9.0–9.1 s |
+| Restore | 13.0–14.5 s |
+| Replay of all 1,000 agents | 39–41 s |
+
+The backups left the originals as they were. On each node replay ran all 1,259,509 steps again, and none
+diverged. It reported up to 17 entries at the end of a partition as unverified, since the kill came
+before the node had noted their commit. The restored cluster had every count right and took another
+1,241,585 inputs. With one node killed, every count was right again and the other two took 1,077,975
+more.
+
+We did the same with two shorter loads, and every count was right each time:
+
+- **From an older build.** `041e278` wrote version 2 journals with 141,122 inputs. This build backed
+  them up, restored and replayed them, and went on. The older build then refused the restored node's
+  journal, which was now version 3.
+- **On three kernels.** The machines ran Linux 6.8, 6.12 and 6.17, and took 32,038 commits a second with
+  p50 at 1.85 ms and p99 at 3.90 ms.
+
 ## Three-machine procedure
 
 Use the [Linux preflight and trial procedure](linux-checks.md) with three named machines and separate
