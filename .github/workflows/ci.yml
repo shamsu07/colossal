@@ -35,11 +35,15 @@ jobs:
           COLOSSAL_LOAD_CLIENTS: "4"
           COLOSSAL_LOAD_SECONDS: "2"
         run: cargo test --locked --test runtime load::authenticated_restart -- --ignored --exact --nocapture
-      - name: Check the counter agent
-        working-directory: agents/counter
+      - name: Check the example agents
         run: |
-          cargo fmt --check
-          cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+          for agent in counter workload; do
+            (
+              cd "agents/$agent"
+              cargo fmt --check
+              cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+            )
+          done
 
   simulation:
     runs-on: ubuntu-latest
