@@ -557,6 +557,8 @@ To compare with the tables above, note what has changed in the agents since:
   In the mix `all` its users pause ten times as long. `9bb6088` still has the short steps.
 - A slow call takes 15 times as long as it would have, up to five minutes for the model. It took 40 s
   at any speed.
+- A stream is one model call, whose answer comes in 100 pieces over 4 to 30 s. Its user reads it
+  [as it arrives](semantics.md#watching-a-reply). It used to be 24 calls.
 - A misbehaving agent handles its event when its user asks again. It used to get a bad event and a
   proper one together.
 - The times and `done` leave out events that were answered with a failed call.

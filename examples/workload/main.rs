@@ -42,9 +42,9 @@ const USAGE: &str = "usage: workload agents MIX WASM | endpoints ADDRESS | \
                      drive MIX SECONDS SPEED DEPTH ID=HOST:PORT,... [TLS_DIR,...]";
 
 /// `chat` makes one model call with its history. `tools` makes 24 calls in turn, to the model and
-/// to tools. `stream` polls for an answer in 24 pieces. `document` reads megabytes. `crunch` only
-/// computes. `team` passes a message to the next agent. `rogue` breaks its limits the first time
-/// that it gets an event, and handles it when its user asks again.
+/// to tools. `stream` makes one model call, and its user reads the answer as it arrives. `document`
+/// reads megabytes. `crunch` only computes. `team` passes a message to the next agent. `rogue`
+/// breaks its limits the first time that it gets an event, and handles it when its user asks again.
 const KINDS: [&str; 7] = [
     "chat", "tools", "stream", "document", "crunch", "team", "rogue",
 ];
@@ -75,7 +75,8 @@ fn main() -> Result<()> {
         ["endpoints", address] => {
             for tenant in 1..=KINDS.len() {
                 for service in services::NAMES {
-                    println!("{tenant}\t{service}\thttp://{address}/{service}\tfake");
+                    let streams = if service == "stream" { "\tstream" } else { "" };
+                    println!("{tenant}\t{service}\thttp://{address}/{service}\tfake{streams}");
                 }
             }
             Ok(())

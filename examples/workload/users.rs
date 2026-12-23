@@ -38,6 +38,8 @@ struct Sample {
     outcome: Outcome,
     /// Until the event was committed.
     sent: Duration,
+    /// Until its user saw the first of the answer, which only a `stream` shows before the end.
+    first: Duration,
     /// Until its user saw how it ended.
     seen: Duration,
     /// Between the agent's first and last step, less what the services took.
@@ -56,7 +58,16 @@ struct Seat {
     /// What `rt.failed` said when the last event ended. The times in it are the leaders', so the
     /// user looks for a change and compares them with no other clock.
     failed: Option<String>,
+    reading: Reading,
     turn: Turn,
+}
+
+/// What a user has read of an answer while it arrives.
+#[derive(Default)]
+struct Reading {
+    stream: u64,
+    text: Vec<u8>,
+    began: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +173,7 @@ fn seat(kind: &Kind, speed: f64, client: &mut Client) -> Result<Vec<Vec<Seat>>> 
             argument,
             sequence: 1,
             failed: None,
+            reading: Reading::default(),
             turn: Turn::Pause(now + arrival),
         });
     }
@@ -184,6 +196,7 @@ fn play(
                 Turn::Pause(_) if now >= pace.until => return false,
                 Turn::Pause(at) if now >= at => {
                     let busy = ask(&mut client, kind, seat, pace.patience);
+                    seat.reading = Reading::default();
                     let every = Duration::from_millis(5);
                     seat.turn = Turn::Wait {
                         since: now,
@@ -201,12 +214,23 @@ fn play(
                     every,
                 } if now >= look => {
                     let late = since.elapsed() > pace.patience;
-                    if let Some((outcome, state)) = ended(&mut client, seat, late) {
+                    let arrives =
+                        kind.name == "stream" && seat.reading.read_on(&mut client, seat.agent);
+                    let end = if arrives && !late {
+                        None
+                    } else {
+                        ended(&mut client, seat, late)
+                    };
+                    if let Some((outcome, state)) = end {
+                        if outcome == Outcome::Answered {
+                            seat.reading.check(&state);
+                        }
                         let added = number(&state, "took").saturating_sub(number(&state, "waited"));
                         let _ = samples.send(Sample {
                             kind: kind.name,
                             outcome,
                             sent,
+                            first: seat.reading.began.map_or(since.elapsed(), |at| at - since),
                             seen: since.elapsed(),
                             added: Duration::from_millis(added),
                             busy,
@@ -223,7 +247,8 @@ fn play(
                         seat.failed = state.get("rt.failed").cloned();
                         seat.turn = Turn::Pause(now + kind.pause.div_f64(pace.speed));
                     } else {
-                        let every = (every * 2).min(Duration::from_millis(250));
+                        let most = if arrives { 50 } else { 250 };
+                        let every = (every * 2).min(Duration::from_millis(most));
                         seat.turn = Turn::Wait {
                             since,
                             sent,
@@ -242,6 +267,38 @@ fn play(
             true
         });
         thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+}
+
+impl Reading {
+    /// Reads what has come since the last look. False if no answer is arriving.
+    fn read_on(&mut self, client: &mut Client, agent: AgentId) -> bool {
+        let from = self.text.len() as u64;
+        let part = match client.preview(agent, self.stream, from) {
+            Ok(Some(part)) => part,
+            Ok(None) | Err(Error::Busy | Error::NotServing) => return false,
+            Err(err) => panic!("agent {agent}: {err}"),
+        };
+        if part.stream != self.stream {
+            self.stream = part.stream;
+            self.text.clear();
+        }
+        // Only a `huge` answer comes faster than its user reads, and no agent gets that.
+        let start = usize::try_from(part.offset).expect("a small answer");
+        self.text.resize(start, b'?');
+        self.text.extend(part.bytes);
+        self.began.get_or_insert_with(Instant::now);
+        true
+    }
+
+    /// The agent must have got what its user read.
+    fn check(&self, state: &State) {
+        let line = self.text.iter().position(|&byte| byte == b'\n');
+        let read = line.map_or(&[][..], |line| &self.text[line + 1..]);
+        assert!(
+            read.is_empty() || state["answer"].as_bytes().starts_with(read),
+            "a user read another answer than the agent got"
+        );
     }
 }
 
@@ -360,11 +417,13 @@ fn summarize(mix: &[Kind], samples: &[Sample], over: Duration) {
         };
         let answered = count(Outcome::Answered);
         println!(
-            "  {:<8} {answered:>7} done {:>6.1}/s | commit {} | answer {} | added {} | busy {} | \
+            "  {:<8} {answered:>7} done {:>6.1}/s | commit {} | first {} | answer {} | added {} | \
+             busy {} | \
              {} done with a failed call, {} failed, {} refused, {} stuck",
             kind.name,
             f64::from(answered) / over.as_secs_f64(),
             of(|sample| sample.sent),
+            of(|sample| sample.first),
             of(|sample| sample.seen),
             of(|sample| sample.added),
             samples.iter().map(|sample| sample.busy).sum::<u32>(),

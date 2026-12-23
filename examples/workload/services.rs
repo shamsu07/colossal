@@ -20,6 +20,8 @@ use super::Result;
 pub(super) const NAMES: [&str; 4] = ["llm", "tool", "document", "stream"];
 const FAULTS: [&str; 7] = ["error", "limit", "drop", "half", "slow", "huge", "junk"];
 const REPORT: Duration = Duration::from_secs(10);
+/// In which `stream` sends its answer, evenly over the time it takes.
+const PIECES: u32 = 100;
 
 struct Services {
     speed: f64,
@@ -79,9 +81,10 @@ impl Services {
             "llm" => (random.delay(800.0, 2_500.0, 20_000.0), (500, 4_000)),
             "tool" => (random.delay(50.0, 150.0, 5_000.0), (1_000, 64_000)),
             "document" => (random.delay(300.0, 700.0, 10_000.0), (1 << 20, 4 << 20)),
-            "stream" => (random.delay(200.0, 200.0, 1_000.0), (100, 600)),
+            "stream" => (random.delay(4_000.0, 6_000.0, 30_000.0), (2_400, 14_400)),
             _ => return Err(io::Error::other(format!("no service {service}"))),
         };
+        let streams = service == "stream";
         let fault = self.note(service, key, &mut random);
         let mut delay = Duration::from_secs_f64(delay / self.speed / 1_000.0);
         let mut size = random.between(size.0, size.1);
@@ -99,16 +102,31 @@ impl Services {
         while body.len() < usize::try_from(size).expect("a small size") {
             body.extend_from_slice(format!("{:016x} ", random.next()).as_bytes());
         }
-        thread::sleep(delay);
-        let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
+        let length = body.len();
         if fault == Some("half") {
-            body.truncate(body.len() / 2);
+            body.truncate(length / 2);
         }
-        request.get_mut().write_all(head.as_bytes())?;
-        request.get_mut().write_all(&body)
+        let client = request.get_mut();
+        write!(client, "HTTP/1.1 {status}\r\nConnection: close\r\n")?;
+        if streams {
+            write!(client, "Transfer-Encoding: chunked\r\n\r\n")?;
+            for piece in body.chunks(length.div_ceil(PIECES as usize)) {
+                thread::sleep(delay / PIECES);
+                let size = format!("{:x}\r\n", piece.len());
+                client.write_all(&[size.as_bytes(), piece, b"\r\n"].concat())?;
+            }
+            // Without the end, the gateway can tell that this is only half.
+            let end: &[u8] = if body.len() == length {
+                b"0\r\n\r\n"
+            } else {
+                b""
+            };
+            client.write_all(end)
+        } else {
+            thread::sleep(delay);
+            write!(client, "Content-Length: {length}\r\n\r\n")?;
+            client.write_all(&body)
+        }
     }
 
     /// Counts a call, and draws the fault it meets.

@@ -31,8 +31,6 @@ const DONE: i32 = 1;
 const CONTEXT: usize = 32 << 10;
 /// Rounds of a model call and a tool call. The model gets everything so far each time.
 const TOOL_ROUNDS: u32 = 12;
-/// Pieces in which a streamed answer arrives, each from a call of its own.
-const PIECES: u32 = 24;
 const SUMMARY: usize = 64 << 10;
 
 /// What an invocation has in memory while it waits.
@@ -116,10 +114,9 @@ fn start(event: &str) -> i32 {
             task.text.extend_from_slice(event.as_bytes());
             request("llm", &task.text);
         }
-        "stream" => request("stream", b"0"),
-        "document" => {
+        "stream" | "document" => {
             task.text.extend_from_slice(event.as_bytes());
-            request("document", &task.text);
+            request(&task.kind, &task.text);
         }
         "crunch" => {
             let digest = (0..argument).fold(1, mix);
@@ -170,12 +167,8 @@ fn resume(mut task: Task, body: &[u8]) -> i32 {
             }
         }
         "stream" => {
-            task.text.extend_from_slice(body);
-            if task.results == PIECES || task.failed > 0 {
-                put_bytes("answer", &task.text);
-                return finish(&task);
-            }
-            request("stream", task.results.to_string().as_bytes());
+            put_bytes("answer", body);
+            return finish(&task);
         }
         "document" if task.results == 1 && task.failed == 1 => request("document", &task.text),
         "document" => {
