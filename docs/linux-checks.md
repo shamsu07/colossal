@@ -72,8 +72,8 @@ runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
 acknowledgement rates, p50, p99 and elapsed time through verification. The
 client prints the acknowledgement statistics before it verifies execution.
 Input can arrive faster than agents run. A client that gets `Busy` sends the
-same request again 1 ms later, and its latency includes the wait. The line ends
-with how often that happened.
+same request again after 1 ms, then after twice as long each time, up to 100 ms.
+Its latency includes the wait. The line ends with how often that happened.
 A missing verification line means the batch is incomplete. The second line
 reports verified inputs per second and time after the acknowledgements.
 This interval includes reporting, drain, quorum reads and, for the final
@@ -81,6 +81,10 @@ batch, syncing the client's count manifest. For a combined rate, divide
 total timed inputs by total seconds through verification. Compare
 against G3.2 in the design. For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
+
+Events are 10 to 13 bytes. Set `COLOSSAL_LOAD_BYTES` on the client, up to 1048576,
+to pad them. Each agent keeps its last event, so its state grows with it. Use the
+same value for `load` and `verify`.
 
 For a mixed-tenant run, repeat preflight and start on fresh storage with
 `RUN=mixed-d3-trial1`, `DEPTH=3` and `TENANTS=2`. The 1,000 agent IDs alternate

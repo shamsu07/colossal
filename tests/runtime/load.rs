@@ -171,6 +171,8 @@ fn load_agent() -> Vec<u8> {
             (global $len (mut i32) (i32.const 0))
             (func (export "agent_buffer") (param $len i32) (result i32)
                 (global.set $len (local.get $len))
+                (if (i32.gt_u (local.get $len) (i32.const 65504))
+                    (then (drop (memory.grow (i32.const 16)))))
                 (i32.const 32))
             (func (export "agent_step") (result i32)
                 (local $p i32)
@@ -194,9 +196,14 @@ fn load_agent() -> Vec<u8> {
     .unwrap()
 }
 
+/// `COLOSSAL_LOAD_BYTES` pads each event to that size. An agent keeps its last event, so this
+/// sets the size of its state too.
 fn event(agent: AgentId, sequence: u32) -> String {
     assert!(sequence < 100_000_000);
-    format!("{sequence:08}/{agent}")
+    let bytes = usize::try_from(setting("COLOSSAL_LOAD_BYTES", 1, 1 << 20)).unwrap();
+    let event = format!("{sequence:08}/{agent}");
+    let padding = "-".repeat(bytes.saturating_sub(event.len()));
+    event + &padding
 }
 
 #[test]
@@ -477,9 +484,9 @@ fn verify(cluster: Cluster, expected: Counts) {
         done.send(()).unwrap();
     });
     if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-        completed.recv_timeout(Duration::from_secs(60))
+        completed.recv_timeout(Duration::from_secs(300))
     {
-        panic!("agent steps failed to drain and verify within 60 seconds");
+        panic!("agent steps failed to drain and verify within 5 minutes");
     }
     reader.join().unwrap();
 }
@@ -545,10 +552,11 @@ fn load_with(
     let inputs = f64::from(u32::try_from(count).unwrap());
     println!(
         "  clients {clients:>2}: {count} input commits in {elapsed:.3?}, {:.0} commits/s, \
-         ack p50 {:.2?}, p99 {:.2?}, {refusals} busy",
+         ack p50 {:.2?}, p99 {:.2?}, max {:.2?}, {refusals} busy",
         inputs / elapsed.as_secs_f64(),
         latencies[count.div_ceil(2) - 1],
         latencies[(count * 99).div_ceil(100) - 1],
+        latencies[count - 1],
     );
     verify(cluster.clone(), expected.clone());
     let verified = started.elapsed();
@@ -592,11 +600,13 @@ fn send_for(
         let client = client.for_agent(agent);
         let started = Instant::now();
         // Clients can send faster than agents run. The wait counts, as it does for any caller.
+        let mut pause = Duration::from_millis(1);
         while let Err(err) = client.send_once(request, agent, input.as_bytes()) {
             assert!(matches!(err, Error::Busy), "{err}");
             assert!(started.elapsed() < Duration::from_secs(60), "{err}");
             refusals += 1;
-            thread::sleep(Duration::from_millis(1));
+            thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(100));
         }
         latencies.push(started.elapsed());
     }

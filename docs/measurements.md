@@ -163,6 +163,7 @@ the clients stopped. Set these to change it:
 |---|---|
 | `COLOSSAL_LOAD_CLIENTS` | This many clients only. |
 | `COLOSSAL_LOAD_DEPTH` | `0` for one partition, `3` for eight. |
+| `COLOSSAL_LOAD_BYTES` | Pads each event, and with it each agent's state, to this size. |
 | `COLOSSAL_LOAD_SECONDS`, `COLOSSAL_LOAD_ROUNDS` | How long a batch lasts, and how many run on each cluster. |
 | `COLOSSAL_LOAD_DIRS` | Three directories separated by commas, one for each node's data. |
 
