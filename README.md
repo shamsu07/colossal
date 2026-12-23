@@ -34,16 +34,24 @@ instance and run another agent. When the answer arrives, a fresh instance replay
 the earlier steps and continues from the recorded result, even after a restart.
 
 > [!IMPORTANT]
-> **Colossal is experimental.** The current development version is [`0.1.0`](Cargo.toml).
-> We reserve `1.0.0` for the first production-ready release. The [roadmap](docs/roadmap.md)
-> tracks the remaining performance, isolation, and recovery checks on independent Linux hosts.
+> **Colossal is experimental.** The [changelog](CHANGELOG.md) says what each release does and what
+> is missing. We reserve `1.0.0` for the first production-ready one, and the
+> [roadmap](docs/roadmap.md#before-production) lists what it still needs.
 
 ## Quickstart
 
 Run **10,000 agents through a restart** on one machine. The demo simulates the external
 service locally, so you need no API key or cluster.
 
-Install [rustup](https://rustup.rs/), a C/C++ build toolchain, and the Protocol Buffers
+On [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) on x86-64, download it:
+
+```sh
+curl -LO https://github.com/shamsu07/colossal/releases/download/v0.1.0/colossal-0.1.0-x86_64-linux.tar.gz
+tar -xzf colossal-0.1.0-x86_64-linux.tar.gz
+./colossal-0.1.0-x86_64-linux/colossal demo
+```
+
+Or build it, on Linux or macOS. Install [rustup](https://rustup.rs/), a C/C++ build toolchain, and the Protocol Buffers
 compiler (`protoc`). The [toolchain file](rust-toolchain.toml) pins Rust and the Wasm target.
 
 - **macOS** — Install the Xcode Command Line Tools and run `brew install protobuf`.

@@ -1,13 +1,14 @@
 # Security
 
-Colossal is experimental. Until 1.0.0, only the latest commit on `main` gets fixes.
+Colossal is experimental. Until 1.0.0, fixes go to `main` and into the next release, and older
+releases don't get them.
 
 ## Report a vulnerability
 
 Please report it privately through
 [GitHub's security advisories](https://github.com/shamsu07/colossal/security/advisories/new),
-and don't open a public issue for it. Include the commit, the OS and kernel, and the smallest
-steps that reproduce it. A failing test or simulation seed helps a lot.
+and don't open a public issue for it. Include the release or commit, the OS and kernel, and
+the smallest steps that reproduce it. A failing test or simulation seed helps a lot.
 
 ## What we treat as a vulnerability
 

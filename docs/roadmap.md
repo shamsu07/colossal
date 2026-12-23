@@ -1,6 +1,6 @@
 # Roadmap
 
-**Stage 10 is in progress. All five freeze gates are met.** The [architecture](design/architecture.md)
+**0.1.0 is the first release, with all five freeze gates met. Stage 10 is in progress.** The [architecture](design/architecture.md)
 defines the targets. The [production checklist](#before-production) also covers the operator
 work needed for 1.0.0. The [measurements](measurements.md) come from three machines on AWS and from
 one Mac.

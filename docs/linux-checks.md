@@ -22,7 +22,8 @@ network description below.
 ## Supported kernels
 
 v1 supports Linux 6.8 and later on x86-64, with Landlock and seccomp enabled. `landlock` must be in
-`/sys/kernel/security/lsm`. A worker that can't lock itself down stops its node.
+`/sys/kernel/security/lsm`. A worker that can't lock itself down stops its node. The programs in a
+release also need glibc 2.39 or later, as in Ubuntu 24.04 and Debian 13.
 
 | Kernel | Package | Preflight and all integration tests |
 |---|---|---|
