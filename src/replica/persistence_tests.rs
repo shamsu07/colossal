@@ -177,8 +177,8 @@ fn a_pending_snapshot_keeps_its_own_durability_boundary() {
     assert_eq!(replica.applied(), 9);
 }
 
-#[test]
-fn a_new_leader_waits_for_local_application_even_if_both_peers_ack() {
+/// Node 2, just elected by node 1, with its first entry on the way to its disk.
+fn elected() -> Replica {
     let mut leader = follower();
     leader.campaign().unwrap();
     leader.advance();
@@ -193,6 +193,31 @@ fn a_new_leader_waits_for_local_application_even_if_both_peers_ack() {
     leader.advance();
     assert!(leader.is_leader());
     submit(&mut leader);
+    leader
+}
+
+#[test]
+fn a_leader_sends_one_window_of_appends_ahead_of_the_answers() {
+    let mut leader = elected();
+    leader.take_messages(false);
+    let mut reply = message(MessageType::MsgAppendResponse, leader.term());
+    reply.index = 1;
+    leader.receive(reply).unwrap();
+    for _ in 0..2 * WINDOW {
+        leader.propose(vec![7; 1 << 20]).unwrap();
+        leader.advance();
+    }
+    let appends = leader.take_messages(false);
+    let sent = appends
+        .iter()
+        .filter(|m| m.to == 1 && !m.entries.is_empty());
+    assert_eq!(sent.count(), WINDOW);
+}
+
+#[test]
+fn a_new_leader_waits_for_local_application_even_if_both_peers_ack() {
+    let mut leader = elected();
+    let term = leader.term();
     // The leader's first entry in this term is replicated before its own sync.
     let appends = leader.take_messages(false);
     for peer in [1, 3] {

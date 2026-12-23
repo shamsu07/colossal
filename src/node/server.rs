@@ -36,6 +36,9 @@ const RECONNECT: Duration = Duration::from_secs(1);
 /// How long a peer may stay silent before its connection is given up on, as in etcd. A machine that
 /// loses power doesn't close it, and once the machine is back, TCP can take a minute to notice.
 const SILENCE: Duration = Duration::from_secs(5);
+/// The bytes of messages that a group takes while its disk is busy. It holds a leader's window of
+/// 16 appends twice over, since dropping one makes Raft stop and look for where to go on.
+const READ_AHEAD: usize = 32 << 20;
 const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
@@ -530,8 +533,8 @@ impl Server {
                         peer.heard = now;
                     }
                     // Multiplexed peers can be carrying heartbeats for healthy groups.
-                    // Limit each follower to one read budget (plus a final whole frame)
-                    // behind the writer. Raft retries excess messages on its own.
+                    // Limit what each follower takes (plus a final whole frame) behind the
+                    // writer. Raft retries excess messages on its own.
                     if let Request::Raft(group, message) = &request
                         && let Some(runtime) = node.partitions.get(group)
                         && (runtime.store().is_none()
@@ -539,7 +542,7 @@ impl Server {
                     {
                         let index = usize::try_from(group.prefix).expect("local partition");
                         let bytes = &mut self.read_ahead[index];
-                        if *bytes >= READ_BUDGET {
+                        if *bytes >= READ_AHEAD {
                             continue;
                         }
                         *bytes += frame.len();

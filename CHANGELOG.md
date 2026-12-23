@@ -26,6 +26,9 @@ release will list what changed for operators and for agent authors.
   leader's disk is busy, ready sockets only, buffered store writes, and compaction beside commits.
   The [measurements](docs/measurements.md) have the numbers. On Linux, mount the data volume with
   [`lazytime`](docs/storage.md#journal-writer).
+- Large events no longer stall a partition. A follower takes 32 MiB of a group's entries while its
+  disk is busy, where it used to drop what came after 256 KiB, and a leader sends at most 16 appends
+  ahead of the answers.
 - Steps start faster. A worker keeps their memory mapped and clears it between steps.
 - `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a
   directory of its own.

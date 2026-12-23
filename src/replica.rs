@@ -38,6 +38,10 @@ use crate::journal::{Saved, Write};
 use crate::{Error, Result};
 
 const ELECTION_TICKS: usize = 10;
+/// How many appends a peer may leave unanswered, of 1 MiB or one larger entry each. raft-rs allows
+/// 256 by default, more than a connection buffers or a follower takes while its disk is busy
+/// (`READ_AHEAD` in `node::server`), and an append lost there costs a heartbeat and a round trip.
+const WINDOW: usize = 16;
 
 /// The exact boundary handed to the journal. Later Ready records can arrive
 /// before the disk reports success, including a replacement snapshot.
@@ -119,6 +123,7 @@ impl Replica {
             check_quorum: true,
             read_only_option: ReadOnlyOption::Safe,
             max_size_per_msg: 1 << 20,
+            max_inflight_msgs: WINDOW,
             ..Config::default()
         };
         let node = RawNode::new(&config, storage, &Logger::root(Discard, o!()))?;

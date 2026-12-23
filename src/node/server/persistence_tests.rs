@@ -9,7 +9,7 @@ use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
 
 use super::*;
 use crate::journal::history;
-use crate::record::{RequestId, put_bytes};
+use crate::record::{RequestId, put_bytes, write_frame};
 use crate::testing::COUNTER;
 use crate::{AgentId, Cluster, Partition, Template, TenantId};
 
@@ -247,7 +247,7 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
         node.start_sync(writer, &mut server)?;
         node.next_sync = Instant::now() + 2 * LIMIT;
         node.receive(0, append(groups[0], 2))?;
-        server.read_ahead[0] = READ_BUDGET;
+        server.read_ahead[0] = READ_AHEAD;
         let mut frames = Vec::new();
         put_bytes(&mut frames, &append(groups[0], 3).encode());
         put_bytes(&mut frames, &append(groups[1], 1).encode());
@@ -280,6 +280,49 @@ fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
         release.send(()).unwrap();
         finish(&mut node, writer)?;
         assert_eq!(acks(&mut node), [(groups[0], 2), (groups[1], 1)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_follower_takes_a_window_of_large_appends_during_a_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, cluster) = follower(dir.path());
+    let mut server = Server::bind(2, &cluster.nodes, None).unwrap();
+    let mut socket = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    let request = |index, data| {
+        let mut message = append(index, data);
+        message.commit = 1;
+        Request::Raft(Partition::ALL, Box::new(message))
+    };
+    stalled(|writer, release| {
+        node.receive(0, request(1, Vec::new()))?;
+        node.start_sync(writer, &mut server)?;
+        node.next_sync = Instant::now() + 2 * LIMIT;
+        let leader = std::thread::spawn(move || {
+            for index in 2..=17 {
+                let frame = request(index, vec![0; 1 << 20]).encode();
+                write_frame(&mut socket, &frame).unwrap();
+            }
+            socket
+        });
+        let deadline = Instant::now() + LIMIT;
+        while server.read_ahead[0] < 16 << 20 {
+            assert!(Instant::now() < deadline);
+            server.wait(writer.poll_fds(0).into_iter(), deadline)?;
+            server.receive(&mut node)?;
+        }
+        leader.join().unwrap();
+        for _ in 0..2 {
+            release.send(()).unwrap();
+            finish(&mut node, writer)?;
+            node.start_sync(writer, &mut server)?;
+        }
+        let acks = node.take_messages();
+        let Some((1, Request::Raft(_, ack))) = acks.last() else {
+            panic!("no answer")
+        };
+        assert_eq!((ack.index, ack.reject), (17, false));
         Ok(())
     });
 }
