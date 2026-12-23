@@ -22,7 +22,7 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 
 use self::history::History;
-pub(crate) use self::history::{Ran, Step};
+pub(crate) use self::history::{Ran, Response, Step};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,7 +53,7 @@ pub struct Handle(pub u64);
 
 pub type State = BTreeMap<String, String>;
 
-// Together with one event and one result, these fit a 64 MiB worker request.
+// Together with a history, an event and a result, a state fits a 64 MiB worker request.
 pub(crate) const MAX_STATE: usize = 16 << 20;
 pub(crate) const MAX_OUTPUTS: usize = 4096;
 
@@ -154,7 +154,7 @@ pub struct Job {
     /// The invocation's steps so far, which the worker runs again first.
     pub(crate) replay: Vec<Step>,
     /// The input of the new step: `None` for the event.
-    pub(crate) result: Option<Vec<u8>>,
+    pub(crate) response: Option<Response>,
     pub(crate) time: i64,
     /// Random, so it also tells this step from any other.
     pub(crate) seed: [u8; 32],
@@ -221,7 +221,7 @@ impl Job {
 /// The step an agent has out: what it will journal with the worker's answer.
 struct Out {
     bytes: usize,
-    result: Option<Vec<u8>>,
+    response: Option<Response>,
     time: i64,
     seed: [u8; 32],
 }
@@ -236,10 +236,10 @@ pub(crate) struct Agent {
     inbox: VecDeque<Event>,
     /// Of the open invocation.
     history: History,
-    /// A gateway could not establish an outcome. Pause automatic reissue until reconciled.
+    /// The host could not establish an outcome. Pause automatic reissue until reconciled.
     uncertain: bool,
     /// Delivered, but not yet run.
-    result: Option<Vec<u8>>,
+    response: Option<Response>,
     /// Boxed, so an idle agent pays only a pointer for it.
     out: Option<Box<Out>>,
 }
@@ -308,7 +308,7 @@ impl Agent {
             inbox: VecDeque::new(),
             history: History::default(),
             uncertain: false,
-            result: None,
+            response: None,
             out: None,
         }
     }
@@ -329,7 +329,7 @@ impl Agent {
     /// Applies a journaled step without running any code. If the step ends an invocation, returns
     /// the event it handled and what it wrote, which is nothing unless it finished.
     pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
-        self.result = None;
+        self.response = None;
         self.uncertain = false;
         let mut writes = State::new();
         match step.status {
@@ -360,22 +360,18 @@ impl Agent {
         *self = Self::new(self.id, self.tenant, self.template.clone());
     }
 
-    pub(crate) fn deliver(&mut self, id: CallId, result: &[u8], room: usize) -> Result<()> {
-        // A late answer never needs space. Do not keep retrying it under pressure.
+    /// Fails unless the agent waits on call `id`.
+    pub(crate) fn check_waiting(&self, id: CallId) -> Result<()> {
         if self
             .pending_request()
-            .is_none_or(|(pending, _)| pending != id)
+            .is_some_and(|(pending, _)| pending == id)
         {
-            return Err(Error::NotWaiting {
-                agent: self.id,
-                call: id,
-            });
+            return Ok(());
         }
-        if result.len() > room {
-            return Err(Error::Busy);
-        }
-        self.restore_response(result.to_vec());
-        Ok(())
+        Err(Error::NotWaiting {
+            agent: self.id,
+            call: id,
+        })
     }
 
     /// Starts the agent's next step, if it has input and no step out. `state` reads what the
@@ -384,8 +380,8 @@ impl Agent {
         if self.out.is_some() {
             return Ok(None);
         }
-        let result = match self.result.take() {
-            Some(result) => Some(result),
+        let response = match self.response.take() {
+            Some(response) => Some(response),
             None if self.history.steps().is_empty() && !self.inbox.is_empty() => None,
             None => return Ok(None),
         };
@@ -396,7 +392,7 @@ impl Agent {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
         let job = self
-            .job(state()?, result.clone(), time, seed)
+            .job(state()?, response.clone(), time, seed)
             .expect("an invocation has its event");
         let state: usize = job
             .state
@@ -406,10 +402,10 @@ impl Agent {
         let bytes = state
             + job.event.envelope()
             + self.history_bytes()
-            + result.as_ref().map_or(0, Vec::len);
+            + response.as_ref().map_or(0, Response::len);
         self.out = Some(Box::new(Out {
             bytes,
-            result,
+            response,
             time,
             seed,
         }));
@@ -424,10 +420,16 @@ impl Agent {
     /// `state`: what the agent's finished invocations had written. `None` if the agent has no
     /// invocation open for the step.
     pub(crate) fn redo(&self, step: &Step, state: State) -> Option<Job> {
-        self.job(state, step.result.clone(), step.time, step.seed)
+        self.job(state, step.response.clone(), step.time, step.seed)
     }
 
-    fn job(&self, state: State, result: Option<Vec<u8>>, time: i64, seed: [u8; 32]) -> Option<Job> {
+    fn job(
+        &self,
+        state: State,
+        response: Option<Response>,
+        time: i64,
+        seed: [u8; 32],
+    ) -> Option<Job> {
         Some(Job {
             agent: self.id,
             tenant: self.tenant,
@@ -435,7 +437,7 @@ impl Agent {
             state,
             event: self.inbox.front()?.clone(),
             replay: self.history.steps().to_vec(),
-            result,
+            response,
             time,
             seed,
         })
@@ -447,7 +449,7 @@ impl Agent {
         let out = self.out.take_if(|out| out.seed == answer.seed)?;
         let (status, outputs) = self.judge(answer);
         Some(Step {
-            result: out.result,
+            response: out.response,
             time: out.time,
             seed: out.seed,
             status,
@@ -471,8 +473,7 @@ impl Agent {
 
     /// The agent's next step, from the log. `None` if this isn't the agent it ran in.
     pub(crate) fn restore(&self, ran: Ran) -> Option<Step> {
-        let result = self.response().map(<[u8]>::to_vec);
-        self.history.restore(ran, result)
+        self.history.restore(ran, self.response().cloned())
     }
 
     /// Replay uses the same limits even when only this agent's history was requested.
@@ -493,15 +494,14 @@ impl Agent {
     }
 
     /// A snapshot can be taken after delivery, even while its continuation runs.
-    pub(crate) fn response(&self) -> Option<&[u8]> {
-        self.result
-            .as_deref()
-            .or_else(|| self.out.as_ref()?.result.as_deref())
+    pub(crate) fn response(&self) -> Option<&Response> {
+        let out = self.out.as_ref();
+        self.response.as_ref().or_else(|| out?.response.as_ref())
     }
 
-    pub(crate) fn restore_response(&mut self, result: Vec<u8>) {
+    pub(crate) fn respond(&mut self, response: Response) {
         self.uncertain = false;
-        self.result = Some(result);
+        self.response = Some(response);
     }
 
     /// Each capability the agent holds: its handle, and the agent it reaches and that agent's
@@ -548,7 +548,7 @@ impl Agent {
     }
 
     fn pending_request(&self) -> Option<(CallId, &[u8])> {
-        if self.result.is_some() || self.out.is_some() {
+        if self.response.is_some() || self.out.is_some() {
             return None;
         }
         let (seed, request) = self.history.pending()?;

@@ -137,7 +137,7 @@ impl Node {
             for (call, result) in gateways.take_results() {
                 match result {
                     Ok(result) => dispatch.results.push_back((call, result)),
-                    Err(Error::CallFailed(reason)) => self.pause_call(&call, &reason)?,
+                    Err(Error::CallFailed(reason)) => self.fail(&call, &reason)?,
                     Err(err) => return Err(err),
                 }
             }
@@ -269,7 +269,7 @@ impl Node {
             let jobs = self.take_up_to(workers.capacity())?;
             let lone_input = self.can_sync()
                 && pass == 0
-                && matches!(jobs.as_slice(), [job] if job.result.is_none()
+                && matches!(jobs.as_slice(), [job] if job.response.is_none()
                     && self.lone_input_since(previous) == Some(job.agent));
             for job in jobs {
                 workers.enqueue(job)?;
@@ -342,18 +342,6 @@ impl Node {
             )?;
         }
         out.flush()
-    }
-
-    fn pause_call(&mut self, call: &Call, reason: &str) -> Result<()> {
-        match self.runtime(call.agent).mark_uncertain(call) {
-            Ok(()) => eprintln!(
-                "node {}: reconcile agent {} call {}: {reason}",
-                self.id, call.agent, call.id
-            ),
-            Err(Error::NotServing | Error::NotWaiting { .. }) => {}
-            Err(err) => return Err(err),
-        }
-        Ok(())
     }
 }
 

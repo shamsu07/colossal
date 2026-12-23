@@ -106,7 +106,7 @@ fn sample() -> Vec<Record> {
 /// Records found only in snapshots.
 fn snapshot_sample(elsewhere: Partition) -> Vec<Record> {
     let step = Step {
-        result: Some(b"1".to_vec()),
+        response: Some(Response::Answer(b"1".to_vec())),
         time: 1_700_000_000_500_000_000,
         seed: [9; 32],
         status: Status::Waiting,
@@ -125,7 +125,14 @@ fn snapshot_sample(elsewhere: Partition) -> Vec<Record> {
         },
         Record::Binding(AgentId(1), TenantId(2), [4; 32]),
         Record::Agent(AgentId(1), AgentRecord::Uncertain),
-        Record::Agent(AgentId(1), AgentRecord::Response(b"done".to_vec())),
+        Record::Agent(
+            AgentId(1),
+            AgentRecord::Response(Response::Answer(b"done".to_vec())),
+        ),
+        Record::Agent(
+            AgentId(2),
+            AgentRecord::Response(Response::Failed("refused".into())),
+        ),
         Record::Channel(ChannelRecord::Outbox {
             to: elsewhere,
             acked: 5,
@@ -226,13 +233,16 @@ fn records_decode_as_they_were_encoded() {
 #[test]
 fn the_encoding_never_changes() {
     let bytes = encode(&sample());
-    assert_eq!((bytes.len(), crc32fast::hash(&bytes)), (1294, 889_088_781));
+    assert_eq!(
+        (bytes.len(), crc32fast::hash(&bytes)),
+        (1326, 3_053_463_924)
+    );
 }
 
 #[test]
 fn a_step_that_an_older_log_rejected_still_reads() {
     let step = Step {
-        result: None,
+        response: None,
         time: 5,
         seed: [7; 32],
         status: Status::Waiting,

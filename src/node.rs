@@ -413,7 +413,8 @@ impl Node {
     }
 
     /// Inspect a call that needs reconciliation on the serving replica. This diagnostic is
-    /// local. Supply a verified provider result with [`Node::resume`] and propose it.
+    /// local. Supply a verified provider result with [`Node::resume`], or what went wrong with
+    /// [`Node::fail`], and propose it.
     pub fn uncertain_call(&mut self, id: AgentId) -> Result<Option<Call>> {
         self.check_running()?;
         self.runtime(id).uncertain_call(id)
@@ -424,6 +425,16 @@ impl Node {
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
         self.check_running()?;
         match self.runtime(call.agent).resume(call, result) {
+            Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Tells the agent that `call` failed, as [`Runtime::fail`] does, and drops a late failure as
+    /// [`Node::resume`] drops a late result.
+    pub fn fail(&mut self, call: &Call, reason: &str) -> Result<()> {
+        self.check_running()?;
+        match self.runtime(call.agent).fail(call, reason) {
             Ok(()) | Err(Error::NotWaiting { .. } | Error::NotServing) => Ok(()),
             Err(err) => Err(err),
         }

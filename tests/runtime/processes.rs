@@ -55,6 +55,16 @@ impl Nodes {
         tenants: u64,
         authenticated: bool,
     ) -> Self {
+        Self::prepare(depth, agents, tenants, authenticated).started()
+    }
+
+    /// Nodes yet to be [`started`](Nodes::started).
+    pub(super) fn prepare(
+        depth: u8,
+        agents: &[(AgentId, &[u8])],
+        tenants: u64,
+        authenticated: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         if authenticated {
             super::auth::certificates(dir.path());
@@ -79,17 +89,31 @@ impl Nodes {
                 path(program).display()
             ));
         }
-        let mut nodes = Self {
+        Self {
             dir,
             cluster,
             args,
             running: BTreeMap::new(),
             authenticated,
-        };
-        for id in 1..=3 {
-            nodes.restart(id);
         }
-        nodes
+    }
+
+    /// Has tenant 1's calls go to a provider that never answers, for as long as the listener lives.
+    pub(super) fn silent_provider(&mut self) -> TcpListener {
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let file = self.dir.path().join("endpoints");
+        fs::write(&file, format!("1\tamount\t{url}\tnone\n")).unwrap();
+        let flag = "--idempotent-endpoints".to_owned();
+        self.args.splice(2..2, [flag, file.display().to_string()]);
+        silent
+    }
+
+    pub(super) fn started(mut self) -> Self {
+        for id in 1..=3 {
+            self.restart(id);
+        }
+        self
     }
 
     /// Where node `id` keeps its data. Nodes that share a drive wait for each other's syncs, so

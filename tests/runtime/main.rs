@@ -230,3 +230,29 @@ fn conversation() -> Vec<u8> {
     )
     .unwrap()
 }
+
+/// An agent that calls out once, and keeps what comes of it at `told`: the input's tag, as a
+/// letter from A on, then its payload.
+fn asker() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "rt" "call" (func $call (param i32 i32)))
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "told")
+            (global $len (mut i32) (i32.const 0))
+            (func (export "agent_buffer") (param $len i32) (result i32)
+                (global.set $len (local.get $len))
+                (i32.const 16))
+            (func (export "agent_step") (result i32)
+                (if (i32.eqz (i32.load8_u (i32.const 16)))
+                    (then
+                        (call $call (i32.const 0) (i32.const 4))
+                        (return (i32.const 0))))
+                (i32.store8 (i32.const 16)
+                    (i32.add (i32.const 65) (i32.load8_u (i32.const 16))))
+                (call $put (i32.const 0) (i32.const 4) (i32.const 16) (global.get $len))
+                (i32.const 1)))"#,
+    )
+    .unwrap()
+}

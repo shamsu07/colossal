@@ -1,7 +1,7 @@
 //! The frames between a node and a worker, in the encoding of `record`. A request is a kind byte
 //! and its body. An answer is the attempt it answers, then the step's outcome or [`DIVERGED`].
 
-use crate::agent::{Event, Job, Output, State, Status, Step};
+use crate::agent::{Event, Job, Output, Response, State, Status, Step};
 use crate::record::{self, Reader, put_bytes};
 use crate::{Error, Result};
 
@@ -27,7 +27,7 @@ pub(super) struct Run {
     pub(super) state: State,
     pub(super) event: Event,
     pub(super) replay: Vec<Step>,
-    pub(super) result: Option<Vec<u8>>,
+    pub(super) response: Option<Response>,
     pub(super) time: i64,
     pub(super) seed: [u8; 32],
 }
@@ -61,7 +61,7 @@ pub(super) fn encode_run(attempt: u64, template: usize, job: &Job) -> Option<Vec
             return None;
         }
     }
-    record::encode_inputs(&mut run, job.result.as_deref(), job.time, job.seed);
+    record::encode_inputs(&mut run, job.response.as_ref(), job.time, job.seed);
     (run.len() <= MAX_REQUEST).then_some(run)
 }
 
@@ -76,13 +76,13 @@ pub(super) fn decode_run(mut request: Reader<'_>) -> Result<Run> {
     for _ in 0..request.u64()? {
         replay.push(record::decode_step(Reader(request.bytes()?))?);
     }
-    let (result, time, seed) = record::decode_inputs(&mut request)?;
+    let (response, time, seed) = record::decode_inputs(&mut request)?;
     Ok(Run {
         template,
         state,
         event,
         replay,
-        result,
+        response,
         time,
         seed,
     })
@@ -123,7 +123,7 @@ mod tests {
             state: State::new(),
             event: Event::Message(Vec::new()),
             replay: Vec::new(),
-            result: None,
+            response: None,
             time: 0,
             seed: [0; 32],
         };

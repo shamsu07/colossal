@@ -93,16 +93,21 @@ in a 512 MiB budget shared with retained replies. Excess work waits by agent and
 A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
 same key. It waits 100 ms the first time and twice as long each time after, up to 5 seconds, and
 gives up 30 seconds after the first attempt. Then, or at once after a redirect, any other 4xx or a
-result over 8 MiB, the server records a pause and logs IDs for reconciliation.
-Once committed, the pause survives restart and compaction. Trusted hosts can inspect
-`uncertain_call`, check the provider's
-receipt and supply a verified result via `resume` and `propose`. This is an embedding API.
-The TCP interface cannot resolve a disputed action.
+result over 8 MiB, the call has failed.
+
+A failed call resumes its agent with an input of its own, tag 3 and the reason as text, where a
+result has tag 1. The agent decides what to do: call again, answer without it, or finish. It is
+journaled like a result, so the agent hears the same after a failover and in a replay. Unless the
+reason is that no endpoint is configured, the call may have taken effect at the provider. Calling
+again makes a new call with a new key. An agent that doesn't know the tag traps, which ends that
+invocation and lets the agent take its next event.
 
 For a provider without idempotency, a trusted embedder can use `Runtime::claim_call`.
 Use a fresh token, propose the claim and wait for `Receipt::Committed(token)` before making
 one submission. Never send on an unknown receipt. A crash after commitment can leave zero
-or one physical submissions. The new leader keeps the call paused until it receives evidence.
+or one physical submissions. The new leader keeps the call paused, through restarts and
+compaction, until it receives evidence: inspect `uncertain_call`, check the provider's receipt,
+and supply the result via `resume`, or what went wrong via `fail`, and `propose`.
 This cannot revoke an earlier host's authority to send. Fence that host before authorizing
 a replacement outside the runtime. The node CLI accepts only idempotent providers.
 

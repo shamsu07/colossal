@@ -12,10 +12,18 @@ use super::{Handle, Output, Status};
 const MAX_HISTORY: usize = 16 << 20;
 const MAX_STEPS: usize = 64;
 
+/// What came of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Response {
+    Answer(Vec<u8>),
+    /// Why there is no answer. The call may still have taken effect.
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Step {
     /// `None` for the step that opens an invocation: its event is journaled when queued.
-    pub(crate) result: Option<Vec<u8>>,
+    pub(crate) response: Option<Response>,
     /// Nanoseconds since the Unix epoch.
     pub(crate) time: i64,
     pub(crate) seed: [u8; 32],
@@ -23,7 +31,7 @@ pub(crate) struct Step {
     pub(crate) outputs: Vec<Output>,
 }
 
-/// A step as the log holds it, without what the log held before it: the result it resumed with,
+/// A step as the log holds it, without what the log held before it: the response it resumed with,
 /// and the start of its request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ran {
@@ -36,9 +44,18 @@ pub(crate) struct Ran {
     pub(crate) outputs: Vec<Output>,
 }
 
+impl Response {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Answer(result) => result.len(),
+            Self::Failed(reason) => reason.len(),
+        }
+    }
+}
+
 impl Step {
     pub(crate) fn footprint(&self) -> usize {
-        self.result.as_ref().map_or(0, Vec::len) + outputs_footprint(&self.outputs)
+        self.response.as_ref().map_or(0, Response::len) + outputs_footprint(&self.outputs)
     }
 
     pub(crate) fn abort(mut self) -> Self {
@@ -79,7 +96,7 @@ impl Ran {
     }
 }
 
-/// The charge for a step beside its result.
+/// The charge for a step beside its response.
 fn outputs_footprint(outputs: &[Output]) -> usize {
     let payload = |output: &Output| match output {
         Output::Put { key, value } => key.len() + value.len(),
@@ -108,7 +125,7 @@ impl History {
         self.0.iter().map(Step::footprint).sum()
     }
 
-    /// Whether the invocation may wait after `step`, which must leave one more for the result.
+    /// Whether the invocation may wait after `step`, which must leave one more for the response.
     pub(super) fn fits(&self, step: &Step) -> bool {
         self.0.len() + 1 < MAX_STEPS && self.bytes() + step.footprint() <= MAX_HISTORY
     }
@@ -150,15 +167,15 @@ impl History {
         ran
     }
 
-    /// The step that [`History::shorten`] made `ran` of, which resumed with `result`. `None` if it
-    /// came after other steps than these.
-    pub(super) fn restore(&self, mut ran: Ran, result: Option<Vec<u8>>) -> Option<Step> {
+    /// The step that [`History::shorten`] made `ran` of, which resumed with `response`. `None` if
+    /// it came after other steps than these.
+    pub(super) fn restore(&self, mut ran: Ran, response: Option<Response>) -> Option<Step> {
         if ran.shared > 0 {
             let start = self.longest()?.get(..ran.shared)?;
             request_of(&mut ran.outputs)?.splice(..0, start.iter().copied());
         }
         Some(Step {
-            result,
+            response,
             time: ran.time,
             seed: ran.seed,
             status: ran.status,
@@ -200,7 +217,7 @@ mod tests {
 
     fn waits(request: Vec<u8>) -> Step {
         Step {
-            result: None,
+            response: None,
             time: 0,
             seed: [0; 32],
             status: Status::Waiting,

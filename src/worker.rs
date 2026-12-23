@@ -26,7 +26,7 @@ use std::{fmt, mem, thread};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
-use crate::agent::{Answer, Event, Job, Status, Template, TenantId};
+use crate::agent::{Answer, Event, Job, Response, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{Reader, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
@@ -458,7 +458,7 @@ fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
         state,
         event,
         replay,
-        result,
+        response,
         time,
         seed,
     } = protocol::decode_run(request)?;
@@ -478,20 +478,21 @@ fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
         });
     };
     for step in &replay {
-        let outcome = live.run(input(&event, step.result.as_deref()), step.time, step.seed);
+        let outcome = live.run(input(&event, step.response.as_ref()), step.time, step.seed);
         if !outcome.is_ok_and(|(status, outputs)| step.matches(status, &outputs)) {
             return Ok(Reply::Diverged);
         }
     }
     let (status, outputs) = live
-        .run(input(&event, result.as_deref()), time, seed)
+        .run(input(&event, response.as_ref()), time, seed)
         .unwrap_or((Status::Failed, Vec::new()));
     Ok(Reply::Outcome(status, outputs))
 }
 
-fn input<'a>(event: &'a Event, result: Option<&'a [u8]>) -> Input<'a> {
-    match (result, event) {
-        (Some(result), _) => Input::Result(result),
+fn input<'a>(event: &'a Event, response: Option<&'a Response>) -> Input<'a> {
+    match (response, event) {
+        (Some(Response::Answer(result)), _) => Input::Result(result),
+        (Some(Response::Failed(reason)), _) => Input::Failed(reason),
         (None, Event::Message(message)) => Input::Event(message),
         (None, Event::Bounced { handle, message }) => Input::Bounced {
             handle: *handle,

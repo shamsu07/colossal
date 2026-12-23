@@ -2,8 +2,9 @@
 //!
 //! A guest exports `memory`, `agent_buffer(len) -> ptr` and `agent_step() -> status`, where 0 means
 //! waiting on the one call the step made and 1 done. Each input is a tag byte (0 event, 1 call
-//! result, 2 bounce) and a payload. A bounce's payload is the handle the message was sent through,
-//! as a little-endian `u64`, and then the message.
+//! result, 2 bounce, 3 failed call) and a payload. A bounce's payload is the handle the message was
+//! sent through, as a little-endian `u64`, and then the message. A failed call's is the reason, as
+//! text.
 //!
 //! Only a worker runs this code. Errors here are `wasmtime::Error`, which host functions must
 //! return.
@@ -40,6 +41,7 @@ pub(super) enum Input<'a> {
     Event(&'a [u8]),
     Result(&'a [u8]),
     Bounced { handle: Handle, message: &'a [u8] },
+    Failed(&'a str),
 }
 
 pub(super) struct Live {
@@ -153,6 +155,7 @@ impl Live {
             Input::Bounced { handle, message } => {
                 [&[2], &handle.0.to_le_bytes()[..], message].concat()
             }
+            Input::Failed(reason) => [&[3], reason.as_bytes()].concat(),
         };
         let ptr = buffer.call(&mut *store, u32::try_from(input.len())?)?;
         memory.write(&mut *store, usize::try_from(ptr)?, &input)?;

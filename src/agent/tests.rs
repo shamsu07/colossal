@@ -23,7 +23,7 @@ fn agent() -> Agent {
 fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
     let mut agent = agent();
     let step = Step {
-        result: None,
+        response: None,
         time: 0,
         seed: [0; 32],
         status: Status::Waiting,
@@ -32,7 +32,8 @@ fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
     assert!(agent.fits_history(&step));
     agent.settle(step);
     let call = agent.pending_call().unwrap();
-    agent.deliver(call.id, &vec![0; 8 << 20], 8 << 20).unwrap();
+    agent.check_waiting(call.id).unwrap();
+    agent.respond(Response::Answer(vec![0; 8 << 20]));
     let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
     let answer = job.answer(Status::Waiting, vec![Output::Call(vec![])]);
     let step = agent.finish(answer).unwrap();
@@ -122,17 +123,14 @@ fn a_resumed_step_replays_the_invocation_so_far() {
     let step = agent.finish(calls_out).unwrap();
     agent.settle(step);
     let call = agent.pending_call().unwrap();
-    agent.deliver(call.id, b"1", 1).unwrap();
+    agent.respond(Response::Answer(b"1".to_vec()));
 
     let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
     assert_eq!(job.event, Event::Message(b"go".to_vec()));
     assert_eq!(job.replay.len(), 1);
-    assert_eq!(job.result.as_deref(), Some(&b"1"[..]));
+    assert_eq!(job.response, Some(Response::Answer(b"1".to_vec())));
     assert!(
-        matches!(
-            agent.deliver(call.id, b"1", 0),
-            Err(Error::NotWaiting { .. })
-        ),
+        matches!(agent.check_waiting(call.id), Err(Error::NotWaiting { .. })),
         "a repeated result can't run the step again"
     );
     let step = agent.finish(job.answer(Status::Done, Vec::new())).unwrap();

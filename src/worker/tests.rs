@@ -15,7 +15,7 @@ fn job(template: &[u8], event: &[u8], replay: Vec<Step>, result: Option<&[u8]>) 
         state: State::new(),
         event: Event::Message(event.to_vec()),
         replay,
-        result: result.map(<[u8]>::to_vec),
+        response: result.map(|result| Response::Answer(result.to_vec())),
         time: 0,
         seed: [0; 32],
     }
@@ -31,7 +31,7 @@ fn resume(first: Step) -> Reply {
 
 fn first_step(request: &[u8]) -> Step {
     Step {
-        result: None,
+        response: None,
         time: 0,
         seed: [0; 32],
         status: Status::Waiting,

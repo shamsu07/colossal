@@ -12,7 +12,9 @@ use super::{
     MAX_BACKLOG, MAX_HISTORIES, MAX_JOB_BYTES, MAX_JOBS, MAX_PENDING, MAX_QUEUE, Release, Runtime,
     SPLIT_AT,
 };
-use crate::agent::{AgentId, Answer, Call, Event, Handle, Job, State, Status, TenantId, envelope};
+use crate::agent::{
+    AgentId, Answer, Call, Event, Handle, Job, Response, State, Status, TenantId, envelope,
+};
 use crate::partition::Letter;
 use crate::store::Store;
 use crate::worker::Workers;
@@ -89,7 +91,7 @@ impl Runtime {
         };
         self.usage.job_bytes -= bytes;
         self.usage.jobs -= 1;
-        self.usage.results -= step.result.as_ref().map_or(0, Vec::len);
+        self.usage.results -= step.response.as_ref().map_or(0, Response::len);
         let messages: usize = step.messages().map(|(_, message)| envelope(message)).sum();
         let waits = step.status == Status::Waiting;
         let freed = if waits {
@@ -412,7 +414,7 @@ mod tests {
         runtime.resume(&call, b"ok").unwrap();
         assert_eq!(runtime.usage.results, 2);
         let job = runtime.take_jobs().unwrap().pop().unwrap();
-        assert_eq!(job.result.as_deref(), Some(&b"ok"[..]));
+        assert_eq!(job.response, Some(Response::Answer(b"ok".to_vec())));
         runtime.finish(job.answer(Status::Done, vec![]));
         assert_eq!(runtime.usage.results, 0);
         assert_eq!(runtime.usage.histories, 0);

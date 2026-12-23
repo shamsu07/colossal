@@ -80,6 +80,45 @@ fn restart_while_waiting_loses_nothing() {
 }
 
 #[test]
+fn an_agent_is_told_that_its_call_failed_and_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let id = AgentId(1);
+    let mut runtime = open(&path, &[&asker()]);
+    let ask = |runtime: &mut Runner| {
+        runtime.send(id, b"go").unwrap();
+        runtime.run().unwrap().remove(0)
+    };
+    let told = |runtime: &Runner| runtime.state(id).unwrap()["told"].clone();
+
+    let call = ask(&mut runtime);
+    assert!(runtime.fail(&call, &"x".repeat(1 << 11)).is_err());
+    runtime.fail(&call, "refused").unwrap();
+    assert!(
+        matches!(runtime.resume(&call, b"1"), Err(Error::NotWaiting { .. })),
+        "the agent has its response"
+    );
+    // The failure is durable before the agent runs, so it hears the same after a crash.
+    runtime.propose().unwrap();
+    drop(runtime);
+    let mut runtime = open(&path, &[&asker()]);
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(told(&runtime), "Drefused");
+
+    let call = ask(&mut runtime);
+    runtime.resume(&call, b"1").unwrap();
+    runtime.run().unwrap();
+    assert_eq!(told(&runtime), "B1");
+    drop(runtime);
+
+    let mut workers = Workers::new(Path::new(WORKER));
+    let agent = (id, TENANT, Template::new(&asker()));
+    let replay = replay(&path, Partition::ALL, &[agent], &mut workers).unwrap();
+    assert!(replay.diverged.is_empty(), "{}", replay.diverged[0]);
+    assert_eq!(replay.steps, 4);
+}
+
+#[test]
 fn a_restart_starts_from_a_snapshot_and_the_entries_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");

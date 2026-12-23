@@ -9,7 +9,7 @@ use std::mem;
 
 use super::requests::{Requests, digest_of};
 use super::{Checkpoint, Receipt, Release, Runtime, Usage};
-use crate::agent::{Agent, AgentId, Event, State, Step, envelope};
+use crate::agent::{Agent, AgentId, Event, Response, State, Step, envelope};
 use crate::partition::{Channels, Letter, Mail};
 use crate::record::{self, AgentRecord, Batch, Record};
 use crate::{Error, Result};
@@ -186,8 +186,8 @@ impl Runtime {
             for step in agent.steps() {
                 batch.append_step(id, step);
             }
-            if let Some(result) = agent.response() {
-                batch.append_response(id, result);
+            if let Some(response) = agent.response() {
+                batch.append_response(id, response);
             } else if agent.uncertain() {
                 batch.append_uncertain(id);
             }
@@ -340,7 +340,7 @@ impl Runtime {
 pub(super) fn parked_bytes(record: &AgentRecord) -> usize {
     match record {
         AgentRecord::Event(event) => event.envelope(),
-        AgentRecord::Response(result) => envelope(result),
+        AgentRecord::Response(response) => envelope(&[]) + response.len(),
         AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) => envelope(&[]) + ran.footprint(),
         AgentRecord::Step(step) => envelope(&[]) + step.footprint(),
         AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => envelope(&[]),
@@ -375,9 +375,9 @@ pub(super) fn apply(
             return settle(agent, step, backlog, usage);
         }
         AgentRecord::Step(step) => return settle(agent, step, backlog, usage),
-        AgentRecord::Response(result) => {
-            usage.results += result.len();
-            agent.restore_response(result);
+        AgentRecord::Response(response) => {
+            usage.results += response.len();
+            agent.respond(response);
         }
         AgentRecord::Uncertain => agent.mark_uncertain(),
         AgentRecord::Grant {
@@ -400,7 +400,7 @@ pub(super) fn settle(
     backlog: &mut usize,
     usage: &mut Usage,
 ) -> State {
-    usage.results -= agent.response().map_or(0, <[u8]>::len);
+    usage.results -= agent.response().map_or(0, Response::len);
     usage.histories -= agent.history_bytes();
     let ended = agent.settle(step);
     usage.histories += agent.history_bytes();

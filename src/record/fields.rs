@@ -3,7 +3,9 @@
 
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Event, Handle, MAX_OUTPUTS, Output, Ran, Status, Step, TenantId};
+use crate::agent::{
+    AgentId, Event, Handle, MAX_OUTPUTS, Output, Ran, Response, Status, Step, TenantId,
+};
 use crate::partition::{Letter, Partition};
 use crate::{Error, Result};
 
@@ -58,17 +60,26 @@ pub(crate) fn put_partition(out: &mut Vec<u8>, partition: Partition) {
 }
 
 pub(crate) fn encode_step(out: &mut Vec<u8>, step: &Step) {
-    encode_inputs(out, step.result.as_deref(), step.time, step.seed);
+    encode_inputs(out, step.response.as_ref(), step.time, step.seed);
     encode_outcome(out, step.status, &step.outputs);
 }
 
-/// What a step saw: the call result it resumed with, if any, the time and its seed.
-pub(crate) fn encode_inputs(out: &mut Vec<u8>, result: Option<&[u8]>, time: i64, seed: [u8; 32]) {
-    match result {
+/// What a step saw: the response it resumed with, if any, the time and its seed.
+pub(crate) fn encode_inputs(
+    out: &mut Vec<u8>,
+    response: Option<&Response>,
+    time: i64,
+    seed: [u8; 32],
+) {
+    match response {
         None => out.push(0),
-        Some(result) => {
+        Some(Response::Answer(result)) => {
             out.push(1);
             put_bytes(out, result);
+        }
+        Some(Response::Failed(reason)) => {
+            out.push(2);
+            put_bytes(out, reason.as_bytes());
         }
     }
     out.extend(time.to_le_bytes());
@@ -116,10 +127,10 @@ pub(super) fn put_ran(out: &mut Vec<u8>, ran: &Ran) {
 }
 
 pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
-    let (result, time, seed) = decode_inputs(&mut step)?;
+    let (response, time, seed) = decode_inputs(&mut step)?;
     let (status, outputs) = decode_bounded(step)?;
     Ok(Step {
-        result,
+        response,
         time,
         seed,
         status,
@@ -148,14 +159,15 @@ fn decode_bounded(outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
     decode_outcome(outcome)
 }
 
-pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Vec<u8>>, i64, [u8; 32])> {
-    let result = match step.byte()? {
+pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Response>, i64, [u8; 32])> {
+    let response = match step.byte()? {
         0 => None,
-        1 => Some(step.bytes()?.to_vec()),
+        1 => Some(Response::Answer(step.bytes()?.to_vec())),
+        2 => Some(Response::Failed(step.string()?)),
         _ => return Err(corrupt("unknown step input")),
     };
     let time = i64::from_le_bytes(step.array()?);
-    Ok((result, time, step.array()?))
+    Ok((response, time, step.array()?))
 }
 
 pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {

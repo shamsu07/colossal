@@ -13,7 +13,7 @@ use super::requests::digest_of;
 use super::{
     MAX_BACKLOG, MAX_GRANTS, MAX_QUEUE, MAX_RESULT, MAX_RESULTS, Receipt, Release, Runtime,
 };
-use crate::agent::{Agent, AgentId, Call, Event, Handle, TenantId, envelope, footprint};
+use crate::agent::{Agent, AgentId, Call, Event, Handle, Response, TenantId, envelope, footprint};
 use crate::partition::{Admission, Letter, Mail, Partition};
 use crate::record::{AgentRecord, Record, RequestId};
 use crate::{Error, Result};
@@ -265,26 +265,47 @@ impl Runtime {
     /// A late duplicate fails with [`Error::NotWaiting`]. On [`Error::Busy`], retry the
     /// same result after proposing and running ready continuations.
     pub fn resume(&mut self, call: &Call, result: &[u8]) -> Result<()> {
+        if result.len() > MAX_RESULT {
+            return Err(Error::Refused("oversized result".into()));
+        }
+        // A late answer never needs space. Do not keep retrying it under pressure.
+        self.check_waiting(call)?;
+        if result.len() > MAX_RESULTS.saturating_sub(self.usage.results) {
+            return Err(Error::Busy);
+        }
+        self.respond(call.agent, Response::Answer(result.to_vec()));
+        Ok(())
+    }
+
+    /// Like [`Runtime::resume`] for a `call` that brought no result. The agent is told `reason`,
+    /// of at most 1 KiB, and decides what to do. Say in it whether the call may have taken effect.
+    pub fn fail(&mut self, call: &Call, reason: &str) -> Result<()> {
+        // Small enough to need no room, so that a failure never has to wait for any.
+        if reason.len() > 1 << 10 {
+            return Err(Error::Refused("oversized reason".into()));
+        }
+        self.check_waiting(call)?;
+        self.respond(call.agent, Response::Failed(reason.to_owned()));
+        Ok(())
+    }
+
+    fn check_waiting(&self, call: &Call) -> Result<()> {
         self.check_serving()?;
-        self.split_entry();
         let agent = self
             .agents
-            .get_mut(&call.agent)
+            .get(&call.agent)
             .ok_or(Error::NoAgent(call.agent))?;
-        if agent.tenant() != call.tenant || result.len() > MAX_RESULT {
-            return Err(Error::Refused(
-                "invalid call tenant or oversized result".into(),
-            ));
+        if agent.tenant() != call.tenant {
+            return Err(Error::Refused("invalid call tenant".into()));
         }
-        agent.deliver(
-            call.id,
-            result,
-            MAX_RESULTS.saturating_sub(self.usage.results),
-        )?;
-        self.usage.results += result.len();
-        self.batch.append_response(call.agent, result);
-        self.wake(call.agent);
-        Ok(())
+        agent.check_waiting(call.id)
+    }
+
+    fn respond(&mut self, id: AgentId, response: Response) {
+        self.split_entry();
+        self.batch.append_response(id, &response);
+        self.wake(id);
+        self.apply_to(id, AgentRecord::Response(response));
     }
 
     /// Reserve one attempt for a trusted host whose provider cannot deduplicate.
@@ -328,7 +349,8 @@ impl Runtime {
     }
 
     /// On the leader, inspect the call awaiting reconciliation. After checking the provider
-    /// by call ID, pass its confirmed result to [`Runtime::resume`] and propose it.
+    /// by call ID, pass its confirmed result to [`Runtime::resume`], or what went wrong to
+    /// [`Runtime::fail`], and propose it.
     pub fn uncertain_call(&self, id: AgentId) -> Result<Option<Call>> {
         self.check_serving()?;
         let agent = self.agents.get(&id).ok_or(Error::NoAgent(id))?;
