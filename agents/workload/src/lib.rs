@@ -22,6 +22,7 @@ unsafe extern "C" {
 
 const EVENT: u8 = 0;
 const RESULT: u8 = 1;
+const FAILED: u8 = 3;
 
 const WAITING: i32 = 0;
 const DONE: i32 = 1;
@@ -42,6 +43,8 @@ struct Task {
     /// Milliseconds that the services say they took.
     waited: u64,
     results: u32,
+    /// How many of the results say only that the call failed.
+    failed: u32,
     text: Vec<u8>,
 }
 
@@ -69,15 +72,23 @@ pub extern "C" fn agent_step() -> i32 {
         }
         Some((&EVENT, event)) => start(str::from_utf8(event).expect("events are text")),
         Some((&RESULT, result)) => {
-            let mut task = TASK.take().expect("the task is in memory or was replayed");
+            let mut task = take_task();
             let split = result.iter().position(|&byte| byte == b'\n');
             let (took, body) = result.split_at(split.expect("a service says how long it took"));
             task.waited += number(str::from_utf8(took).expect("a number"));
-            task.results += 1;
             resume(task, &body[1..])
+        }
+        Some((&FAILED, reason)) => {
+            let mut task = take_task();
+            task.failed += 1;
+            resume(task, &[b"the call failed: ", reason].concat())
         }
         _ => panic!("unknown input"),
     }
+}
+
+fn take_task() -> Task {
+    TASK.take().expect("the task is in memory or was replayed")
 }
 
 fn start(event: &str) -> i32 {
@@ -92,6 +103,7 @@ fn start(event: &str) -> i32 {
         started: unsafe { now() },
         waited: 0,
         results: 0,
+        failed: 0,
         text: Vec::new(),
     };
     match &*task.kind {
@@ -105,7 +117,10 @@ fn start(event: &str) -> i32 {
             request("llm", &task.text);
         }
         "stream" => request("stream", b"0"),
-        "document" => request("document", event.as_bytes()),
+        "document" => {
+            task.text.extend_from_slice(event.as_bytes());
+            request("document", &task.text);
+        }
         "crunch" => {
             let digest = (0..argument).fold(1, mix);
             put("digest", &digest.to_string());
@@ -117,7 +132,12 @@ fn start(event: &str) -> i32 {
             return finish(&task);
         }
         "rogue" => {
-            misbehave(argument);
+            // After a failure its user asks again, and then it behaves.
+            let failed = get("rt.failed");
+            if failed == get("seen") {
+                misbehave(argument);
+            }
+            put("seen", &failed.unwrap_or_default());
             return finish(&task);
         }
         kind => panic!("unknown kind {kind}"),
@@ -126,7 +146,10 @@ fn start(event: &str) -> i32 {
     WAITING
 }
 
+/// Goes on with what a call brought back. If the call failed, `body` says so, and its user reads
+/// that in the answer.
 fn resume(mut task: Task, body: &[u8]) -> i32 {
+    task.results += 1;
     match &*task.kind {
         "chat" => {
             task.text.extend_from_slice(body);
@@ -148,12 +171,13 @@ fn resume(mut task: Task, body: &[u8]) -> i32 {
         }
         "stream" => {
             task.text.extend_from_slice(body);
-            if task.results == PIECES {
+            if task.results == PIECES || task.failed > 0 {
                 put_bytes("answer", &task.text);
                 return finish(&task);
             }
             request("stream", task.results.to_string().as_bytes());
         }
+        "document" if task.results == 1 && task.failed == 1 => request("document", &task.text),
         "document" => {
             let digest = body.iter().fold(1, |sum, &byte| mix(sum, u64::from(byte)));
             put("digest", &digest.to_string());
@@ -166,10 +190,9 @@ fn resume(mut task: Task, body: &[u8]) -> i32 {
     WAITING
 }
 
-/// Fails the invocation in one of the ways the runtime must contain, but for 0.
+/// Fails the invocation in one of the ways the runtime must contain.
 fn misbehave(way: u64) {
     match way {
-        0 => {}
         1 => panic!("a bug"),
         2 => {
             let mut digest = 1;
@@ -201,6 +224,7 @@ fn finish(task: &Task) -> i32 {
     let took = (unsafe { now() } - task.started) / 1_000_000;
     put("took", &took.to_string());
     put("waited", &task.waited.to_string());
+    put("failed_calls", &task.failed.to_string());
     put("count", &task.sequence);
     DONE
 }

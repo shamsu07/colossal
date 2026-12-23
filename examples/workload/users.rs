@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal::{AgentId, Client, Cluster, Error, Handle, RequestId};
+use colossal::{AgentId, Client, Cluster, Error, Handle, RequestId, State};
 
 use super::{Kind, Result};
 
@@ -18,16 +18,32 @@ const REPORT: Duration = Duration::from_secs(60);
 /// Most of the fuel that a step may burn.
 const ROUNDS: u64 = 10_000_000;
 
-/// What one event took.
+/// How an event ended for its user.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Answered,
+    /// Answered by an agent that was told that a call of its failed.
+    CallFailed,
+    /// The agent trapped or broke a rule.
+    Failed,
+    /// The agent's partition had no room for what it did.
+    Refused,
+    /// Neither an answer nor a failure, so the kernel lost it.
+    Stuck,
+}
+
+/// What became of one event, and what it took.
 struct Sample {
-    tenant: usize,
+    kind: &'static str,
+    outcome: Outcome,
     /// Until the event was committed.
     sent: Duration,
-    /// Until its user saw the answer.
+    /// Until its user saw how it ended.
     seen: Duration,
     /// Between the agent's first and last step, less what the services took.
     added: Duration,
-    refused: u32,
+    /// How often the cluster was too busy to take it, or had no leader to.
+    busy: u32,
 }
 
 /// An agent and its only user.
@@ -35,17 +51,22 @@ struct Seat {
     agent: AgentId,
     /// What the kind's events carry after their name.
     argument: Option<u64>,
+    /// Of the event to send next, or that the user waits on. One that failed is sent again.
     sequence: u64,
+    /// What `rt.failed` said when the last event ended. The times in it are the leaders', so the
+    /// user looks for a change and compares them with no other clock.
+    failed: Option<String>,
     turn: Turn,
 }
 
+#[derive(Clone, Copy)]
 enum Turn {
     /// The user thinks until then.
     Pause(Instant),
     Wait {
         since: Instant,
         sent: Duration,
-        refused: u32,
+        busy: u32,
         look: Instant,
         every: Duration,
     },
@@ -56,7 +77,8 @@ enum Turn {
 struct Pace {
     speed: f64,
     until: Instant,
-    /// How long an agent may take before we call it stuck.
+    /// After this the kernel must have lost an event. A loop of 24 calls that waits for call slots
+    /// and has a few slow ones takes less.
     patience: Duration,
 }
 
@@ -85,7 +107,7 @@ pub(super) fn drive(
     let pace = Pace {
         speed,
         until: Instant::now() + seconds,
-        patience: Duration::from_secs(600)
+        patience: Duration::from_mins(30)
             .div_f64(speed)
             .max(Duration::from_secs(60)),
     };
@@ -94,19 +116,22 @@ pub(super) fn drive(
         .into_iter()
         .map(|(kind, client, seats)| {
             let samples = samples.clone();
-            thread::spawn(move || (kind.name, play(&kind, client, seats, pace, &samples)))
+            thread::spawn(move || play(&kind, client, seats, pace, &samples))
         })
         .collect();
     drop(samples);
-    report(mix, &taken);
+    let samples = report(mix, &taken);
+    for player in players {
+        player.join().map_err(|_| "a player failed")?;
+    }
 
     let mut finished = 0;
     let mut stuck = BTreeMap::new();
-    for player in players {
-        let (name, (events, late)) = player.join().map_err(|_| "a player failed")?;
-        finished += events;
-        if late > 0 {
-            *stuck.entry(name).or_insert(0) += late;
+    for sample in samples {
+        match sample.outcome {
+            Outcome::Answered | Outcome::CallFailed => finished += 1,
+            Outcome::Failed | Outcome::Refused => {}
+            Outcome::Stuck => *stuck.entry(sample.kind).or_insert(0) += 1,
         }
     }
     if let Some(team) = mix.iter().find(|kind| kind.name == "team") {
@@ -135,7 +160,8 @@ fn seat(kind: &Kind, speed: f64, client: &mut Client) -> Result<Vec<Vec<Seat>>> 
         tables[at % PLAYERS].push(Seat {
             agent,
             argument,
-            sequence: 0,
+            sequence: 1,
+            failed: None,
             turn: Turn::Pause(now + arrival),
         });
     }
@@ -143,32 +169,26 @@ fn seat(kind: &Kind, speed: f64, client: &mut Client) -> Result<Vec<Vec<Seat>>> 
 }
 
 /// Plays the users of `seats` until it is time to stop, and then waits for the last answers.
-/// Returns how many events finished, and how many agents never did.
 fn play(
     kind: &Kind,
     mut client: Client,
     mut seats: Vec<Seat>,
     pace: Pace,
     samples: &mpsc::Sender<Sample>,
-) -> (u64, u32) {
-    let (mut finished, mut stuck) = (0, 0);
+) {
     while !seats.is_empty() {
         let mut next = Instant::now() + Duration::from_millis(100);
         seats.retain_mut(|seat| {
             let now = Instant::now();
-            match &mut seat.turn {
-                Turn::Pause(_) if now >= pace.until => {
-                    finished += seat.sequence;
-                    return false;
-                }
-                Turn::Pause(at) if now >= *at => {
-                    seat.sequence += 1;
-                    let refused = ask(&mut client, kind, seat);
+            match seat.turn {
+                Turn::Pause(_) if now >= pace.until => return false,
+                Turn::Pause(at) if now >= at => {
+                    let busy = ask(&mut client, kind, seat, pace.patience);
                     let every = Duration::from_millis(5);
                     seat.turn = Turn::Wait {
                         since: now,
                         sent: now.elapsed(),
-                        refused,
+                        busy,
                         look: Instant::now() + every,
                         every,
                     };
@@ -176,34 +196,41 @@ fn play(
                 Turn::Wait {
                     since,
                     sent,
-                    refused,
+                    busy,
                     look,
                     every,
-                } if now >= *look => {
-                    let state = client.state(seat.agent).expect("the cluster answers");
-                    assert!(
-                        !state.contains_key("gap"),
-                        "agent {} missed one",
-                        seat.agent
-                    );
-                    let number = |key| state.get(key).map_or(0, |n| n.parse().expect("a number"));
-                    if number("count") == seat.sequence {
-                        let added = number("took").saturating_sub(number("waited"));
+                } if now >= look => {
+                    let late = since.elapsed() > pace.patience;
+                    if let Some((outcome, state)) = ended(&mut client, seat, late) {
+                        let added = number(&state, "took").saturating_sub(number(&state, "waited"));
                         let _ = samples.send(Sample {
-                            tenant: kind.tenant,
-                            sent: *sent,
+                            kind: kind.name,
+                            outcome,
+                            sent,
                             seen: since.elapsed(),
                             added: Duration::from_millis(added),
-                            refused: *refused,
+                            busy,
                         });
+                        match outcome {
+                            Outcome::Answered | Outcome::CallFailed => seat.sequence += 1,
+                            Outcome::Failed | Outcome::Refused => {}
+                            Outcome::Stuck => {
+                                let (agent, event) = (seat.agent, seat.sequence);
+                                println!("{} agent {agent} is stuck on event {event}", kind.name);
+                                return false;
+                            }
+                        }
+                        seat.failed = state.get("rt.failed").cloned();
                         seat.turn = Turn::Pause(now + kind.pause.div_f64(pace.speed));
-                    } else if since.elapsed() > pace.patience {
-                        finished += seat.sequence - 1;
-                        stuck += 1;
-                        return false;
                     } else {
-                        *every = (*every * 2).min(Duration::from_millis(250));
-                        *look = Instant::now() + *every;
+                        let every = (every * 2).min(Duration::from_millis(250));
+                        seat.turn = Turn::Wait {
+                            since,
+                            sent,
+                            busy,
+                            look: Instant::now() + every,
+                            every,
+                        };
                     }
                 }
                 Turn::Pause(_) | Turn::Wait { .. } => {}
@@ -216,40 +243,75 @@ fn play(
         });
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
-    (finished, stuck)
 }
 
-/// Sends the seat's next event, and returns how often the cluster was too busy to take it.
-fn ask(client: &mut Client, kind: &Kind, seat: &Seat) -> u32 {
-    let mut refused = 0;
-    if kind.name == "rogue" {
-        // Each of the ways to fail in turn. It must not keep the proper event from its agent.
-        let way = 1 + seat.sequence % 4;
-        refused += send(client, seat.agent, &format!("0 rogue {way}"));
-    }
-    let argument = seat.argument.map(|argument| format!(" {argument}"));
+/// How the event that the seat waits on ended, and its agent's state then. `None` if it hasn't and
+/// isn't `late`, or if nobody can say because the agent's partition has no leader.
+fn ended(client: &mut Client, seat: &Seat, late: bool) -> Option<(Outcome, State)> {
+    let state = match client.state(seat.agent) {
+        Ok(state) => state,
+        Err(Error::Busy | Error::NotServing) if !late => return None,
+        Err(err) => panic!("agent {}: {err}", seat.agent),
+    };
+    assert!(
+        !state.contains_key("gap"),
+        "agent {} missed one",
+        seat.agent
+    );
+    let failed = state.get("rt.failed");
+    let outcome = if number(&state, "count") == seat.sequence {
+        if number(&state, "failed_calls") == 0 {
+            Outcome::Answered
+        } else {
+            Outcome::CallFailed
+        }
+    } else if failed != seat.failed.as_ref() {
+        if failed.is_some_and(|failed| failed.ends_with("refused")) {
+            Outcome::Refused
+        } else {
+            Outcome::Failed
+        }
+    } else if late {
+        Outcome::Stuck
+    } else {
+        return None;
+    };
+    Some((outcome, state))
+}
+
+fn number(state: &State, key: &str) -> u64 {
+    state.get(key).map_or(0, |n| n.parse().expect("a number"))
+}
+
+/// Sends the seat's next event, and returns how often the cluster couldn't take it.
+fn ask(client: &mut Client, kind: &Kind, seat: &Seat, patience: Duration) -> u32 {
+    let argument = match kind.name {
+        // Each of the ways to fail in turn.
+        "rogue" => Some(1 + seat.sequence % 4),
+        _ => seat.argument,
+    };
+    let argument = argument.map(|argument| format!(" {argument}"));
     let argument = argument.unwrap_or_default();
     let event = format!("{} {}{argument}", seat.sequence, kind.name);
-    refused + send(client, seat.agent, &event)
-}
-
-fn send(client: &mut Client, agent: AgentId, event: &str) -> u32 {
     let request = RequestId::random().expect("the system has randomness");
-    let mut refused = 0;
+    let start = Instant::now();
+    let mut busy = 0;
     loop {
-        match client.send_once(request, agent, event.as_bytes()) {
-            Ok(()) => return refused,
-            Err(Error::Busy) => {
-                refused += 1;
+        match client.send_once(request, seat.agent, event.as_bytes()) {
+            Ok(()) => return busy,
+            Err(Error::Busy | Error::NotServing | Error::OutcomeUnknown)
+                if start.elapsed() < patience =>
+            {
+                busy += 1;
                 thread::sleep(Duration::from_millis(50));
             }
-            Err(err) => panic!("agent {agent}: {err}"),
+            Err(err) => panic!("agent {}: {err}", seat.agent),
         }
     }
 }
 
-/// Prints what each kind did, every minute and in all.
-fn report(mix: &[Kind], taken: &mpsc::Receiver<Sample>) {
+/// Prints what each kind did, every minute and in all, and returns it.
+fn report(mix: &[Kind], taken: &mpsc::Receiver<Sample>) -> Vec<Sample> {
     let start = Instant::now();
     let mut all: Vec<Sample> = Vec::new();
     let mut shown = 0;
@@ -266,38 +328,50 @@ fn report(mix: &[Kind], taken: &mpsc::Receiver<Sample>) {
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 println!("in all, {:.0?}", start.elapsed());
                 summarize(mix, &all, start.elapsed());
-                return;
+                return all;
             }
         }
     }
 }
 
-/// The times are the median, the 99th percentile and the longest.
+/// The times are the median, the 99th percentile and the longest, of the events that were answered
+/// with no call failing.
 fn summarize(mix: &[Kind], samples: &[Sample], over: Duration) {
     for kind in mix {
         let samples: Vec<_> = samples
             .iter()
-            .filter(|sample| sample.tenant == kind.tenant)
+            .filter(|sample| sample.kind == kind.name)
             .collect();
-        if samples.is_empty() {
-            println!("  {:<8} none finished", kind.name);
-            continue;
-        }
+        let count = |outcome| {
+            let ended = samples.iter().filter(|sample| sample.outcome == outcome);
+            u32::try_from(ended.count()).expect("few samples")
+        };
         let of = |pick: fn(&Sample) -> Duration| {
-            let mut times: Vec<_> = samples.iter().map(|sample| pick(sample)).collect();
+            let answered = samples
+                .iter()
+                .filter(|sample| sample.outcome == Outcome::Answered);
+            let mut times: Vec<_> = answered.map(|sample| pick(sample)).collect();
+            if times.is_empty() {
+                return "-".to_owned();
+            }
             times.sort_unstable();
             let at = |percent: usize| times[(times.len() * percent).div_ceil(100) - 1];
             format!("{:.1?} {:.1?} {:.1?}", at(50), at(99), at(100))
         };
+        let answered = count(Outcome::Answered);
         println!(
-            "  {:<8} {:>7} done {:>6.1}/s | commit {} | answer {} | added {} | busy {}",
+            "  {:<8} {answered:>7} done {:>6.1}/s | commit {} | answer {} | added {} | busy {} | \
+             {} done with a failed call, {} failed, {} refused, {} stuck",
             kind.name,
-            samples.len(),
-            f64::from(u32::try_from(samples.len()).expect("few samples")) / over.as_secs_f64(),
+            f64::from(answered) / over.as_secs_f64(),
             of(|sample| sample.sent),
             of(|sample| sample.seen),
             of(|sample| sample.added),
-            samples.iter().map(|sample| sample.refused).sum::<u32>(),
+            samples.iter().map(|sample| sample.busy).sum::<u32>(),
+            count(Outcome::CallFailed),
+            count(Outcome::Failed),
+            count(Outcome::Refused),
+            count(Outcome::Stuck),
         );
     }
 }

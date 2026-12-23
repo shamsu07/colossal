@@ -14,6 +14,14 @@
 //! divides those pauses and how long services take, 1 being lifelike. Each kind has a tenant of its
 //! own, in the order of `KINDS`, so give one client directory for each of them. `N` calls in a
 //! thousand meet a `FAULT` (see `services.rs`).
+//!
+//! Every event ends in one of five ways, which `drive` counts for each kind:
+//!
+//! - done: the agent answered
+//! - done with a failed call: it answered after the kernel told it that a call had failed
+//! - failed or refused: the agent's state says so under `rt.failed`. Its user asks again.
+//! - stuck: none of these in half an hour, divided by `SPEED`, or in a minute if that is longer. No
+//!   event should take that long, so the kernel lost it. The run names the agent.
 
 mod services;
 mod users;
@@ -35,8 +43,8 @@ const USAGE: &str = "usage: workload agents MIX WASM | endpoints ADDRESS | \
 
 /// `chat` makes one model call with its history. `tools` makes 24 calls in turn, to the model and
 /// to tools. `stream` polls for an answer in 24 pieces. `document` reads megabytes. `crunch` only
-/// computes. `team` passes a message to the next agent. `rogue` breaks its limits before each
-/// proper event.
+/// computes. `team` passes a message to the next agent. `rogue` breaks its limits the first time
+/// that it gets an event, and handles it when its user asks again.
 const KINDS: [&str; 7] = [
     "chat", "tools", "stream", "document", "crunch", "team", "rogue",
 ];
