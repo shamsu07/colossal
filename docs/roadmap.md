@@ -1,6 +1,6 @@
 # Roadmap
 
-**Stage 10 is in progress. Three of the five freeze gates are met.** The [architecture](design/architecture.md)
+**Stage 10 is in progress. Four of the five freeze gates are met.** The [architecture](design/architecture.md)
 defines the targets. The [production checklist](#before-production) also covers the operator
 work needed for 1.0.0. The [measurements](measurements.md) come from three machines on AWS and from
 one Mac.
@@ -11,7 +11,7 @@ one Mac.
 |---|---|---|
 | Commit latency | On [three AWS machines](measurements.md#three-machines-on-aws) with network disks, one to 64 clients on one and eight partitions. p99 is within G3.2's 4 ms up to 16 clients, and 3.7–5.1 ms with 64. p50 is within its 1.5 ms up to four, at the line with 16, and 1.67–1.88 ms with 64. We count those 64 as heavy load: each sends again as soon as it is answered, 31,700–36,200 commits a second in all. | Met for v1, which accepts the misses with 64 clients on network disks. Machines with local drives and bare metal wait until after v1, since we have neither. |
 | Resource limits | [Budgets](limits.md) for work, histories, worker jobs, sockets, reads and snapshot transfers. At [full load](measurements.md#memory-at-full-load) on AWS, a node and its workers take 0.6 GiB with small events and up to 2.2 GiB with 1 MiB ones, and queues stay within their limits and drain. A follower [catches up](measurements.md#recovery-on-three-machines) on a partition with a full queue and on one with 1 GiB of state, during load. | Met for loads like these. A follower of a large partition that keeps logging over 256 MiB per copy waits until the load eases. |
-| Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and sandbox tests on macOS. The worker and gateway isolation drills pass on Ubuntu 24.04 with kernel 7.0.0-1021-aws. | Say which Linux kernels are supported, and pass the drills on each. |
+| Trust boundaries | [Mutual TLS](transport.md), pinned peer IDs, client tenant checks, scoped retries and sandbox tests on macOS. The worker and gateway isolation drills pass on Linux 6.8, 6.12, 6.17 and 7.0. | Met for the [supported kernels](linux-checks.md#supported-kernels), Linux 6.8 and later on x86-64. |
 | Failure recovery | Seeded faults, mixed-tenant load and abrupt full process restarts with checked counts. Five [power cuts](measurements.md#faults-and-recovery) on AWS, four during load, lost nothing. The recovered voter then had to take part, which found a slow reconnect that is now fixed. | Met for machines that keep their disks. |
 | Data compatibility | [Backup and restore](storage.md) of three stopped voters. | Restore a stopped deployment on the target storage. Keep unsupported layouts and execution profiles out of the upgrade path. |
 
@@ -59,7 +59,7 @@ before quoting sustainable throughput.
 
 ## Before production
 
-- Complete the [Linux checks](linux-checks.md) above. macOS is a development target.
+- Pass the [Linux checks](linux-checks.md) on the machines you deploy to. macOS is a development target.
 - Track per-tenant request rates, process memory, storage sync stalls, snapshot creation
   and worker startup. Prove sustained operation at the intended deployment size.
 - Add operator tooling for disputed calls, archive retention, revision migration and replay

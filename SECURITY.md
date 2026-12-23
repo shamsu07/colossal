@@ -22,7 +22,7 @@ These are known limits, described in the docs:
 
 - Plaintext loopback trusts every local process. See [transport](docs/transport.md).
 - The [resource limits](docs/limits.md) count logical bytes and don't cap a process's memory.
-- The macOS sandbox is for development. Production isolation needs Linux with Landlock ABI 3 and
-  seccomp, and [those checks](docs/linux-checks.md) are still open.
+- The macOS sandbox is for development. Production isolation needs a
+  [supported Linux kernel](docs/linux-checks.md#supported-kernels) with Landlock and seccomp.
 - Anyone with an operator's access to a node's files can read its journal and stores. Neither is
   encrypted.

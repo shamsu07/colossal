@@ -6,6 +6,8 @@ release will list what changed for operators and for agent authors.
 ## Compatibility before 1.0.0
 
 - All nodes of a cluster run the same build. Rolling upgrades aren't supported.
+- Nodes need [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) on x86-64. macOS is for
+  development.
 - The journal format is `COLWAL` version 3. A change to it, or to how records are encoded, will be
   listed here with the way to move old data. Tests pin both.
 - The protocol between nodes and clients, the Rust API and the command line can change in any

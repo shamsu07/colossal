@@ -49,7 +49,8 @@ compiler (`protoc`). The [toolchain file](rust-toolchain.toml) pins Rust and the
 - **macOS** — Install the Xcode Command Line Tools and run `brew install protobuf`.
   The development sandbox uses `sandbox-exec`.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential protobuf-compiler openssl`.
-  Workers require a Linux kernel with Landlock ABI 3 or later and seccomp enabled.
+  Workers require [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) with Landlock and
+  seccomp enabled.
 
 ```sh
 git clone https://github.com/shamsu07/colossal.git

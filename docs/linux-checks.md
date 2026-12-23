@@ -9,7 +9,7 @@ alone cannot establish independent failure domains.
 Use a clean checkout of the same commit on each host. Install Bash, the pinned
 Rust toolchain and Wasm target, the cached locked dependencies, protoc, OpenSSL,
 Git, coreutils, util-linux and procps. The test account must be unprivileged and
-able to run workers with Landlock ABI 3, seccomp and loopback sockets. Run
+able to run workers on a [supported kernel](#supported-kernels) and to open loopback sockets. Run
 commands from the repository root. Keep the checkout on the drive being measured.
 Use a short absolute checkout path so the Unix socket isolation drill fits.
 
@@ -18,6 +18,24 @@ each node under `target/tls/node`. On the load host, give each tenant its own
 client principal and directory. The wrapper accepts IPv4 addresses in node ID
 order and checks for distinct addresses. Replace the example addresses and
 network description below.
+
+## Supported kernels
+
+v1 supports Linux 6.8 and later on x86-64, with Landlock and seccomp enabled. `landlock` must be in
+`/sys/kernel/security/lsm`. A worker that can't lock itself down stops its node.
+
+| Kernel | Package | Preflight and all integration tests |
+|---|---|---|
+| 6.8.0-1076-aws | Ubuntu 24.04, `linux-image-aws-lts-24.04` | pass |
+| 6.12.117+deb13-cloud-amd64 | Debian 13, `linux-image-cloud-amd64` | pass |
+| 6.17.0-1020-aws | Ubuntu 24.04, `linux-image-aws-6.17` | pass |
+| 7.0.0-1021-aws | Ubuntu 24.04, `linux-image-aws` | pass |
+
+All four ran under Ubuntu 24.04 on the [AWS machines](measurements.md#three-machines-on-aws), at
+`0f46b34`. In the isolation drills, native code in a worker tries to open the journal, use the network,
+reach a Unix socket of the host and signal the node. A gateway tries the same, but for the network,
+which it may use. Landlock has had what the sandbox needs (ABI 3) since Linux 6.2, but we haven't
+tested 6.2 to 6.7. Run the preflight below on a kernel that isn't listed before you rely on it.
 
 ## One trial
 
