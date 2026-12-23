@@ -37,6 +37,7 @@ const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 const USAGE: &str = "\
 usage: colossal demo
+       colossal --version
        colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] [--keep-history GIB] ID:TENANT:WASM...
        colossal replay JOURNAL DEPTH ID:TENANT:WASM...
        colossal backup DIR COPY
@@ -48,6 +49,10 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [command] if command == "demo" => demo(),
         [command] if command == "gateway" => colossal::serve_gateway(),
+        [flag] if flag == "--version" => {
+            println!("colossal {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         [command, dir, id, depth, nodes, agents @ ..] if command == "node" => {
             let id = parse(id);
             let cluster = Cluster {
