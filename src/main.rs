@@ -1,7 +1,9 @@
 //! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journal
 //! and stores in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is
 //! `ID:TENANT:WASM`. Every node must be given the same cluster and agents. Place
-//! `--tls DIR` before any `--idempotent-endpoints FILE` and both before the agents.
+//! `--tls DIR` before any `--idempotent-endpoints FILE`, that before any `--keep-history GIB`, and
+//! all of them before the agents. `--keep-history` bounds the history on disk by deleting the
+//! oldest. Leave it off on one node, since replay needs all of it.
 //!
 //! `colossal replay JOURNAL DEPTH AGENT...` runs each step of the `AGENT`s, given as for `node`,
 //! again from the history of their partitions, of depth `DEPTH`, in the journal at `JOURNAL`, and
@@ -11,8 +13,9 @@
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
 //! `colossal backup DIR COPY` copies a stopped node's journal, archive and stores to a new
-//! directory, `COPY`. `colossal restore COPY DIR` checks such a copy and makes the node's new
-//! directory, `DIR`, from it.
+//! directory, `COPY`, and names the partitions whose oldest history is gone.
+//! `colossal restore COPY DIR` checks such a copy and makes the node's new directory, `DIR`, from
+//! it.
 //!
 //! `colossal demo` runs ten thousand counter agents, two increments each, with a crash while they
 //! wait on calls, in a temporary directory that it removes.
@@ -34,7 +37,7 @@ const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 const USAGE: &str = "\
 usage: colossal demo
-       colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] ID:TENANT:WASM...
+       colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] [--keep-history GIB] ID:TENANT:WASM...
        colossal replay JOURNAL DEPTH ID:TENANT:WASM...
        colossal backup DIR COPY
        colossal restore COPY DIR
@@ -63,7 +66,16 @@ fn main() -> Result<()> {
                 }
                 _ => agents,
             };
+            let (history, agents) = match agents {
+                [flag, gib, rest @ ..] if flag == "--keep-history" => {
+                    (Some(parse::<u64>(gib)), rest)
+                }
+                _ => (None, agents),
+            };
             let mut node = Node::open(Path::new(dir), id, cluster)?;
+            if let Some(gib) = history {
+                node.keep_history(gib.saturating_mul(1 << 30));
+            }
             let mut templates = HashMap::new();
             for agent in agents {
                 let (agent, tenant, template) = parse_agent(agent, &mut templates)?;
@@ -75,7 +87,13 @@ fn main() -> Result<()> {
             }
         }
         [command, from, to] if command == "backup" => {
-            colossal::backup(Path::new(from), Path::new(to))
+            let starts = colossal::backup(Path::new(from), Path::new(to))?;
+            for (partition, first) in starts.iter().enumerate().filter(|&(_, &first)| first > 1) {
+                println!(
+                    "partition {partition}: history kept from entry {first} on, too late for replay"
+                );
+            }
+            Ok(())
         }
         [command, from, to] if command == "restore" => {
             colossal::restore(Path::new(from), Path::new(to))
@@ -111,11 +129,17 @@ fn replay(journal: &str, depth: u8, agents: &[String]) -> Result<()> {
             replay.entries,
             replay.diverged.len()
         );
-        if let Some(gap) = replay.gap {
-            println!(
+        match replay.gap {
+            Some(1) => println!(
+                "the history lacks entry 1, as it does once the node has deleted its oldest \
+                 history, or if it began from a leader's snapshot; nothing ran, since replay needs \
+                 every entry: use the journal of a node without --keep-history"
+            ),
+            Some(gap) => println!(
                 "the history lacks entry {gap}, as it does where the node took a leader's \
                  snapshot; replay another node's journal for what follows"
-            );
+            ),
+            None => {}
         }
         if replay.last > replay.committed {
             println!(

@@ -30,6 +30,10 @@ release will list what changed for operators and for agent authors.
   408, 429 or 5xx, for up to 30 seconds.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
   operator stepped in. Embedders tell it with `Runtime::fail` or `Node::fail`.
+- `colossal node ... --keep-history GIB` bounds the history that a node keeps on disk for replay.
+  Without it nothing deletes any, as before. A node that has deleted some can still be backed up and
+  restored, and `colossal backup` prints the entry each such partition's history starts from. Leave
+  the option off on [one node](docs/storage.md#history-on-disk), since replay needs all of it.
 - Tenants take turns within a partition, however many busy agents each has.
 - Up to 64 worker processes stay ready between steps. A node with more tenants than twice its cores
   used to spend its time starting workers.

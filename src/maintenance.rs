@@ -19,7 +19,11 @@ const MANIFEST: &str = "backup.sha256";
 
 /// Copies all logs, archives and checkpoints of a stopped node to a new directory.
 /// Treat the backup as sensitive. Its checksum detects damage, not malicious edits.
-pub fn backup(dir: &Path, copy: &Path) -> Result<()> {
+///
+/// Returns the first entry of each partition's history, in order of partition. It is past 1 where
+/// the node deleted its oldest history, which recovery doesn't need and [`replay`](crate::replay)
+/// does.
+pub fn backup(dir: &Path, copy: &Path) -> Result<Vec<u64>> {
     publish(dir, copy, |stage| {
         let files = Files::open(dir, false)?;
         let digest = files.transfer(dir, false, Some(stage))?;
@@ -32,7 +36,7 @@ pub fn backup(dir: &Path, copy: &Path) -> Result<()> {
         file.write_all(FORMAT)?;
         file.write_all(&digest)?;
         file.sync_all()?;
-        Ok(())
+        Ok(files.starts)
     })
 }
 
@@ -60,7 +64,7 @@ pub fn restore(copy: &Path, dir: &Path) -> Result<()> {
     })
 }
 
-fn publish(from: &Path, to: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+fn publish<T>(from: &Path, to: &Path, build: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let parent = to
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -75,16 +79,17 @@ fn publish(from: &Path, to: &Path, build: impl FnOnce(&Path) -> Result<()>) -> R
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
     let stage = parent.join(format!(".colossal-{:032x}", u128::from_le_bytes(nonce)));
     fs::DirBuilder::new().mode(0o700).create(&stage)?;
-    let result = build(&stage).and_then(|()| {
+    let result = build(&stage).and_then(|built| {
         File::open(&stage)?.sync_all()?;
         renameat_with(CWD, &stage, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)?;
-        Ok(())
+        Ok(built)
     });
-    if let Err(err) = result {
+    if result.is_err() {
         let _ = fs::remove_dir_all(&stage);
-        return Err(err);
+        return result;
     }
-    Ok(File::open(parent)?.sync_all()?)
+    File::open(parent)?.sync_all()?;
+    result
 }
 
 fn regular(path: PathBuf) -> Result<PathBuf> {
@@ -98,6 +103,8 @@ fn regular(path: PathBuf) -> Result<PathBuf> {
 struct Files {
     journal: Inspection,
     paths: Vec<PathBuf>,
+    /// The first entry of each partition's history.
+    starts: Vec<u64>,
 }
 
 fn wal(backup: bool) -> &'static str {
@@ -112,6 +119,7 @@ impl Files {
     fn open(dir: &Path, backup: bool) -> Result<Self> {
         let journal = Inspection::open(&regular(dir.join(wal(backup)))?, MAX_DEPTH, decode)?;
         let mut paths = vec![PathBuf::from("journal")];
+        let mut starts = Vec::new();
         let archive = Path::new("journal.archive");
         directory(&dir.join(archive))?;
         for group in 0..journal.partitions {
@@ -121,12 +129,16 @@ impl Files {
             paths.push(store);
             let prefix = archive.join(group.to_string());
             let files = segments(&dir.join(&prefix))?;
-            journal.check_archive(group, &files, decode)?;
+            starts.push(journal.check_archive(group, &files, decode)?);
             for start in files.keys() {
                 paths.push(prefix.join(format!("{start:020}")));
             }
         }
-        Ok(Self { journal, paths })
+        Ok(Self {
+            journal,
+            paths,
+            starts,
+        })
     }
 
     // Check the exact bytes about to be published. Only the private staging

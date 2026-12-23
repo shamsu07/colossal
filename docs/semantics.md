@@ -162,5 +162,11 @@ the outcomes without invoking providers. Mismatched revisions are reported witho
 the replacement. A missing history, gap, divergence, unproven tail or zero executed steps gives
 a nonzero exit. A persisted commit index can lag a live quorum. An unverified tail needs
 independent evidence. A follower that installed a peer snapshot can lack earlier history.
+
+Replay builds each agent's state from entry 1. On a node that has deleted its oldest history under
+[`--keep-history`](storage.md#history-on-disk) it runs nothing, reports that entry 1 is missing and
+exits nonzero. Every node archives the same log, so leave the option off on one node and replay a
+copy of that one.
+
 Replay and backup both check interrupted archive appends against later segments and
 the live journal. A conflicting overlap fails verification.

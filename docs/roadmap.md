@@ -63,8 +63,8 @@ before quoting sustainable throughput.
 - Pass the [Linux checks](linux-checks.md) on the machines you deploy to. macOS is a development target.
 - Track per-tenant request rates, process memory, storage sync stalls, snapshot creation
   and worker startup. Prove sustained operation at the intended deployment size.
-- Add operator tooling for disputed calls, archive retention, revision migration and replay
-  across execution profiles. A tool with an expiring key or no recovery contract needs a
+- Add operator tooling for disputed calls, revision migration and replay across execution
+  profiles. A tool with an expiring key or no recovery contract needs a
   separate dispatch and reconciliation policy before it can run automatically.
 
 ## v1.1 product direction

@@ -36,7 +36,8 @@ pub struct Replay {
     /// The steps that ran to another outcome than the one journaled, in the order they were
     /// journaled.
     pub diverged: Vec<Divergence>,
-    /// The first entry the history lacks, if it has a gap. Nothing after it ran again.
+    /// The first entry the history lacks, if it has a gap. Nothing after it ran again. It is 1 if
+    /// the node deleted its oldest history.
     pub gap: Option<u64>,
 }
 
@@ -71,7 +72,8 @@ impl fmt::Display for Divergence {
 /// Reads the journal and its archive without writing, so it can replay a stopped node's journal,
 /// or a copy. A node that took a leader's snapshot in place of entries it lacked has a gap in its
 /// history there, and replay stops at it, since the snapshot holds the leader's state as it was
-/// when sent, not as of the snapshot's last entry.
+/// when sent, not as of the snapshot's last entry. For a node that deleted its oldest history (see
+/// [`Node::keep_history`](crate::Node::keep_history)) nothing runs.
 pub fn replay(
     path: &Path,
     partition: Partition,

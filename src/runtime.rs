@@ -247,6 +247,14 @@ impl Runtime {
         })
     }
 
+    /// Bounds the archive, which a checkpoint may have taken along.
+    pub(crate) fn keep_history(&mut self, bytes: u64) {
+        let lent = self.checkpoint.as_mut().map(|it| &mut it.archive);
+        if let Some(archive) = self.archive.as_mut().or(lent) {
+            archive.set_bound(bytes);
+        }
+    }
+
     /// Adds agent `id`, whose code `tenant` wrote. Every node must add the same agents, with the
     /// same tenants and templates.
     ///

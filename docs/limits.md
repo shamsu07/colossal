@@ -93,8 +93,10 @@ workload.
 A busy server's journal takes 64 MiB on disk, or more while over 32 MiB of it is live. The file
 prepared to replace it takes another 64 MiB. Running out of space for either stops the node.
 
-The archive of trimmed entries keeps every partition's whole history. Nothing deletes it, so its
-disk use grows with the work done, and there is no retention tool yet.
+The archive of trimmed entries keeps every partition's whole history unless `--keep-history GIB`
+bounds it. Without a bound its disk use grows with the work done, and a full disk stops the node.
+The [storage guide](storage.md#history-on-disk) says what the bound counts, and why one node should
+go without it.
 
 Pre-existing oversized data needs separate verification before upgrade. Embedded callers must
 drain outbound messages, receipts and results and return worker answers. A dropped job retains

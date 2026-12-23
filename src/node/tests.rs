@@ -274,6 +274,32 @@ fn a_compaction_waits_for_the_archive() {
 }
 
 #[test]
+fn partitions_share_the_bound_on_history_equally() {
+    let id = AgentId(1);
+    let prefix = Partition::of(id, 1).prefix;
+    // Each needs 64 MiB for the segment it writes. The rest of its share is for older ones.
+    for (bound, kept) in [(128 << 20, 1), (132 << 20, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        for event in [1 << 20, 3 << 20] {
+            let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
+            node.add(id, TenantId(1), &Template::new(COUNTER)).unwrap();
+            node.runtime(id).campaign().unwrap();
+            node.propose().unwrap();
+            node.runtime(id).send(id, &vec![0; event]).unwrap();
+            node.prepare_batch(|_, _| false).unwrap();
+            let mut batch = node.take_batch();
+            writer::commit(&mut batch, node.journal.as_mut().unwrap()).unwrap();
+            node.persisted(batch).unwrap();
+            // A checkpoint has the archive by now.
+            node.keep_history(bound);
+            node.propose().unwrap();
+        }
+        let archive = dir.path().join(format!("journal.archive/{prefix}"));
+        assert_eq!(std::fs::read_dir(archive).unwrap().count(), kept);
+    }
+}
+
+#[test]
 fn limited_dispatch_rotates_between_busy_partitions() {
     let dir = tempfile::tempdir().unwrap();
     let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();

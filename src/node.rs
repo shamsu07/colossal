@@ -147,6 +147,16 @@ impl Node {
         })
     }
 
+    /// Keeps at most about `bytes` of history on disk, an equal share for each partition, by deleting
+    /// the oldest. Without this a node keeps all of it. [`replay`](crate::replay) needs all of it, so
+    /// leave one node of the cluster without a bound.
+    pub fn keep_history(&mut self, bytes: u64) {
+        let share = bytes / self.partitions.len() as u64;
+        for runtime in self.partitions.values_mut() {
+            runtime.keep_history(share);
+        }
+    }
+
     /// Adds agent `id` to its partition (see [`Runtime::add`]). Every node must add the same
     /// agents.
     pub fn add(&mut self, id: AgentId, tenant: TenantId, template: &Template) -> Result<()> {

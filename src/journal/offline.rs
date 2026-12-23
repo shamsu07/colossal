@@ -87,21 +87,25 @@ impl Inspection {
         self.stored.get(&group).copied()
     }
 
+    /// Returns the first entry that the group's history holds. A bound costs an archive its front but
+    /// never its newest segment, so a compacted log with no segments is still missing entry 1.
     pub(crate) fn check_archive(
         &self,
         group: u64,
         segments: &BTreeMap<u64, PathBuf>,
         check: impl Fn(&[u8]) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let empty = Group::default();
         let spans = self.groups.get(&group).unwrap_or(&empty);
-        let gap = spans.visit_archive(group, &self.lock, segments, |entry| check(&entry.data))?;
+        let first = segments.keys().next().copied().unwrap_or(1);
+        let check = |entry: Entry| check(&entry.data);
+        let gap = spans.visit_archive(group, &self.lock, segments, first, check)?;
         if let Some(index) = gap {
             return Err(Error::Corrupt(format!(
                 "archive: group {group} missing index {index}"
             )));
         }
-        Ok(())
+        Ok(first)
     }
 }
 
@@ -117,7 +121,8 @@ pub(crate) struct History {
 /// a stopped node's journal, or a copy. The log may end in entries that never committed.
 ///
 /// Returns the first entry missing, if the history has a gap, as it does where the node took a
-/// leader's snapshot in place of entries it lacked. Nothing after a gap is visited.
+/// leader's snapshot in place of entries it lacked, or at entry 1 where it deleted its oldest
+/// history. Nothing after a gap is visited.
 pub(crate) fn history(
     path: &Path,
     depth: u8,
@@ -153,7 +158,7 @@ pub(crate) fn history(
     let archive = path.with_extension("archive");
     archive::directory(&archive)?;
     let segments = archive::segments(&archive.join(id.to_string()))?;
-    if let Some(gap) = group.visit_archive(id, &wal, &segments, &mut visit)? {
+    if let Some(gap) = group.visit_archive(id, &wal, &segments, 1, &mut visit)? {
         return Ok(report(Some(gap)));
     }
     // parse() checked the live suffix is contiguous from covered + 1.
