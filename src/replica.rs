@@ -28,14 +28,17 @@ use raft::eraftpb::{
 };
 use raft::{
     Config, GetEntriesContext, RaftState, RawNode, ReadOnlyOption, SnapshotStatus, StateRole,
-    Storage, StorageError,
+    Storage,
 };
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use slog::{Discard, Logger, o};
 
+use self::log::Log;
 use crate::journal::{Saved, Write};
 use crate::{Error, Result};
+
+mod log;
 
 const ELECTION_TICKS: usize = 10;
 /// How many appends a peer may leave unanswered, of 1 MiB or one larger entry each. raft-rs allows
@@ -107,14 +110,8 @@ impl Replica {
             state.term = last_term;
             state.vote = 0;
         }
-        let storage = Log {
-            state: RaftState::new(state, ConfState::from((members.to_vec(), Vec::new()))),
-            bytes: entries.iter().map(|entry| entry.data.len()).sum(),
-            snapshot,
-            trimmed: Arc::default(),
-            covered: Arc::default(),
-            entries,
-        };
+        let members = ConfState::from((members.to_vec(), Vec::new()));
+        let storage = Log::new(RaftState::new(state, members), snapshot, entries);
         let config = Config {
             id,
             election_tick: ELECTION_TICKS,
@@ -460,10 +457,7 @@ impl Replica {
     /// trimmed, which the log has no more use for. Freeing them takes milliseconds, so the caller
     /// can do it elsewhere.
     pub(crate) fn cover(&mut self, index: u64) -> [Arc<Vec<Entry>>; 2] {
-        let log = self.node.mut_store();
-        let rest = log.entries.split_off(log.position(index + 1));
-        log.covered = Arc::new(mem::replace(&mut log.entries, rest));
-        [log.covered.clone(), mem::take(&mut log.trimmed)]
+        self.node.mut_store().cover(index)
     }
 
     /// Replaces the entries through `index`, the last ones covered, with `state`: what they built.
@@ -480,135 +474,6 @@ impl Replica {
             metadata: Some(metadata),
         });
         Ok(())
-    }
-}
-
-/// The log as raft-rs reads it: the snapshot it starts from and the entries after it, as the
-/// journal holds them once the replica's writes are durable.
-struct Log {
-    /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
-    state: RaftState,
-    snapshot: Snapshot,
-    /// What the last compaction trimmed, until the next one starts. A follower that is behind by less
-    /// catches up from these rather than from a copy of the whole store.
-    trimmed: Arc<Vec<Entry>>,
-    /// The first entries after the snapshot, while a checkpoint shares them.
-    covered: Arc<Vec<Entry>>,
-    /// The entries after those.
-    entries: Vec<Entry>,
-    /// What the data of the entries after the snapshot adds up to.
-    bytes: usize,
-}
-
-impl Log {
-    /// The first entry after the snapshot.
-    fn first(&self) -> u64 {
-        self.snapshot.get_metadata().index + 1
-    }
-
-    /// Where entry `index` is, or would go, in `entries`.
-    fn position(&self, index: u64) -> usize {
-        let position = index.checked_sub(self.first() + self.covered.len() as u64);
-        let position = position.and_then(|position| usize::try_from(position).ok());
-        position.expect("raft-rs replaces only entries it hasn't applied")
-    }
-
-    fn append(&mut self, entries: &[Entry]) {
-        if let Some(first) = entries.first() {
-            let replaced = self.entries.drain(self.position(first.index)..);
-            self.bytes -= replaced.map(|entry| entry.data.len()).sum::<usize>();
-            self.bytes += entries.iter().map(|entry| entry.data.len()).sum::<usize>();
-            self.entries.extend_from_slice(entries);
-        }
-    }
-
-    fn compact(&mut self, snapshot: Snapshot) {
-        self.trimmed = mem::take(&mut self.covered);
-        let trimmed = self.trimmed.iter().map(|entry| entry.data.len());
-        self.bytes -= trimmed.sum::<usize>();
-        self.snapshot = snapshot;
-    }
-
-    /// The first entry still in memory.
-    fn oldest(&self) -> u64 {
-        self.trimmed
-            .first()
-            .map_or(self.first(), |entry| entry.index)
-    }
-
-    /// The entries still in memory from `index` on.
-    fn from(&self, index: u64) -> raft::Result<impl Iterator<Item = &Entry>> {
-        let position = index.checked_sub(self.oldest());
-        let position = position.ok_or(raft::Error::Store(StorageError::Compacted))?;
-        let position = usize::try_from(position).expect("the log fits in memory");
-        let entries = self.trimmed.iter().chain(&*self.covered);
-        Ok(entries.chain(&self.entries).skip(position))
-    }
-
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.trimmed = Arc::default();
-        self.covered = Arc::default();
-        self.entries.clear();
-        self.bytes = 0;
-        self.snapshot = snapshot;
-    }
-}
-
-impl Storage for Log {
-    fn initial_state(&self) -> raft::Result<RaftState> {
-        Ok(self.state.clone())
-    }
-
-    fn entries(
-        &self,
-        low: u64,
-        high: u64,
-        max_size: impl Into<Option<u64>>,
-        _: GetEntriesContext,
-    ) -> raft::Result<Vec<Entry>> {
-        let len = usize::try_from(high - low).expect("the log fits in memory");
-        // A lagging follower can ask for the entire tail. Clone only the prefix that
-        // fits, always including the first entry so a large record can make progress.
-        let mut left = max_size.into().unwrap_or(u64::MAX);
-        let mut entries = Vec::new();
-        for entry in self.from(low)?.take(len) {
-            let size = prost::Message::encoded_len(entry) as u64;
-            if !entries.is_empty() && size > left {
-                break;
-            }
-            left = left.saturating_sub(size);
-            entries.push(entry.clone());
-        }
-        Ok(entries)
-    }
-
-    fn term(&self, index: u64) -> raft::Result<u64> {
-        let covered = self.snapshot.get_metadata();
-        if index == covered.index {
-            return Ok(covered.term);
-        }
-        let entry = self.from(index)?.next();
-        entry
-            .map(|entry| entry.term)
-            .ok_or(raft::Error::Store(StorageError::Unavailable))
-    }
-
-    fn first_index(&self) -> raft::Result<u64> {
-        Ok(self.oldest())
-    }
-
-    fn last_index(&self) -> raft::Result<u64> {
-        let entries = self.covered.len() + self.entries.len();
-        Ok(self.snapshot.get_metadata().index + entries as u64)
-    }
-
-    fn snapshot(&self, request_index: u64, _: u64) -> raft::Result<Snapshot> {
-        if self.snapshot.get_metadata().index < request_index {
-            return Err(raft::Error::Store(
-                StorageError::SnapshotTemporarilyUnavailable,
-            ));
-        }
-        Ok(self.snapshot.clone())
     }
 }
 

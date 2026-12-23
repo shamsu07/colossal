@@ -72,29 +72,6 @@ fn recovery_uses_the_durable_log_term_without_committing_the_tail() {
 }
 
 #[test]
-fn bounded_log_reads_match_raft_even_at_entry_boundaries() {
-    let mut replica = Replica::new(Saved::default(), 1, &MEMBERS, 0).unwrap();
-    let log = replica.node.mut_store();
-    for index in 1..=5 {
-        log.append(&[Entry {
-            index,
-            term: 2,
-            data: vec![7; 113],
-            ..Entry::default()
-        }]);
-    }
-    for limit in (0..=630).map(Some).chain([None, Some(u64::MAX)]) {
-        let mut expected = log.entries.clone();
-        raft::util::limit_size(&mut expected, limit);
-        assert_eq!(
-            log.entries(1, 6, limit, GetEntriesContext::empty(false))
-                .unwrap(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn random_faults_never_change_a_committed_entry() {
     let dir = tempfile::tempdir().unwrap();
     let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
