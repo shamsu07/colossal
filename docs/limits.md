@@ -28,6 +28,11 @@ plus its input result and each output's payload plus 64 bytes. Once a call is an
 request costs 32 bytes, for a digest, unless it is the invocation's longest so far. An agent that
 sends its model the whole conversation again each time therefore holds about two copies of it: the
 results, and the longest request. Step 64 must finish.
+
+A step gets one billion units of fuel, about one per Wasm instruction, or some 150 ms on a cloud
+core. All the steps of an invocation share eight billion. Every step first runs the earlier ones
+again, so that bounds how long one holds a core. A step that runs out fails its invocation.
+
 The final state can occupy 16 MiB, counting each distinct key and value plus 64 bytes. The last
 128 bytes are kept free for `rt.failed`, which says when an invocation last
 [ended without finishing](semantics.md#workers-and-calls).

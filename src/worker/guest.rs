@@ -24,8 +24,11 @@ use crate::agent::{Handle, MAX_OUTPUTS, Output, State, Status};
 
 mod wasi;
 
-/// About a tenth of a second of work. Fuel is deterministic, so replay traps where the run did.
-const STEP_FUEL: u64 = 100_000_000;
+/// About 150 ms of work on a cloud core. Fuel is deterministic, so replay traps where the run did.
+const STEP_FUEL: u64 = 1_000_000_000;
+/// What all of an invocation's steps get. Each step runs the earlier ones again, so this bounds how
+/// long any step holds a core.
+const INVOCATION_FUEL: u64 = 8 * STEP_FUEL;
 const MAX_MEMORY: usize = 64 << 20;
 const MAX_TABLE_ELEMENTS: usize = 64 << 10;
 /// Cheaper to clear than to give back to the kernel and fault in again.
@@ -47,6 +50,8 @@ pub(super) enum Input<'a> {
 pub(super) struct Live {
     pub(super) store: Store<Context>,
     pub(super) instance: Instance,
+    /// What the invocation's steps have left.
+    fuel: u64,
 }
 
 /// What the host functions see during a step.
@@ -122,7 +127,11 @@ impl Live {
         if let Some(initialize) = instance.get_func(&mut store, "_initialize") {
             initialize.typed::<(), ()>(&store)?.call(&mut store, ())?;
         }
-        Ok(Self { store, instance })
+        Ok(Self {
+            store,
+            instance,
+            fuel: INVOCATION_FUEL,
+        })
     }
 
     pub(super) fn run(
@@ -132,7 +141,8 @@ impl Live {
         seed: [u8; 32],
     ) -> Result<(Status, Vec<Output>)> {
         let store = &mut self.store;
-        store.set_fuel(STEP_FUEL)?;
+        let fuel = self.fuel.min(STEP_FUEL);
+        store.set_fuel(fuel)?;
         let context = store.data_mut();
         context.time = time;
         context.random = ChaCha20Rng::from_seed(seed);
@@ -164,6 +174,7 @@ impl Live {
             1 => Status::Done,
             code => bail!("the agent returned status {code}"),
         };
+        self.fuel -= fuel - store.get_fuel()?;
         Ok((status, mem::take(&mut store.data_mut().outputs)))
     }
 }
@@ -286,4 +297,37 @@ fn read(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<Vec<u8>>
 
 fn read_string(caller: &mut Caller<'_, Context>, ptr: u32, len: u32) -> Result<String> {
     Ok(String::from_utf8(read(caller, ptr, len)?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_steps_of_an_invocation_share_its_fuel() {
+        let wasm = wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "agent_buffer") (param i32) (result i32) (i32.const 0))
+                (func (export "agent_step") (result i32)
+                    (local $left i32)
+                    (local.set $left (i32.const 1000))
+                    (loop $again
+                        (br_if $again
+                            (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))
+                    (i32.const 0)))"#,
+        )
+        .unwrap();
+        let compiled = Compiled::new(&wasm, 1).unwrap();
+        let mut live = Live::new(&compiled, &State::new()).unwrap();
+        let step = |live: &mut Live| live.run(Input::Event(b""), 0, [0; 32]);
+        step(&mut live).unwrap();
+        let cost = INVOCATION_FUEL - live.fuel;
+        assert!((1000..STEP_FUEL).contains(&cost), "{cost}");
+
+        live.fuel = 2 * cost;
+        step(&mut live).unwrap();
+        step(&mut live).unwrap();
+        assert!(step(&mut live).is_err());
+    }
 }

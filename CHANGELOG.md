@@ -30,6 +30,8 @@ release will list what changed for operators and for agent authors.
   408, 429 or 5xx, for up to 30 seconds.
 - An agent is told when a call fails, and why, as an input with tag 3. It used to pause until an
   operator stepped in. Embedders tell it with `Runtime::fail` or `Node::fail`.
+- A step can compute for about 150 ms, ten times as long as before. All the steps of an invocation
+  share eight times that.
 - An agent's state says when an invocation last ended without finishing, under `rt.failed`. Nothing
   used to say so.
 - `colossal node ... --keep-history GIB` bounds the history that a node keeps on disk for replay.
