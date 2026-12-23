@@ -30,8 +30,10 @@ release will list what changed for operators and for agent authors.
   disk is busy, where it used to drop what came after 256 KiB, and a leader sends at most 16 appends
   ahead of the answers.
 - A slow disk costs a leader its lead less often. A follower answers heartbeats at once, where it
-  used to wait until its earlier writes were on disk, and a node's main thread no longer writes to
-  the stores.
+  used to wait until its earlier writes were on disk, and also once it takes no more entries. A
+  node's main thread no longer writes to the stores.
+- A follower catches up on a large partition while writes go on. The leader keeps the entries that
+  come after the snapshot it sends, up to 256 MiB, where it used to trim them and start over.
 - Steps start faster. A worker keeps their memory mapped and clears it between steps.
 - `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a
   directory of its own.

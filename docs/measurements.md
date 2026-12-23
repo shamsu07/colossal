@@ -47,6 +47,10 @@ has 20% of its CPU idle, and its loop now and then stops for about 2 ms wherever
 Agents' steps run on the same two vCPUs, so we take that for the scheduler giving them their turn.
 We haven't traced it.
 
+`833504e`, the last build we ran there, did about the same. With one client it took 1.27–1.32 ms at
+p50 and 1.75–1.81 ms at p99, on one partition or eight. With 64 it did 34,100–35,300 commits a second
+on one partition, with p99 at 3.7–5.1 ms, and 31,700–32,000 on eight, with p99 at 4.0–4.1 ms.
+
 The disk is most of what is left with one client. A durable 4 KiB write to gp3 takes 0.9 ms at the
 median and 1.3 ms at p99, because the volume is on the network. The [design](design/architecture.md)
 assumes local drives with power-loss protection, which take microseconds.
@@ -84,6 +88,66 @@ over. Every round committed 29,100–30,800 inputs a second, with p50 at 1.89–
 round then took 24–28 s to catch up, and every count was right. From the fourth minute on we sampled
 each node every five seconds. Resident memory stayed between 620 and 777 MiB and didn't grow over
 the last five minutes. A node's files grew to 3.9 GiB, since the archive keeps all history.
+
+### Large events
+
+The same machines with 1 MiB events, 10 s at a time, `ef5e675` and `79f23e0` in turn, twice each. In
+between, a follower started to take 32 MiB of entries while its disk is busy, up from 256 KiB, and a
+leader to send at most 16 appends ahead of the answers.
+
+| Partitions | Clients | Build | p50 | p99 | Commits/s |
+|---:|---:|---|---:|---:|---:|
+| 1 | 8 | before | 582–595 ms | 0.88–0.99 s | 14 |
+| 1 | 8 | after | 408–419 ms | 1.03–1.37 s | 17 |
+| 1 | 64 | before | 9.61–12.97 s | 19.6–23.0 s | 5–6 |
+| 1 | 64 | after | 2.55–2.79 s | 12.3–12.9 s | 15–16 |
+| 8 | 64 | before | 2.25–3.16 s | 24.2–29.3 s | 7–8 |
+| 8 | 64 | after | 1.78–1.93 s | 7.3–7.4 s | 21–25 |
+
+The volume sets the limit now. It writes 125 MB/s, and each event is written several times: with its
+entry, with the state it leaves behind, and again in the archive. Before, followers dropped hundreds
+of appends in each run, and with 64 clients the leader closed its connections 37 to 61 times because
+too much was waiting to be sent. With small events and 64 clients, the new limits made no difference
+over 3%.
+
+Kept up for a minute, with two tenants on eight partitions, this load leaves the volume seconds
+behind: some journal syncs took 6–8 s. At first that cost partitions their leaders, and clients gave
+up. We counted the times that a partition had no serving leader, in runs of a minute:
+
+| Build | Change | Times in each run |
+|---|---|---|
+| `79f23e0` | | 22, 28 |
+| `747eae0` | A follower answers heartbeats before its writes are on disk. | 8, 2 |
+| `3331fcd` | The checkpoint thread writes the stores. | 2, 1, 2, 2 |
+| `833504e` | A follower that takes no more entries still answers heartbeats. | 0, 0, 0, 0, 0 |
+
+Without an answer to its heartbeats for a second, a leader steps down. The stores mattered because
+Linux makes a write wait once too much is unwritten. That held up a node's main loop for up to 1.7 s,
+and since `3331fcd` no turn of it took over 0.3 s. Small events gained too. With 64 clients on one
+partition, p99 was 4.9–5.3 ms on `747eae0` and 3.7–4.8 ms on `833504e`, in five runs each, in turn.
+
+### Memory at full load
+
+The same machines and 64 clients, with two tenants on eight partitions. Each node and its workers ran
+in a cgroup of at most 6 GiB without swap, which we sampled every two seconds. These are the highest
+values on any of the three nodes, `3331fcd` for small events and `833504e` for large ones.
+
+| | Small events, 7 minutes | 1 MiB events, 1 minute |
+|---|---:|---:|
+| Inputs | 11,901,479 | 1,062 |
+| Inputs a second | 28,336 | 16–17 |
+| p50, p99 | 1.92 ms, 5.93 ms | 2.03 s, 15.36 s |
+| Resident memory of the node | 595 MiB | 2.14 GiB |
+| Memory of its four workers together | 3 MiB | 22 MiB |
+| Page cache | 2.6 GiB | 4.2 GiB |
+| Peak of the cgroup | 3.30 GiB | 5.9 GiB |
+| Files | 2.65 GiB | 5.0 GiB |
+| Waiting in one partition's queue | 11.7 MiB | 23 MiB |
+
+Nothing was killed for lack of memory. With large events the page cache fills the cgroup up to its
+limit, and Linux drops some of it when the node needs the room. The queues were empty again once the
+load ended. On one partition the same clients filled its queue to the 48 MiB where it stops taking
+input. It stayed there for two minutes, and clients were told to try again 820,688 times.
 
 ### One drive per node
 
@@ -214,12 +278,45 @@ One run each, on the shared SSD:
 
 A snapshot is streamed from the store in blocks. When that was added, sampled resident memory during
 a 1,024 MiB transfer peaked at 55 MiB on the leader and 17 MiB on the follower, without the worker
-processes. It has not been measured again since.
+processes.
 
 ```sh
 COLOSSAL_SNAPSHOT_MIB=1024 cargo test --release --test runtime \
   load::large_state_snapshot -- --ignored --exact --nocapture
 ```
+
+### Recovery on three machines
+
+On the [AWS machines](#three-machines-on-aws), with one partition of 1,000 agents. During a load we
+killed a follower and started it again 15 s later. Once it had caught up we killed the other
+follower, so the recovered one had to vote. The load went on, and every count was right at the end.
+
+In the first run 64 clients sent small events and kept the partition's queue full. In the second one
+client sent 1 MiB events, so that each agent held 1 MiB. It waited 150 ms after each, which makes the
+partition log 12 MiB/s.
+
+| | Small events (`3331fcd`) | 1 GiB of state (`daf80ab`) |
+|---|---:|---:|
+| Snapshot's metadata | 18.4 MiB | 1.1 MiB |
+| Sent in | 36 ms | 8.7 s |
+| Installed after | 207 ms | 15.8 s |
+| Caught up after the restart | 3 s | 25 s |
+| Resident memory at most, leader | 319 MiB | 387 MiB |
+| Resident memory at most, follower | 337 MiB | 336 MiB |
+| Store's file | 264 MiB | 2,082 MiB |
+| All files at most, leader | 804 MiB | 5,662 MiB |
+| All files at most, follower | 702 MiB | 6,457 MiB |
+
+A follower keeps its old store until the new one is complete, so leave room for both. Most of the
+other files are the archive, which keeps all history.
+
+Before `daf80ab` the leader dropped the entries that follow a snapshot while it was still sending it.
+In the same test the follower then copied the store twice, and 45 s after its restart it was still
+330 entries behind and about to copy it again.
+
+The leader keeps up to 256 MiB of its log for a follower. A partition that logs more than that during
+the copy has to send another. Sending 1 MiB events as fast as the disks take them logs 25–27 MiB/s,
+and the follower then copied the store again and again until the load ended.
 
 ## Cost of a step
 

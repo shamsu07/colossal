@@ -137,7 +137,8 @@ write failure stops the node.
 Compaction syncs the store, with the snapshot in it, and archives trimmed entries before the
 journal records where the log now starts. A store without that snapshot fails startup. A leader
 keeps what its last compaction trimmed in memory until the next one starts. A follower that is
-behind by less catches up from those entries, and one further behind gets a copy of the store.
+behind by less catches up from those entries, and one further behind gets a copy of the store. The
+leader then keeps [what it trims meanwhile](limits.md#deployment-boundary) until the follower has it.
 A whole-file rewrite reclaims space once the journal is at least 64 MiB and at least twice
 its live size. A server can move to a [prepared file](storage.md#journal-writer) sooner.
 Node groups start compaction at 1 MiB of entries and standalone runtimes at 64 KiB. TCP streams stored values from a pinned read view into a replacement store.

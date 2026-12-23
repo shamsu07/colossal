@@ -50,7 +50,7 @@ previously created with greater depth need their original build and layout.
 | Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
 | Raft appends a leader sends ahead of a peer's answers | 16 per partition, of 1 MiB or one larger entry each | Wait for an answer. A heartbeat's answer lets one more go. |
-| Raft read-ahead during journal sync | 32 MiB of encoded messages per follower or group installing a snapshot, plus the last whole frame (up to 64 MiB) | Drop excess messages for that group until the writer returns. Raft retries. Other groups on the same socket can still receive messages. |
+| Raft read-ahead during journal sync | 32 MiB of encoded entries per follower or group installing a snapshot, plus the last whole frame (up to 64 MiB) | Drop excess entries for that group until the writer returns. Raft retries. Heartbeats and other groups on the same socket still get through. |
 | TCP connections | 1,024 accepted per node | Close new ones. A node also closes its connection to a peer that has sent it nothing for 5 seconds, and dials again when it has something to send. |
 | TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
 | TCP snapshot streams | One incoming and one outgoing transfer per server. Each allows 256 MiB of Raft metadata plus streamed state rows. | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
@@ -70,10 +70,19 @@ and retain the 256 MiB limit **including** stored values.
 
 ## Deployment boundary
 
-The limits account for logical bytes in new work. Each partition also holds up to 1 MiB of
-committed values that its store has yet to write, and two stretches of its log: the entries since
-the last compaction, and those that compaction trimmed. A stretch grows to 1 MiB or to the size of
-the partition's snapshot, whichever is larger. Process memory also includes allocator capacity,
+The limits account for logical bytes in new work. Each partition also holds two stretches of its
+log: the entries since the last compaction, and those that compaction trimmed. A stretch grows to
+1 MiB or to the size of the partition's snapshot, whichever is larger. The values that these entries
+wrote stay in memory as well, until the store on disk has them.
+
+A leader keeps more of its log for a follower that it sends a snapshot, up to 256 MiB of trimmed
+entries per partition, until the follower has caught up. A partition that logs more than that while
+the follower copies the store sends it another snapshot. If the load stays that high, the follower
+catches up only once it eases, so keep partitions small enough to copy in time. With 1 GiB of state
+on [three AWS machines](measurements.md#recovery-on-three-machines) a copy took 16 s. The follower
+caught up while the partition logged 12 MiB/s, and didn't at 25 MiB/s.
+
+Process memory also includes allocator capacity,
 registered agents and templates, Raft and storage copies, snapshots, transport, replay and worker
 processes. Size the deployment for those costs and measure peak resident memory under the expected
 workload.
