@@ -16,7 +16,7 @@ use super::{Kind, Result};
 const PLAYERS: usize = 8;
 const REPORT: Duration = Duration::from_secs(60);
 /// Most of the fuel that a step may burn.
-const ROUNDS: u64 = 10_000_000;
+const ROUNDS: u64 = 100_000_000;
 
 /// How an event ended for its user.
 #[derive(Clone, Copy, PartialEq)]

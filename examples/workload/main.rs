@@ -48,7 +48,7 @@ const USAGE: &str = "usage: workload agents MIX WASM | endpoints ADDRESS | \
 const KINDS: [&str; 7] = [
     "chat", "tools", "stream", "document", "crunch", "team", "rogue",
 ];
-const ALL: &str = "chat=400:40000,tools=60:60000,stream=60:15000,document=20:60000,crunch=30:1500,\
+const ALL: &str = "chat=400:40000,tools=60:60000,stream=60:15000,document=20:60000,crunch=30:15000,\
                    team=300:1000";
 
 #[derive(Clone)]
