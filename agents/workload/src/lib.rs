@@ -1,4 +1,4 @@
-//! Stand-ins for the kinds of agents people run. `examples/workload.rs` drives them and fakes the
+//! Stand-ins for the kinds of agents people run. `examples/workload` drives them and fakes the
 //! model and tools that they call.
 //!
 //! An event is `SEQUENCE KIND [ARGUMENT]`. Whatever its kind, an agent keeps the sequence of the

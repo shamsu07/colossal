@@ -431,6 +431,95 @@ We did the same with two shorter loads, and every count was right each time:
 - **On three kernels.** The machines ran Linux 6.8, 6.12 and 6.17, and took 32,038 commits a second with
   p50 at 1.85 ms and p99 at 3.90 ms.
 
+## Simulated agents
+
+[`agents/workload`](../agents/workload) stands in for the kinds of agents people run, and
+[`examples/workload`](../examples/workload) plays their users and fakes the model and tools they
+call. The fake model takes 0.8 s and an exponential tail with a mean of 2.5 s. Each user sends an
+event, waits for the answer, checks that the agent missed nothing, and pauses.
+
+The [three AWS nodes](#three-machines-on-aws) held eight partitions and each kind had a tenant of its
+own. Times are p50 and p99. Answers include up to a quarter of a second between a user's looks.
+
+### Each kind alone
+
+Every event finished. The runs took 45 to 60 seconds and then waited for the last answers.
+
+| Kind | Agents | Events a second | Commit | Answer | What held it back |
+|---|---:|---:|---:|---:|---|
+| Chat, one model call with 32 KiB of history | 1,000 | 8.0 | 1.5, 3.6 ms | 17, 92 s | 16 calls at once per tenant and node |
+| Tool loop, 24 calls | 100 | 0.7 | 1.9, 17 ms | 86, 130 s | The same |
+| Answer streamed in 24 polls | 100 | 3.2 | 1.7, 4.3 ms | 28, 38 s | The same |
+| Document, one reply of 1 to 4 MiB | 100 | 9.0 | 173 ms, 3.5 s | 4.4, 10 s | The drive, at about 120 MB/s |
+| Computing, about 15 ms a step | 60 | 256 | 1.6, 4.1 ms | 37, 80 ms | The cores |
+| Team, a message to the next agent | 1,000 | 3,262 | 1.5, 2.9 ms | 125, 244 ms | Its users' pauses |
+
+- **Calls wait for a slot while the machine idles.** The first three kinds used 1–4% of the CPU.
+  Leaders were spread unevenly too: one node made 59% of the chat's calls and another 13%.
+- Beside the calls themselves, a loop of 24 that never waited for a slot took 0.14 to 0.25 s.
+- **A tool loop writes far more than it says.** The model gets the whole transcript each round, and
+  every request is journaled, so each loop left 8 MB on every node.
+
+### All kinds together
+
+870 agents: 400 chat, 60 tool loops, 60 streams, 20 documents, 30 computing and 300 in a team. With
+six tenants on two cores, `0f46b34` kept only four workers and started about 17 new ones a second on
+each node. Keeping up to 64 fixed that, for about 100 MiB more memory.
+
+| | `0f46b34` | Up to 64 workers |
+|---|---:|---:|
+| Team, answer | 320 ms, 19.2 s | 26, 112 ms |
+| Computing, answer | 573 ms, 2.6 s | 19, 82 ms |
+| Tool loop, beside its calls | 12.0, 43.5 s | 0.17, 0.64 s |
+| Stream, beside its calls | 7.9, 49.0 s | 0.10, 0.91 s |
+| CPU | 54–76% | 10–17% |
+
+40 more agents that crash, loop forever, hoard memory or write too much state left the others' events
+intact, and every proper event they got finished as well.
+
+**A noisy neighbour.** Beside 200 agents that never stop computing, a team of 50 waited 820 ms and
+3.8 s for its answers. Now tenants take turns within a partition, and it waits 82 ms and 1.1 s.
+
+### Faults
+
+500 agents of the six kinds, with services and pauses ten times faster.
+
+| Fault | Agents left waiting, before | Now |
+|---|---:|---:|
+| Leader killed for 30 s | 0 of 500 | 0, in the hour below |
+| Leader frozen for 10 s, or cut off for 30 s | 0 of 500 | 0, in the hour below |
+| Model and tools gone for 2 s | 181 | 0 |
+| 30 calls, now 43, met a 500, a 429 or a dropped connection | 30 | 0 |
+| 17 calls took 40 s | 17 | 17 |
+| 6 replies over 8 MiB, 9 the agent couldn't read | 15 | 15 |
+
+- After a kill the longest commit took 1.6 s. When the leader went silent instead, clients waited
+  out their 10-second reply timeout.
+- A call that takes over 30 seconds, or a reply over 8 MiB, still pauses its agent until an operator
+  steps in. An agent that crashes on a reply loses that event, and its user isn't told.
+- **Too many open tool loops fail.** With 300 at once, 86 were ended: each holds its whole history
+  until it finishes, and a partition has room for [64 MiB](limits.md). The nodes took up to 1.8 GiB.
+
+### An hour of everything
+
+835 agents: the mix above with 15 tool loops and 10 documents, and 20 agents that misbehave. One call
+in 250 failed on its first attempt. The node that led most was killed at 15 minutes, frozen at 25 and
+cut off at 35, and at 45 the model and tools went away for 2 s.
+
+- Users checked 1,133,757 finished events, and none was lost, repeated or skipped. One agent of the 835
+  was left waiting: its model's reply broke off after 16 s, and a second attempt ran past 30 s.
+- Commits took 1.5–1.9 ms at p50 for proper agents. The longest took 1.4 s after the kill, and about
+  10 s after the freeze and the cut.
+- Two nodes ran the whole hour again from their own logs: 2,391,940 steps, and each gave the same
+  result. The third had caught up from snapshots after the faults, so its log has gaps.
+- A node's memory rose for about 45 minutes, to 786 MiB at most, while each partition filled its window
+  of 100,000 requests and its store's cache. In a second run, five times faster and without documents
+  or faults, it stopped rising after 10 of the 15 minutes and then stayed between 592 and 706 MiB. All
+  of that run's 2,242,651 events finished.
+- Each node kept 7.5–7.9 GiB of files and wrote about 70 GiB to its drive.
+- **Leaders didn't spread out again.** By the end one node led nothing and another made 84% of the
+  calls. The wait of a chat for a call slot rose from about 2 s at p50 to 31 s.
+
 ## Three-machine procedure
 
 Use the [Linux preflight and trial procedure](linux-checks.md) with three named machines and separate
