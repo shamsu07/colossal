@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> &nbsp;·&nbsp;
+  <a href="#run-a-cluster">Run a cluster</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#documentation">Documentation</a> &nbsp;·&nbsp;
   <a href="#contributing">Contributing</a>
@@ -48,17 +49,18 @@ compiler (`protoc`). The [toolchain file](rust-toolchain.toml) pins Rust and the
 - **macOS** — Install the Xcode Command Line Tools and run `brew install protobuf`.
   The development sandbox uses `sandbox-exec`.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential protobuf-compiler openssl`.
-  Workers require a Linux kernel with Landlock ABI 3 or later and seccomp enabled.
+  Workers require [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) with Landlock and
+  seccomp enabled.
 
 ```sh
 git clone https://github.com/shamsu07/colossal.git
 cd colossal
 cargo build --release --locked --bins
-TMPDIR="$PWD/target" ./target/release/colossal
+./target/release/colossal demo
 ```
 
-The build produces both `colossal` and `colossal-worker`. Keep them together. Each run
-recreates `target/colossal-demo`.
+The build produces both `colossal` and `colossal-worker`. Keep them together. The demo runs in a
+temporary directory and removes it.
 
 Each counter gets two increments. It reads its count, asks the service how much to add,
 and waits. The demo drops the runtime while all 10,000 agents are waiting, then reopens
@@ -76,6 +78,43 @@ done:     10000 of 10000 agents counted to 2 in 1.26s
 The elapsed time above is from one run. The check is that **every counter reaches 2**.
 See the [demo driver](src/main.rs) and the counter in [Rust](agents/counter/src/lib.rs)
 or [Go](agents/counter-go/main.go).
+
+## Run a cluster
+
+Three nodes on one machine, an agent, and a stand-in for the service that the agent calls:
+
+```sh
+cargo build --release --locked --bins --examples
+cargo build --release --locked --target wasm32-unknown-unknown \
+  --manifest-path agents/counter/Cargo.toml --target-dir target/agents
+
+mkdir -p target/cluster
+printf '1\tamount\thttp://127.0.0.1:8080/\tunused\n' > target/cluster/endpoints
+NODES=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
+AGENT=1:1:target/agents/wasm32-unknown-unknown/release/counter.wasm
+
+./target/release/examples/provider 127.0.0.1:8080 &
+for id in 1 2 3; do
+  ./target/release/colossal node "target/cluster/$id" "$id" 0 "$NODES" \
+    --idempotent-endpoints target/cluster/endpoints "$AGENT" &
+done
+./target/release/examples/send 0 "$NODES" 1 increment
+```
+
+`AGENT` is agent 1 of tenant 1, and the endpoints file gives tenant 1 a tool named `amount`: its URL
+and the bearer token to send. The `0` makes one partition (`3` would make eight). `send` prints
+`{"count": "1"}`. Stop a node and send again, and the other two carry on from there:
+
+```sh
+pkill -f "colossal node target/cluster/1"
+./target/release/examples/send 0 "$NODES" 1 increment
+```
+
+Start node 1 again with the same command and it catches up. To stop everything, run
+`pkill -f target/cluster; pkill -f examples/provider`.
+
+The other commands work on a stopped node: `backup`, `restore` and `replay`. Run `colossal`
+with no arguments to see what each one takes.
 
 ## How it works
 
@@ -95,7 +134,7 @@ every partition.
 **External writes need provider support.** A provider can accept a request just before a
 node fails to record the response. The gateway sends a stable `Idempotency-Key`. Configure
 only providers that deduplicate that key and return the original result throughout the
-recovery window. See [workers and calls](docs/roadmap.md#3-workers-and-calls).
+recovery window. See [workers and calls](docs/semantics.md#workers-and-calls).
 
 For a closer look, start with the [Rust API](src/lib.rs). Embed a `Runtime` to control a
 single partition, or run a `Node` and use a `Client` over TCP. External connections require
@@ -107,8 +146,8 @@ single partition, or run a `Node` and use a `Client` over TCP. External connecti
 | --- | --- |
 | See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Architecture and design goals](docs/design/architecture.md) |
 | Configure a cluster | [Peer identity and tenant access](docs/transport.md) · [Resource limits](docs/limits.md) |
-| Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/roadmap.md#6-offline-replay) |
-| Evaluate performance and failure recovery | [Measurements](docs/measurements.md#kernel-validation) · [Linux test procedure](docs/linux-checks.md) |
+| Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/semantics.md#offline-replay) |
+| Evaluate performance and failure recovery | [Measurements](docs/measurements.md) · [Linux test procedure](docs/linux-checks.md) |
 
 ## Contributing
 

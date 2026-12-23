@@ -1,5 +1,6 @@
 //! What a partition takes in when a tenant sends more than its share of the cores can run.
 
+use super::cluster::{Cluster, all};
 use super::*;
 
 #[test]

@@ -1,0 +1,33 @@
+name: Bug report
+description: Something is wrong, lost, slow or unclear
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a vulnerability, follow [SECURITY.md](https://github.com/shamsu07/colossal/blob/main/SECURITY.md) and don't post it here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Commands, a failing test, or a simulation seed (`COLOSSAL_SEED=7 cargo test simulation`).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit, OS and kernel
+      placeholder: 73bb847, Ubuntu 26.04, Linux 6.17
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Node output
+      description: Remove keys, tokens and customer data first.
+      render: text

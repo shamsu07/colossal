@@ -1,386 +1,439 @@
 # Measurements
 
-For the current kernel, see [shared journal and verified execution](#shared-journal-and-verified-execution).
-The earlier cost study below used the same counter in [Rust](../agents/counter) and
-[Go](../agents/counter-go). Each increment reads the count, makes one external call and
-writes the sum. Those timings predate the shared journal and the current execution profile.
+What the current build does, how to measure it again, and what the numbers can't tell you. Older
+results are in this file's git history.
 
-To run the measurement again (it needs Go 1.24 or later):
+All of it was measured in December 2026. The [cloud numbers](#three-machines-on-aws) come from four
+AWS machines, and the rest from one Apple M5 Pro with 15 cores and 24 GiB, running macOS 27,
+Rust 1.98.1, Go 1.26.5 and wasmtime 51. **The Mac's numbers are no evidence for a design gate that
+names bare metal or cloud hardware.**
+
+## Commit latency
+
+G3.2 asks for commits within 1.5 ms at p50 and 4 ms at p99 in the cloud, and within 100 µs and
+250 µs on bare metal, at light and at heavy load.
+
+The load test starts three `colossal node` processes that hold 1,000 agents. Each client sends one
+event at a time and waits until it commits. An agent handles its event in one step, which counts
+it and checks its sequence number. After each batch a quorum read checks every agent's count,
+last value and sequence.
+
+### Three machines on AWS
+
+Commit `3fd5b87` on 22 December 2026, with the [trial procedure](linux-checks.md). Three nodes and a
+separate client, each an `m7i-flex.large` (2 vCPUs, 8 GiB) on hardware of its own in `ap-south-1a`,
+with a 40 GB gp3 volume at its default 3,000 writes a second. Ubuntu 24.04, kernel 7.0.0-1021-aws,
+ext4 with `lazytime`, mutual TLS. A ping between them takes 0.23–0.39 ms. Each cell gives three
+trials of five seconds.
+
+| Partitions | Clients | p50 | p99 | Commits/s |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 1.35–1.36 ms | 1.88–1.97 ms | 722–728 |
+| 1 | 4 | 1.34–1.35 ms | 1.88–1.96 ms | 2,880–2,910 |
+| 1 | 16 | 1.49–1.50 ms | 2.21–2.27 ms | 10,430–10,440 |
+| 1 | 64 | 1.67–1.72 ms | 4.20–4.51 ms | 35,200–36,200 |
+| 8 | 1 | 1.40–1.43 ms | 2.08–2.10 ms | 685–695 |
+| 8 | 4 | 1.39–1.40 ms | 1.96–1.98 ms | 2,800–2,810 |
+| 8 | 16 | 1.53 ms | 2.14–2.23 ms | 9,980–10,020 |
+| 8 | 64 | 1.81–1.88 ms | 3.66–4.03 ms | 31,600–32,600 |
+
+G3.2's cloud bound holds in every trial with one and four clients, and with 16 on one partition. With
+16 on eight partitions, p50 is 0.03 ms over. With 64, p50 misses it everywhere. p99 misses it on one
+partition, and in one trial of three on eight.
+
+p50 has little room there. One client, with nothing to wait for, already takes 1.35–1.43 ms: 0.9 ms
+for the disk and the rest for two trips over the network. With 64, the leader of the one partition
+has 20% of its CPU idle, and its loop now and then stops for about 2 ms wherever it happens to be.
+Agents' steps run on the same two vCPUs, so we take that for the scheduler giving them their turn.
+We haven't traced it.
+
+`833504e`, the last build we ran there, did about the same. With one client it took 1.27–1.32 ms at
+p50 and 1.75–1.81 ms at p99, on one partition or eight. With 64 it did 34,100–35,300 commits a second
+on one partition, with p99 at 3.7–5.1 ms, and 31,700–32,000 on eight, with p99 at 4.0–4.1 ms.
+
+The disk is most of what is left with one client. A durable 4 KiB write to gp3 takes 0.9 ms at the
+median and 1.3 ms at p99, because the volume is on the network. The [design](design/architecture.md)
+assumes local drives with power-loss protection, which take microseconds.
+
+`lazytime` keeps ext4 from recording each change of the journal's modification time. A build shortly
+before this one, with 64 clients, in turn with it and without it:
+
+| Partitions | `lazytime` | p50 | p99 | Commits/s |
+|---:|---|---:|---:|---:|
+| 1 | on | 1.68–1.71 ms | 5.22–5.26 ms | 34,400–35,200 |
+| 1 | off | 1.79–1.81 ms | 5.26–5.29 ms | 32,300 |
+| 8 | on | 1.99–2.00 ms | 5.32–5.48 ms | 29,700–29,900 |
+| 8 | off | 2.05–2.08 ms | 5.52–5.68 ms | 28,600–28,700 |
+
+That build still trimmed its logs on the node's loop, which took about 2 ms for each partition on all
+three nodes at once. Moving that off the loop took p99 on eight partitions from 5.10–5.27 to
+4.05–4.37 ms, in three runs each.
+
+Overlapping batches only helps if they don't share a block in Linux's page cache. This kernel keeps
+the file's zeros in large folios, and a batch waits until the others in its folio are written. So the
+zeros leave the cache once they are on disk. Three writers on neighbouring pages, started 350 µs
+apart:
+
+| Zeros | p50 | p99 | Writes/s |
+|---|---:|---:|---:|
+| In the page cache | 2.67 ms | 3.63 ms | 1,307 |
+| Dropped from it | 0.87 ms | 1.18 ms | 2,427 |
+
+The first build we ran there (`041e278`) took 3.3 ms at p50 with one client and 6.1–6.4 ms with 64,
+at 9,200–10,100 commits a second. Its syncs also waited for ext4 to record new blocks, 2.9 ms each.
+
+For a longer run, two tenants shared eight partitions and 64 clients sent for a minute, ten times
+over. Every round committed 29,100–30,800 inputs a second, with p50 at 1.89–1.95 ms and p99 at
+4.2–5.2 ms, and nothing was refused. Agents handle about 20,500 a second on these machines, so each
+round then took 24–28 s to catch up, and every count was right. From the fourth minute on we sampled
+each node every five seconds. Resident memory stayed between 620 and 777 MiB and didn't grow over
+the last five minutes. A node's files grew to 3.9 GiB, since the archive keeps all history.
+
+### Large events
+
+The same machines with 1 MiB events, 10 s at a time, `ef5e675` and `79f23e0` in turn, twice each. In
+between, a follower started to take 32 MiB of entries while its disk is busy, up from 256 KiB, and a
+leader to send at most 16 appends ahead of the answers.
+
+| Partitions | Clients | Build | p50 | p99 | Commits/s |
+|---:|---:|---|---:|---:|---:|
+| 1 | 8 | before | 582–595 ms | 0.88–0.99 s | 14 |
+| 1 | 8 | after | 408–419 ms | 1.03–1.37 s | 17 |
+| 1 | 64 | before | 9.61–12.97 s | 19.6–23.0 s | 5–6 |
+| 1 | 64 | after | 2.55–2.79 s | 12.3–12.9 s | 15–16 |
+| 8 | 64 | before | 2.25–3.16 s | 24.2–29.3 s | 7–8 |
+| 8 | 64 | after | 1.78–1.93 s | 7.3–7.4 s | 21–25 |
+
+The volume sets the limit now. It writes 125 MB/s, and each event is written several times: with its
+entry, with the state it leaves behind, and again in the archive. Before, followers dropped hundreds
+of appends in each run, and with 64 clients the leader closed its connections 37 to 61 times because
+too much was waiting to be sent. With small events and 64 clients, the new limits made no difference
+over 3%.
+
+Kept up for a minute, with two tenants on eight partitions, this load leaves the volume seconds
+behind: some journal syncs took 6–8 s. At first that cost partitions their leaders, and clients gave
+up. We counted the times that a partition had no serving leader, in runs of a minute:
+
+| Build | Change | Times in each run |
+|---|---|---|
+| `79f23e0` | | 22, 28 |
+| `747eae0` | A follower answers heartbeats before its writes are on disk. | 8, 2 |
+| `3331fcd` | The checkpoint thread writes the stores. | 2, 1, 2, 2 |
+| `833504e` | A follower that takes no more entries still answers heartbeats. | 0, 0, 0, 0, 0 |
+
+Without an answer to its heartbeats for a second, a leader steps down. The stores mattered because
+Linux makes a write wait once too much is unwritten. That held up a node's main loop for up to 1.7 s,
+and since `3331fcd` no turn of it took over 0.3 s. Small events gained too. With 64 clients on one
+partition, p99 was 4.9–5.3 ms on `747eae0` and 3.7–4.8 ms on `833504e`, in five runs each, in turn.
+
+### Memory at full load
+
+The same machines and 64 clients, with two tenants on eight partitions. Each node and its workers ran
+in a cgroup of at most 6 GiB without swap, which we sampled every two seconds. These are the highest
+values on any of the three nodes, `3331fcd` for small events and `833504e` for large ones.
+
+| | Small events, 7 minutes | 1 MiB events, 1 minute |
+|---|---:|---:|
+| Inputs | 11,901,479 | 1,062 |
+| Inputs a second | 28,336 | 16–17 |
+| p50, p99 | 1.92 ms, 5.93 ms | 2.03 s, 15.36 s |
+| Resident memory of the node | 595 MiB | 2.14 GiB |
+| Memory of its four workers together | 3 MiB | 22 MiB |
+| Page cache | 2.6 GiB | 4.2 GiB |
+| Peak of the cgroup | 3.30 GiB | 5.9 GiB |
+| Files | 2.65 GiB | 5.0 GiB |
+| Waiting in one partition's queue | 11.7 MiB | 23 MiB |
+
+Nothing was killed for lack of memory. With large events the page cache fills the cgroup up to its
+limit, and Linux drops some of it when the node needs the room. The queues were empty again once the
+load ended. On one partition the same clients filled its queue to the 48 MiB where it stops taking
+input. It stayed there for two minutes, and clients were told to try again 820,688 times.
+
+### One drive per node
+
+Three nodes on one Mac would share its SSD, which flushes one write at a time. Here each node has a
+RAM volume of its own, where a flush takes 86 µs at the median and 110 µs at p99 (140 µs and
+225 µs with all three busy). This leaves out the network. Each cell gives two batches of four
+seconds.
+
+| Partitions | Clients | p50 | p99 | Commits/s |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 251–253 µs | 441–569 µs | 3,750–3,810 |
+| 1 | 4 | 428–436 µs | 770–786 µs | 8,900–9,000 |
+| 1 | 16 | 559–575 µs | 1.01–1.13 ms | 26,600–27,200 |
+| 1 | 64 | 1.24–1.25 ms | 2.01–2.16 ms | 50,300–51,200 |
+| 8 | 1 | 260–264 µs | 521–540 µs | 3,600 |
+| 8 | 4 | 522–530 µs | 0.92–1.11 ms | 7,000–7,300 |
+| 8 | 16 | 747–767 µs | 1.25–1.51 ms | 18,700–20,700 |
+| 8 | 64 | 1.31–1.33 ms | 3.04–3.12 ms | 43,800–44,600 |
+
+Letting batches overlap, which helps on AWS, cost a little here. In runs side by side, the build
+before it (`25d6a98`) took 251–252 µs at p50 and 360–380 µs at p99 with one client, and this one
+259–263 µs and 532–540 µs. Batches now fill whole pages, so the journal moves to a new file more
+often, and each one opens the file again, which takes about 10 µs on macOS.
+
+This table and the next two are older than `3fd5b87`, which sends entries to followers while the
+leader's disk is busy. We ran it in turn with `be8dabd`, three times each, on the same Mac in
+low-power mode. With eight partitions and 4 to 64 clients the new one did 5–8% more commits a second.
+With one partition it was within 2% for 1 and 64 clients, but did 6% fewer with 4 and 11% fewer with
+16 (p50 of 790 µs instead of 708 µs). That is probably because a follower on a fast drive now starts
+its sync with part of a batch.
+
+### The kernel's own share
+
+To see what is left when the drive is fast, we replaced the journal's sync with a plain `fsync` in
+a scratch build. On these volumes that takes 14 µs at the median and 26 µs at p99, which is
+in the range the [design study](design/stress-tests.md) gives for drives that keep their cache
+through a power cut.
+
+| Partitions | Clients | p50 | p99 | Commits/s |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 124 µs | 304–308 µs | 7,500–7,700 |
+| 1 | 4 | 204 µs | 447–453 µs | 18,300–18,400 |
+| 1 | 16 | 329–336 µs | 707–709 µs | 43,800–44,900 |
+| 1 | 64 | 0.90–0.92 ms | 1.79–1.84 ms | 64,700–66,300 |
+| 8 | 1 | 128 µs | 310–325 µs | 7,200–7,300 |
+| 8 | 64 | 0.96–0.97 ms | 2.57–2.65 ms | 56,800–57,800 |
+
+Every row is outside the bare-metal bound: with one client by 24–28 µs at p50 and 54–75 µs at p99.
+A client sends again as soon as it is answered, so with 64 of them the median is about 64 divided by
+the rate: 100 µs would take some 640,000 commits a second. One event loop per node is far from that,
+and G3.2 doesn't say what rate counts as heavy. For v1 the [roadmap](roadmap.md#freeze-criteria)
+counts 64 clients as heavy load.
+
+### One shared SSD
+
+macOS flushes the drive's own cache on every sync, which takes about 3 ms on this SSD, and three
+nodes wait for each other. The drive decides these numbers.
+
+| Clients | p50 | p99 | Commits/s |
+|---:|---:|---:|---:|
+| 1 | 7.0 ms | 11.9–13.0 ms | 140–144 |
+| 64 | 20.0–20.1 ms | 33–39 ms | 2,900–3,100 |
+
+Batches that overlap get in each other's way on a drive that flushes one at a time: with 64 clients
+it did 3,400–3,500 commits a second before.
+
+### Run it
+
+```sh
+cargo test --release --test runtime load::load -- --ignored --exact --nocapture
+```
+
+This runs 1, 4, 16 and 64 clients on one partition and then on eight. It prints acknowledgement
+latency first, then the rate through the last check, which includes any steps still running when
+the clients stopped. Set these to change it:
+
+| Variable | Meaning |
+|---|---|
+| `COLOSSAL_LOAD_CLIENTS` | This many clients only. |
+| `COLOSSAL_LOAD_DEPTH` | `0` for one partition, `3` for eight. |
+| `COLOSSAL_LOAD_BYTES` | Pads each event, and with it each agent's state, to this size. |
+| `COLOSSAL_LOAD_SECONDS`, `COLOSSAL_LOAD_ROUNDS` | How long a batch lasts, and how many run on each cluster. |
+| `COLOSSAL_LOAD_DIRS` | Three directories separated by commas, one for each node's data. |
+
+To make a 2 GiB RAM volume on macOS (it is gone when ejected):
+
+```sh
+diskutil erasevolume APFS colossal-1 $(hdiutil attach -nomount ram://4194304)
+```
+
+For where the time goes inside a node, see [journal timing](linux-checks.md#memory-under-load).
+
+### Tried and not kept
+
+- **Holding back steps that nobody waits for**, so that they share the next input's sync. One client
+  on one partition got faster (p50 221 µs, p99 282–305 µs). On eight partitions its p99 rose from
+  358–367 µs to 475–727 µs, and a read just after a send would nearly always miss the step.
+- **Overlapping syncs on a fast drive.** Batches got smaller: on RAM volumes p50 rose from about
+  415 to 473 µs with 4 clients and from 1.15 to 1.34 ms with 64. So syncs start at least 333 µs
+  apart, and a drive that takes less than that does one at a time.
+- **Four syncs at once, 250 µs apart.** Within a few percent of three in five-second runs on AWS. In
+  one 30-second run each with 64 clients, it did 25,600 commits a second and three did 28,800. It
+  can ask gp3 for 4,000 writes a second, and the volume allows 3,000.
+- **Overlapping batches through the page cache as it is.** Each sync on AWS took 1.5–2.0 ms instead of
+  0.9 ms, and p50 with 16 clients rose from 2.06 to 3.49 ms.
+- **Direct writes (`O_DIRECT`) for the journal.** As fast as dropping the zeros from the page cache,
+  but then the frames aren't cached either. Moving to the next file reads the live ones back, and on
+  gp3 with eight partitions that held up commits for 0.66–1.42 s. From the cache it takes 43–89 ms.
+- **Starting syncs in bursts, or up to five at once,** did 1–2% more on AWS.
+- **Running workers at a lower priority** (`SCHED_IDLE` or nice 19) did 3–5% more on AWS on one
+  partition and nothing on eight. p99 stayed where it was.
+- **Writing the archive in paced 128 KiB pieces.** p99 with 64 clients on AWS rose from 4.8 to
+  5.5 ms.
+- **A 4 MiB compaction floor, floors that differ by partition, and link-time optimisation** all
+  stayed within the noise.
+
+## Large state
+
+The [test](../tests/runtime/load.rs) stores 1 MiB per agent while one node is down, compacts, stops
+the healthy follower, and times how long the returning node takes to receive the state and take
+part in a new commit. It then kills every process and checks each byte through the recovered node.
+One run each, on the shared SSD:
+
+| State | Catch up and commit | Restart and check |
+|---:|---:|---:|
+| 64 MiB | 0.63 s | 1.57 s |
+| 272 MiB | 1.33 s | 1.71 s |
+| 1,024 MiB | 2.55 s | 2.20 s |
+
+A snapshot is streamed from the store in blocks. When that was added, sampled resident memory during
+a 1,024 MiB transfer peaked at 55 MiB on the leader and 17 MiB on the follower, without the worker
+processes.
+
+```sh
+COLOSSAL_SNAPSHOT_MIB=1024 cargo test --release --test runtime \
+  load::large_state_snapshot -- --ignored --exact --nocapture
+```
+
+### Recovery on three machines
+
+On the [AWS machines](#three-machines-on-aws), with one partition of 1,000 agents. During a load we
+killed a follower and started it again 15 s later. Once it had caught up we killed the other
+follower, so the recovered one had to vote. The load went on, and every count was right at the end.
+
+In the first run 64 clients sent small events and kept the partition's queue full. In the second one
+client sent 1 MiB events, so that each agent held 1 MiB. It waited 150 ms after each, which makes the
+partition log 12 MiB/s.
+
+| | Small events (`3331fcd`) | 1 GiB of state (`daf80ab`) |
+|---|---:|---:|
+| Snapshot's metadata | 18.4 MiB | 1.1 MiB |
+| Sent in | 36 ms | 8.7 s |
+| Installed after | 207 ms | 15.8 s |
+| Caught up after the restart | 3 s | 25 s |
+| Resident memory at most, leader | 319 MiB | 387 MiB |
+| Resident memory at most, follower | 337 MiB | 336 MiB |
+| Store's file | 264 MiB | 2,082 MiB |
+| All files at most, leader | 804 MiB | 5,662 MiB |
+| All files at most, follower | 702 MiB | 6,457 MiB |
+
+A follower keeps its old store until the new one is complete, so leave room for both. Most of the
+other files are the archive, which keeps all history.
+
+Before `daf80ab` the leader dropped the entries that follow a snapshot while it was still sending it.
+In the same test the follower then copied the store twice, and 45 s after its restart it was still
+330 entries behind and about to copy it again.
+
+The leader keeps up to 256 MiB of its log for a follower. A partition that logs more than that during
+the copy has to send another. Sending 1 MiB events as fast as the disks take them logs 25–27 MiB/s,
+and the follower then copied the store again and again until the load ended.
+
+## Cost of a step
+
+The same counter in [Rust](../agents/counter) and [Go](../agents/counter-go): it reads its count,
+makes one external call and writes the sum. Each timing covers 1,000 runs, and the ranges three runs
+of the whole measurement. Workers ran under macOS's sandbox. They run steps in memory that stays
+mapped (wasmtime's pooling allocator), without the copy-on-write snapshots that the design counts on.
+The Mac was in low-power mode, where it is about 1.5 times slower.
+
+| | Rust | Go |
+|---|---|---|
+| Wasm size | 27 KiB | 1,855 KiB |
+| Compile, once per template and worker | 28–31 ms | 932–938 ms |
+| Fresh instance, p50 / p99 | 3.8–4.0 / 7.2–7.4 µs | 132–133 / 140–145 µs |
+| First step, p50 / p99 | 3.4–3.5 / 6.8–9.0 µs | 2.5–2.6 / 2.8–3.2 µs |
+| Second step on a warm instance, p50 / p99 | 0.67–0.71 / 0.75–0.83 µs | 0.88–0.96 / 1.0–1.2 µs |
+| Rebuild by replay, p50 / p99 | 7.2 / 10.9–13.5 µs | 134–136 / 143–147 µs |
+| Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
+| Resident memory of a waiting instance | 70 KiB | 1,494 KiB |
+| One invocation, end to end | 81–84 µs | 359–364 µs |
+
+Without the pooling allocator, in the same session, a fresh Rust instance took 6.9–7.0 / 11.5–13.0 µs,
+a rebuild 10.4–11.0 / 17.3–18.6 µs and an invocation 93–96 µs. Go gained about 4%.
+
+- **Rebuild by replay** is a fresh instance plus the first step. A worker does this before each step
+  that resumes an invocation, since workers keep no instances yet.
+- **End to end** is two steps, each a round trip to the worker process, two journal syncs shared by
+  1,000 agents, and the store reads and writes.
+- An idle agent takes 371–373 bytes of memory, measured over 100,000 agents. Its state is on disk.
+- One invocation takes 293 bytes of journal, in two entries that 1,000 agents share.
+
+| Gate | Design | Rust | Go |
+|---|---|---|---|
+| G1.1 fresh instance, p99 | ≤ 10 µs | 7.2–7.4 µs | 14 times over |
+| G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 10 times over |
+| G2.2 invocation start, p99, with 64 KiB of state | ≤ 1 ms | 11–14 µs with a few bytes of state | 143–147 µs with a few bytes of state |
+
+Go's extra cost is start-up: instantiating a 1.9 MB module and starting its runtime, for every fresh
+instance. The design's answer is to start from a snapshot taken after start-up.
+
+To run it (it needs Go 1.24 or later):
 
 ```sh
 cargo test --release cost -- --ignored --nocapture
 ```
 
-The code is in [src/worker/cost.rs](../src/worker/cost.rs).
+## Faults and recovery
 
-## Machine
+| Check | How to run it |
+|---|---|
+| A simulated network loses, repeats and delays messages while nodes crash. Safety is checked after every tick, and progress once the faults stop. | `COLOSSAL_SEEDS=300 cargo test --release simulation` |
+| Every process is killed during load over mutual TLS and restarted. Counts must match a file that the clients kept outside the cluster. | `cargo test --release --test runtime load::authenticated_restart -- --ignored --exact` |
+| The same without TLS and with two tenants, killed right after the last acknowledgement. | `COLOSSAL_LOAD_TENANTS=2 COLOSSAL_LOAD_RESTART=1` with the load command above |
+| Backup and restore of three stopped nodes, and rejection of swapped stores. | `cargo test` |
 
-Apple M5 Pro, 15 cores, 24 GiB, macOS 27.2.1. Rust 1.98.1, Go 1.26.5, wasmtime 51 with Cranelift,
-fuel metering on, wasmtime's default on-demand allocator. Workers run under macOS's sandbox. The
-design assumes Linux, a pooling allocator and copy-on-write snapshots; none of those are in use
-here.
+All of them pass on this build, the simulation with 300 seeds. Killing a process leaves the operating
+system and its disk cache running, so for power cuts we followed [loss of a
+machine](linux-checks.md#loss-of-a-machine) on the [AWS machines](#three-machines-on-aws), with eight
+partitions and 64 clients. Each time we cut off the node that led the most partitions, with an EC2
+stop that skips the operating system's shutdown.
 
-Each timing is over 1,000 runs. The ranges show the spread across three runs of the whole
-measurement.
+| Power cut | Led | Inputs acknowledged | Lost |
+|---|---:|---:|---:|
+| After a 20 s load | 5 of 8 | 536,372 | 0 |
+| During a 120 s load | 6 of 8 | 2,612,336 | 0 |
+| The same, a later build | 5 of 8 | 3,162,657 | 0 |
+| The same, with the fix below | 5 of 8 | 3,087,776 | 0 |
+| The same, with the fix below | 5 of 8 | 3,133,505 | 0 |
 
-## Results
+In the second, the other two nodes led all eight partitions within 2.4 s of the last ping that the
+machine answered, and the load went on. Each time we checked every agent's count, last value and
+sequence with the machine off, with it back, and with another node killed, so that the recovered one
+had to vote.
 
-| | Rust | Go |
-|---|---|---|
-| Wasm size | 27 KiB | 1,855 KiB |
-| Compile, once per template and worker | 15–17 ms | 596–646 ms |
-| Fresh instance, median / p99 | 4.9–5.1 µs / 9.9–11.3 µs | 88–90 µs / 119–128 µs |
-| First step, median / p99 | 2.2 µs / 5.5–6.8 µs | 1.5–1.6 µs / 3.5–3.8 µs |
-| Second step on a warm instance, median / p99 | 0.42 µs / 0.54–0.58 µs | 0.50 µs / 0.67–0.71 µs |
-| Rebuild by replay, median / p99 | 8.0–8.6 µs / 13.9–16.8 µs | 92–93 µs / 124–139 µs |
-| Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
-| Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 83–93 µs | 273–291 µs |
+One of those checks failed, on `3fd5b87`. With the other node killed 6 s after the machine was back,
+no partition had a leader for 16 s, until that node was running again. Every count was then right. The
+remaining node was still using its connection from before the cut, and TCP can take a minute to find
+out that such a connection is dead. Since `3d1e115` a node gives up on a peer it hasn't heard from for
+5 s and dials again. The last two cuts are on that build. They passed every check, and all eight
+partitions had a leader again within 2 s of the kill. Two speed trials on it, with 64 clients on eight
+partitions, gave 32,200 commits a second with p50 at 1.83–1.85 ms and p99 at 3.57–4.12 ms.
 
-- **Fresh instance:** a new store and instance. For Go this includes `_initialize`, which starts
-  the Go runtime.
-- **First step:** the step that handles the event on a fresh instance. It reads the count and makes
-  the call.
-- **Second step:** the step that handles the call's result on the same instance. It writes the
-  count. Workers keep no instances yet, so this is what keeping a waiting agent warm would save.
-- **Rebuild by replay:** a fresh instance plus replaying the first step. A worker does this before
-  every step that resumes an invocation.
-- **Resident memory:** how much the process's resident memory grows with 1,000 waiting instances
-  held, divided by 1,000.
-- **End to end:** 1,000 agents each run one increment through the runtime: the event, the first
-  step, a journal sync, the result, a rebuild by replay, the second step and another sync. Each
-  step is a round trip to the tenant's worker process, and reads its agent's state from the
-  partition's store first. The two syncs, and the store write that the second steps' counts go
-  into, are shared by all 1,000 agents. The journal outgrows its snapshot twice on the way, so it
-  compacts twice, archiving what it trims each time. The worker is already running and has
-  compiled the template.
+The system logs show no shutdown before any of the cuts. An EC2 stop doesn't test a drive that loses
+its own write cache, since the volume keeps what it has accepted.
 
-Two more numbers don't depend on the language:
+### Backup and restore on AWS
 
-- **An idle agent**, one with nothing to run, takes 377–378 bytes. Measured over 100,000 agents.
-  Its state is in the store, so it takes no more memory than that, beyond what the store caches.
-- **The journal** takes 236 bytes for one invocation: 127 for the event and the first step, 109
-  for the second step. Each is one log entry, which carries its Raft term.
+The [recovery drill](storage.md#recovery-drill) on the [AWS machines](#three-machines-on-aws), at
+`0f46b34`, with two tenants on eight partitions. We killed a cluster that had acknowledged 1,259,509
+inputs, backed up each node, and restored each backup on another machine, with the node's ID and TLS
+files.
 
-## Against the design's estimates
+| Step | Each node |
+|---|---:|
+| Files of the stopped node | 586–610 MiB |
+| Backup | 9.0–9.1 s |
+| Restore | 13.0–14.5 s |
+| Replay of all 1,000 agents | 39–41 s |
 
-| Gate | Design | Rust | Go |
-|---|---|---|---|
-| G1.1 fresh instance p99 | ≤ 10 µs | 10–11 µs, at the line | 119–128 µs, about 12× over |
-| G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 1.5 MiB, about 10× over |
-| G2.1 journal bytes per step | ≤ input + outputs + KV deltas + 256 B | 127 B against 272 B, and 109 B against 264 B | the same format |
-| G2.2 invocation start p99 | ≤ 1 ms with 64 KiB of state, decode included | 14–17 µs, plus a round trip to the worker | 124–139 µs, plus the round trip |
+The backups left the originals as they were. On each node replay ran all 1,259,509 steps again, and none
+diverged. It reported up to 17 entries at the end of a partition as unverified, since the kill came
+before the node had noted their commit. The restored cluster had every count right and took another
+1,241,585 inputs. With one node killed, every count was right again and the other two took 1,077,975
+more.
 
-The counter's state is a few bytes, so G2.2 is only half tested: the 64 KiB case is still open.
-G1.4 and G1.7 are about Python and wait for a Python agent.
+We did the same with two shorter loads, and every count was right each time:
 
-## What this tells us
+- **From an older build.** `041e278` wrote version 2 journals with 141,122 inputs. This build backed
+  them up, restored and replayed them, and went on. The older build then refused the restored node's
+  journal, which was now version 3.
+- **On three kernels.** The machines ran Linux 6.8, 6.12 and 6.17, and took 32,038 commits a second with
+  p50 at 1.85 ms and p99 at 3.90 ms.
 
-1. **Rust agents already fit the design's budgets**, on a laptop OS, without the pooling allocator
-   or the snapshots the design counts on.
-2. **Go's extra cost is start-up, not steps.** Go's steps cost about the same as Rust's. The extra
-   85 µs and 1.4 MiB per instance come from instantiating a 1.9 MB module and starting the Go
-   runtime, again for every fresh instance. The design's answer is to start instances from a
-   snapshot taken after start-up and share its pages copy-on-write. Go needs that, and Python will
-   need it more.
-3. **Replay is cheap while invocations are short.** A resumed step costs one fresh instance plus
-   the steps it replays.
-4. **Idle agents are nearly free.** At under 400 bytes each, a million idle agents fit in under
-   400 MiB, whatever state they hold.
-5. **The journal stored each event twice** at first: once when it was queued, and again as the
-   input of the step that handled it, so an event over about 145 bytes broke G2.1. Now the step
-   that opens an invocation doesn't copy its event. The event stays in the agent's queue until the
-   invocation ends, and replay reads it from there. A test holds a 10 KB event to G2.1.
-6. **Isolation is cheap per step.** Running agents in a worker process instead of the node adds
-   about 15 µs to an invocation here: a pipe round trip for each of its two steps. Starting a
-   worker takes about 11 ms and compiling its templates as long as above, once for each worker. The
-   first start of a freshly built worker takes about 0.4 s on macOS, which checks a new program
-   when it first runs.
-7. **State on disk costs about 7 µs an invocation.** With agents' state in memory, an invocation
-   end to end took 68–70 µs in Rust and 241–247 µs in Go, measured beside the numbers above.
-   Reading the state from the store before each step, and writing what the invocation wrote,
-   adds 6–7 µs in Rust; Go's spread hides it. An idle agent no longer holds a map for its state,
-   which saved 58 bytes even when the map was empty.
-8. **Keeping the log's history costs about 8 µs an invocation here.** Compacting first appends
-   what it trims to the archive and syncs it, and the 1,000 invocations measured compact twice.
-   With the archive's syncs left out, an invocation end to end took 74–82 µs in Rust and
-   250–263 µs in Go, beside the numbers above. On macOS, Rust syncs with `F_FULLFSYNC`, which
-   flushes the drive's own cache. A journal cut into segments, as etcd's is, would trim by moving
-   whole segments into the archive, with no copy and no sync of its own.
+## Three-machine procedure
 
-## Three nodes under load
-
-These are historical results from per-partition journals. The command in this section
-reproduces that workload on `ea1b801`. For the current test, use the procedure below.
-
-The original test ran a cluster of three `colossal node` processes, each with a replica of every
-partition, on the machine above. They hold 1,000 agents of one tenant, and each agent keeps the
-last event it was sent, in one step. Clients each send one event at a time, as YCSB's clients do,
-to their share of the agents in turn, for five seconds, and time how long each event takes to
-commit. The original check compared the last value per agent. The test runs once with one partition and
-once with eight.
-
-```sh
-cargo test --release load -- --ignored --nocapture
-```
-
-The code is in [tests/runtime/network.rs](../tests/runtime/network.rs). The ranges show the spread
-across three runs.
-
-| Clients | One partition: events/s | p50 / p99 | Eight partitions: events/s | p50 / p99 |
-|---|---|---|---|---|
-| 1 | 56–57 | 18.0 ms / 21–22 ms | 56–57 | 18.0 ms / 21–22 ms |
-| 4 | 133–150 | 24–27 ms / 51–95 ms | 64–65 | 60–61 ms / 87–93 ms |
-| 16 | 445–462 | 31–33 ms / 89–115 ms | 86–115 | 136–190 ms / 201–265 ms |
-| 64 | 1,598–1,685 | 34–36 ms / 90–112 ms | 288–304 | 206–220 ms / 266–328 ms |
-
-A sync here is `F_FULLFSYNC`, which Rust uses on macOS because it also flushes the drive's cache.
-One takes 3.0 ms at the median and 4.1 ms at p99, and three processes syncing at once wait 8.8 ms
-each: the drive flushes about 330 times a second, one flush at a time. A plain `fsync`, which
-leaves the data in the drive's cache, takes 0.03 ms.
-
-G3.2 asks for commits of at most 100 µs at p50 and 250 µs at p99 on bare metal, and 1.5 ms and
-4 ms in the cloud, at light and at heavy load. Here they take 18 ms and 21–22 ms with one client,
-and 34–36 ms and 90–112 ms with 64 clients on one partition.
-
-### What the load test tells us
-
-1. **A commit waits on the drive.** With one client, an event takes about six flushes: all three
-   nodes sync the event, and then all three sync its step, on one drive that flushes one at a
-   time. On three machines each node flushes its own drive, so a commit should wait for about one
-   flush. G3.2's bare-metal bound assumes drives that keep their cache through a power cut, where
-   a sync takes tens of microseconds.
-2. **Clients share syncs.** A sync covers everything appended since the last one, so 64 clients
-   on one partition commit about 30 times as many events as one client, each waiting only about
-   twice as long.
-3. **Partitions don't.** A node syncs each partition's journal on its own, one after another, so
-   with 64 clients eight partitions commit under a fifth of what one partition does, and each
-   commit waits six times as long. One write-ahead log for all of a node's partitions, as TiKV's
-   raft-engine keeps, would take one sync for all of them.
-4. **Reads wait behind syncs.** A node answers a read in about 40 µs when it is idle. Under load,
-   a read waits for whatever the node's loop is syncing, which took up to about 50 ms.
-5. **Clients need lasting connections.** The client used to open a connection for each request.
-   A closed connection holds its port for 30 seconds on macOS, which has 16,384 ports for them, so
-   at 1,600 requests a second the ports would run out in about ten seconds. The client now keeps a
-   connection to each node.
-
-## Shared journal and verified execution
-
-On 12 December 2026, three local release-mode trials ran on one Mac, with three node
-processes sharing the host, drive and loopback network. The tested revision is `f0a3f07` (tree `09c75e5`).
-Each trial used new directories, 1,000 agents in one tenant and one Wasm module. Each of the
-64 warm-up agents received one input before measurement. Clients issued one request at a
-time for five seconds. All 24 batches passed, covering 66,597 timed inputs.
-
-**At 64 clients the median input rate was 1,888/s with one partition and 1,346/s with eight.**
-Median p99 acknowledgement latency was 60.15 ms and 139.49 ms respectively. At one
-partition the verification phase took another 0.759–1.079 seconds after sending ended.
-With eight partitions it took 0.093–0.096 seconds. These times include client reads and any
-outstanding execution. The higher admission rate did not mean earlier completion.
-
-The [harness](../tests/runtime/network.rs) gives each agent consecutive sequence numbers.
-The guest increments a counter, remembers its last input and records a permanent error if
-a sequence differs from the expected count. A quorum read checks each active agent after
-each batch. The separate [regression test](../tests/runtime/network.rs) substitutes a duplicate
-for a missing event. Counting alone would miss that error.
-
-“Send” ends at the last acknowledgement of an input in the batch. “Verified” runs from
-the same start through the final successful check. Percentiles use nearest ranks across
-individual acknowledgements. The table gives all three trials in run order.
-
-| Trial | Partitions | Clients | Inputs | Send (s) | Inputs/s | p50 (ms) | p99 (ms) | Verified (s) |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1 | 1 | 301 | 5.014 | 60 | 16.13 | 22.70 | 5.057 |
-| 1 | 1 | 4 | 735 | 5.015 | 147 | 26.94 | 55.21 | 5.101 |
-| 1 | 1 | 16 | 2292 | 5.015 | 457 | 34.97 | 65.85 | 5.112 |
-| 1 | 1 | 64 | 9170 | 5.036 | 1821 | 35.92 | 63.50 | 5.795 |
-| 1 | 8 | 1 | 299 | 5.012 | 60 | 16.81 | 24.03 | 5.061 |
-| 1 | 8 | 4 | 560 | 5.021 | 112 | 35.96 | 60.93 | 5.094 |
-| 1 | 8 | 16 | 1852 | 5.023 | 369 | 40.70 | 103.31 | 5.127 |
-| 1 | 8 | 64 | 6783 | 5.041 | 1346 | 41.01 | 163.46 | 5.134 |
-| 2 | 1 | 1 | 304 | 5.005 | 61 | 15.99 | 24.85 | 5.054 |
-| 2 | 1 | 4 | 704 | 5.024 | 140 | 27.24 | 50.06 | 5.103 |
-| 2 | 1 | 16 | 2103 | 5.039 | 417 | 36.97 | 65.84 | 5.142 |
-| 2 | 1 | 64 | 9570 | 5.061 | 1891 | 31.07 | 60.15 | 6.140 |
-| 2 | 8 | 1 | 297 | 5.011 | 59 | 17.05 | 22.10 | 5.060 |
-| 2 | 8 | 4 | 582 | 5.022 | 116 | 35.83 | 54.17 | 5.103 |
-| 2 | 8 | 16 | 1880 | 5.091 | 369 | 40.03 | 107.13 | 5.189 |
-| 2 | 8 | 64 | 6657 | 5.040 | 1321 | 41.77 | 139.49 | 5.136 |
-| 3 | 1 | 1 | 294 | 5.018 | 59 | 17.90 | 25.98 | 5.064 |
-| 3 | 1 | 4 | 753 | 5.007 | 150 | 26.11 | 47.81 | 5.088 |
-| 3 | 1 | 16 | 2330 | 5.029 | 463 | 33.08 | 63.16 | 5.128 |
-| 3 | 1 | 64 | 9500 | 5.031 | 1888 | 32.95 | 60.07 | 6.001 |
-| 3 | 8 | 1 | 310 | 5.010 | 62 | 15.82 | 19.94 | 5.060 |
-| 3 | 8 | 4 | 584 | 5.023 | 116 | 35.04 | 57.01 | 5.097 |
-| 3 | 8 | 16 | 1869 | 5.081 | 368 | 39.28 | 108.27 | 5.178 |
-| 3 | 8 | 64 | 6868 | 5.037 | 1363 | 41.10 | 127.01 | 5.133 |
-
-This workload does more guest work than the historical test. It also uses quorum reads and
-a different verification pass. The table cannot isolate the effect of the WAL change.
-The numbers are for short, closed-loop bursts without external HTTP or model calls. They do
-not establish sustained throughput, end-to-end workflow rates, production isolation or
-the design's G3.2 latency targets.
-
-Run the local workload from the repository root with the installed toolchain and dependencies.
-
-```sh
-mkdir -p target/load-tmp
-export TMPDIR="$PWD/target/load-tmp"
-cargo test --locked --offline --release --test runtime network::load -- --ignored --exact --nocapture
-```
-
-## Kernel validation
-
-These release builds ran on one Mac with three processes sharing a disk and
-loopback. The [test](../tests/runtime/network.rs) uses 1,000 agents, consecutive
-events and a quorum read of every active agent. A client allows one outstanding
-input. All rates below count acknowledgements. Verified time includes execution
-and final reads. No external calls or inference run in this workload.
-
-### Replication and compaction
-
-In the baseline (`f1ebeaa`), the server waited for a local journal sync before
-sending even the appends Raft had already released. In `7fb3ecb` the leader starts
-replication over connected sockets before its own sync. Follower confirmations and
-client receipts still wait for the appropriate durability barriers.
-
-These runs started at 64 clients, on fresh directories, for five seconds. All
-sequences verified. Median eight-partition throughput increased from 1,271 to 1,533
-inputs/s. Median p99 moved from 193.66 to 173.85 ms. One trial reached 232.37 ms.
-The single-partition runs admitted work faster than they completed it, with the
-last verification now over six seconds from the start. This experiment does not
-establish sustainable throughput.
-
-| Server | Trial | Partitions | Inputs | Inputs/s | p50 ms | p99 ms | Verified s |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Baseline | 1 | 1 | 8777 | 1740 | 35.89 | 90.25 | 5.640 |
-| Baseline | 1 | 8 | 6402 | 1271 | 42.04 | 165.25 | 5.120 |
-| Baseline | 2 | 1 | 9331 | 1859 | 32.86 | 86.28 | 5.707 |
-| Baseline | 2 | 8 | 6430 | 1275 | 42.18 | 193.66 | 5.140 |
-| Baseline | 3 | 1 | 8716 | 1738 | 33.99 | 117.89 | 5.624 |
-| Baseline | 3 | 8 | 6358 | 1261 | 42.06 | 200.11 | 5.132 |
-| Overlap | 1 | 1 | 11031 | 2191 | 27.07 | 95.05 | 6.889 |
-| Overlap | 1 | 8 | 8125 | 1609 | 32.22 | 158.14 | 5.147 |
-| Overlap | 2 | 1 | 10570 | 2103 | 27.15 | 80.98 | 7.297 |
-| Overlap | 2 | 8 | 6873 | 1366 | 36.30 | 232.37 | 5.161 |
-| Overlap | 3 | 1 | 11850 | 2354 | 24.25 | 73.89 | 7.326 |
-| Overlap | 3 | 8 | 7705 | 1533 | 33.04 | 173.85 | 5.164 |
-
-A second experiment on `47dba15` used **one fresh eight-partition cluster per
-row** and three consecutive five-second batches per cluster, at 64 clients.
-Warm clients found their leaders by reading each assigned partition before timing.
-The first batch still showed high tail latency. Each group also has to sync its
-store and archive at compaction, even with a shared WAL. The two experimental
-builds changed only the compaction floor. Each cell lists all three batches in order.
-
-| Compaction floor and connections | Inputs/s | p99 ms |
-|---|---|---|
-| 64 KiB, cold | 1547 / 1866 / 1692 | 150.94 / 67.33 / 79.08 |
-| 64 KiB, warm | 1635 / 1788 / 1966 | 154.03 / 76.22 / 61.25 |
-| 64–512 KiB by group, cold | 1576 / 1570 / 1882 | 118.87 / 101.06 / 81.23 |
-| 1 MiB, cold | 1914 / 2047 / 2039 | 119.19 / 45.03 / 47.05 |
-
-`9a7f75f` raised the shared-journal floor to 1 MiB. It retains more log data
-between compactions. The short experiment can move sync work past a measurement
-window. It cannot isolate every source of tail latency. Do not extrapolate it to
-independent devices or use it as evidence of G3.2.
-
-### Faults and recovery
-
-- The release simulation completed seeds 0–99 with 1,500 fault ticks per seed,
-  40 KiB messages and a 3,000-tick recovery deadline. It checked agreement,
-  execution counts and replay up to any history gap. All 100 seeds passed on
-  `9a7f75f` and again on `13ab89b` after the log-copy and transfer-timeout changes.
-- The authenticated restart drill in `04c08b0` ran two tenants and eight partitions
-  for 60 seconds with 64 clients. It acknowledged 85,124 timed inputs in 60.037 s
-  (1,418/s, p50 43.49 ms, p99 86.03 ms) and verified by 60.155 s. After stopping all
-  three processes abruptly and restarting them, the external count file matched
-  all 85,188 inputs including warm-up.
-- The plaintext loopback drill at `576e027` stopped all processes immediately after
-  the final acknowledgement, before verification. With two tenants and 64 clients,
-  one partition acknowledged 27,413 inputs in 15.006 s and verified by 24.261 s.
-  Eight partitions acknowledged 19,955 in 15.038 s and verified by 17.117 s.
-  Both runs passed, including the count, order and last value checks.
-- The three-voter [restore test](../tests/runtime/network.rs) first failed
-  because a crashed redb store could not open read-only. In `203ee1b` it
-  recovered a disposable copy, checked the binding and compared the bytes
-  of both stores and the journal for each voter. Only the restored set
-  restarted. It retained its grant, rejected a conflicting request ID,
-  accepted the original retry and delivered new mail across partitions.
-  A separate copy with swapped stores failed before publication.
-- The queue sampling smoke test on `a5b7ea7` used the debug build with 16
-  clients, two tenants and eight partitions for five seconds. It produced
-  216 parseable samples covering all 24 replicas in one shared log and
-  verified all 2,572 inputs including warm-up after restart. This checks the
-  sampling path. Peak resident memory under saturation remains unmeasured.
-
-The 60-second and 15-second drills shared the Mac with the running simulation. Use them as failure
-tests. Process termination leaves the OS and its disk cache running. Machine failure,
-loss of a disk and Linux isolation still require separate evidence.
-
-```sh
-mkdir -p target/test-tmp
-export TMPDIR="$PWD/target/test-tmp" COLOSSAL_LOAD_CLIENTS=64
-COLOSSAL_LOAD_SECONDS=60 cargo test --release --locked --offline --test runtime \
-  network::authenticated_restart -- --ignored --exact --nocapture
-COLOSSAL_LOAD_TENANTS=2 COLOSSAL_LOAD_SECONDS=15 COLOSSAL_LOAD_RESTART=1 \
-  cargo test --release --locked --offline --test runtime network::load -- --ignored --exact --nocapture
-unset COLOSSAL_LOAD_CLIENTS
-```
-
-The final legacy check used a real `ea1b801` compacted single-voter directory.
-An earlier run reproduced the step but could not prove the journal tail after
-import. The importer now persists the elected voter's commit evidence before
-publishing. Migration, backup and restoration then produced identical journal
-and store bytes between the migrated and restored copies. The CLI replayed
-one step across four entries with zero divergences and a confirmed tail.
-
-### Final local matrix
-
-On 13 December 2026, `e6b9d55` completed three release-mode trials using the
-[local command above](#shared-journal-and-verified-execution). Each trial used
-fresh storage at each depth, one tenant, plaintext loopback, 64 warm-up inputs and
-the four client counts in order. The 24 batches verified all 98,272 timed inputs.
-The simulation and other load tests had finished before these trials began.
-
-At 64 clients, median p99 was **53.39 ms with one partition and 76.34 ms with
-eight**. Both are far above the design's G3.2 cloud target of 4 ms and bare-metal
-target of 250 µs. One partition admitted more inputs per second at the median
-(2,846 vs 2,244), but took an additional 2.252 s through verification compared with
-0.091 s for eight. Dividing each batch's inputs by total time through verification
-gives median rates of 1,956/s and 2,204/s. These include the verification reads.
-An acknowledgement alone would hide the larger execution backlog.
-
-| Trial | Partitions | Clients | Inputs | Send s | Inputs/s | p50 ms | p99 ms | Verified s |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1 | 1 | 367 | 5.000 | 73 | 13.62 | 23.21 | 5.046 |
-| 1 | 1 | 4 | 1174 | 5.022 | 234 | 16.89 | 34.58 | 5.118 |
-| 1 | 1 | 16 | 4088 | 5.059 | 808 | 18.09 | 42.32 | 5.147 |
-| 1 | 1 | 64 | 14607 | 5.001 | 2921 | 21.02 | 53.39 | 7.253 |
-| 1 | 8 | 1 | 383 | 5.015 | 76 | 13.08 | 22.37 | 5.065 |
-| 1 | 8 | 4 | 696 | 5.023 | 139 | 28.86 | 49.09 | 5.097 |
-| 1 | 8 | 16 | 2547 | 5.029 | 506 | 30.70 | 58.16 | 5.119 |
-| 1 | 8 | 64 | 9812 | 5.030 | 1951 | 31.20 | 81.80 | 5.121 |
-| 2 | 1 | 1 | 339 | 5.013 | 68 | 14.79 | 27.09 | 5.052 |
-| 2 | 1 | 4 | 1000 | 5.014 | 199 | 20.10 | 35.15 | 5.112 |
-| 2 | 1 | 16 | 3669 | 5.003 | 733 | 21.61 | 35.98 | 5.095 |
-| 2 | 1 | 64 | 9608 | 5.012 | 1917 | 33.08 | 74.85 | 6.682 |
-| 2 | 8 | 1 | 371 | 5.007 | 74 | 13.50 | 22.76 | 5.060 |
-| 2 | 8 | 4 | 695 | 5.028 | 138 | 28.00 | 47.21 | 5.101 |
-| 2 | 8 | 16 | 3033 | 5.014 | 605 | 25.23 | 50.93 | 5.110 |
-| 2 | 8 | 64 | 11492 | 5.030 | 2285 | 27.08 | 76.34 | 5.121 |
-| 3 | 1 | 1 | 359 | 5.004 | 72 | 13.93 | 22.83 | 5.047 |
-| 3 | 1 | 4 | 1038 | 5.003 | 207 | 19.12 | 34.89 | 5.086 |
-| 3 | 1 | 16 | 3577 | 5.010 | 714 | 22.14 | 39.09 | 5.108 |
-| 3 | 1 | 64 | 14241 | 5.004 | 2846 | 21.01 | 41.73 | 7.282 |
-| 3 | 8 | 1 | 294 | 5.023 | 59 | 17.98 | 26.86 | 5.062 |
-| 3 | 8 | 4 | 851 | 5.019 | 170 | 22.95 | 45.32 | 5.093 |
-| 3 | 8 | 16 | 2746 | 5.016 | 547 | 28.86 | 52.54 | 5.105 |
-| 3 | 8 | 64 | 11285 | 5.030 | 2244 | 27.12 | 74.76 | 5.121 |
-
-### Three-machine procedure
-
-Use the [Linux preflight and trial procedure](linux-checks.md) with three named
-machines and independent disks. It uses mutual TLS, records host and build details,
-and checks acknowledged input after a machine outage. Publish the hardware, client
-placement and all trials, including failures. This gate remains open.
+Use the [Linux preflight and trial procedure](linux-checks.md) with three named machines and separate
+drives. It uses mutual TLS, records the host and build, and checks acknowledged inputs after a
+machine goes down. Publish the hardware, where the clients ran, and every trial, including the ones
+that failed. We ran it [on AWS](#three-machines-on-aws), and nobody has run it on bare metal.

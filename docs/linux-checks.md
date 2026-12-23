@@ -9,7 +9,7 @@ alone cannot establish independent failure domains.
 Use a clean checkout of the same commit on each host. Install Bash, the pinned
 Rust toolchain and Wasm target, the cached locked dependencies, protoc, OpenSSL,
 Git, coreutils, util-linux and procps. The test account must be unprivileged and
-able to run workers with Landlock ABI 3, seccomp and loopback sockets. Run
+able to run workers on a [supported kernel](#supported-kernels) and to open loopback sockets. Run
 commands from the repository root. Keep the checkout on the drive being measured.
 Use a short absolute checkout path so the Unix socket isolation drill fits.
 
@@ -18,6 +18,24 @@ each node under `target/tls/node`. On the load host, give each tenant its own
 client principal and directory. The wrapper accepts IPv4 addresses in node ID
 order and checks for distinct addresses. Replace the example addresses and
 network description below.
+
+## Supported kernels
+
+v1 supports Linux 6.8 and later on x86-64, with Landlock and seccomp enabled. `landlock` must be in
+`/sys/kernel/security/lsm`. A worker that can't lock itself down stops its node.
+
+| Kernel | Package | Preflight and all integration tests |
+|---|---|---|
+| 6.8.0-1076-aws | Ubuntu 24.04, `linux-image-aws-lts-24.04` | pass |
+| 6.12.117+deb13-cloud-amd64 | Debian 13, `linux-image-cloud-amd64` | pass |
+| 6.17.0-1020-aws | Ubuntu 24.04, `linux-image-aws-6.17` | pass |
+| 7.0.0-1021-aws | Ubuntu 24.04, `linux-image-aws` | pass |
+
+All four ran under Ubuntu 24.04 on the [AWS machines](measurements.md#three-machines-on-aws), at
+`0f46b34`. In the isolation drills, native code in a worker tries to open the journal, use the network,
+reach a Unix socket of the host and signal the node. A gateway tries the same, but for the network,
+which it may use. Landlock has had what the sandbox needs (ABI 3) since Linux 6.2, but we haven't
+tested 6.2 to 6.7. Run the preflight below on a kernel that isn't listed before you rely on it.
 
 ## One trial
 
@@ -71,11 +89,20 @@ eight partitions. Leave `COLOSSAL_LOAD_CLIENTS`, `COLOSSAL_LOAD_SECONDS`,
 runs 1, 4, 16 and 64 clients in order for five seconds each. Record all
 acknowledgement rates, p50, p99 and elapsed time through verification. The
 client prints the acknowledgement statistics before it verifies execution.
-A missing verification line means the batch is incomplete. Total elapsed
-time includes reporting and, for the final batch, syncing the client's
-count manifest. The acknowledgement timer excludes both costs. Compare
+Input can arrive faster than agents run. A client that gets `Busy` sends the
+same request again after 1 ms, then after twice as long each time, up to 100 ms.
+Its latency includes the wait. The line ends with how often that happened.
+A missing verification line means the batch is incomplete. The second line
+reports verified inputs per second and time after the acknowledgements.
+This interval includes reporting, drain, quorum reads and, for the final
+batch, syncing the client's count manifest. For a combined rate, divide
+total timed inputs by total seconds through verification. Compare
 against G3.2 in the design. For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
+
+Events are 10 to 13 bytes. Set `COLOSSAL_LOAD_BYTES` on the client, up to 1048576,
+to pad them. Each agent keeps its last event, so its state grows with it. Use the
+same value for `load` and `verify`.
 
 For a mixed-tenant run, repeat preflight and start on fresh storage with
 `RUN=mixed-d3-trial1`, `DEPTH=3` and `TENANTS=2`. The 1,000 agent IDs alternate
@@ -112,11 +139,45 @@ Use the client's final quorum reads for that. Missing samples leave the
 queue-growth check open. Leave sampling off in baseline trials because writes
 to the log can delay a tick.
 
-A separate recovery trial must use representative data close to the
-[256 MiB image limit](limits.md). Stop one follower, compact past its last
-index, bring it back and require it in a quorum for fresh writes. Record
-the encoded size, peak memory, recovery time and final state. The small
-counter workload alone cannot establish that a full partition can recover.
+Set `COLOSSAL_SYNC_SAMPLES=1` for a separate journal timing trial. Each node
+requests a report every ten ticks. If a batch is still in flight, the report
+waits for the writer to return. Totals reset after each report. `bytes`
+counts new journal bytes, with the gaps between batches, and `appends` counts batches.
+`append_us` is the time to encode them. `syncs` counts shared durability operations
+across partitions. `sync_us` and `max_sync_us` measure their total and longest
+elapsed times, including any `rewrites` and zeros added to the file. Up to three run at
+once, so the total can exceed the time between reports. These timings
+exclude the state store and the archive, whose syncs for each of the `compactions`
+run on another thread.
+Use the actual interval between timestamps when comparing busy time. Compare
+sync counts per node against verified inputs over the same window. A quorum
+commit can involve a sync on every replica.
+
+The accompanying `progress` line counts poll turns that found the writer still
+busy (`pending_polls`). `max_writer_us` measures the longest interval from
+submission through observing completion. It includes journal I/O, moving installed
+stores into place and scheduling delay. The TCP loop can process other events during that
+interval.
+
+For sends and grants, the server times accepted requests from the moment it
+registers a receipt to collection of the committed reply. This includes waiting
+for earlier batches and local application. It excludes network round trips,
+request decoding, admission checks and delivery of the reply. Retry hits can
+share an earlier commit. `committed` counts timed receipts, with ambiguous
+outcomes counted separately under `unknown`. The four `le_*us` fields count
+committed receipts at or below each design threshold. Sum each field over the
+same windows and nodes before dividing by the total committed count. For
+example, a cloud trial needs at least 50% within 1,500 µs and 99% within 4,000 µs.
+Use this diagnostic alongside the uninstrumented client percentiles. Keep
+warm-up, faults and drain separate when comparing windows.
+
+Run separate recovery trials with stored values well above 256 MiB and with
+inboxes and histories near the [metadata limit](limits.md). Stop one follower,
+compact past its last index, bring it back and require it in a quorum for fresh
+writes. Restart the recovered voter and check every value. Record the encoded
+metadata and state sizes separately, peak RSS, disk use on both peers, recovery
+time and final state. The [local trial](measurements.md#large-state)
+covers one host. Repeat with the deployment's actual disks and network.
 
 ## Loss of a machine
 

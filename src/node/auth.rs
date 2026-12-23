@@ -229,6 +229,9 @@ pub(super) struct Channel {
     expected: Option<u64>,
     opened: Instant,
     principal: Option<Principal>,
+    /// Whether the last read was short, so that the socket is probably empty. Polling tells when it
+    /// isn't.
+    drained: bool,
 }
 
 impl Channel {
@@ -243,6 +246,7 @@ impl Channel {
             expected,
             opened: Instant::now(),
             principal: None,
+            drained: false,
         })
     }
 
@@ -270,7 +274,7 @@ impl Channel {
                     result => return result,
                 }
             }
-            if *budget == 0 {
+            if *budget == 0 || std::mem::take(&mut self.drained) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let bytes = self.session.read_tls(&mut stream.take(*budget as u64))?;
@@ -278,6 +282,8 @@ impl Channel {
                 return Ok(0);
             }
             *budget -= bytes;
+            // What rustls usually asks for.
+            self.drained = bytes < 4 << 10;
             self.session
                 .process_new_packets()
                 .map_err(io::Error::other)?;

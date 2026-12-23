@@ -44,25 +44,32 @@ record the same confirmation from the contributor in the review.
 | `node` | A node's replicas, shared journal sync, read barriers and replies to peers and clients. |
 | `node::server` | Serving a node over TCP with bounded socket buffers and snapshot transfers. |
 | `node::auth` | Mutual TLS, peer pins, client authorization and principal-scoped retries. |
-| `maintenance` | Checking, copying and restoring stopped nodes and importing supported legacy histories. |
+| `maintenance` | Checking, copying and restoring stopped nodes. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
+| `runtime::admission` | What the leader takes in, within the partition's budgets. |
+| `runtime::steps` | Handing steps to workers, journaling their answers and proposing them. |
+| `runtime::apply` | Applying committed records, and the snapshots of the state they build. |
 | `runtime::replay` | Running a partition's history again offline, and checking that each step reproduces. |
 | `agent` | One agent's queue, open invocation, and the checks on what its steps return. No I/O. |
 | `worker` | Worker processes: running each tenant's steps in its own, sharing the cores fairly between tenants, and the protocol. |
-| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it. |
+| `child` | A child process spoken to in frames over its stdin and stdout, without waiting on it once it has started. |
 | `sandbox` | Locking a worker or gateway process down. |
 | `worker::guest` | The Wasm ABI: compiling, instantiating, the `rt` host functions, the WASI shim. |
-| `partition` | How agents are spread over Raft groups, and the channels between groups. No I/O. |
+| `partition` | How agents are spread over Raft groups. No I/O. |
+| `partition::channels` | Messages from one group to another: order, retries and credit. No I/O. |
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `replica` | raft-rs: the ready loop, what to write before what may go out, and messages. No I/O. |
-| `journal` | A node's Raft logs, in one file for all its groups: each group's entries, the snapshot they start from and its hard state, and the archive of what compaction trims, on disk. Knows nothing of agents. |
-| `store` | Agents' state on disk, as far as the log has committed. Knows nothing of the log. |
+| `journal` | A node's Raft logs, in one file for all its groups: each group's entries, the position of the snapshot they start from and its hard state, and the archive of what compaction trims, on disk. Knows nothing of agents. |
+| `journal::offline` | Reading a stopped node's files for backup and replay. Never writes. |
+| `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
 | `error` | `Error` and `Result`. |
 
-`maintenance` uses the runtime to rebuild and verify stopped nodes.
+Files that aren't in the table say what they own in their first lines.
+
+`maintenance` uses `journal`, `node`, `record` and `store`.
 `node` uses `agent`, `gateway`, `journal`, `partition`, `record`,
-`runtime` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
+`runtime`, `store` and `worker`; `runtime` uses `agent`, `journal`, `partition`, `record`, `replica`, `store`
 and `worker`; `worker` and `gateway` use `agent`, `child`, `record` and `sandbox`; `child` uses
 `record`; `record` uses `agent` and `partition`; `partition` and `store` use `agent`; `replica`
 uses `journal`. A lower module never reaches up.
@@ -73,7 +80,8 @@ change needs an arrow pointing up, discuss the design first.
 
 - **Side effects live at the edges.** Agents and raft-rs do no I/O. The disk belongs to `journal`
   and `store`, the network to `gateway`, worker processes to `worker`, and time, transport and
-  elections to the caller. The logic in between is tested without mocks.
+  elections to the caller. `agent` draws each step's time and seed, which the journal records. The
+  logic in between is tested without mocks.
 - **Agents' code runs only in locked-down workers,** and the node checks everything a worker
   returns. Retry interrupted work once on a fresh worker. Stop on repeated host failure or
   replay divergence so the accepted event survives.
@@ -99,8 +107,10 @@ We use:
 We avoid, until a real need shows up:
 
 - Traits with one implementation, builders for small structs, and generics "for flexibility".
-- Global state, `Arc<Mutex<_>>`, threads and async. The one exception so far: a gateway process
-  makes each call on a thread of its own, since `ureq` blocks and a call mostly waits.
+- Global state, `Arc<Mutex<_>>`, threads and async. There are two exceptions: a
+  gateway process makes each call on a thread of its own, since `ureq` blocks and a call mostly
+  waits, and a node syncs its journal on a few writer threads and its checkpoints on another, so
+  that its loop and other commits go on meanwhile.
 - Macros where a function works.
 - `unsafe` in the host crate, where it is forbidden. Guests use it only at the FFI boundary.
 
@@ -132,6 +142,15 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
     messages. An `expect` states the invariant. Tests and `main` may unwrap.
 - **Numbers:** no lossy `as` casts. Use `try_from`, or a type that fits.
 
+### Files
+
+- A file covers one subject and can be read in one sitting, about 500 lines with its tests. Split a
+  longer one where its subject divides, not at a line count.
+- A module's file holds its main type and what others call. Its parts go in a directory of the same
+  name: `runtime.rs` and `runtime/steps.rs`.
+- When tests outgrow the code they test, move them to a `tests.rs` beside it.
+- Look for a helper before writing one. Move it to the lowest module that all its callers use.
+
 ## Comments and docs
 
 Write for a reader who knows Rust and has the design open.
@@ -139,8 +158,8 @@ Write for a reader who knows Rust and has the design open.
 - Each module opens with a few `//!` lines: what it owns, and the rule a reader must not break.
 - A `///` doc is for a contract the name and signature don't show: what an error means, ordering,
   what persists. Most private items need none.
-- A comment says why: an invariant, a reason, a trade-off, or a pointer to the design (`L3-D1`) or
-  the review (`review 2.2`). It never says what the next line does, and never tells the history of
+- A comment says why: an invariant, a reason, a trade-off, or a pointer to the design (`L3-D1`).
+  It never says what the next line does, and never tells the history of
   a change.
 - Rename or restructure before you explain. No comment beats a stale one.
 
@@ -159,8 +178,8 @@ Write for a reader who knows Rust and has the design open.
 - For `journal`, `replica`, `runtime`, `agent`, `worker` and `node`, break the code on purpose once
   and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
-  `cargo test --release load -- --ignored --nocapture` runs the load test. Update
-  `docs/measurements.md` when the numbers move.
+  `cargo test --release --test runtime load::load -- --ignored --exact --nocapture` runs the load
+  test. Update `docs/measurements.md` when the numbers move.
 
 ## Dependencies
 
@@ -183,7 +202,7 @@ the release. If it includes the rhino, include the [logo terms](README.md#licens
 
 ## Workflow
 
-Building needs the toolchain that `rust-toolchain.toml` pins and `protoc`.
+Building needs the toolchain that `rust-toolchain.toml` pins, a C/C++ toolchain and `protoc`.
 The authentication tests use the `openssl` command to generate disposable certificates.
 Run these checks before pushing.
 
@@ -193,7 +212,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same checks on every push and pull request.
+CI runs these on pull requests and pushes to `main`, along with checks of the counter agent and
+longer recovery and simulation tests.
 
 - **One logical change per commit.** The tree builds and passes at every commit.
 - **Commit messages:** subjects are `type: summary` (`feat`, `fix`, `refactor`, `docs`, `test`,

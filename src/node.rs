@@ -19,13 +19,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::path::Path;
+use std::time::Instant;
 use std::{fmt, fs, mem};
 
 use raft::raw_node::is_local_msg;
 
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
-use crate::journal::Journal;
+use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
 use crate::runtime::{Receipt, Runtime};
 use crate::{Error, Result};
@@ -33,9 +35,12 @@ use crate::{Error, Result};
 mod auth;
 mod buffer;
 mod client;
+mod connection;
 mod server;
+mod timing;
 mod transfer;
 mod wire;
+mod writer;
 
 pub use client::Client;
 pub use wire::{Reply, Request};
@@ -61,13 +66,23 @@ pub struct Cluster {
 pub struct Node {
     id: u64,
     cluster: Cluster,
-    journal: Journal,
+    /// The TCP writer owns the journal while a batch goes alone.
+    journal: Option<Box<Journal>>,
+    /// Groups whose new store is durable, for the next batch.
+    prepared: Vec<writer::Group>,
+    /// The journal's next file, once ready and until the journal is back from the writer.
+    next: Option<Next>,
+    /// The batches that the TCP writer has, by number, oldest first.
+    syncing: Range<usize>,
+    /// When another may join them.
+    next_sync: Instant,
     stopped: bool,
     partitions: BTreeMap<Partition, Runtime>,
     next_partition: u64,
     ticks: u64,
-    /// Replies waiting on a receipt, by its token, and the connection they go to.
-    held: BTreeMap<u64, (u64, Reply)>,
+    /// Receipt token to connection, agent and pending reply.
+    held: BTreeMap<u64, (u64, AgentId, Reply)>,
+    timing: Option<Box<timing::Timing>>,
     reads: BTreeMap<Partition, Reads>,
     tokens: u64,
     messages: Vec<(u64, Request)>,
@@ -113,12 +128,17 @@ impl Node {
         Ok(Self {
             id,
             cluster,
-            journal,
+            journal: Some(Box::new(journal)),
+            prepared: Vec::new(),
+            next: None,
+            syncing: 0..0,
+            next_sync: Instant::now(),
             stopped: false,
             partitions,
             next_partition: 0,
             ticks: 0,
             held: BTreeMap::new(),
+            timing: None,
             reads: BTreeMap::new(),
             tokens: 0,
             messages: Vec::new(),
@@ -138,7 +158,15 @@ impl Node {
         self.check_running()?;
         self.stopped = true;
         self.ticks += 1;
+        let can_sync = self.can_sync();
         for runtime in self.partitions.values_mut() {
+            // A stalled follower must not accumulate elections behind a
+            // second unsynced Ready. Leaders still check their quorum.
+            if runtime.store().is_none()
+                || (!can_sync && !runtime.is_serving() && runtime.queued_for_disk())
+            {
+                continue;
+            }
             runtime.tick()?;
             if self.ticks.is_multiple_of(RESEND) {
                 runtime.resend();
@@ -283,9 +311,37 @@ impl Node {
         // take_writes drains per-partition queues. Once a shared write fails no replica
         // can safely continue with a partial batch.
         self.stopped = true;
-        let calls = self.persist_batch(replicate)?;
+        let mut calls = self.prepare_batch(replicate)?;
+        // The embedded API stays synchronous, including follow-up compactions.
+        loop {
+            for runtime in self.partitions.values_mut() {
+                runtime.finish_checkpoint()?;
+            }
+            let mut batch = self.take_batch();
+            if batch.is_empty() {
+                break;
+            }
+            for install in batch.iter_mut().filter_map(|group| group.install.as_mut()) {
+                install.prepare()?;
+            }
+            let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+            writer::commit(&mut batch, journal)?;
+            calls.extend(self.persisted(batch)?);
+        }
         self.stopped = false;
         Ok(calls)
+    }
+
+    /// Whether a batch can start now, beside those that the writer has or alone.
+    fn can_sync(&self) -> bool {
+        self.syncing.is_empty()
+            || self.syncing.len() < writer::SYNCS
+                && !self.must_sync_alone()
+                && Instant::now() >= self.next_sync
+    }
+
+    fn must_sync_alone(&self) -> bool {
+        !self.prepared.is_empty() || !self.journal.as_ref().is_some_and(|it| it.has_room())
     }
 
     fn check_running(&self) -> Result<()> {
@@ -295,19 +351,7 @@ impl Node {
         Ok(())
     }
 
-    /// Seal the offline single-voter rebuild after every group has elected and
-    /// committed in its current term. Consume the node so no further work can race.
-    pub(crate) fn finish_import(mut self) -> Result<()> {
-        self.check_running()?;
-        for (partition, runtime) in &mut self.partitions {
-            if let Some(state) = runtime.final_commit()? {
-                self.journal.write(partition.prefix, vec![state])?;
-            }
-        }
-        self.journal.sync()
-    }
-
-    fn persist_batch(
+    fn prepare_batch(
         &mut self,
         mut replicate: impl FnMut(u64, &Request) -> bool,
     ) -> Result<Vec<Call>> {
@@ -336,24 +380,36 @@ impl Node {
                 }
             }
         }
-        // What commits once synced may let partitions compact, which writes again.
-        loop {
-            let mut written = Vec::new();
-            for (partition, runtime) in &mut self.partitions {
-                let writes = runtime.take_writes();
-                if !writes.is_empty() {
-                    self.journal.write(partition.prefix, writes)?;
-                    written.push(runtime);
-                }
-            }
-            if written.is_empty() {
-                return Ok(calls);
-            }
-            self.journal.sync()?;
-            for runtime in written {
-                calls.extend(runtime.persisted()?);
+        Ok(calls)
+    }
+
+    /// What each group has to write.
+    fn take_batch(&mut self) -> Vec<writer::Group> {
+        let mut batch = Vec::new();
+        for (&partition, runtime) in &mut self.partitions {
+            let (writes, install) = runtime.take_writes();
+            if !writes.is_empty() {
+                batch.push(writer::Group {
+                    partition,
+                    writes,
+                    install,
+                });
             }
         }
+        batch
+    }
+
+    fn persisted(&mut self, batch: Vec<writer::Group>) -> Result<Vec<Call>> {
+        let mut calls = Vec::new();
+        for group in batch {
+            let runtime = self.partitions.get_mut(&group.partition);
+            let runtime = runtime.expect("local group");
+            if let Some(install) = group.install {
+                runtime.return_store(install);
+            }
+            calls.extend(runtime.persisted()?);
+        }
+        Ok(calls)
     }
 
     /// Inspect a call that needs reconciliation on the serving replica. This diagnostic is
@@ -396,7 +452,7 @@ impl Node {
     pub fn state(&self, id: AgentId) -> Result<State> {
         self.check_running()?;
         let partition = Partition::of(id, self.cluster.depth);
-        self.partitions[&partition].committed_state(id)
+        self.partitions[&partition].state(id)
     }
 
     /// The term in which this node serves `partition`'s lead, if it does.
@@ -418,8 +474,11 @@ impl Node {
             Ok(reply) => {
                 self.tokens += 1;
                 let token = self.tokens;
+                if let Some(timing) = &mut self.timing {
+                    timing.admit(token);
+                }
                 self.runtime(agent).receipt(token);
-                self.held.insert(token, (connection, reply));
+                self.held.insert(token, (connection, agent, reply));
             }
             Err(err) => {
                 let reply = self.reply_or_refuse(agent, Err(err));
@@ -444,11 +503,47 @@ impl Node {
         }
     }
 
+    /// A fresh send can share a sync with a fast step on the same agent.
+    /// The agent may still be processing an older event in its inbox.
+    fn lone_input_since(&self, previous: u64) -> Option<AgentId> {
+        if self.held.len() == 1
+            && let Some((&token, (_, agent, Reply::Done))) = self.held.first_key_value()
+            && token > previous
+        {
+            return Some(*agent);
+        }
+        None
+    }
+
+    /// Only receipts released by an applied commit or by loss of leadership.
+    /// Requests held for a future commit stay in their runtime.
+    fn collect_receipts(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        for receipt in self
+            .partitions
+            .values_mut()
+            .flat_map(Runtime::take_receipts)
+        {
+            let (token, committed) = match receipt {
+                Receipt::Committed(token) => (token, true),
+                Receipt::Unknown(token) => (token, false),
+            };
+            if let Some((connection, _, reply)) = self.held.remove(&token) {
+                if let Some(timing) = &mut self.timing {
+                    timing.release(token, committed);
+                }
+                let reply = if committed { reply } else { Reply::Unknown };
+                self.replies.push((connection, reply));
+            }
+        }
+    }
+
     /// Gathers what the partitions have produced: Raft messages, mail for each partition's leader,
     /// and replies whose input has committed.
     fn collect(&mut self) {
         let mut mail = Vec::new();
-        let mut receipts = Vec::new();
         for (&partition, runtime) in &mut self.partitions {
             for message in runtime.take_messages() {
                 let to = message.to;
@@ -456,7 +551,6 @@ impl Node {
                     .push((to, Request::Raft(partition, Box::new(message))));
             }
             mail.extend(runtime.take_mail());
-            receipts.extend(runtime.take_receipts());
         }
         for (partition, reads) in &mut self.reads {
             let runtime = &self.partitions[partition];
@@ -467,11 +561,11 @@ impl Node {
                     if self.read_bytes > MAX_READ_BYTES - crate::agent::MAX_STATE {
                         Reply::Busy
                     } else {
-                        match runtime.committed_state(read.agent) {
+                        match runtime.state(read.agent) {
                             Ok(state) => {
                                 self.read_bytes += state
                                     .iter()
-                                    .map(|(k, v)| 64 + k.len() + v.len())
+                                    .map(|(k, v)| crate::agent::pair_footprint(k, v))
                                     .sum::<usize>();
                                 Reply::State(state)
                             }
@@ -485,16 +579,7 @@ impl Node {
                 reads.queue.pop_front();
             }
         }
-        for receipt in receipts {
-            let (token, committed) = match receipt {
-                Receipt::Committed(token) => (token, true),
-                Receipt::Unknown(token) => (token, false),
-            };
-            if let Some((connection, reply)) = self.held.remove(&token) {
-                let reply = if committed { reply } else { Reply::Unknown };
-                self.replies.push((connection, reply));
-            }
-        }
+        self.collect_receipts();
         for mail in mail {
             match self.partitions.get(&mail.to()).and_then(Runtime::leader) {
                 Some(leader) if leader == self.id => self.deliver(mail),
@@ -515,203 +600,4 @@ impl fmt::Debug for Node {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::record::RequestId;
-    use crate::testing::COUNTER;
-
-    fn cluster(depth: u8, members: &[u64]) -> Cluster {
-        Cluster {
-            nodes: members
-                .iter()
-                .map(|id| (*id, "127.0.0.1:0".parse().unwrap()))
-                .collect(),
-            depth,
-        }
-    }
-
-    #[test]
-    fn collecting_peer_messages_cannot_reset_the_state_reply_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
-        node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
-            .unwrap();
-        for _ in 0..40 {
-            node.tick().unwrap();
-            node.propose().unwrap();
-        }
-        node.read_bytes = MAX_READ_BYTES;
-        node.receive(1, Request::State(AgentId(1))).unwrap();
-        node.propose().unwrap();
-        node.take_messages();
-        assert_eq!(node.read_bytes, MAX_READ_BYTES);
-        assert_eq!(node.take_replies(), [(1, Reply::Busy)]);
-        node.receive(2, Request::State(AgentId(1))).unwrap();
-        node.propose().unwrap();
-        assert_eq!(node.take_replies(), [(2, Reply::State(State::new()))]);
-    }
-
-    #[test]
-    fn excessive_depth_never_creates_a_log() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(Node::open(dir.path(), 1, cluster(MAX_DEPTH + 1, &[1])).is_err());
-        assert!(!dir.path().join("journal").exists());
-    }
-
-    #[test]
-    fn duplicate_retries_cannot_grow_the_receipt_queue_without_bound() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut node = Node::open(dir.path(), 1, cluster(0, &[1])).unwrap();
-        node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
-            .unwrap();
-        for _ in 0..40 {
-            node.tick().unwrap();
-            node.propose().unwrap();
-        }
-        for _ in 0..=MAX_RECEIPTS {
-            node.receive(
-                1,
-                Request::Send {
-                    request: RequestId(1),
-                    agent: AgentId(1),
-                    event: Vec::new(),
-                },
-            )
-            .unwrap();
-        }
-        assert_eq!(node.held.len(), MAX_RECEIPTS);
-        assert_eq!(node.take_replies(), [(1, Reply::Busy)]);
-        node.propose().unwrap();
-        assert_eq!(node.take_replies().len(), MAX_RECEIPTS);
-        assert!(node.held.is_empty());
-    }
-
-    #[test]
-    fn a_journal_belongs_to_one_node_and_topology() {
-        let dir = tempfile::tempdir().unwrap();
-        let open = |id, depth, members: &[u64]| Node::open(dir.path(), id, cluster(depth, members));
-        let members = &[1, 2, 3];
-        drop(open(1, 0, members).unwrap());
-        assert!(open(2, 0, members).is_err());
-        assert!(open(1, 1, members).is_err());
-        assert!(open(1, 0, &[1, 2]).is_err());
-        open(1, 0, members).unwrap();
-    }
-
-    #[test]
-    fn legacy_or_missing_node_logs_cannot_start_a_new_history() {
-        let dir = tempfile::tempdir().unwrap();
-        for file in ["partition-0", "partition-0.store"] {
-            let path = dir.path().join(file);
-            fs::create_dir(&path).unwrap();
-            fs::write(path.join(file), b"legacy").unwrap();
-            assert!(Node::open(&path, 1, cluster(0, &[1])).is_err());
-            assert!(!path.join("journal").exists());
-        }
-    }
-
-    #[test]
-    fn a_leader_can_replicate_before_sync_but_cannot_ack_a_failed_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut nodes: BTreeMap<_, _> = (1..=3)
-            .map(|id| {
-                let mut node =
-                    Node::open(&dir.path().join(id.to_string()), id, cluster(0, &[1, 2, 3]))
-                        .unwrap();
-                node.add(AgentId(1), TenantId(1), &Template::new(COUNTER))
-                    .unwrap();
-                (id, node)
-            })
-            .collect();
-        for _ in 0..60 {
-            let mut sent = Vec::new();
-            for node in nodes.values_mut() {
-                node.tick().unwrap();
-                node.propose().unwrap();
-                sent.extend(node.take_messages());
-            }
-            for (to, request) in sent {
-                nodes.get_mut(&to).unwrap().receive(0, request).unwrap();
-            }
-        }
-        let leader = nodes
-            .values_mut()
-            .find(|node| node.serves(Partition::ALL).is_some())
-            .unwrap();
-        leader
-            .receive(
-                1,
-                Request::Send {
-                    request: RequestId(1),
-                    agent: AgentId(1),
-                    event: b"new".to_vec(),
-                },
-            )
-            .unwrap();
-        leader.journal.fail_next_write();
-        let mut early = Vec::new();
-        let result = leader.propose_with(|_, request| {
-            let Request::Raft(_, message) = request else {
-                panic!("only raft can be sent early")
-            };
-            assert_eq!(message.msg_type(), raft::eraftpb::MessageType::MsgAppend);
-            early.push(message.entries.len());
-            true
-        });
-        assert!(result.is_err());
-        assert!(early.iter().sum::<usize>() > 0);
-        assert!(leader.take_replies().is_empty());
-        assert!(matches!(leader.propose(), Err(Error::Stopped)));
-    }
-
-    #[test]
-    fn a_failed_write_stops_every_partition() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
-        node.journal.fail_next_write();
-        for _ in 0..40 {
-            node.tick().unwrap();
-            if node.propose().is_err() {
-                break;
-            }
-        }
-        assert!(matches!(node.propose(), Err(Error::Stopped)));
-        assert!(matches!(node.tick(), Err(Error::Stopped)));
-        assert!(matches!(node.state(AgentId(1)), Err(Error::Stopped)));
-        assert!(node.take_messages().is_empty());
-        assert!(node.take_replies().is_empty());
-    }
-
-    #[test]
-    fn limited_dispatch_rotates_between_busy_partitions() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut node = Node::open(dir.path(), 1, cluster(1, &[1])).unwrap();
-        let template = Template::new(COUNTER);
-        for _ in 0..40 {
-            node.tick().unwrap();
-            node.propose().unwrap();
-        }
-        for partition in Partition::all(1) {
-            for agent in (1..).map(AgentId).filter(|id| partition.holds(*id)).take(2) {
-                node.add(agent, TenantId(1), &template).unwrap();
-                node.receive(
-                    1,
-                    Request::Send {
-                        request: RequestId(agent.0.into()),
-                        agent,
-                        event: Vec::new(),
-                    },
-                )
-                .unwrap();
-            }
-        }
-        node.propose().unwrap();
-        assert!(node.take_up_to(0).unwrap().is_empty());
-        for partition in Partition::all(1).chain(Partition::all(1)) {
-            let jobs = node.take_up_to(1).unwrap();
-            assert_eq!(jobs.len(), 1);
-            assert!(partition.holds(jobs[0].agent));
-        }
-        assert!(node.take_jobs().unwrap().is_empty());
-    }
-}
+mod tests;

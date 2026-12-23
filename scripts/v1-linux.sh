@@ -25,7 +25,7 @@ runtime_test() {
 }
 
 benchmark() {
-    runtime_test network::load -- --ignored --exact --nocapture
+    runtime_test load::load -- --ignored --exact --nocapture
 }
 
 check_sources() {
@@ -74,7 +74,7 @@ preflight() {
     runtime_test simulation:: 2>&1 | tee "$trial/simulation.log"
     grep -Fq 'simulation::faults_neither_lose_nor_repeat_an_event ... ok' "$trial/simulation.log"
     COLOSSAL_LOAD_EXPORT=1 benchmark 2>&1 | tee "$trial/export.log"
-    grep -Fq 'network::load ... ok' "$trial/export.log"
+    grep -Fq 'load::load ... ok' "$trial/export.log"
     cp target/load.wasm "$trial/load.wasm"
     sha256sum target/release/colossal target/release/colossal-worker "$trial/load.wasm" > "$trial/build.sha256"
     cat "$trial/build.sha256"
@@ -138,8 +138,8 @@ serve() {
         agents+=("$agent:$((1 + (agent-1) % tenants)):$trial/load.wasm")
     done
     local log=$trial/node-$node.log
-    printf '%s %s host=%s boot_utc=%s queues=%s %s\n' "$(date -u)" "$command_name" "$(hostname)" \
-        "$(TZ=UTC uptime -s)" "${COLOSSAL_QUEUE_SAMPLES:-0}" "$topology" | tee -a "$log"
+    printf '%s %s host=%s boot_utc=%s queues=%s syncs=%s %s\n' "$(date -u)" "$command_name" "$(hostname)" \
+        "$(TZ=UTC uptime -s)" "${COLOSSAL_QUEUE_SAMPLES:-0}" "${COLOSSAL_SYNC_SAMPLES:-0}" "$topology" | tee -a "$log"
     sync "$log" "$trial/node-$node.topology" "$data" "$trial"
     exec target/release/colossal node "$data" "$node" "$depth" "$membership" \
         --tls "$COLOSSAL_NODE_TLS" "${agents[@]}" >> "$log" 2>&1

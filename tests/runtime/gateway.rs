@@ -8,7 +8,6 @@ use colossal::{CallId, Gateways};
 
 use super::*;
 
-const GATEWAY: &str = env!("CARGO_BIN_EXE_colossal");
 const CREDENTIAL: &str = "s3cr3t-token";
 
 /// A local API that answers 1 to callers with `CREDENTIAL`. Returns its URL and the
@@ -55,7 +54,7 @@ fn a_node_uses_its_tenant_endpoint_file() {
         .unwrap()
         .local_addr()
         .unwrap();
-    let mut command = Command::new(GATEWAY);
+    let mut command = Command::new(COLOSSAL);
     command
         .arg("node")
         .arg(dir.path().join("node"))
@@ -120,7 +119,7 @@ fn call(id: u64, tenant: TenantId, request: &[u8]) -> Call {
 #[test]
 fn call_made_again_after_a_crash_keeps_its_id() {
     let (url, keys) = amount_api();
-    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
@@ -179,7 +178,7 @@ fn a_slow_call_holds_up_no_other() {
             }
         }
     });
-    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "slow", &format!("{url}/slow"), CREDENTIAL);
     gateways.add_endpoint(TENANT, "fast", &format!("{url}/fast"), CREDENTIAL);
 
@@ -198,7 +197,7 @@ fn a_slow_call_holds_up_no_other() {
 #[test]
 fn a_tenants_gateway_holds_only_its_endpoints() {
     let (url, keys) = amount_api();
-    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
 
     let other = TenantId(TENANT.0 + 1);
@@ -220,7 +219,7 @@ fn a_tenants_gateway_holds_only_its_endpoints() {
 #[test]
 fn duplicate_calls_keep_one_slot_while_queued_and_in_flight() {
     let (url, keys) = amount_api();
-    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
     let capacity = gateways.capacity();
     // Fill all sixteen active slots before pumping the pipes. Call 17 must wait.
@@ -321,7 +320,7 @@ fn oversized_results_and_redirects_cannot_become_call_successes() {
         let response = tiny_http::Response::from_data(vec![1; (8 << 20) + 1]);
         second.respond(response).unwrap();
     });
-    let mut gateways = Gateways::new(Path::new(GATEWAY));
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "test", &url, CREDENTIAL);
     assert!(matches!(
         make(&mut gateways, &call(1, TENANT, b"test")),

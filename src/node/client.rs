@@ -1,3 +1,5 @@
+//! A client of a cluster: finds each partition's leader, and retries what is safe to repeat.
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::{self, Read, Write};
@@ -11,7 +13,7 @@ use rustls::{ClientConnection, StreamOwned};
 
 use super::Cluster;
 use super::auth::{Principal, Tls, require_loopback};
-use super::server::{CONNECT_TIMEOUT, MAX_FRAME};
+use super::connection::MAX_FRAME;
 use super::wire::{Reply, Request};
 use crate::agent::{AgentId, Handle, State};
 use crate::partition::Partition;
@@ -21,6 +23,7 @@ use crate::{Error, Result};
 /// How long a client looks for a partition's leader, in tries a pause apart, before it gives up.
 const TRIES: u32 = 200;
 const PAUSE: Duration = Duration::from_millis(50);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sends requests to the leaders of a [`Cluster`]'s partitions, finding them as it goes.

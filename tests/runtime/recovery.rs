@@ -106,7 +106,9 @@ fn a_restored_leader_forwards_the_same_snapshot_once_per_hop() {
         &Template::new(&tally()),
     );
     let mut workers = Workers::new(Path::new(WORKER));
-    for _ in 0..9 {
+    // Enough to compact twice, since a leader keeps what only the last compaction trimmed.
+    let events = 18;
+    for _ in 0..events {
         let leader = nodes.get_mut(&1).unwrap();
         leader.send(id, &[b'z'; 8 << 10]).unwrap();
         leader.run(&mut workers).unwrap();
@@ -129,12 +131,12 @@ fn a_restored_leader_forwards_the_same_snapshot_once_per_hop() {
                 .state(id)
                 .unwrap()
                 .get("tally")
-                .is_some_and(|v| v.len() == 9)
+                .is_some_and(|v| v.len() == events)
             {
                 break;
             }
         }
-        assert_eq!(nodes[&to].state(id).unwrap()["tally"], "xxxxxxxxx");
+        assert_eq!(nodes[&to].state(id).unwrap()["tally"], "x".repeat(events));
     }
     let [(1, 4, original), (4, 5, forwarded)] = snapshots.as_slice() else {
         panic!("expected a snapshot on both hops");

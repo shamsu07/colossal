@@ -1,4 +1,4 @@
-# Offline backup, restore and migration
+# Offline backup and restore
 
 Use the same build for the CLI and its sibling `colossal-worker`. Run these
 commands as the owner of a stopped node in trusted directories. Give each
@@ -10,11 +10,11 @@ provider records until recovery is verified.
 
 | Source | Supported operation |
 | --- | --- |
-| Shared journal `COLWAL\0\x02`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
+| Shared journal `COLWAL\0\x03`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
+| Shared journal `COLWAL\0\x02` | As above. Opening rewrites it as `\x03`, which older builds refuse. Keep a backup for rollback. |
 | Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
-| Per-partition journals from `ea1b801` | Import a compacted single-voter deployment under the conditions below. |
-| Shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
+| Per-partition journals, shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
 
 The WAL version covers the header, frame layout and record encodings.
 Its header binds a random journal ID, node ID, voter set, partition depth
@@ -27,15 +27,100 @@ depth, members or agent code as part of a restore.
 The journal format version and execution profile are independent. A copy of
 a profile 1 journal retains its original bindings. Replay that copy with the
 original build. Moving bound histories to profile 2 requires an explicit
-offline migration and replay checks before accepting traffic. This release's
-`migrate-single` only imports the unbound per-partition format. Never replace
-a revision digest to force an upgrade.
+offline migration and replay checks before accepting traffic. Never
+replace a revision digest to force an upgrade.
 
-For future changes, keep the [v2 fixture](../src/journal.rs) readable, assign
+For future changes, keep the [fixtures](../src/journal/tests/layout.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
 replay evidence for its agents.
+
+## Journal writer
+
+The TCP server hands each batch to one of three writer threads, so up to three sync at once.
+They start at least 333 µs apart. An input that arrives during a sync then waits for part of
+it, rather than for all of it and then for its own. Batches count as durable in the order they
+started. A power cut can keep a later one and lose an earlier one: opening then drops both, and
+neither was acknowledged.
+
+Two batches in one page wait for each other, so every batch fills whole 4 KiB pages of its own.
+Linux can also cache many neighbouring pages as one large folio, with the same effect. The zeros
+that batches overwrite therefore leave the page cache as soon as they are on disk.
+
+A batch goes alone if the file must first grow or be rewritten, or if it installs a leader's
+store. The writer then has exclusive ownership of the locked journal. It completes the sync or
+rewrite, and activates the new store before returning the batch.
+
+Another thread writes and syncs what a compaction relies on: the group's store, with the snapshot its
+log will start from, and the entries it will trim, which go to the archive. The group goes on
+committing, applying and serving meanwhile. Once both are durable, the group trims its log in
+its next journal batch, which records only the snapshot's position. The store keeps the older
+snapshot until that batch is durable. The same thread prepares the store of an incoming
+snapshot. A failure on any thread stops the whole node. The embedded APIs complete these
+operations one after the other.
+
+Each snapshot has a checksum, and a damaged one stops the node or the backup that reads it. Agents'
+rows have none of their own. redb checks its pages only when it recovers a store that wasn't closed,
+so damage to a row at rest can go unnoticed.
+
+The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
+to write. Opening, backup and replay read as far as the zeros.
+
+Overwriting still changes the file's modification time, and ext4 records that in a journal of its
+own. Mount the volume with `lazytime`, which keeps such changes in memory. It has [no effect on what
+survives a power cut](measurements.md#three-machines-on-aws), and commits get a little faster.
+
+Once a TCP server's journal has reached 4 MiB, that thread also prepares the file that will take its
+place: 64 MiB of zeros at `journal.next`, 256 KiB to a sync. When the journal has used up its own
+zeros and at most half of it is live, the next batch's sync writes the live frames over the start of
+that file and renames it over the journal. Until the rename the old file is whole. If the next file
+isn't ready or more than half is live, the sync adds 4 MiB of zeros to the file it has, and takes
+longer. The embedded APIs always do that. A `journal.next` left by a stopped node is cleared before
+its next use, and backups leave it out.
+
+A power cut can leave the last batches without some of their 512-byte sectors. Opening drops
+everything from the first damaged frame on, which loses nothing acknowledged, since that batch's
+sync never returned. Every batch begins with a mark that says how much before it was synced, and a
+rewritten file ends with one. Damage to what a mark says was synced stops the node and leaves the
+file as it was, as does damage that no missing sector explains. This relies on a drive that writes
+each 512-byte sector whole and keeps what it has synced. If the drive loses a sector it had synced
+at the very end of the log, opening takes that for a power cut and drops acknowledged entries.
+
+The event loop polls these threads alongside sockets and worker pipes. A leader sends new entries to
+its followers at once, even while every writer is busy. The loop tracks the Raft updates and replies
+submitted by each group. A completion cannot release a later vote or append that still
+needs a write, or whose batch started later. Even if both followers acknowledge first, the leader
+waits for local durability and application before acknowledging that input. Tests [hold the writer
+at sync](../src/node/server/persistence_tests.rs) to exercise this ordering.
+
+A follower that installs a snapshot lends its store until its journal batch is durable.
+It defers incoming Raft messages within its [read budget](limits.md), and its ticks,
+until the new store is live. Other groups keep running. Every batch still waits for
+the ones before it, and all threads share the drive. A stalled device can therefore
+delay commits across the node. The TCP thread still reads the stores and decodes incoming
+snapshot blocks. It leaves writing to them to the checkpoint thread, since a write waits
+too once the drive is far enough behind.
+
+## Peer snapshot recovery
+
+Upgrade all voters together. The TCP snapshot protocol now streams store rows
+separately from Raft metadata. Older peer frames cannot install a snapshot on
+this server.
+
+A follower writes an incoming snapshot to a fresh `.colossal-*.receiving`
+file in the node directory. Only after verification and Raft acceptance does it
+sync the checkpoint, rename it to `.ready` and sync the directory. The journal
+then records a base requiring that checkpoint. After journal sync, the node
+atomically replaces the live store and syncs its directory before acknowledging.
+
+On restart the node locks and syncs the recovered journal and directory first.
+It discards incomplete transfers and prepared checkpoints ahead of the journal.
+It promotes a prepared checkpoint matching the journal identity, group and
+required index. Invalid checkpoints stop recovery. Preserve these files with
+the node directory after a crash. A pending replacement blocks offline backup
+until normal recovery finishes. A snapshot restores current state and cannot
+fill gaps in the replay archive.
 
 ## Recovery drill
 
@@ -80,9 +165,10 @@ recovery or a mismatched journal, partition or applied index stops publication.
 Backup requires decodable WAL and archive entries and continuous history
 through every snapshot. Interrupted compaction can leave
 a complete or partial append beyond an archive segment's required entries.
-Backup preserves these bytes only when they exactly match the subsequent
-segments or live journal. Missing required entries and conflicting bytes
-fail verification. A follower which installed a
+Backup and replay accept these bytes only when they exactly match the
+subsequent segments or live journal. Both reject conflicting overlaps,
+even when each frame passes its own checksum. Missing required entries stop
+replay at the first gap and prevent a backup. A follower which installed a
 snapshot can lack earlier history and fail this check. Do not fabricate
 segments or silently drop such a voter from a recovery set. Preserve all
 original data and resolve the history gap before relying on this procedure.
@@ -99,47 +185,8 @@ numeric order. The checksum detects accidental damage. It provides neither
 authentication nor encryption. Restore checks both the source bytes and
 the staged copy.
 
-All three commands sync staged files and directories and publish by an
+Both commands sync staged files and directories and publish by an
 atomic rename that refuses to replace an existing destination. A crash
 can leave a private `.colossal-*` staging directory. Never start it.
 If a directory sync fails after rename, the destination can already exist.
 Keep it isolated and repeat verification with a fresh destination.
-
-## Legacy single-voter import
-
-```sh
-colossal migrate-single legacy-1 migrated-1 1 0 1:1:tally.wasm
-colossal backup migrated-1 migrated-backup
-colossal restore migrated-backup migrated-drill
-colossal replay migrated-drill/journal 0 1:1:tally.wasm
-```
-
-The old writer took no lock. Use a stopped, immutable copy. Every partition
-must have a compacted snapshot naming exactly the supplied voter, the
-matching hard state, contiguous archives from entry 1, a complete live
-tail, a readable old store and at least one reproducible step. The importer
-accepts up to 100,000 entries and 64 MiB of log, hard state and archives per
-partition. It refuses inter-partition traffic and unresolved calls.
-
-The importer runs an election in the isolated single-voter copy. Once every
-partition has committed in its new term, the importer syncs Raft's pending
-commit index. It rereads each journal and refuses publication if any entry
-remains unconfirmed. This check uses the new voter's actual commit. Replay
-alone cannot establish the previous deployment's acknowledgement history.
-
-The old snapshot lacks revision bindings and strong request digests.
-The importer rebuilds them from the original log and the operator's tenant
-and module mapping. Replay checks all recorded steps without contacting
-providers. The sole voter then wins an isolated election to commit any tail
-and rebuild the store. Every rebuilt key and value must match the old store.
-Matching behavior cannot prove the provenance of an unversioned module or
-tenant. Verify both against deployment records.
-
-Legacy request IDs have no client principal. Resolve every outstanding
-client request before switching to [mutual TLS](transport.md). A TLS retry
-of a plaintext request has a different key and can apply the event twice.
-
-Rollback is safe before new traffic or dispatch only. Keep the new set
-offline and return to the untouched original binary and directory. Once
-the new set has accepted work, account for its log and external effects
-before switching back.

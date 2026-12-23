@@ -1,0 +1,41 @@
+# Changelog
+
+Colossal has no releases yet. This file starts with what the first one will contain, and each
+release will list what changed for operators and for agent authors.
+
+## Compatibility before 1.0.0
+
+- All nodes of a cluster run the same build. Rolling upgrades aren't supported.
+- Nodes need [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) on x86-64. macOS is for
+  development.
+- The journal format is `COLWAL` version 3. A change to it, or to how records are encoded, will be
+  listed here with the way to move old data. Tests pin both.
+- The protocol between nodes and clients, the Rust API and the command line can change in any
+  release.
+- An agent's history replays only under the execution profile and module that made it. See the
+  [storage guide](docs/storage.md) for what each build can open.
+
+## Unreleased
+
+- A follower that is briefly behind catches up from the leader's log. It used to need a copy of the
+  whole store after any compaction.
+- A node that comes back after a power cut can vote again within seconds. Its peers used to wait for
+  TCP to notice that their old connections were dead, which could take a minute.
+- The journal ends in zeros, and each batch starts with a mark, on a page of its own. This build
+  opens the version 2 journals that earlier builds wrote and rewrites them as version 3, which
+  those builds refuse. Take a backup first if you may need to go back.
+- Commits are faster: up to three journal syncs at once, entries that go to followers while the
+  leader's disk is busy, ready sockets only, buffered store writes, and compaction beside commits.
+  The [measurements](docs/measurements.md) have the numbers. On Linux, mount the data volume with
+  [`lazytime`](docs/storage.md#journal-writer).
+- Large events no longer stall a partition. A follower takes 32 MiB of a group's entries while its
+  disk is busy, where it used to drop what came after 256 KiB, and a leader sends at most 16 appends
+  ahead of the answers.
+- A slow disk costs a leader its lead less often. A follower answers heartbeats at once, where it
+  used to wait until its earlier writes were on disk, and also once it takes no more entries. A
+  node's main thread no longer writes to the stores.
+- A follower catches up on a large partition while writes go on. The leader keeps the entries that
+  come after the snapshot it sends, up to 256 MiB, where it used to trim them and start over.
+- Steps start faster. A worker keeps their memory mapped and clears it between steps.
+- `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a
+  directory of its own.

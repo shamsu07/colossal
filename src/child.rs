@@ -1,5 +1,5 @@
-//! A child process the node speaks to in frames over its stdin and stdout, without ever waiting on
-//! it: the caller polls its pipes and moves bytes along when they are ready.
+//! A child process the node speaks to in frames over its stdin and stdout, without waiting on it
+//! once it has started: the caller polls its pipes and moves bytes along when they are ready.
 //!
 //! A child says it is ready with an empty frame once it has locked itself down. Until then it runs
 //! only our code. Bound the wait even if the process stalls before sending the complete header.
@@ -15,6 +15,10 @@ use rustix::io::Errno;
 
 use crate::record::put_bytes;
 use crate::{Error, Result};
+
+/// How long a child may take to say it is ready. One that fails says so at once by exiting, so only a
+/// busy machine takes longer, and giving up stops the node.
+const START_TIME: Duration = Duration::from_secs(10);
 
 pub(crate) struct Child {
     process: process::Child,
@@ -48,7 +52,7 @@ impl Child {
         rustix::io::ioctl_fionbio(&child.requests, true)
             .and_then(|()| rustix::io::ioctl_fionbio(&child.answers, true))
             .map_err(io::Error::from)?;
-        if !child.ready(Instant::now() + Duration::from_secs(2))? {
+        if !child.ready(Instant::now() + START_TIME)? {
             return Err(Error::Io(io::Error::other(format!(
                 "{} did not start; its stderr says why",
                 Path::new(command.get_program()).display()

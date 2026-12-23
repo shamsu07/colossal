@@ -1,38 +1,44 @@
-//! Serves a [`Node`] over TCP, on one thread. It waits on its sockets and its workers' pipes until
+//! One thread drives Raft and TCP, while writer threads persist the batches that the groups share
+//! and sync checkpoints. The event loop polls its sockets, the writers and its workers' pipes until
 //! the next tick, hands the node what arrives, starts its agents' steps and makes their calls, and
 //! sends what it produces, framed as in `record`. External addresses require mutual TLS.
 //! Plaintext mode trusts every local caller, including peers.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::mem;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use raft::eraftpb::MessageType;
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
+use self::dispatch::Dispatch;
 use super::Node;
-use super::auth::{Channel, Principal, Tls, require_loopback};
-use super::buffer::{Buffer, Pool};
+use super::auth::{Channel, Tls, require_loopback};
+use super::buffer::Pool;
+use super::connection::{self, Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
+use super::writer::{self, Barrier, Work, Writer};
 use crate::gateway::Gateways;
+use crate::journal::JournalSample;
 use crate::worker::Workers;
-use crate::{AgentId, Call, CallId, Error, Result};
+use crate::{Call, Error, Result};
 
 /// etcd's heartbeat interval, so a leader that goes quiet is replaced in one to two seconds.
 const TICK: Duration = Duration::from_millis(100);
-pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
-/// How long to wait before connecting again to a peer that refused.
+/// How long to wait before dialling a peer again.
 const RECONNECT: Duration = Duration::from_secs(1);
-/// Bounds what a peer or client can make a node allocate.
-pub(super) const MAX_FRAME: u64 = 64 << 20;
-/// A connection with more than this waiting to be sent is given up on.
-const MAX_UNSENT: usize = (64 << 20) + 8;
-/// Return to Raft and the workers even if one peer can keep the socket readable.
-const READ_BUDGET: usize = 256 << 10;
+/// How long a peer may stay silent before its connection is given up on, as in etcd. A machine that
+/// loses power doesn't close it, and once the machine is back, TCP can take a minute to notice.
+const SILENCE: Duration = Duration::from_secs(5);
+/// The bytes of messages that a group takes while its disk is busy. It holds a leader's window of
+/// 16 appends twice over, since dropping one makes Raft stop and look for where to go on.
+const READ_AHEAD: usize = 32 << 20;
 const ACCEPT_BUDGET: usize = 32;
 const MAX_CONNECTIONS: usize = 1_024;
 
@@ -56,7 +62,9 @@ impl Node {
     fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
         let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
-        let result = self.run_server(server, worker, gateways);
+        let result = Writer::run(writer::persist, |writer| {
+            self.run_server(server, worker, gateways, writer)
+        });
         // Losing the worker pool can strand jobs already handed to it.
         self.stopped = true;
         result
@@ -67,28 +75,61 @@ impl Node {
         mut server: Server,
         worker: &Path,
         mut gateways: Gateways,
+        writer: &Writer,
     ) -> Result<()> {
+        for runtime in self.partitions.values_mut() {
+            runtime.stream_snapshots();
+        }
         let mut workers = Workers::new(worker);
         let mut dispatch = Dispatch::default();
         let sample_queues = std::env::var("COLOSSAL_QUEUE_SAMPLES").as_deref() == Ok("1");
+        let sample_syncs = std::env::var("COLOSSAL_SYNC_SAMPLES").as_deref() == Ok("1");
+        if sample_syncs {
+            self.timing = Some(Box::default());
+            self.journal.as_mut().ok_or(Error::Stopped)?.sample = Some(JournalSample::default());
+        }
+        let mut report_syncs = false;
         let mut next = Instant::now() + TICK;
+        let mut checked = Instant::now();
         loop {
-            let deadlines = [workers.deadline(), gateways.deadline()];
+            let sync = !self.syncing.is_empty() && self.next_sync > checked;
+            let sync = sync.then_some(self.next_sync);
+            let deadlines = [workers.deadline(), gateways.deadline(), sync];
             let deadline = deadlines.into_iter().flatten().fold(next, Instant::min);
+            let previous = self.tokens;
             server.wait(
-                self,
-                workers.poll_fds().chain(gateways.poll_fds()),
+                workers
+                    .poll_fds()
+                    .chain(gateways.poll_fds())
+                    .chain(writer.poll_fds(self.syncing.start)),
                 deadline,
             )?;
+            dispatch.enqueue(self.complete_sync(writer)?);
+            server.receive(self)?;
+            // A quorum reply can commit an already durable input. Flush its
+            // receipt before the next batch can block on a different disk sync.
+            self.collect_receipts();
+            if !self.replies.is_empty() {
+                server.send_replies(self.replies.drain(..));
+            }
             workers.pump()?;
+            let until = Instant::now() + Duration::from_micros(500);
+            workers.dispatch_warm(until)?;
             gateways.pump();
             if Instant::now() >= next {
                 next += TICK;
                 self.tick()?;
-                if sample_queues && self.ticks.is_multiple_of(10) {
+                if self.ticks.is_multiple_of(10) {
                     // Trial diagnostics must not turn a full log disk into a node error.
-                    let _ = self.write_queues(&mut io::stderr().lock());
+                    if sample_queues {
+                        let _ = self.write_queues(&mut io::stderr().lock());
+                    }
+                    report_syncs = sample_syncs;
                 }
+            }
+            if report_syncs && self.journal.is_some() {
+                let _ = self.write_syncs(&mut io::stderr().lock());
+                report_syncs = false;
             }
             for answer in workers.take_answers() {
                 self.finish(answer);
@@ -101,23 +142,186 @@ impl Node {
                 }
             }
             dispatch.resume(self)?;
-            dispatch.enqueue(self.propose_with(|peer, request| {
-                // Never wait for a connect before syncing our own journal.
-                let Some(connection) = server.peers.get_mut(&peer) else {
-                    return false;
-                };
-                connection.send(&request.encode());
-                if !connection.flush() {
-                    server.peers.remove(&peer);
-                }
-                true
-            })?);
+            self.fill_batch(&mut workers, until, previous)?;
+            checked = Instant::now();
+            dispatch.enqueue(if self.can_sync() {
+                self.start_sync(writer, &mut server)?
+            } else {
+                // A follower's disk may be ready before this one is.
+                self.replicate(&mut server)?
+            });
+            server.send(self)?;
             dispatch.start(self, &mut gateways)?;
+            workers.dispatch()?;
             for job in self.take_up_to(workers.capacity())? {
                 workers.start(job)?;
             }
-            server.send(self);
         }
+    }
+
+    /// Proposes what this node has taken, and sends the followers what it leads.
+    fn replicate(&mut self, server: &mut Server) -> Result<Vec<Call>> {
+        self.check_running()?;
+        self.stopped = true;
+        let calls = self.prepare_batch(|peer, request| {
+            // Never wait for a connect before submitting our own journal.
+            let Some(connection) = server.peers.get_mut(&peer) else {
+                return false;
+            };
+            connection.send(&request.encode());
+            true
+        })?;
+        server.peers.retain(|_, connection| connection.flush());
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    fn start_sync(&mut self, writer: &Writer, server: &mut Server) -> Result<Vec<Call>> {
+        let calls = self.replicate(server)?;
+        self.stopped = true;
+        for (read, runtime) in server.read_ahead.iter_mut().zip(self.partitions.values()) {
+            if runtime.store().is_some() {
+                *read = 0;
+            }
+        }
+        let alone = self.must_sync_alone();
+        let mut batch = mem::take(&mut self.prepared);
+        for (&partition, runtime) in &mut self.partitions {
+            if let Some(checkpoint) = runtime.take_checkpoint() {
+                writer.sync(Barrier::Checkpoint(partition, checkpoint))?;
+            }
+        }
+        for group in self.take_batch() {
+            if group.install.is_some() {
+                writer.sync(Barrier::Install(group))?;
+            } else {
+                batch.push(group);
+            }
+        }
+        let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+        if let Some(next) = self.next.take() {
+            journal.give_next(next);
+        }
+        if let Some(next) = journal.start_next() {
+            writer.sync(Barrier::Next(next))?;
+        }
+        if !batch.is_empty() {
+            if let Some(timing) = &mut self.timing {
+                timing.submit();
+            }
+            let work = if alone {
+                Work::Alone(self.journal.take().ok_or(Error::Stopped)?)
+            } else {
+                Work::Beside(journal.stage(writer::take_writes(&mut batch)))
+            };
+            writer.commit(self.syncing.end, (work, batch))?;
+            self.syncing.end += 1;
+            self.next_sync = Instant::now() + writer::STAGGER;
+        }
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    fn complete_sync(&mut self, writer: &Writer) -> Result<Vec<Call>> {
+        self.check_running()?;
+        self.stopped = true;
+        while let Some(barrier) = writer.synced()? {
+            match barrier {
+                Barrier::Checkpoint(partition, checkpoint) => {
+                    let runtime = self.partitions.get_mut(&partition).expect("local group");
+                    runtime.checkpointed(checkpoint)?;
+                }
+                Barrier::Install(group) => self.prepared.push(group),
+                Barrier::Next(next) if next.is_ready() => self.next = Some(next),
+                next @ Barrier::Next(_) => writer.sync(next)?,
+            }
+        }
+        let mut calls = Vec::new();
+        while !self.syncing.is_empty() {
+            let completion = writer.committed(self.syncing.start)?;
+            if let Some(timing) = &mut self.timing {
+                timing.poll(completion.is_some());
+            }
+            let Some((work, batch)) = completion else {
+                break;
+            };
+            self.syncing.start += 1;
+            match work {
+                Work::Beside(append) => {
+                    let journal = self.journal.as_mut().ok_or(Error::Stopped)?;
+                    journal.appended(&append);
+                }
+                Work::Alone(journal) => self.journal = Some(journal),
+            }
+            calls.extend(self.persisted(batch)?);
+        }
+        self.stopped = false;
+        Ok(calls)
+    }
+
+    /// Fast steps can join this batch without waiting for another disk sync.
+    /// Bound the time spent filling a batch even if a worker is slow.
+    fn fill_batch(&mut self, workers: &mut Workers, until: Instant, previous: u64) -> Result<()> {
+        for pass in 0..8 {
+            if Instant::now() >= until {
+                break;
+            }
+            let jobs = self.take_up_to(workers.capacity())?;
+            let lone_input = self.can_sync()
+                && pass == 0
+                && matches!(jobs.as_slice(), [job] if job.result.is_none()
+                    && self.lone_input_since(previous) == Some(job.agent));
+            for job in jobs {
+                workers.enqueue(job)?;
+                workers.dispatch_warm(until)?;
+            }
+            if lone_input {
+                workers.poll_lone_step(until)?;
+            }
+            workers.pump()?;
+            workers.dispatch_warm(until)?;
+            let answers = workers.take_answers();
+            if answers.is_empty() {
+                break;
+            }
+            for answer in answers {
+                self.finish(answer);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_syncs(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let Some(sample) = self
+            .journal
+            .as_mut()
+            .and_then(|journal| journal.sample.as_mut())
+        else {
+            return Ok(());
+        };
+        let sample = mem::take(sample);
+        let mut out = io::BufWriter::new(out);
+        let now = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map_err(io::Error::other)?;
+        writeln!(
+            out,
+            "journal unix_ms={} node={} bytes={} appends={} append_us={} compactions={} syncs={} sync_us={} max_sync_us={} rewrites={}",
+            now.as_millis(),
+            self.id,
+            sample.bytes,
+            sample.appends,
+            sample.append.as_micros(),
+            sample.compactions,
+            sample.syncs,
+            sample.sync.as_micros(),
+            sample.longest.as_micros(),
+            sample.rewrites
+        )?;
+        if let Some(timing) = &mut self.timing {
+            timing.write(&mut out, now.as_millis(), self.id)?;
+        }
+        out.flush()
     }
 
     fn write_queues(&self, out: &mut impl Write) -> io::Result<()> {
@@ -153,157 +357,9 @@ impl Node {
     }
 }
 
-/// Hold one committed ID per waiting agent. The request bytes stay in the invocation until
-/// the gateway has space. Recheck ownership and ID since a leader may change while queued.
-#[derive(Default)]
-struct Dispatch {
-    queue: VecDeque<AgentId>,
-    ids: BTreeMap<AgentId, CallId>,
-    results: VecDeque<(Call, Vec<u8>)>,
-}
-
-impl Dispatch {
-    fn enqueue(&mut self, calls: Vec<Call>) {
-        for call in calls {
-            if self.ids.insert(call.agent, call.id).is_none() {
-                self.queue.push_back(call.agent);
-            }
-        }
-    }
-
-    /// A completed provider call must never be issued again just because its partition
-    /// is full. Keep its result until that partition makes room.
-    fn resume(&mut self, node: &mut Node) -> Result<()> {
-        for _ in 0..self.results.len() {
-            let (call, result) = self.results.pop_front().expect("one turn per result");
-            match node.resume(&call, &result) {
-                Ok(()) => {}
-                Err(Error::Busy) => self.results.push_back((call, result)),
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
-    fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<()> {
-        use std::collections::BTreeSet;
-
-        use crate::Partition;
-
-        // A retained result still owns one gateway slot and both bodies.
-        // Skip only the partitions that have not consumed their results yet.
-        let depth = node.cluster.depth;
-        let mut paused = BTreeSet::new();
-        let mut requests = 0;
-        let mut replies = 0;
-        for (call, reply) in &self.results {
-            paused.insert(Partition::of(call.agent, depth));
-            requests += call.request.len();
-            replies += reply.len();
-        }
-        gateways.dispatch(replies)?;
-        for _ in 0..self.queue.len() {
-            if gateways.capacity() <= self.results.len() {
-                break;
-            }
-            let id = self.queue[0];
-            if paused.contains(&Partition::of(id, depth)) {
-                self.queue.rotate_left(1);
-                continue;
-            }
-            if let Some(call) = node.runtime(id).releasable(id)
-                && call.id == self.ids[&id]
-            {
-                match gateways.start_reserving(call, requests, replies) {
-                    Ok(()) => {}
-                    Err(Error::Busy) => {
-                        self.queue.rotate_left(1);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            self.ids.remove(&id);
-            self.queue.pop_front();
-        }
-        Ok(())
-    }
-}
-
-#[test]
-fn queue_samples_report_the_charged_bytes_without_the_event() {
-    use crate::{Cluster, Template, TenantId};
-
-    let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 0,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-    let id = AgentId(1);
-    node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-    node.runtime(id).campaign().unwrap();
-    node.propose().unwrap();
-    node.runtime(id).send(id, b"private").unwrap();
-    let mut sample = Vec::new();
-    node.write_queues(&mut sample).unwrap();
-    let sample = String::from_utf8(sample).unwrap();
-    let (timestamp, fields) = sample
-        .strip_prefix("queue unix_ms=")
-        .unwrap()
-        .split_once(' ')
-        .unwrap();
-    assert!(timestamp.parse::<u64>().is_ok());
-    assert_eq!(fields, "node=1 partition=0 serving=true bytes=135\n");
-}
-
-#[test]
-fn a_busy_partition_keeps_its_result_without_blocking_other_gateways() {
-    use crate::agent::{Output, Status};
-    use crate::{Cluster, Partition, Template, TenantId};
-
-    let dir = tempfile::tempdir().unwrap();
-    let cluster = Cluster {
-        depth: 1,
-        nodes: BTreeMap::from([(1, ([127, 0, 0, 1], 0).into())]),
-    };
-    let mut node = Node::open(dir.path(), 1, cluster).unwrap();
-    let first = AgentId(0);
-    let second = AgentId(2);
-    assert_ne!(Partition::of(first, 1), Partition::of(second, 1));
-    for id in [first, second] {
-        node.add(id, TenantId(1), &Template::new(b"")).unwrap();
-        let runtime = node.runtime(id);
-        runtime.campaign().unwrap();
-    }
-    node.propose().unwrap();
-    for id in [first, second] {
-        node.runtime(id).send(id, b"request").unwrap();
-    }
-    for job in node.take_jobs().unwrap() {
-        node.finish(job.answer(Status::Waiting, vec![Output::Call(vec![1])]));
-    }
-    let mut calls = node.propose().unwrap();
-    calls.sort_by_key(|call| call.agent);
-    assert_eq!(calls.len(), 2);
-    let mut dispatch = Dispatch::default();
-    dispatch.results.push_back((calls[0].clone(), vec![7]));
-    dispatch.enqueue(calls);
-    let mut gateways = Gateways::new(dir.path());
-    dispatch.start(&mut node, &mut gateways).unwrap();
-    assert_eq!(dispatch.queue, [first]);
-    let sent = gateways.take_results();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0.agent, second);
-
-    dispatch.resume(&mut node).unwrap();
-    dispatch.start(&mut node, &mut gateways).unwrap();
-    assert!(dispatch.results.is_empty());
-    assert!(dispatch.queue.is_empty());
-    assert!(gateways.take_results().is_empty(), "first call sent twice");
-}
-
 struct Server {
+    /// Raft frame bytes accepted per group while the previous batch syncs.
+    read_ahead: [usize; 1 << super::MAX_DEPTH],
     incoming: Incoming,
     outgoing: Option<Outgoing>,
     tls: Option<Rc<Tls>>,
@@ -311,28 +367,36 @@ struct Server {
     output: Pool,
     nodes: BTreeMap<u64, SocketAddr>,
     listener: TcpListener,
+    /// Whether a connection may be waiting to be accepted.
+    dialled: bool,
     /// Connections from peers and clients, by a number of our own.
     accepted: BTreeMap<u64, Connection>,
     connections: u64,
     /// Connections to peers, opened when there is something to send.
     peers: BTreeMap<u64, Connection>,
-    refused: BTreeMap<u64, Instant>,
-}
-
-struct Connection {
-    tls: Option<Box<Channel>>,
-    stream: TcpStream,
-    received: Buffer,
-    unsent: Buffer,
-    overflow: bool,
+    /// When each peer was last dialled.
+    tried: BTreeMap<u64, Instant>,
+    /// What one read takes from a socket, shared so that a quiet connection costs nothing.
+    scratch: Box<[u8]>,
 }
 
 impl Server {
+    /// Wraps a socket accepted, or dialled to `peer`.
+    fn connection(&self, stream: TcpStream, peer: Option<u64>) -> io::Result<Connection> {
+        let tls = self
+            .tls
+            .as_ref()
+            .map(|tls| Channel::new(tls, peer))
+            .transpose()?;
+        Connection::open(stream, &self.input, &self.output, tls)
+    }
+
     fn bind(id: u64, nodes: &BTreeMap<u64, SocketAddr>, tls: Option<Tls>) -> Result<Self> {
         let address = nodes.get(&id).ok_or(Error::NotMember(id))?;
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
+            read_ahead: [0; 1 << super::MAX_DEPTH],
             incoming: Incoming::default(),
             outgoing: None,
             tls: tls.map(Rc::new),
@@ -340,53 +404,21 @@ impl Server {
             output: Pool::new(),
             nodes: nodes.clone(),
             listener,
+            dialled: false,
             accepted: BTreeMap::new(),
             connections: 0,
             peers: BTreeMap::new(),
-            refused: BTreeMap::new(),
+            tried: BTreeMap::new(),
+            scratch: vec![0; READ_SIZE].into(),
         })
     }
 
-    /// Waits until something arrives, from the network or on `pipes`, or `deadline` passes, then
-    /// hands `node` what has arrived from the network.
-    fn wait<'a>(
-        &mut self,
-        node: &mut Node,
-        pipes: impl Iterator<Item = PollFd<'a>>,
-        deadline: Instant,
-    ) -> Result<()> {
-        // Keep sending on an empty socket, otherwise poll until it drains.
-        let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
-            self.peers
-                .get(&transfer.peer)
-                .is_some_and(|connection| connection.unsent.bytes().is_empty())
-        });
-        let left = if can_send {
-            Duration::ZERO
-        } else {
-            deadline.saturating_duration_since(Instant::now())
-        };
-        let left = Timespec::try_from(left).map_err(io::Error::other)?;
-        let mut fds: Vec<_> = pipes.collect();
-        fds.push(PollFd::new(&self.listener, PollFlags::IN));
-        for connection in self.accepted.values().chain(self.peers.values()) {
-            let mut ready = PollFlags::IN;
-            if connection.wants_write() {
-                ready |= PollFlags::OUT;
-            }
-            fds.push(PollFd::new(&connection.stream, ready));
-        }
-        match event::poll(&mut fds, Some(&left)) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(err) => return Err(io::Error::from(err).into()),
-        }
-        drop(fds);
-
+    fn accept(&mut self) {
         for _ in 0..ACCEPT_BUDGET {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if self.accepted.len() < MAX_CONNECTIONS
-                        && let Ok(connection) = Connection::new(stream, self, None)
+                        && let Ok(connection) = self.connection(stream, None)
                     {
                         self.connections += 1;
                         self.accepted.insert(self.connections, connection);
@@ -397,11 +429,67 @@ impl Server {
                 Err(_) => break,
             }
         }
+    }
+
+    /// Give disk errors priority over new admissions after the poll.
+    fn wait<'a>(
+        &mut self,
+        pipes: impl Iterator<Item = PollFd<'a>>,
+        deadline: Instant,
+    ) -> Result<()> {
+        let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
+            self.peers
+                .get(&transfer.peer)
+                .is_some_and(|connection| connection.unsent.len() == 0)
+        });
+        let connections = || self.accepted.values().chain(self.peers.values());
+        let left = if can_send || connections().any(|connection| connection.readable) {
+            Duration::ZERO
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        let left = Timespec::try_from(left).map_err(io::Error::other)?;
+        let mut fds: Vec<_> = pipes.collect();
+        fds.push(PollFd::new(&self.listener, PollFlags::IN));
+        let first = fds.len();
+        for connection in connections() {
+            let mut ready = PollFlags::IN;
+            if connection.wants_write() {
+                ready |= PollFlags::OUT;
+            }
+            fds.push(PollFd::new(&connection.stream, ready));
+        }
+        match event::poll(&mut fds, Some(&left)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err).into()),
+        }
+        let mut ready = fds[first - 1..].iter().map(|fd| !fd.revents().is_empty());
+        let dialled = ready.next().expect("the listener is polled");
+        let ready: Vec<bool> = ready.collect();
+        let connections = self.accepted.values_mut().chain(self.peers.values_mut());
+        for (connection, ready) in connections.zip(ready) {
+            connection.readable |= ready;
+            connection.write_budget = READ_BUDGET;
+        }
+        self.dialled = dialled;
+        Ok(())
+    }
+
+    fn receive(&mut self, node: &mut Node) -> Result<()> {
+        if mem::take(&mut self.dialled) {
+            self.accept();
+        }
         self.incoming.expire();
-        let ids: Vec<u64> = self.accepted.keys().copied().collect();
-        for id in ids {
+        let now = Instant::now();
+        let ready: Vec<u64> = self
+            .accepted
+            .iter()
+            .filter(|(_, connection)| connection.wants_read())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ready {
             let connection = self.accepted.get_mut(&id).expect("listed above");
-            let mut open = connection.receive();
+            let mut open = connection.receive(&mut self.scratch);
             for frame in connection.frames() {
                 let Some(frame) = frame else {
                     open = false;
@@ -411,18 +499,57 @@ impl Server {
                     open = false;
                     break;
                 }
-                let decoded = if frame.first() == Some(&transfer::BLOCK) {
-                    self.incoming.receive(id, &frame)
+                if frame.first() == Some(&transfer::BLOCK) {
+                    let sender = connection.tls.as_ref().and_then(|tls| tls.principal());
+                    match self.incoming.receive(id, &frame, node, sender) {
+                        Ok(Some((partition, message, stage))) => {
+                            let runtime = node
+                                .partitions
+                                .get_mut(&partition)
+                                .expect("checked at start");
+                            runtime.receive_staged(message, stage)?;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("snapshot transfer dropped: {err}");
+                            open = false;
+                            break;
+                        }
+                    }
                 } else {
-                    Request::decode(&frame).map(Some)
-                };
-                match decoded {
-                    Ok(Some(request)) => connection.dispatch(id, node, request)?,
-                    Ok(None) => {}
-                    Err(_) => {
+                    let Ok(request) = Request::decode(&frame) else {
+                        open = false;
+                        break;
+                    };
+                    // TCP snapshots must pass through the verified store installer.
+                    if matches!(&request, Request::Raft(_, m) if m.msg_type() == MessageType::MsgSnapshot || m.snapshot.is_some())
+                    {
                         open = false;
                         break;
                     }
+                    if let Request::Raft(_, message) = &request
+                        && let Some(peer) = self.peers.get_mut(&message.from)
+                    {
+                        peer.heard = now;
+                    }
+                    // Multiplexed peers can be carrying heartbeats for healthy groups.
+                    // Limit the entries that each follower takes (plus a final whole frame) behind
+                    // the writer. Raft retries the rest on its own. Without an answer to its
+                    // heartbeats, a leader would step down.
+                    if let Request::Raft(group, message) = &request
+                        && message.msg_type() == MessageType::MsgAppend
+                        && let Some(runtime) = node.partitions.get(group)
+                        && (runtime.store().is_none()
+                            || !node.can_sync() && !runtime.leads(message.term))
+                    {
+                        let index = usize::try_from(group.prefix).expect("local partition");
+                        let bytes = &mut self.read_ahead[index];
+                        if *bytes >= READ_AHEAD {
+                            continue;
+                        }
+                        *bytes += frame.len();
+                    }
+                    connection.dispatch(id, node, request)?;
                 }
             }
             if !open {
@@ -432,30 +559,64 @@ impl Server {
         }
         // Peers never answer on our connections, so reading only tells when one closes.
         self.peers.retain(|_, connection| {
-            let open = connection.receive();
-            connection
-                .received
-                .consume(connection.received.bytes().len());
+            let open = now.saturating_duration_since(connection.heard) < SILENCE
+                && (!connection.wants_read() || connection.receive(&mut self.scratch));
+            connection.received.consume(connection.received.len());
             open
         });
         Ok(())
     }
 
     /// Sends what `node` has produced, and as much as the network takes now.
-    fn send(&mut self, node: &mut Node) {
+    fn send(&mut self, node: &mut Node) -> Result<()> {
         // A continuation on a replacement connection cannot complete an old image.
         // Drop a stalled socket too, so the receiver discards its prefix immediately.
-        if let Some(old) = self
-            .outgoing
-            .take_if(|transfer| transfer.expired() || !self.peers.contains_key(&transfer.peer))
-        {
+        if let Some(old) = self.outgoing.take_if(|transfer| {
+            transfer.expired()
+                || !self.peers.contains_key(&transfer.peer)
+                || !node.partitions[&transfer.partition].leads(transfer.term)
+        }) {
             self.peers.remove(&old.peer);
+            node.partitions
+                .get_mut(&old.partition)
+                .expect("local group")
+                .snapshot_sent(old.peer, old.term, false);
         }
         for (peer, request) in node.take_messages() {
-            self.send_to(peer, request);
+            self.connect(peer);
+            match request {
+                Request::Raft(partition, message)
+                    if message.msg_type() == MessageType::MsgSnapshot =>
+                {
+                    let runtime = node.partitions.get_mut(&partition).expect("local group");
+                    if self.outgoing.is_none()
+                        && self.peers.contains_key(&peer)
+                        && runtime.leads(message.term)
+                        && let Some(store) = runtime.store_mut()
+                        // Its flush would wait for the sync. Raft asks again.
+                        && !store.is_syncing()
+                    {
+                        let rows = store.rows()?;
+                        self.outgoing = Some(Outgoing::start(partition, message, rows)?);
+                    } else {
+                        runtime.snapshot_sent(peer, message.term, false);
+                    }
+                }
+                request => {
+                    if let Some(connection) = self.peers.get_mut(&peer) {
+                        connection.send(&request.encode());
+                    }
+                }
+            }
         }
-        self.send_block();
-        for (connection, reply) in node.take_replies() {
+        self.send_block(node)?;
+        self.send_replies(node.take_replies());
+        self.peers.retain(|_, connection| connection.flush());
+        Ok(())
+    }
+
+    fn send_replies(&mut self, replies: impl IntoIterator<Item = (u64, Reply)>) {
+        for (connection, reply) in replies {
             if let Some(connection) = self.accepted.get_mut(&connection) {
                 connection.send(&reply.encode());
             }
@@ -467,234 +628,51 @@ impl Server {
             }
             open
         });
-        self.peers.retain(|_, connection| connection.flush());
     }
 
     /// Send at most one block per turn. Heartbeats and append responses take priority.
-    fn send_block(&mut self) {
+    fn send_block(&mut self, node: &mut Node) -> Result<()> {
         let Some(transfer) = &mut self.outgoing else {
-            return;
+            return Ok(());
         };
-        let Some(connection) = self.peers.get_mut(&transfer.peer) else {
-            self.outgoing = None;
-            return;
-        };
-        if connection.unsent.bytes().len() < transfer::CHUNK {
-            let (block, done) = transfer.next();
+        let connection = self.peers.get_mut(&transfer.peer).expect("checked above");
+        if connection.unsent.len() < transfer::CHUNK {
+            let (block, done) = transfer.next()?;
             connection.send(&block);
             if done {
+                node.partitions
+                    .get_mut(&transfer.partition)
+                    .expect("local group")
+                    .snapshot_sent(transfer.peer, transfer.term, true);
                 self.outgoing = None;
             }
         }
+        Ok(())
     }
 
-    /// Drops `request` if the peer can't be reached; Raft and resent mail make up for it.
-    fn send_to(&mut self, peer: u64, request: Request) {
-        if !self.peers.contains_key(&peer) {
-            if self
-                .refused
+    fn connect(&mut self, peer: u64) {
+        if self.peers.contains_key(&peer)
+            || self
+                .tried
                 .get(&peer)
                 .is_some_and(|at| at.elapsed() < RECONNECT)
-            {
-                return;
-            }
-            let Some(address) = self.nodes.get(&peer) else {
-                return;
-            };
-            let connected = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)
-                .and_then(|stream| Connection::new(stream, self, Some(peer)));
-            let Ok(connection) = connected else {
-                self.refused.insert(peer, Instant::now());
-                return;
-            };
+        {
+            return;
+        }
+        let Some(address) = self.nodes.get(&peer) else {
+            return;
+        };
+        self.tried.insert(peer, Instant::now());
+        let dialled =
+            connection::dial(address).and_then(|stream| self.connection(stream, Some(peer)));
+        if let Ok(connection) = dialled {
             self.peers.insert(peer, connection);
         }
-        if matches!(&request, Request::Raft(_, message) if message.snapshot.as_ref().is_some_and(|snap| snap.data.len() > transfer::CHUNK))
-        {
-            if self.outgoing.is_none() {
-                self.outgoing = Outgoing::start(peer, request);
-            }
-        } else if let Some(connection) = self.peers.get_mut(&peer) {
-            connection.send(&request.encode());
-        }
     }
 }
 
-impl Connection {
-    fn new(stream: TcpStream, server: &Server, peer: Option<u64>) -> io::Result<Self> {
-        let tls = server
-            .tls
-            .as_ref()
-            .map(|tls| Channel::new(tls, peer))
-            .transpose()?;
-        Self::open(stream, &server.input, &server.output, tls)
-    }
-
-    fn open(
-        stream: TcpStream,
-        input: &Pool,
-        output: &Pool,
-        tls: Option<Channel>,
-    ) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        stream.set_nodelay(true)?;
-        Ok(Self {
-            stream,
-            tls: tls.map(Box::new),
-            received: input.buffer(),
-            unsent: output.buffer(),
-            overflow: false,
-        })
-    }
-
-    fn wants_write(&self) -> bool {
-        let pending = !self.unsent.bytes().is_empty();
-        self.tls
-            .as_ref()
-            .map_or(pending, |tls| tls.wants_write(pending))
-    }
-
-    fn can_receive_snapshot(&self) -> bool {
-        self.tls
-            .as_ref()
-            .is_none_or(|tls| matches!(tls.principal(), Some(Principal::Peer(_))))
-    }
-
-    fn dispatch(&mut self, id: u64, node: &mut Node, mut request: Request) -> Result<()> {
-        if let Some(channel) = &self.tls
-            && !channel
-                .principal()
-                .is_some_and(|sender| sender.authorize(node, &mut request))
-        {
-            self.send(&Reply::Failed("access denied".into()).encode());
-            return Ok(());
-        }
-        node.receive(id, request)
-    }
-
-    /// Reads what has arrived. False once the other end has closed or the connection broke.
-    fn receive(&mut self) -> bool {
-        let mut encrypted = READ_BUDGET;
-        let mut buffer = [0; 16 << 10];
-        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
-        while budget > 0 {
-            let size = buffer.len().min(budget);
-            let read = match &mut self.tls {
-                Some(channel) => {
-                    channel.read(&mut self.stream, &mut buffer[..size], &mut encrypted)
-                }
-                None => self.stream.read(&mut buffer[..size]),
-            };
-            match read {
-                Ok(0) => return false,
-                Ok(read) => {
-                    if !self.received.append(&buffer[..read], MAX_UNSENT) {
-                        return false;
-                    }
-                    budget -= read;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    /// The whole frames received so far. `None` for a frame too large to take, which ends the
-    /// connection.
-    fn frames(&mut self) -> Vec<Option<Vec<u8>>> {
-        let mut frames = Vec::new();
-        let mut at = 0;
-        while let Some(len) = self.received.bytes()[at..].first_chunk() {
-            let len = u64::from_le_bytes(*len);
-            let Some(len) = usize::try_from(len).ok().filter(|_| len <= MAX_FRAME) else {
-                frames.push(None);
-                break;
-            };
-            let Some(frame) = self.received.bytes().get(at + 8..at + 8 + len) else {
-                break;
-            };
-            frames.push(Some(frame.to_vec()));
-            at += 8 + len;
-        }
-        self.received.consume(at);
-        frames
-    }
-
-    fn send(&mut self, frame: &[u8]) {
-        if !self.overflow {
-            self.overflow = !self
-                .unsent
-                .append(&(frame.len() as u64).to_le_bytes(), MAX_UNSENT)
-                || !self.unsent.append(frame, MAX_UNSENT);
-        }
-    }
-
-    /// Writes what the network takes now. False if the connection broke, or too much waits.
-    fn flush(&mut self) -> bool {
-        if self.overflow {
-            return false;
-        }
-        let mut sent = 0;
-        let end = READ_BUDGET.min(self.unsent.bytes().len());
-        while sent < end || self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
-            let bytes = &self.unsent.bytes()[sent..end];
-            let write = match &mut self.tls {
-                Some(channel) => channel.write(&mut self.stream, bytes),
-                None => self.stream.write(bytes),
-            };
-            match write {
-                Ok(0) => return false,
-                Ok(written) => sent += written,
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        self.unsent.consume(sent);
-        true
-    }
-}
-
+mod dispatch;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::record::put_bytes;
-
-    #[test]
-    fn frames_larger_than_a_read_budget_span_turns() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut reader = Connection::open(
-            listener.accept().unwrap().0,
-            &Pool::new(),
-            &Pool::new(),
-            None,
-        )
-        .unwrap();
-        let payload = vec![7; READ_BUDGET * 2];
-        let mut bytes = Vec::new();
-        put_bytes(&mut bytes, &payload);
-        bytes.extend((MAX_FRAME + 1).to_le_bytes());
-        let sender = std::thread::spawn(move || writer.write_all(&bytes).unwrap());
-        let mut frames = Vec::new();
-        let mut turns = 0;
-        let start = Instant::now();
-        while frames.len() < 2 {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            let before = reader.received.bytes().len();
-            let open = reader.receive();
-            assert!(reader.received.bytes().len() - before <= READ_BUDGET);
-            frames.extend(reader.frames());
-            turns += 1;
-            if !open {
-                break;
-            }
-            std::thread::yield_now();
-        }
-        sender.join().unwrap();
-        assert!(turns >= 3);
-        assert_eq!(frames, [Some(payload), None]);
-    }
-}
+mod persistence_tests;
+#[cfg(test)]
+mod tests;

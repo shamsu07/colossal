@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use super::*;
-use crate::agent::AgentId;
+use crate::agent::{AgentId, Output, State};
 use crate::testing::COUNTER;
 use crate::{Partition, Runtime, TenantId};
 
@@ -28,7 +28,7 @@ fn cost() {
 
 fn measure(name: &str, wasm: &[u8]) {
     let started = Instant::now();
-    let compiled = Compiled::new(wasm).unwrap();
+    let compiled = Compiled::new(wasm, 1 + u32::try_from(RUNS).unwrap()).unwrap();
     println!(
         "{name} counter: {} KiB of Wasm, compiled in {:.0?}",
         wasm.len() / 1024,
@@ -136,14 +136,22 @@ fn journal_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut runtime = lone_node(&path);
-    runtime
-        .add(AgentId(1), TenantId(1), &Template::new(COUNTER))
-        .unwrap();
-    let before = fs::metadata(&path).unwrap().len();
-    increment(&mut runtime, &mut Workers::new(&worker()), [AgentId(1)]);
+    let agents = (0..RUNS as u64).map(AgentId);
+    for id in agents.clone() {
+        runtime
+            .add(id, TenantId(1), &Template::new(COUNTER))
+            .unwrap();
+    }
+    // Zeros follow what has been written.
+    let written = || {
+        let file = fs::read(&path).unwrap();
+        file.iter().rposition(|byte| *byte != 0).unwrap()
+    };
+    let before = written();
+    increment(&mut runtime, &mut Workers::new(&worker()), agents);
     println!(
-        "journal: {} bytes for one invocation, in two entries",
-        fs::metadata(&path).unwrap().len() - before
+        "journal: {} bytes for one invocation, in two entries shared by {RUNS}",
+        (written() - before) / RUNS
     );
 }
 

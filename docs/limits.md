@@ -12,6 +12,7 @@ eight partitions can hold 512 MiB of charged events and mail across all tenants.
 | Results accepted by a partition and awaiting continuation | 32 MiB | The server keeps excess replies and pauses new gateway admissions for that partition until it can retry them. Already queued calls can still start. |
 | Jobs handed out by a partition | 16 jobs and 128 MiB of charged inputs | Further jobs stay ready. A new job needs 64 MiB of headroom before loading state. |
 | Uncommitted records in a partition | 64 MiB admission threshold | New input and job starts pause. Already running steps, responses and reconciliation markers can add bytes beyond this threshold. |
+| A partition's log while a checkpoint syncs | 64 MiB admission threshold | New input and job starts pause, as above. A follower drops appends until the checkpoint is done, and the leader sends them again. |
 | Capability grants in a partition | 100,000 | A fresh grant gets `Busy`. Existing keyed retries keep their handles while in the retry window. There is no revocation yet. |
 | Worker processes per pool | Up to 16 running, up to twice the running limit including idle processes | At most one additional wave waits. |
 
@@ -48,22 +49,50 @@ previously created with greater depth need their original build and layout.
 | Gateway calls | 256 slots and 64 MiB of requests per node, including calls with retained replies | Additional calls wait by ID. Shared capacity can fill across partitions. |
 | Gateway replies | 512 MiB for active calls and retained reply bodies per node | Reserve 8 MiB before each dispatch. A completed reply costs its actual body length until the partition accepts it. |
 | Quorum reads | 1,024 per partition and 64 MiB of state replies per node | Reserve space for a 16 MiB state before loading another reply. Return `Busy` if the remaining budget is smaller. |
+| Raft appends a leader sends ahead of a peer's answers | 16 per partition, of 1 MiB or one larger entry each | Wait for an answer. A heartbeat's answer lets one more go. |
+| Raft read-ahead during journal sync | 32 MiB of encoded entries per follower or group installing a snapshot, plus the last whole frame (up to 64 MiB) | Drop excess entries for that group until the writer returns. Raft retries. Heartbeats and other groups on the same socket still get through. |
+| TCP connections | 1,024 accepted per node | Close new ones. A node also closes its connection to a peer that has sent it nothing for 5 seconds, and dials again when it has something to send. |
 | TCP application buffers | 128 MiB for input and 128 MiB for output, shared by all connections | Close a connection that cannot reserve its bytes. A client retries with the original request ID. |
-| Large snapshot streams | One incoming and one outgoing transfer per server, each up to 256 MiB | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
+| TCP snapshot streams | One incoming and one outgoing transfer per server. Each allows 256 MiB of Raft metadata plus streamed state rows. | Raft retries a lost transfer. Discard an incomplete transfer after 30 seconds of inactivity or a connection change. |
 
-A transfer over 128 KiB uses ordered 128 KiB blocks, including a final checksum over
-the header and data. The receiver verifies the entire message before handing it to
-Raft. The store scan stops when the next record would exceed the image limit.
-The node still assembles complete images and Raft can retain additional copies.
-A partition whose encoded image exceeds 256 MiB cannot catch up a lagging voter
-through this path. Monitor actual image size with room for inboxes, retry keys,
-open calls and stored values. Do not count on automatic recovery above this limit.
+TCP sends a pinned view of committed state in ordered blocks of at most 128 KiB.
+The receiver checks row order, partition, UTF-8, the 16 MiB per-agent budget and
+the final checksum before handing the snapshot to Raft. The receiving slot stays
+occupied through durable installation. A [staged store](storage.md#peer-snapshot-recovery)
+adds a 16 MiB cache and needs disk space alongside the live store. On the sender,
+writes during a long transfer can retain old pages until the scan ends.
+
+The 256 MiB metadata budget covers inboxes, bindings, retry keys, histories,
+mail and open calls. Raft can keep several copies. A lagging voter still cannot
+recover from a snapshot over that metadata limit. Embedded callers of
+`Runtime::take_messages` or `Node::take_messages` receive self-contained messages
+and retain the 256 MiB limit **including** stored values.
 
 ## Deployment boundary
 
-The limits account for logical bytes in new work. Process memory also includes allocator
-capacity, registered agents and templates, Raft and storage copies, snapshots, transport,
-replay and worker processes. Size the deployment for those costs and measure peak resident
-memory under the expected workload. Pre-existing oversized data needs separate verification
-before upgrade. Embedded callers must drain outbound messages, receipts and results and
-return worker answers. A dropped job retains its slot until leadership changes or restart.
+The limits account for logical bytes in new work. Each partition also holds two stretches of its
+log: the entries since the last compaction, and those that compaction trimmed. A stretch grows to
+1 MiB or to the size of the partition's snapshot, whichever is larger. The values that these entries
+wrote stay in memory as well, until the store on disk has them.
+
+A leader keeps more of its log for a follower that it sends a snapshot, up to 256 MiB of trimmed
+entries per partition, until the follower has caught up. A partition that logs more than that while
+the follower copies the store sends it another snapshot. If the load stays that high, the follower
+catches up only once it eases, so keep partitions small enough to copy in time. With 1 GiB of state
+on [three AWS machines](measurements.md#recovery-on-three-machines) a copy took 16 s. The follower
+caught up while the partition logged 12 MiB/s, and didn't at 25 MiB/s.
+
+Process memory also includes allocator capacity,
+registered agents and templates, Raft and storage copies, snapshots, transport, replay and worker
+processes. Size the deployment for those costs and measure peak resident memory under the expected
+workload.
+
+A busy server's journal takes 64 MiB on disk, or more while over 32 MiB of it is live. The file
+prepared to replace it takes another 64 MiB. Running out of space for either stops the node.
+
+The archive of trimmed entries keeps every partition's whole history. Nothing deletes it, so its
+disk use grows with the work done, and there is no retention tool yet.
+
+Pre-existing oversized data needs separate verification before upgrade. Embedded callers must
+drain outbound messages, receipts and results and return worker answers. A dropped job retains
+its slot until leadership changes or restart.

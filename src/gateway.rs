@@ -2,33 +2,29 @@
 //! and credentials and nothing else of the node's (L5-D8). Agents never see them either.
 //!
 //! The node never waits on a call: it sends calls to the gateway and polls for their results, as
-//! it does for workers' answers. A gateway makes each call on a thread of its own, since a call
-//! mostly waits on the network, and answers it by id as soon as it returns.
-//!
-//! Before it takes its endpoints, a gateway locks itself down (see `sandbox`): it may connect out
-//! over IP and resolve names, but it can open no other file and reach no Unix socket. So a server
-//! whose response takes a gateway over gets one tenant's credentials, never the journal or another
-//! tenant's.
+//! it does for workers' answers.
 //!
 //! A request is an endpoint name, optionally followed by a newline and a body to POST. The call id
 //! goes out as `Idempotency-Key`. Register only endpoints that atomically deduplicate this key
 //! and return the original result for as long as an outstanding call can be recovered.
 
+mod process;
+
+pub use process::serve_gateway;
+
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
-use std::io::Read;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use std::{fmt, io, mem, thread};
+use std::{fmt, io, mem};
 
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
 use crate::agent::{Call, CallId, TenantId};
 use crate::child::Child;
-use crate::record::{Reader, put_bytes, read_frame, write_frame};
-use crate::sandbox::{Sandbox, lock_down};
+use crate::record::{Reader, put_bytes};
 use crate::{Error, Result};
 
 /// The runtime must be able to journal any result we accept.
@@ -87,6 +83,40 @@ impl Gateways {
         for field in [name, url, credential] {
             put_bytes(endpoints, field.as_bytes());
         }
+    }
+
+    /// Adds the endpoints in `lines`, each a tenant, name, URL and credential separated by tabs,
+    /// as [`Gateways::add_endpoint`] does. A line that is malformed, repeats a tenant's name or has
+    /// a URL no gateway would call is an error that gives only its number, since it may hold a
+    /// credential.
+    pub fn add_endpoints(&mut self, lines: &str) -> Result<()> {
+        let mut seen = HashSet::new();
+        for (number, line) in lines.lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let invalid = || {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid or duplicate endpoint on line {}", number + 1),
+                )
+            };
+            let fields: Vec<_> = line.split('\t').collect();
+            let [tenant, name, url, credential] = fields.as_slice() else {
+                return Err(invalid().into());
+            };
+            let tenant = TenantId(tenant.parse().map_err(|_| invalid())?);
+            if fields
+                .iter()
+                .any(|field| field.is_empty() || field.chars().any(char::is_control))
+                || !seen.insert((tenant, *name))
+                || secure_uri(url).is_none()
+            {
+                return Err(invalid().into());
+            }
+            self.add_endpoint(tenant, name, url, credential);
+        }
+        Ok(())
     }
 
     /// Remaining call slots, including those that can queue. Even when a slot is available,
@@ -295,16 +325,27 @@ impl Failure {
     }
 }
 
+/// How a call went, after its id in a gateway's answer: the body follows `OK`, and the rest are
+/// [`Failure`]s.
+mod code {
+    pub(super) const OK: u8 = 0;
+    pub(super) const MISSING: u8 = 1;
+    pub(super) const INSECURE: u8 = 2;
+    pub(super) const PROVIDER: u8 = 3;
+    pub(super) const OVERSIZED: u8 = 4;
+    pub(super) const UNAVAILABLE: u8 = 5;
+}
+
 fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
     let mut frame = Reader(frame);
     let id = CallId(frame.u128()?);
     let result = match frame.byte()? {
-        0 => Ok(frame.bytes()?.to_vec()),
-        1 => Err(Failure::Missing.error()),
-        2 => Err(Failure::Insecure.error()),
-        3 => Err(Failure::Provider.error()),
-        4 => Err(Failure::Oversized.error()),
-        5 => Err(Failure::Unavailable.error()),
+        code::OK => Ok(frame.bytes()?.to_vec()),
+        code::MISSING => Err(Failure::Missing.error()),
+        code::INSECURE => Err(Failure::Insecure.error()),
+        code::PROVIDER => Err(Failure::Provider.error()),
+        code::OVERSIZED => Err(Failure::Oversized.error()),
+        code::UNAVAILABLE => Err(Failure::Unavailable.error()),
         _ => return Err(Error::Corrupt("gateway: unknown result".into())),
     };
     if !frame.0.is_empty() {
@@ -313,171 +354,67 @@ fn decode_result(frame: &[u8]) -> Result<(CallId, Result<Vec<u8>>)> {
     Ok((id, result))
 }
 
-/// Runs this process as a tenant's gateway: takes the tenant's endpoints, then makes the calls the
-/// node sends on stdin, each on a thread of its own, and answers each on stdout as it returns,
-/// until stdin closes.
-pub fn serve_gateway() -> Result<()> {
-    lock_down(Sandbox::Gateway)?;
-    write_frame(&mut io::stdout().lock(), &[])?;
-    let mut requests = io::stdin().lock();
-    let gateway = Gateway::new(Reader(&read_frame(&mut requests, u64::MAX)?))?;
-    thread::scope(|scope| {
-        loop {
-            let request = match read_frame(&mut requests, 16 + 8 + MAX_BODY as u64) {
-                Ok(request) => request,
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(err) => return Err(err.into()),
-            };
-            let mut request = Reader(&request);
-            let id = CallId(request.u128()?);
-            let body = request.bytes()?.to_vec();
-            let gateway = &gateway;
-            let thread = thread::Builder::new();
-            let made = thread.spawn_scoped(scope, move || answer(id, gateway.call(id, &body)));
-            if made.is_err() {
-                answer(id, Err(Failure::Unavailable));
-            }
-        }
-    })
+/// `url` parsed, if a credential may be sent there: over HTTPS, or to this host.
+fn secure_uri(url: &str) -> Option<ureq::http::Uri> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    matches!(
+        (uri.scheme_str(), uri.host()),
+        (Some("https"), Some(_)) | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]"))
+    )
+    .then_some(uri)
 }
 
-fn answer(id: CallId, result: Result<Vec<u8>, Failure>) {
-    let mut frame = id.0.to_le_bytes().to_vec();
-    match result {
-        Ok(body) => {
-            frame.push(0);
-            put_bytes(&mut frame, &body);
-        }
-        Err(Failure::Missing) => frame.push(1),
-        Err(Failure::Insecure) => frame.push(2),
-        Err(Failure::Provider) => frame.push(3),
-        Err(Failure::Oversized) => frame.push(4),
-        Err(Failure::Unavailable) => frame.push(5),
-    }
-    // If the node has gone, nothing waits for the answer.
-    let _ = write_frame(&mut io::stdout().lock(), &frame);
-}
-
-/// A tenant's endpoints, inside its gateway.
-struct Gateway {
-    http: ureq::Agent,
-    endpoints: HashMap<Vec<u8>, Endpoint>,
-}
-
-struct Endpoint {
-    url: String,
-    /// A bearer token.
-    credential: String,
-}
-
-impl Gateway {
-    fn new(mut endpoints: Reader<'_>) -> Result<Self> {
-        // Never follow a redirect: a server must not steer a credential elsewhere.
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(CALL_TIME))
-            .build();
-        let mut gateway = Self {
-            http: config.into(),
-            endpoints: HashMap::new(),
-        };
-        while !endpoints.0.is_empty() {
-            let name = endpoints.bytes()?.to_vec();
-            let endpoint = Endpoint {
-                url: endpoints.string()?,
-                credential: endpoints.string()?,
-            };
-            gateway.endpoints.insert(name, endpoint);
-        }
-        Ok(gateway)
-    }
-
-    /// Returns the response body.
-    fn call(&self, id: CallId, request: &[u8]) -> Result<Vec<u8>, Failure> {
-        let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
-            Some(newline) => (&request[..newline], &request[newline + 1..]),
-            None => (request, &[][..]),
-        };
-        let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
-        let uri: ureq::http::Uri = endpoint.url.parse().map_err(|_| Failure::Insecure)?;
-        match (uri.scheme_str(), uri.host()) {
-            (Some("https"), Some(_))
-            | (Some("http"), Some("localhost" | "127.0.0.1" | "[::1]")) => {}
-            _ => return Err(Failure::Insecure),
-        }
-        let mut response = self
-            .http
-            .post(uri)
-            .header("Authorization", format!("Bearer {}", endpoint.credential))
-            .header("Idempotency-Key", id.to_string())
-            .send(body)
-            .map_err(|_| Failure::Provider)?;
-        if !response.status().is_success() {
-            return Err(Failure::Provider);
-        }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(MAX_BODY as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Failure::Provider)?;
-        if bytes.len() > MAX_BODY {
-            return Err(Failure::Oversized);
-        }
-        Ok(bytes)
-    }
-}
-
-#[test]
-fn retained_requests_and_pending_calls_share_one_byte_budget() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use crate::AgentId;
 
-    let mut gateways = Gateways::new(Path::new("unused"));
-    let call = |id| Call {
-        agent: AgentId(1),
-        tenant: TenantId(1),
-        id: CallId(id),
-        request: vec![1],
-    };
-    let retained = MAX_PENDING_BYTES - 1;
-    gateways.start_reserving(call(1), retained, 0).unwrap();
-    assert!(matches!(
-        gateways.start_reserving(call(2), retained, 0),
-        Err(Error::Busy)
-    ));
-    assert_eq!(gateways.capacity(), MAX_PENDING - 1);
-    gateways.start_reserving(call(2), retained - 1, 0).unwrap();
-    assert_eq!(gateways.capacity(), MAX_PENDING - 2);
-}
+    #[test]
+    fn retained_requests_and_pending_calls_share_one_byte_budget() {
+        let mut gateways = Gateways::new(Path::new("unused"));
+        let call = |id| Call {
+            agent: AgentId(1),
+            tenant: TenantId(1),
+            id: CallId(id),
+            request: vec![1],
+        };
+        let retained = MAX_PENDING_BYTES - 1;
+        gateways.start_reserving(call(1), retained, 0).unwrap();
+        assert!(matches!(
+            gateways.start_reserving(call(2), retained, 0),
+            Err(Error::Busy)
+        ));
+        assert_eq!(gateways.capacity(), MAX_PENDING - 1);
+        gateways.start_reserving(call(2), retained - 1, 0).unwrap();
+        assert_eq!(gateways.capacity(), MAX_PENDING - 2);
+    }
 
-#[test]
-fn a_queued_call_waits_for_room_for_its_largest_possible_reply() {
-    use crate::AgentId;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut gateways = Gateways::new(&dir.path().join("missing-gateway"));
-    let tenant = TenantId(1);
-    gateways.add_endpoint(tenant, "lookup", "http://127.0.0.1/", "");
-    let call = Call {
-        agent: AgentId(1),
-        tenant,
-        id: CallId(2),
-        request: b"lookup".to_vec(),
-    };
-    gateways
-        .out
-        .insert(CallId(1), (tenant, Instant::now() + ANSWER_TIME));
-    let full = MAX_REPLY_BYTES - 2 * MAX_BODY + 1;
-    gateways.start_reserving(call, 0, full).unwrap();
-    assert_eq!(gateways.queued, [CallId(2)]);
-    gateways.dispatch(full).unwrap();
-    assert!(gateways.running.is_empty());
-    // Freeing one byte permits startup. The missing executable makes the
-    // attempt observable without issuing a provider request.
-    assert!(matches!(
-        gateways.dispatch(full - 1),
-        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound
-    ));
-    assert_eq!(gateways.queued, [CallId(2)]);
+    #[test]
+    fn a_queued_call_waits_for_room_for_its_largest_possible_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gateways = Gateways::new(&dir.path().join("missing-gateway"));
+        let tenant = TenantId(1);
+        gateways.add_endpoint(tenant, "lookup", "http://127.0.0.1/", "");
+        let call = Call {
+            agent: AgentId(1),
+            tenant,
+            id: CallId(2),
+            request: b"lookup".to_vec(),
+        };
+        gateways
+            .out
+            .insert(CallId(1), (tenant, Instant::now() + ANSWER_TIME));
+        let full = MAX_REPLY_BYTES - 2 * MAX_BODY + 1;
+        gateways.start_reserving(call, 0, full).unwrap();
+        assert_eq!(gateways.queued, [CallId(2)]);
+        gateways.dispatch(full).unwrap();
+        assert!(gateways.running.is_empty());
+        // Freeing one byte permits startup. The missing executable makes the
+        // attempt observable without issuing a provider request.
+        assert!(matches!(
+            gateways.dispatch(full - 1),
+            Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound
+        ));
+        assert_eq!(gateways.queued, [CallId(2)]);
+    }
 }

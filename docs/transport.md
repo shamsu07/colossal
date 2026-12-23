@@ -71,7 +71,7 @@ Without TLS, every address must be loopback. **Every local process is trusted**
 in this mode, including for peer operations. Use TLS on shared hosts.
 Embedded callers of `Node::receive` supply trusted, already authorized requests.
 
-`cargo test --offline --locked auth::` uses the OpenSSL command-line tool to
+`cargo test --locked auth::` uses the OpenSSL command-line tool to
 generate a disposable CA, keys and certificates under the test directory.
 It runs a three-process cluster on loopback, checks authorization and pinning,
 and verifies retries across reconnects and independent client principals.
