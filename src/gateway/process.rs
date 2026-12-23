@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::{Condvar, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{process, thread};
 
 use super::preview::Watched;
 use super::{
@@ -47,7 +47,9 @@ pub fn serve_gateway() -> Result<()> {
         loop {
             let request = match read_frame(&mut requests, 16 + 8 + MAX_BODY as u64) {
                 Ok(request) => request,
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                // The node has gone, and whichever leads next makes the calls again. Returning
+                // would wait for them first, for minutes.
+                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => process::exit(0),
                 Err(err) => return Err(err.into()),
             };
             let mut request = Reader(&request);

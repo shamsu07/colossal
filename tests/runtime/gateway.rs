@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -559,4 +559,32 @@ fn a_stopped_gateways_calls_are_made_once_more_with_the_same_key() {
         Err(Error::CallFailed(reason)) if reason == "the gateway stopped"
     ));
     assert_eq!(*keys.lock().unwrap(), [1, 1, 2, 2]);
+}
+
+#[test]
+fn a_gateway_stops_with_its_node_whatever_calls_it_has() {
+    let (called, calls) = mpsc::channel();
+    let url = api(move |_, _| called.send(()).unwrap());
+    let field = |bytes: &[u8]| [&(bytes.len() as u64).to_le_bytes(), bytes].concat();
+    let endpoint = [b"test", url.as_bytes(), b"none"].map(field).concat();
+    let request = [&1_u128.to_le_bytes()[..], &field(b"test")].concat();
+
+    let mut command = Command::new(COLOSSAL);
+    let command = command.arg("gateway").stdin(Stdio::piped());
+    let mut gateway = command.stdout(Stdio::null()).spawn().unwrap();
+    let mut node = gateway.stdin.take().unwrap();
+    node.write_all(&field(&[&endpoint[..], &[0]].concat()))
+        .unwrap();
+    node.write_all(&field(&request)).unwrap();
+    calls.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(gateway.try_wait().unwrap().is_none());
+    drop(node);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gateway.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            gateway.kill().unwrap();
+            panic!("still making its call");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
