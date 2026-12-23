@@ -21,6 +21,9 @@ release will list what changed for operators and for agent authors.
   whole store after any compaction.
 - A node that comes back after a power cut can vote again within seconds. Its peers used to wait for
   TCP to notice that their old connections were dead, which could take a minute.
+- A gateway tries a call again, with the same key, when its provider drops the connection or answers
+  408, 429 or 5xx, for up to 30 seconds. One such failure used to pause the agent until an operator
+  stepped in.
 - Tenants take turns within a partition, however many busy agents each has.
 - Up to 64 worker processes stay ready between steps. A node with more tenants than twice its cores
   used to spend its time starting workers.

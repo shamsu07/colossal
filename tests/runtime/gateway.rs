@@ -332,3 +332,34 @@ fn oversized_results_and_redirects_cannot_become_call_successes() {
     ));
     responder.join().unwrap();
 }
+
+#[test]
+fn a_call_outlasts_a_providers_passing_failures_but_not_a_refusal() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let responder = thread::spawn(move || {
+        [500, 429, 200, 404].map(|status| {
+            let request = server.recv().unwrap();
+            let key = request
+                .headers()
+                .iter()
+                .find(|header| header.field.equiv("Idempotency-Key"))
+                .unwrap()
+                .value
+                .to_string();
+            let response = tiny_http::Response::from_string("1").with_status_code(status);
+            request.respond(response).unwrap();
+            key
+        })
+    });
+    let mut gateways = Gateways::new(Path::new(COLOSSAL));
+    gateways.add_endpoint(TENANT, "test", &url, CREDENTIAL);
+    let result = make(&mut gateways, &call(1, TENANT, b"test"));
+    assert_eq!(result.unwrap(), b"1");
+    assert!(matches!(
+        make(&mut gateways, &call(2, TENANT, b"test")),
+        Err(Error::CallFailed(reason)) if reason == "provider outcome unknown"
+    ));
+    let [first, second, third, _] = responder.join().unwrap();
+    assert_eq!([&second, &third], [&first, &first]);
+}

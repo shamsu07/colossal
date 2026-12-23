@@ -90,7 +90,10 @@ The gateway tracks queued, active and undrained calls by ID. Per node it admits 
 64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
 result is limited to 8 MiB. Active calls reserve space for their largest possible responses
 in a 512 MiB budget shared with retained replies. Excess work waits by agent and call ID.
-On an ambiguous failure the server records a pause and logs IDs for reconciliation.
+A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
+same key. It waits 100 ms the first time and twice as long each time after, up to 5 seconds, and
+gives up 30 seconds after the first attempt. Then, or at once after a redirect, any other 4xx or a
+result over 8 MiB, the server records a pause and logs IDs for reconciliation.
 Once committed, the pause survives restart and compaction. Trusted hosts can inspect
 `uncertain_call`, check the provider's
 receipt and supply a verified result via `resume` and `propose`. This is an embedding API.

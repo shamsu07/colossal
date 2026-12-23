@@ -9,12 +9,17 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{CALL_TIME, Failure, MAX_BODY, code, secure_uri};
 use crate::Result;
 use crate::agent::CallId;
 use crate::record::{Reader, put_bytes, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
+
+/// Between a call's first two attempts. Each later wait is twice as long.
+const RETRY_AFTER: Duration = Duration::from_millis(100);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// Runs this process as a tenant's gateway: takes the tenant's endpoints, then makes the calls the
 /// node sends on stdin, each on a thread of its own, and answers each on stdout as it returns,
@@ -76,10 +81,7 @@ struct Endpoint {
 impl Gateway {
     fn new(mut endpoints: Reader<'_>) -> Result<Self> {
         // Never follow a redirect: a server must not steer a credential elsewhere.
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(CALL_TIME))
-            .build();
+        let config = ureq::Agent::config_builder().max_redirects(0).build();
         let mut gateway = Self {
             http: config.into(),
             endpoints: HashMap::new(),
@@ -95,7 +97,8 @@ impl Gateway {
         Ok(gateway)
     }
 
-    /// Returns the response body.
+    /// Returns the response body. The provider deduplicates by key, so a failure that may pass is
+    /// tried again for as long as the node waits.
     fn call(&self, id: CallId, request: &[u8]) -> Result<Vec<u8>, Failure> {
         let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
             Some(newline) => (&request[..newline], &request[newline + 1..]),
@@ -103,26 +106,54 @@ impl Gateway {
         };
         let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
         let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
-        let mut response = self
+        let deadline = Instant::now() + CALL_TIME;
+        let mut wait = RETRY_AFTER;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(body) = self.attempt(&uri, &endpoint.credential, id, body, left)? {
+                return Ok(body);
+            }
+            if deadline.saturating_duration_since(Instant::now()) <= wait {
+                return Err(Failure::Provider);
+            }
+            thread::sleep(wait);
+            wait = (2 * wait).min(MAX_RETRY_AFTER);
+        }
+    }
+
+    /// Returns the response body, or `None` after a failure that may pass.
+    fn attempt(
+        &self,
+        uri: &ureq::http::Uri,
+        credential: &str,
+        id: CallId,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let sent = self
             .http
             .post(uri)
-            .header("Authorization", format!("Bearer {}", endpoint.credential))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Authorization", format!("Bearer {credential}"))
             .header("Idempotency-Key", id.to_string())
-            .send(body)
-            .map_err(|_| Failure::Provider)?;
-        if !response.status().is_success() {
-            return Err(Failure::Provider);
-        }
+            .send(body);
+        let mut response = match sent {
+            Ok(response) if response.status().is_success() => response,
+            Err(ureq::Error::StatusCode(408 | 429 | 500..)) => return Ok(None),
+            Ok(_) | Err(ureq::Error::StatusCode(_)) => return Err(Failure::Provider),
+            Err(_) => return Ok(None),
+        };
         let mut bytes = Vec::new();
-        response
+        let read = response
             .body_mut()
             .as_reader()
             .take(MAX_BODY as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Failure::Provider)?;
+            .read_to_end(&mut bytes);
         if bytes.len() > MAX_BODY {
             return Err(Failure::Oversized);
         }
-        Ok(bytes)
+        Ok(read.is_ok().then_some(bytes))
     }
 }
