@@ -246,7 +246,8 @@ impl Gateway {
             .send(body);
         let mut response = match sent {
             Ok(response) if response.status().is_success() => response,
-            Err(ureq::Error::StatusCode(408 | 429 | 500..)) => return Ok(None),
+            // 409 can mean that an attempt before this one is still running, maybe another node's.
+            Err(ureq::Error::StatusCode(408 | 409 | 429 | 500..)) => return Ok(None),
             Ok(redirect) => return Err(Failure::Refused(redirect.status().as_u16())),
             Err(ureq::Error::StatusCode(status)) => return Err(Failure::Refused(status)),
             Err(_) => return Ok(None),

@@ -33,7 +33,7 @@ release will list what changed for operators and for agent authors.
   that is only slow says every half second that the answer is to come, and the client waits for it
   without sending its request again.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
-  408, 429 or 5xx.
+  408, 409, 429 or 5xx.
 - A call may take ten minutes, up from 30 seconds, with all its attempts. An agent can wait for a long
   model answer, and for a provider that is gone for some minutes.
 - The reason that a call failed gives the status code when the provider refused it, such as

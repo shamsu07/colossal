@@ -116,9 +116,11 @@ result is limited to 8 MiB. Large replies wait for room in their gateway and in 
 have [budgets](limits.md#node-and-transfer-budgets) for them. Of the calls that wait, the tenant with
 the fewest on the way goes next, and its oldest invocation before its others. An invocation's history
 takes memory until it ends, so a partition with little room left for histories has few calls out.
-A dropped connection, a 408, a 429 or a 5xx may pass, so the gateway tries the call again with the
-same key. It waits up to 100 ms the first time and twice as long each time after, up to 20 seconds.
-Each wait is cut by up to half, by the call's ID, so that calls that failed together spread out.
+A dropped connection, a 408, a 409, a 429 or a 5xx may pass, so the gateway tries the call again with
+the same key. Providers answer 409 while an earlier attempt with that key still runs, as one from
+before a change of leader may. The gateway waits up to 100 ms the first time and twice as long each
+time after, up to 20 seconds. Each wait is cut by up to half, by the call's ID, so that calls that
+failed together spread out.
 Resolving the host's name and connecting to it may take 10 seconds each before that counts as a
 failure too. The gateway gives up ten minutes after the call began. Then, or at once after a
 redirect, any other 4xx or a result over 8 MiB, the call has failed. If the gateway process itself
