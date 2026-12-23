@@ -264,7 +264,14 @@ fn a_tenants_gateway_holds_only_its_endpoints() {
 
 #[test]
 fn duplicate_calls_keep_one_slot_while_queued_and_in_flight() {
-    let (url, keys) = amount_api();
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&keys);
+    let url = api(move |key, stream| {
+        seen.lock().unwrap().push(key);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
+            .unwrap();
+    });
     let mut gateways = Gateways::new(Path::new(COLOSSAL));
     gateways.add_endpoint(TENANT, "amount", &url, CREDENTIAL);
     let capacity = gateways.capacity();
