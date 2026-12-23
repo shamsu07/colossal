@@ -29,9 +29,10 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::process::{self, ExitCode};
 use std::str::FromStr;
 use std::time::{Instant, UNIX_EPOCH};
-use std::{env, fs, io, process};
+use std::{env, fs, io};
 
 use colossal::{
     AgentId, Cluster, Gateways, Node, Partition, Result, Runtime, Template, TenantId, Workers,
@@ -54,7 +55,17 @@ usage: colossal demo
        colossal restore COPY DIR
        colossal gateway";
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
         [command] if command == "demo" => demo(),

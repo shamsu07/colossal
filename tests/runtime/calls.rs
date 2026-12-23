@@ -128,7 +128,8 @@ fn a_call_whose_answer_is_lost_goes_out_once_and_waits_for_an_operator() {
     let early = ["settle", "1", &call, "--did-not-happen", "too early"];
     let early = calls(&nodes, "operator", &early);
     let error = String::from_utf8(early.stderr).unwrap();
-    assert!(error.contains("may still be making the call"), "{error}");
+    let expected = "error: the cluster refused: a node may still be making the call\n";
+    assert_eq!(error, expected);
     assert_eq!(acted.load(Ordering::Relaxed), 4);
 
     nodes.kill(1);

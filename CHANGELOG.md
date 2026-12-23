@@ -22,6 +22,7 @@ What changed in each release, for operators and for agent authors.
 - `colossal calls` lists, shows and [settles](docs/semantics.md#providers-that-would-act-twice) held
   calls. It needs the new `operator` identity, which each node's `identities` file must list. The
   journal keeps who settled a call, and `colossal replay` prints it.
+- `colossal` prints its errors in words, after `error:`.
 - A settled call is a new kind of record in the journal, still version 3. 0.1.0 can't open a journal
   that has one.
 
