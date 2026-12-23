@@ -19,7 +19,7 @@
 //! Only the serving leader uses `admission` and `steps`, while every replica runs `apply` on
 //! committed records.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, mem};
 
@@ -35,10 +35,12 @@ use crate::{Error, Result};
 
 mod admission;
 mod apply;
+mod ready;
 mod replay;
 mod requests;
 mod steps;
 
+use ready::Ready;
 pub use replay::{Divergence, Replay, replay};
 use requests::{Recent, Requests};
 
@@ -107,9 +109,7 @@ pub struct Runtime {
     usage: Usage,
     /// What the next entry releases once it commits.
     unproposed: Vec<Release>,
-    /// Agents that may have a step to start.
-    ready: BTreeSet<AgentId>,
-    last_job: AgentId,
+    ready: Ready,
     /// What each tenant's agents have waiting in their queues, as [`Event::footprint`] counts it.
     backlog: HashMap<TenantId, usize>,
     /// Ordered by log index. A retry can add a receipt at the same index.
@@ -222,7 +222,6 @@ impl Runtime {
             streaming: false,
             pending_install: None,
             bindings: BTreeMap::new(),
-            last_job: AgentId(0),
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
@@ -233,7 +232,7 @@ impl Runtime {
             sealed: Vec::new(),
             usage: Usage::default(),
             unproposed: Vec::new(),
-            ready: BTreeSet::new(),
+            ready: Ready::default(),
             backlog: HashMap::new(),
             waiting: VecDeque::new(),
             released: Vec::new(),
@@ -246,6 +245,14 @@ impl Runtime {
             stopped: false,
             journal: None,
         })
+    }
+
+    /// Bounds the archive, which a checkpoint may have taken along.
+    pub(crate) fn keep_history(&mut self, bytes: u64) {
+        let lent = self.checkpoint.as_mut().map(|it| &mut it.archive);
+        if let Some(archive) = self.archive.as_mut().or(lent) {
+            archive.set_bound(bytes);
+        }
     }
 
     /// Adds agent `id`, whose code `tenant` wrote. Every node must add the same agents, with the
@@ -280,7 +287,7 @@ impl Runtime {
             }
             if runtime.serving {
                 runtime.released.extend(runtime.agents[&id].releasable());
-                runtime.ready.insert(id);
+                runtime.wake(id);
             }
             runtime.flush()
         })
@@ -294,6 +301,12 @@ impl Runtime {
             node.replica.campaign()?;
             node.catch_up()
         })
+    }
+
+    /// See [`Replica::hand_over`]. Only a [`Node`](crate::Node) moves leaders: whoever drives a
+    /// runtime on its own chooses one with [`Runtime::campaign`].
+    pub(crate) fn hand_over(&mut self, node: u64) {
+        self.replica.hand_over(node);
     }
 
     /// Advances the leader's clock, which sends heartbeats. Call it regularly on every node.
@@ -380,6 +393,16 @@ impl Runtime {
     /// [`Error::NotServing`].
     pub fn is_serving(&self) -> bool {
         !self.stopped && self.serving
+    }
+
+    /// When agent `id`'s open invocation began.
+    pub(crate) fn began(&self, id: AgentId) -> Option<i64> {
+        Some(self.agents.get(&id)?.steps().first()?.time)
+    }
+
+    /// How many bytes the histories of open invocations may still grow by.
+    pub(crate) fn history_room(&self) -> usize {
+        MAX_HISTORIES.saturating_sub(self.usage.histories)
     }
 
     /// The node that leads this partition's group, as far as this node knows.

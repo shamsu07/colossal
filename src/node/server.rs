@@ -24,7 +24,7 @@ use super::connection::{self, Connection, READ_BUDGET, READ_SIZE};
 use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use super::writer::{self, Barrier, Work, Writer};
-use crate::gateway::Gateways;
+use crate::gateway::{Gateways, raise_open_files};
 use crate::journal::JournalSample;
 use crate::worker::Workers;
 use crate::{Call, Error, Result};
@@ -36,6 +36,9 @@ const RECONNECT: Duration = Duration::from_secs(1);
 /// How long a peer may stay silent before its connection is given up on, as in etcd. A machine that
 /// loses power doesn't close it, and once the machine is back, TCP can take a minute to notice.
 const SILENCE: Duration = Duration::from_secs(5);
+/// How often a client hears that its answer is to come. It leaves after 2 seconds of silence, and
+/// ticks can't time this, since they fall behind when a turn takes long.
+const PENDING: Duration = Duration::from_millis(500);
 /// The bytes of messages that a group takes while its disk is busy. It holds a leader's window of
 /// 16 appends twice over, since dropping one makes Raft stop and look for where to go on.
 const READ_AHEAD: usize = 32 << 20;
@@ -61,6 +64,7 @@ impl Node {
 
     fn listen(&mut self, worker: &Path, gateways: Gateways, tls: Option<Tls>) -> Result<()> {
         self.check_running()?;
+        raise_open_files()?;
         let server = Server::bind(self.id, &self.cluster.nodes, tls)?;
         let result = Writer::run(writer::persist, |writer| {
             self.run_server(server, worker, gateways, writer)
@@ -91,6 +95,7 @@ impl Node {
         let mut report_syncs = false;
         let mut next = Instant::now() + TICK;
         let mut checked = Instant::now();
+        let mut pending = checked;
         loop {
             let sync = !self.syncing.is_empty() && self.next_sync > checked;
             let sync = sync.then_some(self.next_sync);
@@ -104,13 +109,18 @@ impl Node {
                     .chain(writer.poll_fds(self.syncing.start)),
                 deadline,
             )?;
-            dispatch.enqueue(self.complete_sync(writer)?);
+            let calls = self.complete_sync(writer)?;
+            dispatch.enqueue(self, calls);
             server.receive(self)?;
             // A quorum reply can commit an already durable input. Flush its
             // receipt before the next batch can block on a different disk sync.
             self.collect_receipts();
             if !self.replies.is_empty() {
                 server.send_replies(self.replies.drain(..));
+            }
+            if Instant::now() >= pending {
+                server.send_pending(self);
+                pending = Instant::now() + PENDING;
             }
             workers.pump()?;
             let until = Instant::now() + Duration::from_micros(500);
@@ -134,26 +144,31 @@ impl Node {
             for answer in workers.take_answers() {
                 self.finish(answer);
             }
+            for (call, part) in gateways.take_parts() {
+                self.previews.add(call, &part);
+            }
             for (call, result) in gateways.take_results() {
+                dispatch.returned(self, &call);
                 match result {
                     Ok(result) => dispatch.results.push_back((call, result)),
-                    Err(Error::CallFailed(reason)) => self.pause_call(&call, &reason)?,
+                    Err(Error::CallFailed(reason)) => self.fail(&call, &reason)?,
                     Err(err) => return Err(err),
                 }
             }
             dispatch.resume(self)?;
             self.fill_batch(&mut workers, until, previous)?;
             checked = Instant::now();
-            dispatch.enqueue(if self.can_sync() {
+            let calls = if self.can_sync() {
                 self.start_sync(writer, &mut server)?
             } else {
                 // A follower's disk may be ready before this one is.
                 self.replicate(&mut server)?
-            });
+            };
+            dispatch.enqueue(self, calls);
             server.send(self)?;
             dispatch.start(self, &mut gateways)?;
             workers.dispatch()?;
-            for job in self.take_up_to(workers.capacity())? {
+            for job in self.take_within(workers.room())? {
                 workers.start(job)?;
             }
         }
@@ -266,10 +281,10 @@ impl Node {
             if Instant::now() >= until {
                 break;
             }
-            let jobs = self.take_up_to(workers.capacity())?;
+            let jobs = self.take_within(workers.room())?;
             let lone_input = self.can_sync()
                 && pass == 0
-                && matches!(jobs.as_slice(), [job] if job.result.is_none()
+                && matches!(jobs.as_slice(), [job] if job.response.is_none()
                     && self.lone_input_since(previous) == Some(job.agent));
             for job in jobs {
                 workers.enqueue(job)?;
@@ -342,18 +357,6 @@ impl Node {
             )?;
         }
         out.flush()
-    }
-
-    fn pause_call(&mut self, call: &Call, reason: &str) -> Result<()> {
-        match self.runtime(call.agent).mark_uncertain(call) {
-            Ok(()) => eprintln!(
-                "node {}: reconcile agent {} call {}: {reason}",
-                self.id, call.agent, call.id
-            ),
-            Err(Error::NotServing | Error::NotWaiting { .. }) => {}
-            Err(err) => return Err(err),
-        }
-        Ok(())
     }
 }
 
@@ -628,6 +631,15 @@ impl Server {
             }
             open
         });
+    }
+
+    /// Tells each client that `node` owes an answer, or that is still sending its request, that the
+    /// node is there.
+    fn send_pending(&mut self, node: &Node) {
+        let mut waiting = node.waiting();
+        let sending = self.accepted.iter().filter(|(_, it)| it.is_receiving());
+        waiting.extend(sending.map(|(&id, _)| id));
+        self.send_replies(waiting.into_iter().map(|id| (id, Reply::Pending)));
     }
 
     /// Send at most one block per turn. Heartbeats and append responses take priority.

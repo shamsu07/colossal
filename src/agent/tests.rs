@@ -1,13 +1,15 @@
 use super::*;
 
 #[test]
-fn a_profile_one_binding_cannot_run_with_different_limits() {
-    let old: [u8; 32] = Sha256::new()
-        .chain_update(b"colossal/wasmtime-51.0.1/profile-1\0")
-        .chain_update(b"module")
-        .finalize()
-        .into();
-    assert_ne!(Template::new(b"module").revision(), old);
+fn a_binding_to_an_earlier_profile_cannot_run_with_different_limits() {
+    for profile in 1..=2 {
+        let old: [u8; 32] = Sha256::new()
+            .chain_update(format!("colossal/wasmtime-51.0.1/profile-{profile}\0"))
+            .chain_update(b"module")
+            .finalize()
+            .into();
+        assert_ne!(Template::new(b"module").revision(), old);
+    }
 }
 
 fn agent() -> Agent {
@@ -21,7 +23,7 @@ fn agent() -> Agent {
 fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
     let mut agent = agent();
     let step = Step {
-        result: None,
+        response: None,
         time: 0,
         seed: [0; 32],
         status: Status::Waiting,
@@ -30,7 +32,8 @@ fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
     assert!(agent.fits_history(&step));
     agent.settle(step);
     let call = agent.pending_call().unwrap();
-    agent.deliver(call.id, &vec![0; 8 << 20], 8 << 20).unwrap();
+    agent.check_waiting(call.id).unwrap();
+    agent.respond(Response::Answer(vec![0; 8 << 20]));
     let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
     let answer = job.answer(Status::Waiting, vec![Output::Call(vec![])]);
     let step = agent.finish(answer).unwrap();
@@ -40,7 +43,7 @@ fn a_wait_cannot_grow_history_past_the_worker_request_budget() {
 #[test]
 fn the_state_limit_counts_replacements_once() {
     let mut agent = agent();
-    let value = "x".repeat(MAX_STATE - 65);
+    let value = "x".repeat(MAX_STATE - FAILED_ROOM - 65);
     let job = agent
         .start(|| Ok(State::from([("a".into(), value)])))
         .unwrap()
@@ -59,6 +62,26 @@ fn the_state_limit_counts_replacements_once() {
 }
 
 #[test]
+fn a_full_state_still_has_room_to_say_that_an_invocation_failed() {
+    for status in [Status::Failed, Status::Refused] {
+        let mut agent = agent();
+        let (_, writes) = agent
+            .settle(Step {
+                response: None,
+                time: i64::MAX,
+                seed: [0; 32],
+                status,
+                outputs: vec![],
+            })
+            .unwrap();
+        let [(key, value)] = writes.iter().collect::<Vec<_>>()[..] else {
+            panic!("only the failure is written")
+        };
+        assert!(pair_footprint(key, value) <= FAILED_ROOM, "{value}");
+    }
+}
+
+#[test]
 fn a_step_that_breaks_the_rules_fails() {
     let call = || Output::Call(b"amount".to_vec());
     let send = |to| Output::Send {
@@ -71,6 +94,11 @@ fn a_step_that_breaks_the_rules_fails() {
         (Status::Done, vec![send(8)], Status::Failed),
         (Status::Waiting, vec![], Status::Failed),
         (Status::Waiting, vec![call(), call()], Status::Failed),
+        (
+            Status::Waiting,
+            vec![call(), Output::Called([0; 32])],
+            Status::Failed,
+        ),
         (Status::Done, vec![call()], Status::Failed),
     ];
     for (status, outputs, journaled) in cases {
@@ -115,17 +143,14 @@ fn a_resumed_step_replays_the_invocation_so_far() {
     let step = agent.finish(calls_out).unwrap();
     agent.settle(step);
     let call = agent.pending_call().unwrap();
-    agent.deliver(call.id, b"1", 1).unwrap();
+    agent.respond(Response::Answer(b"1".to_vec()));
 
     let job = agent.start(|| Ok(State::new())).unwrap().unwrap();
     assert_eq!(job.event, Event::Message(b"go".to_vec()));
     assert_eq!(job.replay.len(), 1);
-    assert_eq!(job.result.as_deref(), Some(&b"1"[..]));
+    assert_eq!(job.response, Some(Response::Answer(b"1".to_vec())));
     assert!(
-        matches!(
-            agent.deliver(call.id, b"1", 0),
-            Err(Error::NotWaiting { .. })
-        ),
+        matches!(agent.check_waiting(call.id), Err(Error::NotWaiting { .. })),
         "a repeated result can't run the step again"
     );
     let step = agent.finish(job.answer(Status::Done, Vec::new())).unwrap();

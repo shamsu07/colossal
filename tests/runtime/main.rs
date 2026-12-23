@@ -11,6 +11,7 @@ mod load;
 mod maintenance;
 mod network;
 mod partitions;
+mod previews;
 mod processes;
 mod recovery;
 mod replay;
@@ -195,6 +196,64 @@ fn stamp() -> Vec<u8> {
                 (i64.store (i32.const 8) (call $now))
                 (call $call (i32.const 0) (i32.const 16))
                 (i32.const 0)))"#,
+    )
+    .unwrap()
+}
+
+/// An agent that adds each input to a conversation, which it sends out whole each time, and
+/// finishes with the twelfth, when it counts the conversation's bytes as a run of x's at `said`.
+fn conversation() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "rt" "call" (func $call (param i32 i32)))
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+            (memory (export "memory") 48)
+            (data (i32.const 0) "said")
+            (global $len (mut i32) (i32.const 0))
+            (global $said (mut i32) (i32.const 0))
+            (global $inputs (mut i32) (i32.const 0))
+            (func (export "agent_buffer") (param $len i32) (result i32)
+                (global.set $len (i32.sub (local.get $len) (i32.const 1)))
+                (i32.const 15))
+            (func (export "agent_step") (result i32)
+                (memory.copy (i32.add (i32.const 0x100000) (global.get $said))
+                    (i32.const 16) (global.get $len))
+                (global.set $said (i32.add (global.get $said) (global.get $len)))
+                (global.set $inputs (i32.add (global.get $inputs) (i32.const 1)))
+                (if (i32.eq (global.get $inputs) (i32.const 12))
+                    (then
+                        (memory.fill (i32.const 0x100000) (i32.const 120) (global.get $said))
+                        (call $put (i32.const 0) (i32.const 4)
+                            (i32.const 0x100000) (global.get $said))
+                        (return (i32.const 1))))
+                (call $call (i32.const 0x100000) (global.get $said))
+                (i32.const 0)))"#,
+    )
+    .unwrap()
+}
+
+/// An agent that calls out once, and keeps what comes of it at `told`: the input's tag, as a
+/// letter from A on, then its payload.
+fn asker() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "rt" "call" (func $call (param i32 i32)))
+            (import "rt" "kv_put" (func $put (param i32 i32 i32 i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "told")
+            (global $len (mut i32) (i32.const 0))
+            (func (export "agent_buffer") (param $len i32) (result i32)
+                (global.set $len (local.get $len))
+                (i32.const 16))
+            (func (export "agent_step") (result i32)
+                (if (i32.eqz (i32.load8_u (i32.const 16)))
+                    (then
+                        (call $call (i32.const 0) (i32.const 4))
+                        (return (i32.const 0))))
+                (i32.store8 (i32.const 16)
+                    (i32.add (i32.const 65) (i32.load8_u (i32.const 16))))
+                (call $put (i32.const 0) (i32.const 4) (i32.const 16) (global.get $len))
+                (i32.const 1)))"#,
     )
     .unwrap()
 }

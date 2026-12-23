@@ -9,7 +9,7 @@ use std::mem;
 
 use super::requests::{Requests, digest_of};
 use super::{Checkpoint, Receipt, Release, Runtime, Usage};
-use crate::agent::{Agent, AgentId, Event, State, Status, Step, envelope};
+use crate::agent::{Agent, AgentId, Event, Response, State, Step, envelope};
 use crate::partition::{Channels, Letter, Mail};
 use crate::record::{self, AgentRecord, Batch, Record};
 use crate::{Error, Result};
@@ -51,7 +51,11 @@ impl Runtime {
             self.released
                 .extend(self.agents.values().filter_map(Agent::releasable));
             self.mail.extend(self.channels.lead());
-            self.ready.extend(self.agents.keys());
+            let mut agents: Vec<_> = self.agents.keys().copied().collect();
+            agents.sort_unstable();
+            for id in agents {
+                self.wake(id);
+            }
         }
         let commit = self.replica.applied();
         let waiting = &mut self.waiting;
@@ -179,11 +183,11 @@ impl Runtime {
             for event in agent.inbox() {
                 batch.append_event(id, event);
             }
-            for step in agent.in_flight() {
+            for step in agent.steps() {
                 batch.append_step(id, step);
             }
-            if let Some(result) = agent.response() {
-                batch.append_response(id, result);
+            if let Some(response) = agent.response() {
+                batch.append_response(id, response);
             } else if agent.uncertain() {
                 batch.append_uncertain(id);
             }
@@ -316,25 +320,9 @@ impl Runtime {
     }
 
     pub(super) fn apply_to(&mut self, id: AgentId, record: AgentRecord) {
-        let record = match record {
-            AgentRecord::Rejected(step) => AgentRecord::Step(step.abort()),
-            other => other,
-        };
         if let Some(agent) = self.agents.get_mut(&id) {
-            match &record {
-                AgentRecord::Event(event) => self.usage.queued += event.envelope(),
-                AgentRecord::Response(result) => self.usage.results += result.len(),
-                AgentRecord::Step(step) => {
-                    // A snapshot contains all earlier waits but only the latest
-                    // outstanding response. Retire just what was delivered here.
-                    self.usage.results -= agent.response().map_or(0, <[u8]>::len);
-                    self.usage.step(agent, step);
-                }
-                AgentRecord::Grant { .. } => self.usage.grants += 1,
-                AgentRecord::Uncertain | AgentRecord::Rejected(_) | AgentRecord::State(_) => {}
-            }
             let backlog = self.backlog.entry(agent.tenant()).or_default();
-            let writes = apply(agent, record, backlog);
+            let writes = apply(agent, record, backlog, &mut self.usage);
             if !writes.is_empty() {
                 self.unwritten.push((id, writes));
             }
@@ -348,56 +336,78 @@ impl Runtime {
     }
 }
 
-impl Usage {
-    pub(super) fn step(&mut self, agent: &Agent, step: &Step) {
-        if step.status == Status::Waiting {
-            self.histories += step.footprint();
-        } else {
-            self.histories -= agent.history_bytes();
-            if let Some(event) = agent.inbox().next() {
-                self.queued -= event.envelope();
-            }
-        }
-    }
-}
-
 /// A parked record is charged an empty envelope beside what it holds.
 pub(super) fn parked_bytes(record: &AgentRecord) -> usize {
     match record {
         AgentRecord::Event(event) => event.envelope(),
-        AgentRecord::Response(result) => envelope(result),
-        AgentRecord::Step(step) | AgentRecord::Rejected(step) => envelope(&[]) + step.footprint(),
+        AgentRecord::Response(response) => envelope(&[]) + response.len(),
+        AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) => envelope(&[]) + ran.footprint(),
+        AgentRecord::Step(step) => envelope(&[]) + step.footprint(),
         AgentRecord::Grant { .. } | AgentRecord::Uncertain | AgentRecord::State(_) => envelope(&[]),
     }
 }
 
-/// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's.
-/// Returns what it writes to the agent's state.
-pub(super) fn apply(agent: &mut Agent, record: AgentRecord, backlog: &mut usize) -> State {
+/// Applies `record` to `agent`, counting what it queues or ends in `backlog`, its tenant's, and in
+/// `usage`. Returns what it writes to the agent's state.
+pub(super) fn apply(
+    agent: &mut Agent,
+    record: AgentRecord,
+    backlog: &mut usize,
+    usage: &mut Usage,
+) -> State {
+    let restore = |agent: &Agent, ran| {
+        agent
+            .restore(ran)
+            .expect("every replica has the invocation as the leader had it")
+    };
     match record {
         AgentRecord::Event(event) => {
             *backlog += event.footprint();
+            usage.queued += event.envelope();
             agent.queue(event);
         }
-        AgentRecord::Step(step) => return settle(agent, step, backlog),
-        AgentRecord::Rejected(step) => return settle(agent, step.abort(), backlog),
-        AgentRecord::Response(result) => agent.restore_response(result),
+        AgentRecord::Ran(ran) => {
+            let step = restore(agent, ran);
+            return settle(agent, step, backlog, usage);
+        }
+        AgentRecord::Rejected(ran) => {
+            let step = restore(agent, ran).refuse();
+            return settle(agent, step, backlog, usage);
+        }
+        AgentRecord::Step(step) => return settle(agent, step, backlog, usage),
+        AgentRecord::Response(response) => {
+            usage.results += response.len();
+            agent.respond(response);
+        }
         AgentRecord::Uncertain => agent.mark_uncertain(),
         AgentRecord::Grant {
             handle,
             target,
             tenant,
-        } => agent.grant(handle, target, tenant),
+        } => {
+            usage.grants += 1;
+            agent.grant(handle, target, tenant);
+        }
         AgentRecord::State(state) => return state,
     }
     State::new()
 }
 
-/// Returns what the step wrote, which is nothing unless it finished an invocation.
-pub(super) fn settle(agent: &mut Agent, step: Step, backlog: &mut usize) -> State {
-    let Some((event, writes)) = agent.settle(step) else {
+/// Returns what the step wrote, which is nothing unless it ended an invocation.
+pub(super) fn settle(
+    agent: &mut Agent,
+    step: Step,
+    backlog: &mut usize,
+    usage: &mut Usage,
+) -> State {
+    usage.results -= agent.response().map_or(0, Response::len);
+    usage.histories -= agent.history_bytes();
+    let ended = agent.settle(step);
+    usage.histories += agent.history_bytes();
+    let Some((event, writes)) = ended else {
         return State::new();
     };
+    usage.queued -= event.envelope();
     *backlog = backlog
         .checked_sub(event.footprint())
         .expect("an event was counted when it was queued");

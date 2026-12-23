@@ -10,6 +10,16 @@ A fixed hash of the agent ID selects the partition. Every node holds every parti
 partition elects its own leader. More partitions allow independent leaders and do not add
 storage capacity. Placement and membership are fixed.
 
+A fault moves leaders to other nodes. So that they spread out again, each partition prefers one
+node: partition `n` prefers the one at position `n` modulo the number of nodes, in order of node ID.
+Every 30 seconds a node that leads a partition hands it to the node that the partition prefers. It
+does so only if that node answers and, within a second, has every entry logged until then.
+While the lead moves, the old leader takes input but proposes none of it. If the lead has not moved
+after a second, the old leader proposes it. If it has, senders hear that the outcome is unknown and
+send the input again under the same request ID, as `Client` does. As after any change of leader,
+steps that were running start over, and calls without a recorded result go out again with the same
+idempotency key. A program that drives a `Runtime` itself chooses its leaders.
+
 The sender journals each message with the step that produced it. New delivery, periodic resend
 and acknowledgement all stop at the committed sequence. A leader that loses its quorum cannot
 send a speculative payload under a sequence its successor will reuse. The receiver journals
@@ -35,8 +45,12 @@ Flushes on one socket share a 256 KiB application write budget per poll turn.
   partition remembers the latest 100,000 distinct keyed requests across both methods, including
   the original grant handle. A different request under the same ID is refused. After eviction
   the same ID can execute again. A different partition has a separate window.
+- A node that owes a client an answer, or is still reading its request, says so every half second.
+  `Client` waits for as long as it hears that, however slow the node's disk is. After two seconds of
+  silence it takes the node for gone and tries the next one, with the same request ID if it was a
+  send or a grant. It makes up to 200 tries.
 - External listeners and clients require [mutual TLS](transport.md). A client can read,
-  send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
+  watch, send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
   pinned peer can send Raft traffic or mail. Plaintext loopback trusts every local process.
 - Pending receipts are limited to 4,096 per node. A batch of state replies has a 64 MiB
   allowance across partitions. Excess reads get `Busy` before loading another large state.
@@ -50,18 +64,26 @@ an interrupted job once with the same inputs and a fresh attempt ID. Repeated fa
 divergence stops execution and preserves the accepted event for recovery. A guest trap or
 fuel exhaustion ends that invocation.
 
-The server uses at most 16 cores for workers and queues at most one additional wave. It rotates
-through partitions and ready agents. The worker queue accounts for time used per tenant.
+An invocation that ends without finishing leaves its time and how it ended in the agent's state,
+under `rt.failed`: `1798029584717033000 failed` after a trap or a broken rule, in nanoseconds since
+1970, and `refused` where its partition had no room for what a step did. A later failure replaces
+it, and later successes leave it. The agent can read it to start over or tell its user, and
+overwrite it. A client sees it in `Client::state`.
+
+The server runs one step per core at once, on at most 16 cores. A tenant can have two per core
+running and queued. The server holds 64 in all, and past that takes one from each tenant that has
+none. It rotates through partitions, tenants and ready agents. The queue runs the tenant that has
+used the least time first. So a tenant that is always busy delays another's step by the rest of a
+step, not by its own backlog. Steps are not preempted.
 Before proposing, the server can reuse idle workers with the tenant's module already loaded.
 It stops after eight passes, a pass with no answers, or a 500 µs scheduling window. If the
 writer is free, one new input and its only warm step can share a sync via an extra pipe poll
 of up to 50 µs. The OS can wake the node later. The time check cannot interrupt an individual
 pass. Cold starts and retries can overlap a pending sync. Workers retire after 30 seconds idle.
-Each startup handshake can still block the next turn for up to ten seconds, and a worker that
-takes longer stops the node.
-Each run or replay step has a ten-second host deadline in addition to guest fuel.
+The node goes on while a worker starts. Each run or replay step has a ten-second host deadline in
+addition to guest fuel, and a new worker starts and compiles the module within it.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
-an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
+an 8 MiB encoded answer. Execution profile 3 limits final state and open history to 16 MiB
 each and requires an invocation to finish by step 64. A budget rejection terminates that
 invocation and preserves the evidence for replay. See [execution limits](limits.md).
 
@@ -73,10 +95,12 @@ for both rules.
 ### HTTP contract
 
 Pass `--idempotent-endpoints FILE` before agent specifications on every node. Each line contains
-four tab-separated fields in this order, with no header.
+four tab-separated fields in this order, with no header. A fifth field, `stream`, lets clients
+[watch its replies arrive](#watching-a-reply).
 
 ```text
 1	amount	https://provider.example/amount	BEARER_TOKEN
+1	model	https://provider.example/model	BEARER_TOKEN	stream
 ```
 
 Keep this file private and outside version control. Every node must agree on tenant, endpoint
@@ -86,22 +110,53 @@ Register only providers that deduplicate `Idempotency-Key` atomically and return
 result for the entire recovery window. A crash after remote acceptance and before local
 commit can cause another HTTP attempt. A stable key alone cannot prevent duplicate charges.
 
-The gateway tracks queued, active and undrained calls by ID. Per node it admits 256 calls and
-64 MiB of requests, with at most 64 active calls and 16 active per tenant. Each request or
-result is limited to 8 MiB. Active calls reserve space for their largest possible responses
-in a 512 MiB budget shared with retained replies. Excess work waits by agent and call ID.
-On an ambiguous failure the server records a pause and logs IDs for reconciliation.
-Once committed, the pause survives restart and compaction. Trusted hosts can inspect
-`uncertain_call`, check the provider's
-receipt and supply a verified result via `resume` and `propose`. This is an embedding API.
-The TCP interface cannot resolve a disputed action.
+The gateway tracks queued, active and undrained calls by ID. Per node it admits 1,024 calls and
+64 MiB of requests, and a tenant has at most 256 calls on the way. Each request or
+result is limited to 8 MiB. Large replies wait for room in their gateway and in the node, which
+have [budgets](limits.md#node-and-transfer-budgets) for them. Of the calls that wait, the tenant with
+the fewest on the way goes next, and its oldest invocation before its others. An invocation's history
+takes memory until it ends, so a partition with little room left for histories has few calls out.
+A dropped connection, a 408, a 409, a 429 or a 5xx may pass, so the gateway tries the call again with
+the same key. Providers answer 409 while an earlier attempt with that key still runs, as one from
+before a change of leader may. The gateway waits up to 100 ms the first time and twice as long each
+time after, up to 20 seconds. Each wait is cut by up to half, by the call's ID, so that calls that
+failed together spread out.
+Resolving the host's name and connecting to it may take 10 seconds each before that counts as a
+failure too. The gateway gives up ten minutes after the call began. Then, or at once after a
+redirect, any other 4xx or a result over 8 MiB, the call has failed. If the gateway process itself
+stops, the node makes its calls once more in a new one, with the same keys and ten more minutes.
+
+A failed call resumes its agent with an input of its own, tag 3 and the reason as text, where a
+result has tag 1. The agent decides what to do: call again, answer without it, or finish. It is
+journaled like a result, so the agent hears the same after a failover and in a replay. The reason
+`refused with status 404` means that the provider answered so for this key, and `provider outcome
+unknown` that time ran out, so the provider may or may not have acted. Nothing else that the provider
+said is passed on. Calling again makes a new call with a new key. An agent that doesn't know the tag
+traps, which ends that invocation and lets the agent take its next event.
 
 For a provider without idempotency, a trusted embedder can use `Runtime::claim_call`.
 Use a fresh token, propose the claim and wait for `Receipt::Committed(token)` before making
 one submission. Never send on an unknown receipt. A crash after commitment can leave zero
-or one physical submissions. The new leader keeps the call paused until it receives evidence.
+or one physical submissions. The new leader keeps the call paused, through restarts and
+compaction, until it receives evidence: inspect `uncertain_call`, check the provider's receipt,
+and supply the result via `resume`, or what went wrong via `fail`, and `propose`.
 This cannot revoke an earlier host's authority to send. Fence that host before authorizing
 a replacement outside the runtime. The node CLI accepts only idempotent providers.
+
+### Watching a reply
+
+`Client::preview` shows what has come so far of the reply that an agent waits for, such as a model's
+answer that streams in over a minute. It is off for an endpoint until its line ends in `stream`,
+since clients then see the provider's bytes as they are, before the agent does.
+
+Only the committed result counts. The agent gets it whole, in one input, and nothing of a preview is
+journaled, replicated or replayed. The leader answers from memory without asking a quorum. It keeps
+the latest 64 KiB, and drops them once the reply is whole, so the end may never show. When the reply
+starts over, after a lost connection or on a new leader, it has another stream number, and what
+came before is void. Take the answer from `Client::state`.
+
+A client asks again for more, from where it got to. The gateway passes on each piece as it comes, up
+to 50 a second for each call.
 
 ## Admission
 
@@ -154,5 +209,11 @@ the outcomes without invoking providers. Mismatched revisions are reported witho
 the replacement. A missing history, gap, divergence, unproven tail or zero executed steps gives
 a nonzero exit. A persisted commit index can lag a live quorum. An unverified tail needs
 independent evidence. A follower that installed a peer snapshot can lack earlier history.
+
+Replay builds each agent's state from entry 1. On a node that has deleted its oldest history under
+[`--keep-history`](storage.md#history-on-disk) it runs nothing, reports that entry 1 is missing and
+exits nonzero. Every node archives the same log, so leave the option off on one node and replay a
+copy of that one.
+
 Replay and backup both check interrupted archive appends against later segments and
 the live journal. A conflicting overlap fails verification.

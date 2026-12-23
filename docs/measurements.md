@@ -431,6 +431,123 @@ We did the same with two shorter loads, and every count was right each time:
 - **On three kernels.** The machines ran Linux 6.8, 6.12 and 6.17, and took 32,038 commits a second with
   p50 at 1.85 ms and p99 at 3.90 ms.
 
+## Simulated agents
+
+[`agents/workload`](../agents/workload) stands in for the kinds of agents people run, and
+[`examples/workload`](../examples/workload) plays their users and fakes the model and tools they
+call. The fake model takes 0.8 s and an exponential tail with a mean of 2.5 s. Each user sends an
+event, waits for the answer, checks that the agent missed nothing, and pauses.
+
+The [three AWS nodes](#three-machines-on-aws) ran `a23ba42` and held eight partitions, and each kind
+had a tenant of its own. Times are p50 and p99. Answers include up to a quarter of a second between a
+user's looks. "Before" is the first build that ran these agents, which made 16 calls at once for a
+tenant on each node.
+
+An event ends answered or failed, and the agent's state says which. One is stuck if it has neither in
+half an hour, divided by the speed, or in a minute if that is longer. Only the kernel can have lost it.
+**No event was stuck in any run below.**
+
+### Each kind alone
+
+The runs took 45 to 60 seconds and then waited for the last answers.
+
+| Kind | Agents | Events a second | Commit | Answer | Before |
+|---|---:|---:|---:|---:|---:|
+| Chat, one model call with 32 KiB of history | 1,000 | 19.4 | 1.7, 4.0 ms | 2.6, 13.6 s | 8.0 a second; 17, 92 s |
+| Tool loop, 24 calls | 100 | 0.9 | 2.2, 6.5 ms | 43, 63 s | 0.7 a second; 86, 130 s |
+| Answer streamed over 4 to 30 s | 100 | 4.4 | 1.8, 6.0 ms | 8.6, 41 s | |
+| Document, one reply of 1 to 4 MiB | 100 | 14.7 | 80, 557 ms | 1.4, 4.5 s | 9.0 a second; 4.4, 10 s |
+| Computing, about 150 ms a step | 60 | 31 | 1.5, 5.8 ms | 1.6, 3.8 s | |
+| Team, a message to the next agent | 1,000 | 3,091 | 1.7, 2.8 ms | 144, 257 ms | 3,112 a second; 143, 260 ms |
+
+- For the team, both builds ran three times in turn on the same day. The new one is under 1% slower.
+- Calls no longer wait for a slot. Chats, loops and streams now take as long as the model and tools
+  do, on 1–3% of the CPU. Documents wait for the drive, and computing for the cores.
+- A stream's user reads the first words after 161 ms, 325 ms at p99.
+- Beside its calls, the kernel adds 2 ms to a chat, 31 ms to a stream and 124 ms to a loop of 24. At
+  p99 it added 3 to 17 s in these runs. About 30 s after a cluster starts, partitions
+  [move to the nodes they prefer](semantics.md#partitions-and-delivery), and the calls on their way
+  are made again: 34 of the 383 calls for streams.
+- A tool loop leaves 2.8 MB on every node, where it left 8 MB. The model gets the whole transcript each
+  round, but the journal keeps only what a request adds.
+- 300 loops at once, with services and pauses ten times faster, all finished: 1,016 of them. 86 used
+  to be ended for want of [room for their histories](limits.md). The nodes took up to 784 MiB, where
+  they took 1.8 GiB.
+
+### All kinds together
+
+870 agents: 400 chat, 60 tool loops, 60 streams, 20 documents, 30 computing and 300 in a team.
+
+| Kind | Commit | Answer | Beside its calls |
+|---|---:|---:|---:|
+| Chat | 1.7, 7.9 ms | 2.8, 14.4 s | 2 ms, 3.0 s |
+| Tool loop | 1.9, 9.8 ms | 43, 75 s | 126 ms, 7.3 s |
+| Stream | 1.8, 15 ms | 9.1, 42 s | 33 ms, 15 s |
+| Document | 3.5, 6.5 ms | 0.8, 3.3 s | 44, 272 ms |
+| Computing | 2.2, 9.0 ms | 321, 358 ms | |
+| Team | 1.6, 3.5 ms | 8, 132 ms | |
+
+- The seconds at p99 are again the calls made twice as partitions moved. In the second minute, when
+  they had settled, the kernel added at most 4 ms to a chat and 38 ms to a stream.
+- The nodes used 8–12% of the CPU and up to 268 MiB, and their workers another 142 MiB.
+- `0f46b34` kept only four workers for these six tenants and started about 17 new ones a second on each
+  node. The team then waited 320 ms and 19.2 s for its answers. Up to 64 workers now stay.
+- **A noisy neighbour.** Beside 200 agents that never stop computing, a team of 50 waited 81 and 323 ms
+  for its answers. Each of its steps goes next, but a running step isn't interrupted, and one of the
+  neighbour's takes about 150 ms. When those took 15 ms, the team waited 17 and 40 ms.
+
+### Faults
+
+500 agents of the six kinds, with services and pauses ten times faster.
+
+| Fault | Events | Longest commit | Stuck | Before |
+|---|---:|---:|---:|---:|
+| Leader killed for 30 s | 15,228 | 1.5 s | 0 | 0 |
+| Leader frozen for 10 s | 13,374 | 2.1 s | 0 | 0, but 10 s to commit |
+| Leader cut off for 30 s | 14,759 | 2.1 s | 0 | 0, but 10 s to commit |
+| Model and tools gone for 2 s | 7,713 | 97 ms | 0 | 181 |
+| 10 calls met a 500, a 429 or a dropped connection | 7,825 | 186 ms | 0 | 30 of 30 |
+| 7 calls took 15 times as long | 7,726 | 79 ms | 0 | 17 of 17 |
+| 4 replies over 8 MiB, 2 the agent couldn't read | 7,820 | 76 ms | 0 | 15 of 15 |
+
+- A client leaves a node after [2 seconds of silence](semantics.md#network-and-retries), which is the
+  2.1 s after a freeze or a cut. It used to wait 10.
+- The replies over 8 MiB were the only calls to fail. Their agents were told and answered their users.
+  The two agents that got junk crashed on it, and their state says that the event failed.
+- **A node used to stop while a worker started.** It waited up to 10 s for each new process and did
+  nothing else. With a worker program that takes 1.5 s to start, a small mix on the Mac finished 31
+  events in 38 s, as nodes kept losing their partitions. Now it finishes 4,077, and the longest commit
+  takes 1.2 s. This is the likely cause of two stalls of 4 to 10 s that we saw once each on a busy Mac
+  and couldn't make happen again.
+
+### Half an hour of everything
+
+835 agents: the mix above with 15 tool loops and 10 documents, and 20 agents that crash, loop forever,
+hoard memory or write too much state. Four calls in a thousand met a 500, a 429 or a dropped
+connection. A node that led three partitions was killed at 5 minutes, frozen at 12 and cut off at 17,
+and at 22 the model and tools went away for 2 s.
+
+- Users checked 538,678 finished events. None was lost, repeated or skipped, and none was stuck. The
+  only events to fail were 1,797 that the misbehaving agents spoiled themselves.
+- Commits took 1.6–2.1 ms at p50. The longest took about 1.3 s after the kill and 2.1 s after the freeze
+  and the cut. In the same mix over an hour, before, it was about 10 s after those two, and one agent was
+  left waiting for good.
+- In most minutes away from a fault, the kernel added 3 ms to a chat at p50 and 5 to 81 ms at p99. The
+  longest waits, of up to 10 s, fit the four calls in a thousand that met an error.
+- **Leaders spread out again.** After all three faults the nodes led three, three and two partitions.
+  In the hour before, one ended with none while another made 84% of the calls.
+- Two nodes ran it all again from their own logs: 1,080,013 steps each, and each step gave the same
+  result. The third had caught up from snapshots after the kill, so its log has gaps.
+- A node's memory rose to 498–547 MiB, as each partition filled its window of 100,000 requests and its
+  store's cache. Over the hour it stopped rising after about 45 minutes, at 786 MiB.
+- Each node kept 2.6–2.7 GiB of files and wrote 24 GiB to its drive. An hour used to take 7.5–7.9
+  GiB and 70 GiB.
+- **A flaw showed up.** When the frozen node went on, a leader's memory went from 368 to 1,023 MiB and
+  stayed there for half a minute. The node answered every heartbeat that had come meanwhile, and for
+  each answer the leader sent the same entries again: 48 copies in one turn, in a run on the Mac. Since
+  `725da85` a node answers them once. In seven more minutes of this mix, with a freeze and a cut, no
+  node went above 310 MiB. Users checked 124,692 events, and none was stuck.
+
 ## Three-machine procedure
 
 Use the [Linux preflight and trial procedure](linux-checks.md) with three named machines and separate

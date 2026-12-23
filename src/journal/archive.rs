@@ -5,8 +5,11 @@
 //! segment, as does a segment that has grown past 64 MiB, so the only damage a segment can have is a
 //! tail its last append didn't finish, whose entries the log still holds.
 //!
-//! Replay and backup read the same prefix. A gap ends replay at the last known entry and prevents
-//! publication of a backup.
+//! An archive with a bound deletes whole segments, oldest first, as it starts a new one. Kafka's
+//! `retention.bytes` works alike.
+//!
+//! Replay reads from entry 1, and a backup from the first entry kept. A gap ends replay at the last
+//! known entry and prevents publication of a backup.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -30,11 +33,21 @@ pub(crate) struct Archive {
     dir: PathBuf,
     /// The segment entries go to, and its length, once an append since opening has started one.
     segment: Option<(File, u64)>,
+    /// The most bytes of segments to keep, if not all.
+    bound: Option<u64>,
 }
 
 impl Archive {
     pub(super) fn new(dir: PathBuf) -> Self {
-        Self { dir, segment: None }
+        Self {
+            dir,
+            segment: None,
+            bound: None,
+        }
+    }
+
+    pub(crate) fn set_bound(&mut self, bytes: u64) {
+        self.bound = Some(bytes);
     }
 
     /// Makes `trimmed`, the group's next entries, durable.
@@ -60,6 +73,9 @@ impl Archive {
                 let path = self.dir.join(format!("{first:020}"));
                 let file = File::create(&path)?;
                 sync_dir(&path)?;
+                if let Some(bound) = self.bound {
+                    delete_oldest(&self.dir, bound)?;
+                }
                 segment.insert((file, 0))
             }
         };
@@ -73,6 +89,25 @@ impl Archive {
     pub(super) fn fill_segment(&mut self) {
         self.segment.as_mut().expect("a segment is open").1 = SEGMENT;
     }
+}
+
+/// Deletes the oldest segments until the rest leave room within `bound` for the newest to fill up.
+/// Each deletion is durable before the next, so that a crash in between leaves no hole.
+fn delete_oldest(dir: &Path, bound: u64) -> Result<()> {
+    let mut older = segments(dir)?;
+    older.pop_last();
+    let mut total = SEGMENT;
+    for path in older.values() {
+        total += path.metadata()?.len();
+    }
+    while total > bound
+        && let Some((_, path)) = older.pop_first()
+    {
+        total -= path.metadata()?.len();
+        fs::remove_file(&path)?;
+        sync_dir(&path)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn directory(path: &Path) -> Result<bool> {
@@ -121,17 +156,19 @@ impl Group {
     /// A crash can leave a whole or partial append ahead of the durable compaction.
     /// A later segment starts again at the first index the WAL still owned after
     /// that crash. Every surplus byte must match the next segment or the live WAL.
+    ///
+    /// Visits the entries from `next` on, and returns the first one missing.
     pub(super) fn visit_archive(
         &self,
         group: u64,
         wal: &File,
         segments: &BTreeMap<u64, PathBuf>,
+        mut next: u64,
         mut visit: impl FnMut(Entry) -> Result<()>,
     ) -> Result<Option<u64>> {
         let covered = self.covered;
         let last = covered + self.entries.len() as u64;
         let mut segments = segments.iter().peekable();
-        let mut next = 1;
         let mut surplus = Vec::new();
         let invalid =
             || Error::Corrupt(format!("archive: incomplete or conflicting group {group}"));
@@ -192,5 +229,103 @@ impl Group {
             return Err(invalid());
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{compact, entries, entry, indexes, open};
+    use super::super::{Inspection, Journal};
+    use super::*;
+
+    /// Archives `indexes` of group 0, each in a segment of its own.
+    fn archive_apart(
+        journal: &mut Journal,
+        archive: &mut Archive,
+        indexes: std::ops::RangeInclusive<u64>,
+    ) {
+        for index in indexes {
+            let trim = compact(archive, index..=index, 1);
+            journal.write(0, vec![trim]).unwrap();
+            archive.fill_segment();
+        }
+    }
+
+    fn starts(archive: &Archive) -> Vec<u64> {
+        segments(&archive.dir).unwrap().into_keys().collect()
+    }
+
+    /// The first entry that a backup of the stopped node at `path` would keep.
+    fn first_kept(path: &Path) -> Result<u64> {
+        let segments = segments(&path.with_extension("archive").join("0"))?;
+        Inspection::open(path, 3, |_| Ok(()))?.check_archive(0, &segments, |_| Ok(()))
+    }
+
+    #[test]
+    fn a_new_segment_deletes_the_oldest_ones_beyond_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![entries(1..=6, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        archive_apart(&mut journal, &mut archive, 1..=1);
+        let first = archive.dir.join(format!("{:020}", 1));
+        archive.set_bound(SEGMENT + 2 * first.metadata().unwrap().len());
+
+        archive_apart(&mut journal, &mut archive, 2..=3);
+        assert_eq!(starts(&archive), [1, 2, 3], "two old ones fit");
+        archive_apart(&mut journal, &mut archive, 4..=5);
+        assert_eq!(starts(&archive), [3, 4, 5]);
+        drop(journal);
+        assert_eq!(first_kept(&path).unwrap(), 3);
+        assert_eq!(indexes(&path), (vec![], Some(1)), "replay needs entry 1");
+    }
+
+    #[test]
+    fn an_archive_goes_on_after_a_crash_between_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![entries(1..=6, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        archive_apart(&mut journal, &mut archive, 1..=4);
+        // The node stops once segment 5 has deleted the first of the others, before the log records
+        // the compaction.
+        archive.append(&[entry(5, 1)]).unwrap();
+        fs::remove_file(archive.dir.join(format!("{:020}", 1))).unwrap();
+        drop(journal);
+        assert_eq!(first_kept(&path).unwrap(), 2);
+
+        let mut journal = open(&path);
+        let mut archive = journal.archive(0);
+        archive.set_bound(0);
+        archive_apart(&mut journal, &mut archive, 5..=5);
+        assert_eq!(starts(&archive), [5], "the one being written stays");
+        drop(journal);
+        assert_eq!(first_kept(&path).unwrap(), 5);
+        assert_eq!(Journal::open(&path).unwrap().1[&0].entries, [entry(6, 1)]);
+    }
+
+    #[test]
+    fn a_backup_takes_a_missing_front_but_no_hole_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![entries(1..=5, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        archive_apart(&mut journal, &mut archive, 1..=4);
+        drop(journal);
+        let remove = |index| fs::remove_file(archive.dir.join(format!("{index:020}"))).unwrap();
+        remove(1);
+        assert_eq!(first_kept(&path).unwrap(), 2);
+        remove(3);
+        assert!(matches!(first_kept(&path), Err(Error::Corrupt(_))));
+        remove(2);
+        assert_eq!(first_kept(&path).unwrap(), 4);
+        remove(4);
+        assert!(
+            matches!(first_kept(&path), Err(Error::Corrupt(_))),
+            "the newest segment is never deleted"
+        );
     }
 }

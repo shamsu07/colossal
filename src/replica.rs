@@ -90,6 +90,14 @@ pub(crate) struct Replica {
     random: ChaCha20Rng,
     /// raft-rs draws a new timeout whenever its term or role changes, so the replica does too.
     drawn: Option<(u64, StateRole)>,
+    successor: Option<Successor>,
+}
+
+/// The peer that is to lead, if it has the entries through `index` before `ticks` run out.
+struct Successor {
+    id: u64,
+    index: u64,
+    ticks: usize,
 }
 
 impl Replica {
@@ -148,6 +156,7 @@ impl Replica {
             recovering: BTreeMap::new(),
             random,
             drawn: None,
+            successor: None,
         })
     }
 
@@ -203,6 +212,39 @@ impl Replica {
         Ok(self.node.step(timeout)?)
     }
 
+    /// Has a leader hand its lead to `peer` by leader transfer (L3-D1), once `peer` answers and has
+    /// all that the log holds now. A transfer holds up proposals until `peer` has the rest too, and
+    /// raft-rs gives up on it after an election timeout. So a `peer` that takes longer than that to
+    /// catch up is left alone.
+    pub(crate) fn hand_over(&mut self, peer: u64) {
+        self.successor = Some(Successor {
+            id: peer,
+            index: self.node.raft.raft_log.last_index(),
+            ticks: ELECTION_TICKS,
+        });
+    }
+
+    /// Whether raft-rs drops proposals because the lead is on its way to a peer.
+    pub(crate) fn is_handing_over(&self) -> bool {
+        self.node.raft.lead_transferee.is_some()
+    }
+
+    fn try_hand_over(&mut self) {
+        let Some(mut successor) = self.successor.take() else {
+            return;
+        };
+        let peer = self.node.raft.prs().get(successor.id);
+        // Check-quorum clears `recent_active` every election timeout, so one look isn't enough.
+        let is_ready =
+            peer.is_some_and(|peer| peer.recent_active && peer.matched >= successor.index);
+        if self.is_leader() && is_ready {
+            self.node.transfer_leader(successor.id);
+        } else if successor.ticks > 0 {
+            successor.ticks -= 1;
+            self.successor = Some(successor);
+        }
+    }
+
     /// Advances the clock, except while restoring a snapshot.
     pub(crate) fn tick(&mut self) {
         if self.restoring {
@@ -211,6 +253,7 @@ impl Replica {
         self.draw_timeout();
         self.node.tick();
         self.draw_timeout();
+        self.try_hand_over();
     }
 
     fn draw_timeout(&mut self) {
@@ -417,9 +460,16 @@ impl Replica {
                 let covered = message.get_snapshot().get_metadata().index;
                 self.recovering.insert(message.to, covered);
                 self.snapshots.push(message);
-            } else {
-                self.outbox.push(message);
+                continue;
             }
+            // A node that was stopped finds many heartbeats waiting, and the leader would send it
+            // the entries that it lacks again for each answer. The last answer covers the others.
+            let answer = MessageType::MsgHeartbeatResponse;
+            if message.msg_type() == answer {
+                self.outbox
+                    .retain(|it| it.msg_type() != answer || it.to != message.to);
+            }
+            self.outbox.push(message);
         }
     }
 

@@ -19,12 +19,12 @@ pub(crate) use fields::{
     Reader, decode_inputs, decode_outcome, decode_step, encode_inputs, encode_outcome, encode_step,
     put_bytes, put_event, put_letter, put_partition, put_rooms, read_frame, write_frame,
 };
-use fields::{corrupt, put_u64s};
+use fields::{corrupt, decode_ran, put_ran, put_u64s};
 
 use std::{fmt, io};
 
 use crate::Result;
-use crate::agent::{AgentId, Event, Handle, State, Step, TenantId};
+use crate::agent::{AgentId, Event, Handle, Ran, Response, State, Step, TenantId};
 use crate::partition::{ChannelRecord, Partition};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,13 +104,16 @@ impl fmt::Display for RequestId {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AgentRecord {
     Event(Event),
-    /// The answer to the sole outstanding call, before its continuation starts.
-    Response(Vec<u8>),
+    /// What came of the sole outstanding call, before its continuation starts.
+    Response(Response),
     /// The outcome of the sole outstanding call needs reconciliation.
     Uncertain,
-    Step(Step),
+    /// The agent's next step.
+    Ran(Ran),
     /// A reproduced worker answer whose effects were refused by the leader's resource budget.
-    Rejected(Step),
+    Rejected(Ran),
+    /// A step of the open invocation, in a snapshot.
+    Step(Step),
     /// A capability to reach `target`, an agent of `tenant`.
     Grant {
         handle: Handle,
@@ -139,9 +142,13 @@ mod kind {
     pub(super) const HELD: u8 = 13;
     pub(super) const INBOX: u8 = 14;
     pub(super) const BINDING: u8 = 15;
-    pub(super) const RESPONSE: u8 = 16;
+    pub(super) const ANSWER: u8 = 16;
     pub(super) const UNCERTAIN: u8 = 17;
-    pub(super) const REJECTED: u8 = 18;
+    /// A whole step, as logs of profile 2 hold it.
+    pub(super) const OLD_REJECTED: u8 = 18;
+    pub(super) const RAN: u8 = 19;
+    pub(super) const REJECTED: u8 = 20;
+    pub(super) const FAILED: u8 = 21;
 }
 
 /// One entry's records, encoded as they are added.
@@ -178,10 +185,14 @@ impl Batch {
         self.append(kind::UNCERTAIN, |out| put_u64s(out, [agent.0]));
     }
 
-    pub(crate) fn append_response(&mut self, agent: AgentId, result: &[u8]) {
-        self.append(kind::RESPONSE, |out| {
+    pub(crate) fn append_response(&mut self, agent: AgentId, response: &Response) {
+        let (kind, bytes) = match response {
+            Response::Answer(result) => (kind::ANSWER, result.as_slice()),
+            Response::Failed(reason) => (kind::FAILED, reason.as_bytes()),
+        };
+        self.append(kind, |out| {
             put_u64s(out, [agent.0]);
-            put_bytes(out, result);
+            put_bytes(out, bytes);
         });
     }
 
@@ -199,10 +210,17 @@ impl Batch {
         });
     }
 
-    pub(crate) fn append_rejected(&mut self, agent: AgentId, step: &Step) {
+    pub(crate) fn append_ran(&mut self, agent: AgentId, ran: &Ran) {
+        self.append(kind::RAN, |out| {
+            put_u64s(out, [agent.0]);
+            put_ran(out, ran);
+        });
+    }
+
+    pub(crate) fn append_rejected(&mut self, agent: AgentId, ran: &Ran) {
         self.append(kind::REJECTED, |out| {
             put_u64s(out, [agent.0]);
-            encode_step(out, step);
+            put_ran(out, ran);
         });
     }
 
@@ -289,10 +307,11 @@ impl Batch {
     pub(crate) fn append_agent(&mut self, agent: AgentId, record: &AgentRecord) {
         match record {
             AgentRecord::Event(event) => self.append_event(agent, event),
-            AgentRecord::Response(result) => self.append_response(agent, result),
+            AgentRecord::Response(response) => self.append_response(agent, response),
             AgentRecord::Uncertain => self.append_uncertain(agent),
             AgentRecord::Step(step) => self.append_step(agent, step),
-            AgentRecord::Rejected(step) => self.append_rejected(agent, step),
+            AgentRecord::Ran(ran) => self.append_ran(agent, ran),
+            AgentRecord::Rejected(ran) => self.append_rejected(agent, ran),
             AgentRecord::Grant {
                 handle,
                 target,
@@ -486,14 +505,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record>> {
                 TenantId(record.u64()?),
                 record.array()?,
             ),
-            kind::RESPONSE => Record::Agent(
+            kind::ANSWER => Record::Agent(
                 AgentId(record.u64()?),
-                AgentRecord::Response(record.bytes()?.to_vec()),
+                AgentRecord::Response(Response::Answer(record.bytes()?.to_vec())),
+            ),
+            kind::FAILED => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Response(Response::Failed(record.string()?)),
             ),
             kind::UNCERTAIN => Record::Agent(AgentId(record.u64()?), AgentRecord::Uncertain),
+            kind::OLD_REJECTED => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Step(decode_step(record)?.refuse()),
+            ),
+            kind::RAN => Record::Agent(
+                AgentId(record.u64()?),
+                AgentRecord::Ran(decode_ran(record)?),
+            ),
             kind::REJECTED => Record::Agent(
                 AgentId(record.u64()?),
-                AgentRecord::Rejected(decode_step(record)?),
+                AgentRecord::Rejected(decode_ran(record)?),
             ),
             _ => return Err(corrupt("unknown record kind")),
         });

@@ -2,14 +2,19 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use colossal::{
-    AgentId, Cluster, Error, Node, Reply, Request, RequestId, Template, Workers, backup, restore,
+    AgentId, Client, Cluster, Error, Node, Reply, Request, RequestId, Template, Workers, backup,
+    restore,
 };
 
+use super::processes::wait_for;
 use super::{COLOSSAL, TENANT, WORKER, tally};
 
 const AGENT: AgentId = AgentId(1);
@@ -87,6 +92,78 @@ fn a_backup_keeps_every_store_archive_and_retry_key() {
     assert_eq!(restored.state(AGENT).unwrap()["tally"], "xx");
     send(&mut restored, 11, b"next");
     assert_eq!(restored.state(AGENT).unwrap()["tally"], "xxx");
+}
+
+#[test]
+fn a_node_without_its_oldest_history_recovers_but_cannot_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let copy = root.path().join("backup");
+    let target = root.path().join("restored");
+    let wasm = root.path().join("tally.wasm");
+    fs::write(&wasm, tally()).unwrap();
+    let agent = format!("1:1:{}", wasm.display());
+    let event = vec![1; 540 << 10];
+    let mut node = open(&source, 0);
+    send(&mut node, 1, &event);
+    send(&mut node, 2, &event);
+    drop(node);
+    assert!(source.join(ARCHIVE).exists());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut server = Command::new(COLOSSAL)
+        .arg("node")
+        .arg(&source)
+        .args(["1", "0", &format!("1={address}"), "--keep-history", "0"])
+        .arg(&agent)
+        .spawn()
+        .unwrap();
+    let served = std::panic::catch_unwind(|| {
+        let mut client = Client::new(Cluster {
+            nodes: [(1, address)].into(),
+            depth: 0,
+        });
+        client.send(AGENT, &event).unwrap();
+        client.send(AGENT, &event).unwrap();
+        wait_for(&mut client, AGENT, 4);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while source.join(ARCHIVE).exists() {
+            assert!(Instant::now() < deadline, "the first segment stays");
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let _ = server.kill();
+    server.wait().unwrap();
+    served.unwrap();
+    // The kill may have cut the last write short, which only an opening repairs.
+    drop(open(&source, 0));
+
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let (code, said) = run(Command::new(COLOSSAL).arg("backup").args([&source, &copy]));
+    assert_eq!(code, Some(0));
+    assert!(
+        said.starts_with("partition 0: history kept from entry "),
+        "{said}"
+    );
+    restore(&copy, &target).unwrap();
+    let journal = target.join("journal");
+    let mut replay = Command::new(COLOSSAL);
+    let (code, said) = run(replay.arg("replay").arg(journal).args(["0", &agent]));
+    assert_eq!(code, Some(1));
+    assert!(said.contains("ran 0 steps again from 0 entries"), "{said}");
+    assert!(said.contains("the history lacks entry 1,"), "{said}");
+
+    let mut restored = open(&target, 0);
+    send(&mut restored, 3, b"next");
+    assert_eq!(restored.state(AGENT).unwrap()["tally"], "xxxxx");
 }
 
 #[test]

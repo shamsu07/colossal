@@ -10,15 +10,19 @@
 //! Nothing a worker returns is trusted: a step that breaks the rules fails. One of them is that an
 //! agent reaches another only through a capability it was granted (L4), which it names by handle.
 
+mod history;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fmt, io};
+use std::{fmt, io, mem};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 
+use self::history::History;
+pub(crate) use self::history::{Ran, Response, Step};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -49,11 +53,15 @@ pub struct Handle(pub u64);
 
 pub type State = BTreeMap<String, String>;
 
-// Together with one event and one result, these fit a 64 MiB worker request.
+// Together with a history, an event and a result, a state fits a 64 MiB worker request.
 pub(crate) const MAX_STATE: usize = 16 << 20;
-const MAX_HISTORY: usize = 16 << 20;
-const MAX_STEPS: usize = 64;
 pub(crate) const MAX_OUTPUTS: usize = 4096;
+
+/// Where an agent's state says when an invocation last failed, and how, so that neither the agent
+/// nor its client has to guess why an event had no effect.
+const FAILED: &str = "rt.failed";
+/// What a state leaves free, so that this always fits.
+const FAILED_ROOM: usize = 128;
 
 /// An external call an agent waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +81,9 @@ pub(crate) enum Output {
         value: String,
     },
     Call(Vec<u8>),
+    /// A call that has been answered, by the digest of its request. Never in what a worker
+    /// returns.
+    Called([u8; 32]),
     Send {
         to: Handle,
         message: Vec<u8>,
@@ -133,19 +144,11 @@ pub(crate) enum Status {
     Waiting,
     /// Commits the invocation's writes.
     Done,
-    /// A trap. Discards the invocation's writes.
+    /// A trap, or a broken rule. Discards the invocation's writes.
     Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Step {
-    /// `None` for the step that opens an invocation: its event is journaled when queued.
-    pub(crate) result: Option<Vec<u8>>,
-    /// Nanoseconds since the Unix epoch.
-    pub(crate) time: i64,
-    pub(crate) seed: [u8; 32],
-    pub(crate) status: Status,
-    pub(crate) outputs: Vec<Output>,
+    /// The partition had no room for what the step did. Discards the writes too. Never what a
+    /// worker returns.
+    Refused,
 }
 
 /// An agent's next step, for a worker to run (see [`Workers`](crate::Workers)).
@@ -160,7 +163,7 @@ pub struct Job {
     /// The invocation's steps so far, which the worker runs again first.
     pub(crate) replay: Vec<Step>,
     /// The input of the new step: `None` for the event.
-    pub(crate) result: Option<Vec<u8>>,
+    pub(crate) response: Option<Response>,
     pub(crate) time: i64,
     /// Random, so it also tells this step from any other.
     pub(crate) seed: [u8; 32],
@@ -200,7 +203,7 @@ impl Job {
             .chain(outputs)
             .filter_map(|output| match output {
                 Output::Put { key, value } => Some((key, value)),
-                Output::Call(_) | Output::Send { .. } => None,
+                Output::Call(_) | Output::Called(_) | Output::Send { .. } => None,
             });
         // Only build an overlay near the limit, where replacements can make room.
         let upper: usize = self
@@ -209,7 +212,8 @@ impl Job {
             .chain(changes.clone())
             .map(|(key, value)| pair_footprint(key, value))
             .sum();
-        if upper <= MAX_STATE {
+        let limit = MAX_STATE - FAILED_ROOM;
+        if upper <= limit {
             return true;
         }
         let mut writes: BTreeMap<_, _> = changes.collect();
@@ -220,14 +224,14 @@ impl Job {
         for (key, value) in writes {
             size += pair_footprint(key, value);
         }
-        size <= MAX_STATE
+        size <= limit
     }
 }
 
 /// The step an agent has out: what it will journal with the worker's answer.
 struct Out {
     bytes: usize,
-    result: Option<Vec<u8>>,
+    response: Option<Response>,
     time: i64,
     seed: [u8; 32],
 }
@@ -240,11 +244,12 @@ pub(crate) struct Agent {
     capabilities: BTreeMap<Handle, (AgentId, TenantId)>,
     /// The front event is the one the open invocation handles.
     inbox: VecDeque<Event>,
-    in_flight: Vec<Step>,
-    /// A gateway could not establish an outcome. Pause automatic reissue until reconciled.
+    /// Of the open invocation.
+    history: History,
+    /// The host could not establish an outcome. Pause automatic reissue until reconciled.
     uncertain: bool,
     /// Delivered, but not yet run.
-    result: Option<Vec<u8>>,
+    response: Option<Response>,
     /// Boxed, so an idle agent pays only a pointer for it.
     out: Option<Box<Out>>,
 }
@@ -269,10 +274,11 @@ impl fmt::Display for Handle {
 
 impl Template {
     pub fn new(wasm: &[u8]) -> Self {
-        // Profile 2 adds final state and invocation history ceilings.
-        // A previous binding must never execute under these changed rules.
+        // Profile 2 added ceilings on final state and on an invocation's history. Profile 3 no
+        // longer counts every request in a history whole. A binding to an earlier profile must
+        // never execute under these changed rules.
         let revision = Sha256::new()
-            .chain_update(b"colossal/wasmtime-51.0.1/profile-2\0")
+            .chain_update(b"colossal/wasmtime-51.0.1/profile-3\0")
             .chain_update(wasm)
             .finalize()
             .into();
@@ -302,33 +308,6 @@ impl fmt::Debug for Template {
     }
 }
 
-impl Step {
-    pub(crate) fn footprint(&self) -> usize {
-        let mut bytes = 128 + self.result.as_ref().map_or(0, Vec::len);
-        for output in &self.outputs {
-            bytes += 64
-                + match output {
-                    Output::Put { key, value } => key.len() + value.len(),
-                    Output::Send { message, .. } | Output::Call(message) => message.len(),
-                };
-        }
-        bytes
-    }
-
-    pub(crate) fn abort(mut self) -> Self {
-        self.status = Status::Failed;
-        self.outputs = Vec::new();
-        self
-    }
-
-    pub(crate) fn messages(&self) -> impl Iterator<Item = (Handle, &[u8])> {
-        self.outputs.iter().filter_map(|output| match output {
-            Output::Send { to, message } => Some((*to, message.as_slice())),
-            Output::Put { .. } | Output::Call(_) => None,
-        })
-    }
-}
-
 impl Agent {
     pub(crate) fn new(id: AgentId, tenant: TenantId, template: Template) -> Self {
         Self {
@@ -337,9 +316,9 @@ impl Agent {
             template,
             capabilities: BTreeMap::new(),
             inbox: VecDeque::new(),
-            in_flight: Vec::new(),
+            history: History::default(),
             uncertain: false,
-            result: None,
+            response: None,
             out: None,
         }
     }
@@ -358,25 +337,34 @@ impl Agent {
     }
 
     /// Applies a journaled step without running any code. If the step ends an invocation, returns
-    /// the event it handled and what it wrote, which is nothing unless it finished.
+    /// the event it handled and what that writes: if it failed, only that it did.
     pub(crate) fn settle(&mut self, step: Step) -> Option<(Event, State)> {
-        self.result = None;
+        self.response = None;
         self.uncertain = false;
         let mut writes = State::new();
         match step.status {
             Status::Waiting => {
-                self.in_flight.push(step);
+                self.history.push(step);
                 return None;
             }
             Status::Done => {
-                self.in_flight.push(step);
-                for output in self.in_flight.drain(..).flat_map(|step| step.outputs) {
+                self.history.push(step);
+                let steps = mem::take(&mut self.history).into_steps();
+                for output in steps.into_iter().flat_map(|step| step.outputs) {
                     if let Output::Put { key, value } = output {
                         writes.insert(key, value);
                     }
                 }
             }
-            Status::Failed => self.in_flight.clear(),
+            Status::Failed | Status::Refused => {
+                self.history = History::default();
+                let how = if step.status == Status::Failed {
+                    "failed"
+                } else {
+                    "refused"
+                };
+                writes.insert(FAILED.into(), format!("{} {how}", step.time));
+            }
         }
         let event = self.inbox.pop_front()?;
         // A single burst must not leave a large allocation on every idle agent.
@@ -390,22 +378,15 @@ impl Agent {
         *self = Self::new(self.id, self.tenant, self.template.clone());
     }
 
-    pub(crate) fn deliver(&mut self, id: CallId, result: &[u8], room: usize) -> Result<()> {
-        // A late answer never needs space. Do not keep retrying it under pressure.
-        if self
-            .pending_request()
-            .is_none_or(|(pending, _)| pending != id)
-        {
-            return Err(Error::NotWaiting {
-                agent: self.id,
-                call: id,
-            });
+    /// Fails unless the agent waits on call `id`.
+    pub(crate) fn check_waiting(&self, id: CallId) -> Result<()> {
+        if self.open_call() == Some(id) {
+            return Ok(());
         }
-        if result.len() > room {
-            return Err(Error::Busy);
-        }
-        self.restore_response(result.to_vec());
-        Ok(())
+        Err(Error::NotWaiting {
+            agent: self.id,
+            call: id,
+        })
     }
 
     /// Starts the agent's next step, if it has input and no step out. `state` reads what the
@@ -414,9 +395,9 @@ impl Agent {
         if self.out.is_some() {
             return Ok(None);
         }
-        let result = match self.result.take() {
-            Some(result) => Some(result),
-            None if self.in_flight.is_empty() && !self.inbox.is_empty() => None,
+        let response = match self.response.take() {
+            Some(response) => Some(response),
+            None if self.history.steps().is_empty() && !self.inbox.is_empty() => None,
             None => return Ok(None),
         };
         let since_epoch = SystemTime::now()
@@ -426,7 +407,7 @@ impl Agent {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
         let job = self
-            .job(state()?, result.clone(), time, seed)
+            .job(state()?, response.clone(), time, seed)
             .expect("an invocation has its event");
         let state: usize = job
             .state
@@ -436,10 +417,10 @@ impl Agent {
         let bytes = state
             + job.event.envelope()
             + self.history_bytes()
-            + result.as_ref().map_or(0, Vec::len);
+            + response.as_ref().map_or(0, Response::len);
         self.out = Some(Box::new(Out {
             bytes,
-            result,
+            response,
             time,
             seed,
         }));
@@ -454,18 +435,24 @@ impl Agent {
     /// `state`: what the agent's finished invocations had written. `None` if the agent has no
     /// invocation open for the step.
     pub(crate) fn redo(&self, step: &Step, state: State) -> Option<Job> {
-        self.job(state, step.result.clone(), step.time, step.seed)
+        self.job(state, step.response.clone(), step.time, step.seed)
     }
 
-    fn job(&self, state: State, result: Option<Vec<u8>>, time: i64, seed: [u8; 32]) -> Option<Job> {
+    fn job(
+        &self,
+        state: State,
+        response: Option<Response>,
+        time: i64,
+        seed: [u8; 32],
+    ) -> Option<Job> {
         Some(Job {
             agent: self.id,
             tenant: self.tenant,
             template: self.template.clone(),
             state,
             event: self.inbox.front()?.clone(),
-            replay: self.in_flight.clone(),
-            result,
+            replay: self.history.steps().to_vec(),
+            response,
             time,
             seed,
         })
@@ -477,7 +464,7 @@ impl Agent {
         let out = self.out.take_if(|out| out.seed == answer.seed)?;
         let (status, outputs) = self.judge(answer);
         Some(Step {
-            result: out.result,
+            response: out.response,
             time: out.time,
             seed: out.seed,
             status,
@@ -494,15 +481,23 @@ impl Agent {
         }
     }
 
-    /// A wait must leave one more step for the result. Replay uses the same limits
-    /// even when only this agent's history was requested.
+    /// `step`, the agent's next, as the log holds it.
+    pub(crate) fn shorten(&self, step: &Step) -> Ran {
+        self.history.shorten(step)
+    }
+
+    /// The agent's next step, from the log. `None` if this isn't the agent it ran in.
+    pub(crate) fn restore(&self, ran: Ran) -> Option<Step> {
+        self.history.restore(ran, self.response().cloned())
+    }
+
+    /// Replay uses the same limits even when only this agent's history was requested.
     pub(crate) fn fits_history(&self, step: &Step) -> bool {
-        self.in_flight.len() + 1 < MAX_STEPS
-            && self.history_bytes() + step.footprint() <= MAX_HISTORY
+        self.history.fits(step)
     }
 
     pub(crate) fn history_bytes(&self) -> usize {
-        self.in_flight.iter().map(Step::footprint).sum()
+        self.history.bytes()
     }
 
     pub(crate) fn tenant(&self) -> TenantId {
@@ -514,15 +509,14 @@ impl Agent {
     }
 
     /// A snapshot can be taken after delivery, even while its continuation runs.
-    pub(crate) fn response(&self) -> Option<&[u8]> {
-        self.result
-            .as_deref()
-            .or_else(|| self.out.as_ref()?.result.as_deref())
+    pub(crate) fn response(&self) -> Option<&Response> {
+        let out = self.out.as_ref();
+        self.response.as_ref().or_else(|| out?.response.as_ref())
     }
 
-    pub(crate) fn restore_response(&mut self, result: Vec<u8>) {
+    pub(crate) fn respond(&mut self, response: Response) {
         self.uncertain = false;
-        self.result = Some(result);
+        self.response = Some(response);
     }
 
     /// Each capability the agent holds: its handle, and the agent it reaches and that agent's
@@ -538,8 +532,8 @@ impl Agent {
     }
 
     /// The steps the open invocation has journaled.
-    pub(crate) fn in_flight(&self) -> &[Step] {
-        &self.in_flight
+    pub(crate) fn steps(&self) -> &[Step] {
+        self.history.steps()
     }
 
     pub(crate) fn mark_uncertain(&mut self) {
@@ -568,16 +562,17 @@ impl Agent {
         })
     }
 
+    /// The call that the agent waits on.
+    pub(crate) fn open_call(&self) -> Option<CallId> {
+        self.pending_request().map(|(id, _)| id)
+    }
+
     fn pending_request(&self) -> Option<(CallId, &[u8])> {
-        if self.result.is_some() || self.out.is_some() {
+        if self.response.is_some() || self.out.is_some() {
             return None;
         }
-        let step = self.in_flight.last()?;
-        let request = step.outputs.iter().find_map(|output| match output {
-            Output::Call(request) => Some(request),
-            Output::Put { .. } | Output::Send { .. } => None,
-        })?;
-        Some((call_id(step.seed), request))
+        let (seed, request) = self.history.pending()?;
+        Some((call_id(seed), request))
     }
 
     /// Whether a step keeps the rules: a waiting step makes exactly one call and a finished one
@@ -587,6 +582,7 @@ impl Agent {
         for output in outputs {
             match output {
                 Output::Call(_) => calls += 1,
+                Output::Called(_) => return false,
                 Output::Send { to, .. } if !self.capabilities.contains_key(to) => return false,
                 Output::Put { .. } | Output::Send { .. } => {}
             }
@@ -594,7 +590,7 @@ impl Agent {
         match status {
             Status::Waiting => calls == 1,
             Status::Done => calls == 0,
-            Status::Failed => false,
+            Status::Failed | Status::Refused => false,
         }
     }
 }

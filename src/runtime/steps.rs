@@ -12,59 +12,63 @@ use super::{
     MAX_BACKLOG, MAX_HISTORIES, MAX_JOB_BYTES, MAX_JOBS, MAX_PENDING, MAX_QUEUE, Release, Runtime,
     SPLIT_AT,
 };
-use crate::agent::{AgentId, Answer, Call, Event, Handle, Job, State, Status, TenantId, envelope};
+use crate::agent::{
+    AgentId, Answer, Call, Event, Handle, Job, Response, State, Status, TenantId, envelope,
+};
 use crate::partition::Letter;
 use crate::store::Store;
-use crate::worker::Workers;
+use crate::worker::{Room, Workers};
 use crate::{Error, Result};
 
 impl Runtime {
     /// Starts a bounded wave of ready steps for the caller to run and bring back to
     /// [`Runtime::finish`]. Only the serving leader runs agents.
     pub fn take_jobs(&mut self) -> Result<Vec<Job>> {
-        self.take_up_to(usize::MAX)
+        self.take_within(&mut Room::unlimited())
     }
 
-    /// Load only jobs that workers have capacity to accept, rotating past busy low IDs.
-    pub(crate) fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
+    /// Load only jobs that workers have room to accept.
+    pub(crate) fn take_within(&mut self, room: &mut Room) -> Result<Vec<Job>> {
         if self.stopped {
             return Err(Error::Stopped);
         }
         // A failed state read can strand jobs already removed from the ready set.
-        let jobs = self.start_jobs(limit);
-        self.stopped = jobs.is_err();
-        jobs
+        self.stopped = true;
+        let mut jobs = Vec::new();
+        while let Some(job) = self.start_job(room)? {
+            jobs.push(job);
+        }
+        self.stopped = false;
+        Ok(jobs)
     }
 
-    fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
-        use std::ops::Bound::{Excluded, Unbounded};
-        let mut jobs = Vec::new();
+    fn start_job(&mut self, room: &mut Room) -> Result<Option<Job>> {
         while self.serving
             && let Some(store) = self.store.as_deref()
-            && jobs.len() < limit
             && self.usage.jobs < MAX_JOBS
             && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
             && !self.is_full()
+            && let Some(id) = self.ready.pop(|tenant| room.fits(tenant))
         {
-            let mut later = self.ready.range((Excluded(self.last_job), Unbounded));
-            let Some(&id) = later.next().or_else(|| self.ready.first()) else {
-                break;
-            };
-            self.last_job = id;
-            self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let unstored = &self.unstored;
                 if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
                     self.usage.job_bytes += agent.job_bytes();
                     self.usage.jobs += 1;
-                    jobs.push(job);
+                    self.bind(id);
+                    room.take(job.tenant);
+                    return Ok(Some(job));
                 }
             }
         }
-        for job in &jobs {
-            self.bind(job.agent);
+        Ok(None)
+    }
+
+    /// Notes that `id`, if this node has it, may have a step to start.
+    pub(super) fn wake(&mut self, id: AgentId) {
+        if let Some(agent) = self.agents.get(&id) {
+            self.ready.insert(agent.tenant(), id);
         }
-        Ok(jobs)
     }
 
     /// Journals the step `answer` is for, to be proposed with the next entry. An answer to a job
@@ -88,7 +92,7 @@ impl Runtime {
         };
         self.usage.job_bytes -= bytes;
         self.usage.jobs -= 1;
-        self.usage.results -= step.result.as_ref().map_or(0, Vec::len);
+        self.usage.results -= step.response.as_ref().map_or(0, Response::len);
         let messages: usize = step.messages().map(|(_, message)| envelope(message)).sum();
         let waits = step.status == Status::Waiting;
         let freed = if waits {
@@ -100,16 +104,16 @@ impl Runtime {
             && (!agent.fits_history(&step)
                 || self.usage.histories + step.footprint() > MAX_HISTORIES))
             || (messages > 0 && queued - freed + messages > MAX_QUEUE - MAX_BACKLOG);
+        let ran = agent.shorten(&step);
         let step = if rejected {
             // The worker outcome still belongs to replay. Never publish an effect or
             // commit writes from a step the partition lacked room to keep.
-            self.batch.append_rejected(id, &step);
-            step.abort()
+            self.batch.append_rejected(id, &ran);
+            step.refuse()
         } else {
-            self.batch.append_step(id, &step);
+            self.batch.append_ran(id, &ran);
             step
         };
-        self.usage.step(agent, &step);
         let sender = (id, agent.tenant());
         let sent: Vec<_> = step
             .messages()
@@ -119,10 +123,10 @@ impl Runtime {
             })
             .collect();
         let backlog = self.backlog.entry(agent.tenant()).or_default();
-        let writes = settle(agent, step, backlog);
+        let writes = settle(agent, step, backlog, &mut self.usage);
         self.unproposed
             .extend(agent.releasable().map(Release::Call));
-        self.ready.insert(id);
+        self.wake(id);
         if !writes.is_empty() {
             let (entries, held) = self.unstored.entry(id).or_default();
             *entries += 1;
@@ -172,15 +176,10 @@ impl Runtime {
     /// A worker that doesn't start leaves its step out for good, so the runtime stops.
     pub fn run(&mut self, workers: &mut Workers) -> Result<Vec<Call>> {
         self.change(|runtime| {
-            loop {
-                let jobs = runtime.start_jobs(1)?;
-                if jobs.is_empty() {
-                    return runtime.propose_batch();
-                }
-                for job in jobs {
-                    runtime.journal_step(workers.run(job)?);
-                }
+            while let Some(job) = runtime.start_job(&mut Room::unlimited())? {
+                runtime.journal_step(workers.run(job)?);
             }
+            runtime.propose_batch()
         })?;
         Ok(mem::take(&mut self.released))
     }
@@ -196,6 +195,10 @@ impl Runtime {
         // change() holds the fail-stop guard throughout this internal operation.
         if !self.serving {
             return Err(Error::NotServing);
+        }
+        // What was taken waits. If the lead moves, it is discarded, as for any deposed leader.
+        if self.replica.is_handing_over() {
+            return self.catch_up();
         }
         if !self.batch.is_empty() {
             self.seal();
@@ -303,6 +306,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tenants_busy_agents_leave_the_next_job_to_another_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime =
+            Runtime::open(&dir.path().join("journal"), Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        for (id, tenant) in [(1, 1), (2, 1), (3, 1), (4, 2)] {
+            let id = AgentId(id);
+            let template = Template::new(b"");
+            runtime.add(id, TenantId(tenant), &template).unwrap();
+            runtime.send(id, b"go").unwrap();
+        }
+        let jobs = runtime.take_within(&mut Room::new(1, 0)).unwrap();
+        let tenants: Vec<_> = jobs.iter().map(|job| job.tenant.0).collect();
+        assert_eq!(tenants, [1, 2]);
+    }
+
+    #[test]
     fn a_log_that_a_checkpoint_holds_up_takes_no_more_work() {
         let dir = tempfile::tempdir().unwrap();
         let mut runtime =
@@ -394,7 +414,7 @@ mod tests {
         runtime.resume(&call, b"ok").unwrap();
         assert_eq!(runtime.usage.results, 2);
         let job = runtime.take_jobs().unwrap().pop().unwrap();
-        assert_eq!(job.result.as_deref(), Some(&b"ok"[..]));
+        assert_eq!(job.response, Some(Response::Answer(b"ok".to_vec())));
         runtime.finish(job.answer(Status::Done, vec![]));
         assert_eq!(runtime.usage.results, 0);
         assert_eq!(runtime.usage.histories, 0);

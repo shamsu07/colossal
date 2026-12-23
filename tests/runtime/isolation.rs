@@ -37,10 +37,8 @@ fn an_agent_reaches_only_agents_it_holds_a_capability_for() {
 }
 
 /// What a worker prints once it has locked itself down.
-const READY: &str = r"printf '\000\000\000\000\000\000\000\000'";
-
-/// A stand-in for the worker program, which runs `script`.
-fn fake_worker(dir: &Path, script: &str) -> String {
+/// A stand-in for the worker program, or for the gateway's, which runs `script`.
+pub(super) fn fake_worker(dir: &Path, script: &str) -> String {
     let program = dir.join("worker");
     fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -51,8 +49,8 @@ fn fake_worker(dir: &Path, script: &str) -> String {
 fn repeated_worker_faults_preserve_the_accepted_input() {
     let too_long = r"\377".repeat(8);
     for script in [
-        format!("{READY}; exit"),
-        format!("{READY}; printf '{too_long}'; exec cat >/dev/null"),
+        "exit".to_owned(),
+        format!("printf '{too_long}'; exec cat >/dev/null"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
@@ -97,7 +95,6 @@ fn a_fresh_worker_retries_the_same_step_after_a_crash() {
     let script = format!(
         r#"if test -f "$0.started"; then exec "{WORKER}"; fi
            : > "$0.started"
-           {READY}
            exit"#,
     );
     let mut runtime = lone_node(
@@ -112,20 +109,6 @@ fn a_fresh_worker_retries_the_same_step_after_a_crash() {
     runtime.resume(&call, b"5").unwrap();
     assert!(runtime.run().unwrap().is_empty());
     assert_eq!(count(&runtime, AgentId(1)).as_deref(), Some("5"));
-}
-
-#[test]
-fn a_worker_that_cannot_lock_down_stops_the_node() {
-    let dir = tempfile::tempdir().unwrap();
-    let worker = fake_worker(dir.path(), r"printf '\000'; exec cat");
-    let mut runtime = lone_node(&dir.path().join("journal"), &worker);
-    runtime
-        .add(AgentId(1), TENANT, &Template::new(COUNTER))
-        .unwrap();
-    runtime.send(AgentId(1), b"increment").unwrap();
-
-    assert!(matches!(runtime.run(), Err(Error::Io(_))));
-    assert!(matches!(runtime.run(), Err(Error::Stopped)));
 }
 
 #[test]

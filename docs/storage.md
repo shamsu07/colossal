@@ -12,7 +12,7 @@ provider records until recovery is verified.
 | --- | --- |
 | Shared journal `COLWAL\0\x03`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
 | Shared journal `COLWAL\0\x02` | As above. Opening rewrites it as `\x03`, which older builds refuse. Keep a backup for rollback. |
-| Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
+| Histories bound to profile 1 or 2, the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changed history and state limits, and profile 3 what a history counts. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
 | Per-partition journals, shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
 
@@ -25,8 +25,8 @@ doesn't know. Do not mix releases, downgrade a live directory or change
 depth, members or agent code as part of a restore.
 
 The journal format version and execution profile are independent. A copy of
-a profile 1 journal retains its original bindings. Replay that copy with the
-original build. Moving bound histories to profile 2 requires an explicit
+a journal keeps the profile its agents were bound to. Replay that copy with the
+original build. Moving bound histories to a later profile requires an explicit
 offline migration and replay checks before accepting traffic. Never
 replace a revision digest to force an upgrade.
 
@@ -35,6 +35,14 @@ fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
 replay evidence for its agents.
+
+## What a step adds to the log
+
+A call's result is written once, when it arrives. The step that resumes with it adds the time and
+random seed it ran with, and what it did. If it makes another call, the log holds only what the
+request adds to the invocation's longest one so far, as long as the two begin alike. A chat or tool
+loop that sends its model the whole conversation each time therefore costs about the
+conversation's own size, and a snapshot holds that request whole.
 
 ## Journal writer
 
@@ -102,6 +110,32 @@ delay commits across the node. The TCP thread still reads the stores and decodes
 snapshot blocks. It leaves writing to them to the checkpoint thread, since a write waits
 too once the drive is far enough behind.
 
+## History on disk
+
+The entries that compaction trims go to `journal.archive`, which has a directory of segments for each
+partition. A segment is followed by a new one once it has reached 64 MiB. Recovery needs only the
+journal and the stores. Offline replay needs the archive too, from entry 1. By default nothing
+deletes it, so it grows until the disk is full, which stops the node.
+
+`colossal node ... --keep-history GIB` sets the most history a node keeps, and embedders call
+`Node::keep_history`. The bound counts the archive's segments, and not the journal or the stores. It
+is divided evenly between the partitions, and a busy partition can't use what a quiet one leaves.
+When a partition starts a segment, it deletes its oldest ones until the rest leave 64 MiB of its
+share for the new one. Three things follow:
+
+- The segment being written always stays, so a share under 64 MiB doesn't hold. With 16 partitions,
+  1 GiB is just enough for one segment each.
+- A partition can pass its share by the last batch of entries written to a segment.
+- A new bound takes effect in each partition at its first compaction after the restart, since that
+  starts a segment. An idle partition keeps what it has.
+
+Segments go whole and in order, and each deletion is synced before the next. A crash in between
+leaves a history that starts later, never one with a hole.
+
+**Leave the option off on one node** if you want to replay, and give that node the disk for it. Every
+node archives the same log, so one whole history is enough. A node that has installed a peer snapshot
+has a gap of its own, so check with a replay that the node you chose has every entry.
+
 ## Peer snapshot recovery
 
 Upgrade all voters together. The TCP snapshot protocol now streams store rows
@@ -138,7 +172,8 @@ fill gaps in the replay archive.
    colossal replay drill-1/journal 0 1:1:tally.wasm
    ```
 
-3. Replay all registered agents with their original templates. Treat a
+3. Replay all registered agents with their original templates, from a node
+   that keeps [all its history](#history-on-disk). Treat a
    gap, mismatch, unverified tail or zero steps as incomplete evidence.
    A saved commit can lag the live quorum. Compare with the other stopped
    replicas and the captured acknowledgements before accepting the result.
@@ -163,13 +198,19 @@ normal open of the restored node will perform recovery again. A failed
 recovery or a mismatched journal, partition or applied index stops publication.
 
 Backup requires decodable WAL and archive entries and continuous history
-through every snapshot. Interrupted compaction can leave
+from the first archived entry through every snapshot. Where that isn't
+entry 1, `colossal backup` prints the partition and the entry its history
+starts from. That is normal under `--keep-history`, and for a follower
+that installed a snapshot before it had archived anything. Without either,
+segments have been lost: the copy recovers, but look for the cause.
+Interrupted compaction can leave
 a complete or partial append beyond an archive segment's required entries.
 Backup and replay accept these bytes only when they exactly match the
 subsequent segments or live journal. Both reject conflicting overlaps,
 even when each frame passes its own checksum. Missing required entries stop
-replay at the first gap and prevent a backup. A follower which installed a
-snapshot can lack earlier history and fail this check. Do not fabricate
+replay at the first gap. A gap after the first archived entry, or a
+compacted log with no archive at all, also prevents a backup. A follower
+which installed a snapshot can have either and fail this check. Do not fabricate
 segments or silently drop such a voter from a recovery set. Preserve all
 original data and resolve the history gap before relying on this procedure.
 For a torn tail, preserve the original first and use normal recovery on a

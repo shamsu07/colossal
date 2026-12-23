@@ -3,7 +3,9 @@
 
 use std::io::{self, Read, Write};
 
-use crate::agent::{AgentId, Event, Handle, MAX_OUTPUTS, Output, Status, Step, TenantId};
+use crate::agent::{
+    AgentId, Event, Handle, MAX_OUTPUTS, Output, Ran, Response, Status, Step, TenantId,
+};
 use crate::partition::{Letter, Partition};
 use crate::{Error, Result};
 
@@ -58,17 +60,26 @@ pub(crate) fn put_partition(out: &mut Vec<u8>, partition: Partition) {
 }
 
 pub(crate) fn encode_step(out: &mut Vec<u8>, step: &Step) {
-    encode_inputs(out, step.result.as_deref(), step.time, step.seed);
+    encode_inputs(out, step.response.as_ref(), step.time, step.seed);
     encode_outcome(out, step.status, &step.outputs);
 }
 
-/// What a step saw: the call result it resumed with, if any, the time and its seed.
-pub(crate) fn encode_inputs(out: &mut Vec<u8>, result: Option<&[u8]>, time: i64, seed: [u8; 32]) {
-    match result {
+/// What a step saw: the response it resumed with, if any, the time and its seed.
+pub(crate) fn encode_inputs(
+    out: &mut Vec<u8>,
+    response: Option<&Response>,
+    time: i64,
+    seed: [u8; 32],
+) {
+    match response {
         None => out.push(0),
-        Some(result) => {
+        Some(Response::Answer(result)) => {
             out.push(1);
             put_bytes(out, result);
+        }
+        Some(Response::Failed(reason)) => {
+            out.push(2);
+            put_bytes(out, reason.as_bytes());
         }
     }
     out.extend(time.to_le_bytes());
@@ -80,7 +91,7 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
     out.push(match status {
         Status::Waiting => 0,
         Status::Done => 1,
-        Status::Failed => 2,
+        Status::Failed | Status::Refused => 2,
     });
     for output in outputs {
         match output {
@@ -93,6 +104,10 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
                 out.push(1);
                 put_bytes(out, request);
             }
+            Output::Called(digest) => {
+                out.push(3);
+                out.extend(digest);
+            }
             Output::Send { to, message } => {
                 out.push(2);
                 out.extend(to.0.to_le_bytes());
@@ -102,14 +117,20 @@ pub(crate) fn encode_outcome(out: &mut Vec<u8>, status: Status, outputs: &[Outpu
     }
 }
 
+/// A step as the log holds it: the time, the seed and the bytes its request shares with an earlier
+/// one, then the outcome.
+pub(super) fn put_ran(out: &mut Vec<u8>, ran: &Ran) {
+    out.extend(ran.time.to_le_bytes());
+    out.extend(ran.seed);
+    out.extend((ran.shared as u64).to_le_bytes());
+    encode_outcome(out, ran.status, &ran.outputs);
+}
+
 pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
-    let (result, time, seed) = decode_inputs(&mut step)?;
-    if step.0.len() > 8 << 20 {
-        return Err(corrupt("oversized step outcome"));
-    }
-    let (status, outputs) = decode_outcome(step)?;
+    let (response, time, seed) = decode_inputs(&mut step)?;
+    let (status, outputs) = decode_bounded(step)?;
     Ok(Step {
-        result,
+        response,
         time,
         seed,
         status,
@@ -117,14 +138,36 @@ pub(crate) fn decode_step(mut step: Reader<'_>) -> Result<Step> {
     })
 }
 
-pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Vec<u8>>, i64, [u8; 32])> {
-    let result = match step.byte()? {
+pub(super) fn decode_ran(mut ran: Reader<'_>) -> Result<Ran> {
+    let time = i64::from_le_bytes(ran.array()?);
+    let seed = ran.array()?;
+    let shared = usize::try_from(ran.u64()?).map_err(|_| corrupt("oversized request"))?;
+    let (status, outputs) = decode_bounded(ran)?;
+    Ok(Ran {
+        time,
+        seed,
+        shared,
+        status,
+        outputs,
+    })
+}
+
+fn decode_bounded(outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
+    if outcome.0.len() > 8 << 20 {
+        return Err(corrupt("oversized step outcome"));
+    }
+    decode_outcome(outcome)
+}
+
+pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Response>, i64, [u8; 32])> {
+    let response = match step.byte()? {
         0 => None,
-        1 => Some(step.bytes()?.to_vec()),
+        1 => Some(Response::Answer(step.bytes()?.to_vec())),
+        2 => Some(Response::Failed(step.string()?)),
         _ => return Err(corrupt("unknown step input")),
     };
     let time = i64::from_le_bytes(step.array()?);
-    Ok((result, time, step.array()?))
+    Ok((response, time, step.array()?))
 }
 
 pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
@@ -149,6 +192,7 @@ pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Out
                 to: Handle(outcome.u64()?),
                 message: outcome.bytes()?.to_vec(),
             },
+            3 => Output::Called(outcome.array()?),
             _ => return Err(corrupt("unknown output kind")),
         });
     }

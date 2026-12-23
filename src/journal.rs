@@ -29,7 +29,7 @@
 //!
 //! Before a compaction is written, its caller must have put the snapshot in the group's store, since
 //! megabytes of it here would hold up every group's commits. The entries it trims must be in the
-//! group's [`Archive`], so that its whole history stays on disk for replay (L2-D5, L7-D1).
+//! group's [`Archive`], which keeps its history on disk for replay (L2-D5, L7-D1).
 //!
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.

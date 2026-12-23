@@ -1,5 +1,9 @@
 //! Three node processes on localhost, carrying Raft messages and mail over TCP.
 
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
 use colossal::{Client, Cluster, Node, Reply, Request};
 use raft::eraftpb::MessageType;
 
@@ -115,7 +119,9 @@ fn an_elected_leader_can_stream_over_tls_before_its_first_commit() {
 fn multiblock_snapshot(cold: bool) {
     let blocked = AgentId(1);
     let counter = AgentId(2);
-    let mut nodes = Nodes::with_tenants(0, &[(blocked, COUNTER), (counter, &tally())], 1, cold);
+    let mut nodes = Nodes::prepare(0, &[(blocked, COUNTER), (counter, &tally())], 1, cold);
+    let _silent = nodes.silent_provider();
+    let mut nodes = nodes.started();
     let mut client = if cold {
         Client::with_tls(nodes.cluster.clone(), &nodes.dir.path().join("first")).unwrap()
     } else {
@@ -127,8 +133,8 @@ fn multiblock_snapshot(cold: bool) {
     let lagging = others.next().unwrap();
     let healthy = others.next().unwrap();
     nodes.kill(lagging);
-    // With no provider, the events stay behind an open invocation in the snapshot. Each makes the
-    // leader compact, and it keeps what only the last compaction trimmed.
+    // The events stay behind an open invocation in the snapshot. Each makes the leader compact, and
+    // it keeps what only the last compaction trimmed.
     client.send(blocked, &vec![1; 2 << 20]).unwrap();
     client.send(blocked, &vec![2; 3 << 20]).unwrap();
     client.send(counter, b"one").unwrap();
@@ -260,6 +266,23 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
 }
 
 #[test]
+fn a_client_soon_leaves_a_leader_that_freezes() {
+    let agent = AgentId(1);
+    let nodes = Nodes::start(0, &[(agent, &tally())]);
+    let mut client = Client::new(nodes.cluster.clone());
+    client.send(agent, b"x").unwrap();
+    let leader = client.leader(agent).unwrap();
+    let process = nodes.running[&leader].id().to_string();
+    let mut freeze = Command::new("kill");
+    assert!(freeze.args(["-STOP", &process]).status().unwrap().success());
+    let start = Instant::now();
+    client.send(agent, b"x").unwrap();
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert_ne!(client.leader(agent), Some(leader));
+    wait_for(&mut client, agent, 2);
+}
+
+#[test]
 fn a_sender_can_retry_across_client_restarts_and_cannot_queue_unknown_agents() {
     let agent = AgentId(1);
     let nodes = Nodes::start(0, &[(agent, &tally())]);
@@ -288,13 +311,33 @@ fn a_sender_can_retry_across_client_restarts_and_cannot_queue_unknown_agents() {
 
 #[test]
 fn a_client_hears_that_its_tenant_has_too_much_waiting() {
-    let nodes = Nodes::start(1, &[(AgentId(1), COUNTER)]);
+    let mut nodes = Nodes::prepare(0, &[(AgentId(1), COUNTER)], 1, false);
+    // Agent 1 waits on its call, and what is sent to it queues.
+    let _silent = nodes.silent_provider();
+    let nodes = nodes.started();
     let mut client = Client::new(nodes.cluster.clone());
-    // No gateway holds the endpoint agent 1 calls, so it waits and what is sent to it queues.
     let event = vec![0; MIB_PAYLOAD];
     let taken = (0..32)
         .take_while(|_| client.send(AgentId(1), &event).is_ok())
         .count();
     assert_eq!(taken, 16);
     assert!(matches!(client.send(AgentId(1), &event), Err(Error::Busy)));
+}
+
+#[test]
+fn an_agent_whose_call_a_node_cannot_make_is_told_and_goes_on() {
+    let agent = AgentId(1);
+    // Its tenant has no endpoints.
+    let nodes = Nodes::start(0, &[(agent, &asker())]);
+    let mut client = Client::new(nodes.cluster.clone());
+    client.send(agent, b"go").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let told = loop {
+        if let Some(told) = client.state(agent).unwrap().remove("told") {
+            break told;
+        }
+        assert!(Instant::now() < deadline, "never told");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(told, "Dno configured endpoint");
 }

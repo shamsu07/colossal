@@ -15,7 +15,7 @@ fn job(template: &[u8], event: &[u8], replay: Vec<Step>, result: Option<&[u8]>) 
         state: State::new(),
         event: Event::Message(event.to_vec()),
         replay,
-        result: result.map(<[u8]>::to_vec),
+        response: result.map(|result| Response::Answer(result.to_vec())),
         time: 0,
         seed: [0; 32],
     }
@@ -31,7 +31,7 @@ fn resume(first: Step) -> Reply {
 
 fn first_step(request: &[u8]) -> Step {
     Step {
-        result: None,
+        response: None,
         time: 0,
         seed: [0; 32],
         status: Status::Waiting,
@@ -81,22 +81,31 @@ fn an_instance_sees_nothing_of_the_one_before_it() {
     }
 }
 
-/// A stand-in for the worker program, which runs `script` after saying it is ready.
+/// A stand-in for the worker program, which runs `script`.
 fn fake_worker(dir: &Path, script: &str) -> PathBuf {
     let program = dir.join("worker");
-    let ready = r"printf '\000\000\000\000\000\000\000\000'";
-    fs::write(&program, format!("#!/bin/sh\n{ready}; {script}\n")).unwrap();
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     program
 }
 
 #[test]
-fn a_worker_that_is_slow_to_start_is_waited_for() {
-    let dir = tempfile::tempdir().unwrap();
-    let program = fake_worker(dir.path(), "exec sleep 60");
-    let script = fs::read_to_string(&program).unwrap();
-    fs::write(&program, script.replace("printf", "sleep 3; printf")).unwrap();
-    Worker::start(&program).unwrap();
+fn a_worker_that_is_slow_to_start_holds_up_no_other() {
+    let (slow, quick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let answer = |attempt| format!("printf '{}'; exec sleep 60", done(attempt));
+    let mut workers = Workers::new(&fake_worker(
+        slow.path(),
+        &format!("sleep 1; {}", answer(1)),
+    ));
+    workers.cores = 2;
+    workers.start(step_for(1, 1)).unwrap();
+    workers.program = fake_worker(quick.path(), &answer(2));
+    assert_eq!(workers.run(step_for(2, 2)).unwrap().agent, AgentId(2));
+    assert_eq!(workers.busy().count(), 1, "the first is still starting");
+    while workers.answers.is_empty() {
+        workers.wait().unwrap();
+    }
+    assert_eq!(workers.take_answers()[0].agent, AgentId(1));
 }
 
 #[test]
@@ -171,6 +180,20 @@ fn warm_dispatch_respects_the_tenant_order_and_deadline() {
 }
 
 #[test]
+fn tenants_keep_their_idle_workers_until_there_are_too_many() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+    workers.cores = 1;
+    let tenants = u64::try_from(MAX_WORKERS).unwrap() + 1;
+    for tenant in 1..=tenants {
+        workers.start(step_for(tenant, tenant)).unwrap();
+        workers.running.get_mut(&TenantId(tenant)).unwrap()[0].out = None;
+    }
+    assert_eq!(workers.running.len(), MAX_WORKERS);
+    assert!(!workers.running.contains_key(&TenantId(1)));
+}
+
+#[test]
 fn only_a_single_running_step_gets_a_bounded_poll() {
     let dir = tempfile::tempdir().unwrap();
     let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
@@ -205,7 +228,7 @@ fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
     workers.enqueue(step_for(1, 1)).unwrap();
     workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
     assert_eq!(workers.attempt, 0);
-    assert_eq!(workers.capacity(), 1);
+    assert!(workers.room().fits(TenantId(1)));
 
     workers.step_time = Duration::ZERO;
     workers.dispatch().unwrap();
@@ -213,11 +236,11 @@ fn cold_starts_and_retries_keep_their_slots_until_dispatch() {
     assert_eq!(workers.retry.len(), 1);
     let now = Instant::now();
     assert_eq!(workers.lone_step_deadline(now, now + SECOND), None);
-    assert_eq!(workers.capacity(), 1);
-    workers.enqueue(step_for(2, 2)).unwrap();
+    assert!(workers.room().fits(TenantId(1)));
+    workers.enqueue(step_for(2, 1)).unwrap();
     workers.dispatch_warm(Instant::now() + STEP_TIME).unwrap();
     assert_eq!(workers.attempt, 1);
-    assert_eq!(workers.capacity(), 0);
+    assert!(!workers.room().fits(TenantId(1)));
 
     workers.dispatch().unwrap();
     assert_eq!(workers.attempt, 2);
@@ -233,8 +256,28 @@ fn a_step_waits_for_a_free_core_whichever_tenant_it_is_for() {
     workers.start(step_for(1, 1)).unwrap();
     workers.start(step_for(2, 2)).unwrap();
     assert_eq!((workers.busy().count(), workers.queue.len()), (1, 1));
-    assert_eq!(workers.capacity(), 0);
-    assert!(matches!(workers.start(step_for(3, 3)), Err(Error::Busy)));
+}
+
+#[test]
+fn a_tenant_whose_steps_fill_its_places_leaves_others_theirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workers = Workers::new(&fake_worker(dir.path(), "exec sleep 60"));
+    workers.cores = 1;
+    let steps = u64::try_from(MAX_STEPS).unwrap();
+    for step in 0..steps {
+        workers.start(step_for(step, step / 2)).unwrap();
+        if step % 2 == 1 {
+            let more = workers.start(step_for(steps, step / 2));
+            assert!(matches!(more, Err(Error::Busy)));
+        }
+    }
+    workers.start(step_for(steps, steps)).unwrap();
+    let more = workers.start(step_for(steps + 1, steps));
+    assert!(
+        matches!(more, Err(Error::Busy)),
+        "only its first gets in now"
+    );
+    assert_eq!(workers.busy().count(), 1);
 }
 
 pub(super) const SECOND: Duration = Duration::from_secs(1);

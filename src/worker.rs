@@ -26,7 +26,7 @@ use std::{fmt, mem, thread};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
-use crate::agent::{Answer, Event, Job, Status, Template, TenantId};
+use crate::agent::{Answer, Event, Job, Response, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{Reader, read_frame, write_frame};
 use crate::sandbox::{Sandbox, lock_down};
@@ -41,9 +41,15 @@ mod queue;
 use guest::{Compiled, Input, Live};
 use protocol::{MAX_ANSWER, MAX_REQUEST, Reply, decode_reply, encode_load, encode_run};
 use queue::Queue;
+pub(crate) use queue::Room;
 
 // One running and one queued wave, each with its own copies of state and history.
 const MAX_CORES: usize = 16;
+/// Processes at once, idle ones included. An idle one costs memory, but a tenant that lost its own
+/// waits for a new one to start and compile its agents again.
+const MAX_WORKERS: usize = 64;
+/// Steps running and waiting at once, beyond one for each tenant.
+const MAX_STEPS: usize = 64;
 const MAX_TEMPLATES: usize = 128;
 const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 const IDLE_TIME: Duration = Duration::from_secs(30);
@@ -121,10 +127,16 @@ impl Workers {
         }
     }
 
-    /// Keep at most one wave of jobs waiting behind the running wave. Until there is room
+    /// Keep at most one wave of a tenant's jobs waiting behind a running wave. Until there is room
     /// the runtime can leave the agent's state on disk.
-    pub(crate) fn capacity(&self) -> usize {
-        (2 * self.cores).saturating_sub(self.occupied())
+    pub(crate) fn room(&self) -> Room {
+        let mut room = Room::new(2 * self.cores, MAX_STEPS);
+        let running = self.busy().filter_map(|worker| worker.out.as_ref());
+        let jobs = running.map(|out| &out.job).chain(&self.retry);
+        for job in jobs.chain(self.queue.jobs()) {
+            room.take(job.tenant);
+        }
+        room
     }
 
     fn occupied(&self) -> usize {
@@ -138,7 +150,7 @@ impl Workers {
     }
 
     pub(crate) fn enqueue(&mut self, job: Job) -> Result<()> {
-        if self.capacity() == 0 {
+        if !self.room().fits(job.tenant) {
             return Err(Error::Busy);
         }
         self.queue.push(job);
@@ -191,7 +203,7 @@ impl Workers {
                     Ok(None) | Err(_) => {
                         fault = Some(Error::Worker {
                             agent: out.job.agent,
-                            reason: "worker stopped responding or broke the protocol twice",
+                            reason: "worker failed twice; its stderr may say why",
                         });
                     }
                 }
@@ -317,7 +329,7 @@ impl Workers {
 
     /// A burst across many tenants must not leave a process per tenant.
     fn make_room(&mut self) {
-        if self.running.values().map(Vec::len).sum::<usize>() < 2 * self.cores {
+        if self.running.values().map(Vec::len).sum::<usize>() < MAX_WORKERS {
             return;
         }
         let oldest = self
@@ -420,7 +432,6 @@ pub fn serve_worker() -> Result<()> {
     lock_down(Sandbox::Worker)?;
     let mut requests = io::stdin().lock();
     let mut answers = io::stdout().lock();
-    write_frame(&mut answers, &[])?;
     let mut templates = Vec::new();
     loop {
         let request = match read_frame(&mut requests, MAX_REQUEST as u64) {
@@ -455,7 +466,7 @@ fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
         state,
         event,
         replay,
-        result,
+        response,
         time,
         seed,
     } = protocol::decode_run(request)?;
@@ -475,21 +486,21 @@ fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
         });
     };
     for step in &replay {
-        let outcome = live.run(input(&event, step.result.as_deref()), step.time, step.seed);
-        if !outcome.is_ok_and(|(status, outputs)| status == step.status && outputs == step.outputs)
-        {
+        let outcome = live.run(input(&event, step.response.as_ref()), step.time, step.seed);
+        if !outcome.is_ok_and(|(status, outputs)| step.matches(status, &outputs)) {
             return Ok(Reply::Diverged);
         }
     }
     let (status, outputs) = live
-        .run(input(&event, result.as_deref()), time, seed)
+        .run(input(&event, response.as_ref()), time, seed)
         .unwrap_or((Status::Failed, Vec::new()));
     Ok(Reply::Outcome(status, outputs))
 }
 
-fn input<'a>(event: &'a Event, result: Option<&'a [u8]>) -> Input<'a> {
-    match (result, event) {
-        (Some(result), _) => Input::Result(result),
+fn input<'a>(event: &'a Event, response: Option<&'a Response>) -> Input<'a> {
+    match (response, event) {
+        (Some(Response::Answer(result)), _) => Input::Result(result),
+        (Some(Response::Failed(reason)), _) => Input::Failed(reason),
         (None, Event::Message(message)) => Input::Event(message),
         (None, Event::Bounced { handle, message }) => Input::Bounced {
             handle: *handle,

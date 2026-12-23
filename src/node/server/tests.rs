@@ -149,6 +149,7 @@ fn a_leader_sends_entries_while_its_disk_is_busy() {
     let (mut node, server, mut follower, _) = sender(dir.path());
     server.listener.set_nonblocking(true).unwrap();
     let mut client = TcpStream::connect(server.listener.local_addr().unwrap()).unwrap();
+    client.set_read_timeout(Some(SILENCE)).unwrap();
     let (finish, finished) = std::sync::mpsc::channel::<()>();
     let finished = std::sync::Mutex::new(finished);
     std::thread::scope(|scope| {
@@ -169,6 +170,8 @@ fn a_leader_sends_entries_while_its_disk_is_busy() {
                     }
                 }
             }
+            let reply = read_frame(&mut client, MAX_FRAME).unwrap();
+            assert_eq!(Reply::decode(&reply).unwrap(), Reply::Pending);
             drop(finish);
         });
         let stopped = Writer::run(
@@ -183,6 +186,48 @@ fn a_leader_sends_entries_while_its_disk_is_busy() {
         );
         assert!(matches!(stopped, Err(Error::Stopped)));
     });
+}
+
+#[test]
+fn a_client_hears_once_a_round_that_its_answer_is_to_come() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut node, mut server, _follower, _) = sender(dir.path());
+    server.listener.set_nonblocking(true).unwrap();
+    let address = server.listener.local_addr().unwrap();
+    let [mut granting, mut reading, mut sending, quiet] = [(); 4].map(|()| {
+        let client = TcpStream::connect(address).unwrap();
+        client.set_read_timeout(Some(SILENCE)).unwrap();
+        client
+    });
+    let grant = Request::Grant {
+        holder: AgentId(1),
+        target: AgentId(1),
+    };
+    let mut request = Vec::new();
+    write_frame(&mut request, &grant.encode()).unwrap();
+    granting.write_all(&request.repeat(2)).unwrap();
+    let read = Request::State(AgentId(1));
+    write_frame(&mut reading, &read.encode()).unwrap();
+    sending.write_all(&request[..9]).unwrap();
+    let deadline = Instant::now() + SILENCE;
+    while node.tokens < 3 || !server.accepted.values().any(Connection::is_receiving) {
+        assert!(Instant::now() < deadline);
+        server.wait(std::iter::empty(), deadline).unwrap();
+        server.receive(&mut node).unwrap();
+    }
+
+    server.send_pending(&node);
+    server.send_replies((1..=4).map(|id| (id, Reply::Done)));
+    let next = |mut client: &TcpStream| {
+        let frame = read_frame(&mut client, MAX_FRAME).unwrap();
+        Reply::decode(&frame).unwrap()
+    };
+    for client in [&granting, &reading, &sending] {
+        assert_eq!(next(client), Reply::Pending);
+    }
+    for client in [&granting, &reading, &sending, &quiet] {
+        assert_eq!(next(client), Reply::Done);
+    }
 }
 
 #[test]

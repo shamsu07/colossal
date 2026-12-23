@@ -59,6 +59,8 @@ nodes fail startup. A CA-issued certificate without a pin cannot send requests.
   certificate rotation, retains the key within the normal retry window.
   Never recycle principal numbers. Resolve outstanding plaintext requests
   before switching modes because their historical keys have no principal.
+- A client that hears nothing from a node for two seconds, during the handshake
+  or [after a request](semantics.md#network-and-retries), tries the next node.
 
 Configuration is read at startup. For a rotation or revocation, stop the
 cluster, replace the bindings consistently, restart the nodes and reconnect

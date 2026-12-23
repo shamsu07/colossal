@@ -1,24 +1,18 @@
-//! A child process the node speaks to in frames over its stdin and stdout, without waiting on it
-//! once it has started: the caller polls its pipes and moves bytes along when they are ready.
+//! A child process the node speaks to in frames over its stdin and stdout, without waiting on it:
+//! the caller polls its pipes and moves bytes along when they are ready.
 //!
-//! A child says it is ready with an empty frame once it has locked itself down. Until then it runs
-//! only our code. Bound the wait even if the process stalls before sending the complete header.
+//! Not even for its start, which can take a busy machine seconds and would cost a node its
+//! partitions. What it is sent meanwhile waits in its pipe, and it must lock itself down before it
+//! reads any of that.
 
 use std::io::{self, Read, Write};
 use std::iter;
-use std::path::Path;
 use std::process::{self, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
 
-use rustix::event::{self, PollFd, PollFlags, Timespec};
-use rustix::io::Errno;
+use rustix::event::{PollFd, PollFlags};
 
 use crate::record::put_bytes;
 use crate::{Error, Result};
-
-/// How long a child may take to say it is ready. One that fails says so at once by exiting, so only a
-/// busy machine takes longer, and giving up stops the node.
-const START_TIME: Duration = Duration::from_secs(10);
 
 pub(crate) struct Child {
     process: process::Child,
@@ -33,14 +27,14 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    /// Starts `command` with an empty environment, and waits until the child says it is ready.
+    /// Starts `command` with an empty environment.
     pub(crate) fn start(command: &mut Command) -> Result<Self> {
         let mut process = command
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut child = Self {
+        let child = Self {
             requests: process.stdin.take().expect("stdin is piped"),
             answers: process.stdout.take().expect("stdout is piped"),
             process,
@@ -52,42 +46,7 @@ impl Child {
         rustix::io::ioctl_fionbio(&child.requests, true)
             .and_then(|()| rustix::io::ioctl_fionbio(&child.answers, true))
             .map_err(io::Error::from)?;
-        if !child.ready(Instant::now() + START_TIME)? {
-            return Err(Error::Io(io::Error::other(format!(
-                "{} did not start; its stderr says why",
-                Path::new(command.get_program()).display()
-            ))));
-        }
         Ok(child)
-    }
-
-    fn ready(&mut self, deadline: Instant) -> io::Result<bool> {
-        let mut header = [0; 8];
-        let mut remaining = &mut header[..];
-        while !remaining.is_empty() {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return Ok(false);
-            };
-            let mut fds = [PollFd::new(&self.answers, PollFlags::IN)];
-            let timeout = Timespec::try_from(left).map_err(io::Error::other)?;
-            match event::poll(&mut fds, Some(&timeout)) {
-                Ok(0) => return Ok(false),
-                Ok(_) => {}
-                Err(Errno::INTR) => continue,
-                Err(err) => return Err(err.into()),
-            }
-            match self.answers.read(remaining) {
-                Ok(0) => return Ok(false),
-                Ok(n) => remaining = &mut remaining[n..],
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(header == [0; 8])
     }
 
     pub(crate) fn send(&mut self, frame: &[u8]) {

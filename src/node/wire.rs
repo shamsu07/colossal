@@ -4,6 +4,7 @@ use prost::Message as _;
 use raft::eraftpb::Message;
 
 use crate::agent::{AgentId, Handle, State, TenantId};
+use crate::gateway::Preview;
 use crate::partition::{Mail, Partition};
 use crate::record::{Reader, RequestId, put_bytes, put_letter, put_partition, put_rooms};
 use crate::{Error, Result};
@@ -18,6 +19,7 @@ mod request {
     pub(super) const STATE: u8 = 5;
     pub(super) const BLOCKED: u8 = 6;
     pub(super) const GRANT_ONCE: u8 = 7;
+    pub(super) const PREVIEW: u8 = 8;
 }
 
 /// The kind byte of a [`Reply`].
@@ -29,6 +31,8 @@ mod reply {
     pub(super) const FAILED: u8 = 4;
     pub(super) const UNKNOWN: u8 = 5;
     pub(super) const BUSY: u8 = 6;
+    pub(super) const PENDING: u8 = 7;
+    pub(super) const PREVIEW: u8 = 8;
 }
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -56,6 +60,12 @@ pub enum Request {
     },
     /// See [`Client::state`](super::Client::state).
     State(AgentId),
+    /// See [`Client::preview`](super::Client::preview).
+    Preview {
+        agent: AgentId,
+        stream: u64,
+        from: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +80,12 @@ pub enum Reply {
     Unknown,
     /// See [`Error::Busy`](crate::Error::Busy).
     Busy,
+    /// The answer is still to come. Only [`Node::serve`](super::Node::serve) says so, every half
+    /// second, so that a client can tell a node that is slow from one that is gone, as with gRPC's
+    /// keepalive.
+    Pending,
+    /// `None` if nothing has come of a reply that the agent waits for.
+    Preview(Option<Preview>),
 }
 
 impl Request {
@@ -77,7 +93,13 @@ impl Request {
     pub(super) fn client_frame(frame: &[u8]) -> bool {
         matches!(
             frame.first(),
-            Some(&(request::SEND | request::GRANT | request::STATE | request::GRANT_ONCE))
+            Some(
+                &(request::SEND
+                    | request::GRANT
+                    | request::STATE
+                    | request::GRANT_ONCE
+                    | request::PREVIEW)
+            )
         )
     }
 
@@ -153,6 +175,16 @@ impl Request {
                 out.push(request::STATE);
                 out.extend(agent.0.to_le_bytes());
             }
+            Self::Preview {
+                agent,
+                stream,
+                from,
+            } => {
+                out.push(request::PREVIEW);
+                for field in [agent.0, *stream, *from] {
+                    out.extend(field.to_le_bytes());
+                }
+            }
         }
         out
     }
@@ -199,6 +231,11 @@ impl Request {
                 holder: AgentId(frame.u64()?),
                 target: AgentId(frame.u64()?),
             },
+            request::PREVIEW => Self::Preview {
+                agent: AgentId(frame.u64()?),
+                stream: frame.u64()?,
+                from: frame.u64()?,
+            },
             _ => return Err(corrupt("request kind")),
         })
     }
@@ -230,6 +267,13 @@ impl Reply {
             }
             Self::Unknown => out.push(reply::UNKNOWN),
             Self::Busy => out.push(reply::BUSY),
+            Self::Pending => out.push(reply::PENDING),
+            Self::Preview(preview) => {
+                out.push(reply::PREVIEW);
+                if let Some(preview) = preview {
+                    preview.encode(&mut out);
+                }
+            }
         }
         out
     }
@@ -253,6 +297,9 @@ impl Reply {
             reply::FAILED => Self::Failed(String::from_utf8_lossy(frame.0).into_owned()),
             reply::UNKNOWN => Self::Unknown,
             reply::BUSY => Self::Busy,
+            reply::PENDING => Self::Pending,
+            reply::PREVIEW if frame.0.is_empty() => Self::Preview(None),
+            reply::PREVIEW => Self::Preview(Some(Preview::decode(&mut frame)?)),
             _ => return Err(corrupt("reply kind")),
         })
     }

@@ -229,6 +229,29 @@ fn a_leader_keeps_what_a_follower_needs_after_its_snapshot() {
 }
 
 #[test]
+fn a_follower_that_was_stopped_answers_all_its_heartbeats_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut nodes, _disks) = elected(dir.path());
+    let (mut leader, mut follower) = (nodes.remove(&1).unwrap(), nodes.remove(&3).unwrap());
+    for token in 1..=10 {
+        leader.read_index(token);
+    }
+    leader.advance();
+    let mut heartbeats = leader.take_messages(false);
+    heartbeats.retain(|message| message.to == 3);
+    assert_eq!(heartbeats.len(), 10);
+    for heartbeat in heartbeats {
+        follower.receive(heartbeat).unwrap();
+        follower.advance();
+    }
+    let mut answers = follower.take_messages(false);
+    assert_eq!(answers.len(), 1);
+    leader.receive(answers.remove(0)).unwrap();
+    leader.advance();
+    assert_eq!(leader.confirmed_read(), 10);
+}
+
+#[test]
 fn elections_have_reproducible_independent_streams_per_partition() {
     let draws = |group| {
         let mut node = Replica::new(Saved::default(), 1, &MEMBERS, group).unwrap();

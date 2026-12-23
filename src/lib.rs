@@ -26,8 +26,9 @@
 //! talks to other nodes, and to [`Client`]s, over TCP.
 //!
 //! [`replay`] checks the journal and its archive offline. A replica that installed a peer
-//! snapshot can have a gap. Check the reported gap, committed index and last index before
-//! treating matching steps as evidence for a whole run.
+//! snapshot can have a gap, and one that deleted its oldest history has nothing to replay. Check the
+//! reported gap, committed index and last index before treating matching steps as evidence for a
+//! whole run.
 
 mod agent;
 mod child;
@@ -48,7 +49,7 @@ mod worker;
 
 pub use agent::{AgentId, Answer, Call, CallId, Handle, Job, State, Template, TenantId};
 pub use error::{Error, Result};
-pub use gateway::{Gateways, serve_gateway};
+pub use gateway::{Gateways, Preview, serve_gateway};
 pub use maintenance::{backup, restore};
 pub use node::{Client, Cluster, Node, Reply, Request};
 pub use partition::{Letter, Mail, Partition};

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use super::Usage;
 use super::apply::apply;
 use super::requests::{Requests, digest_of};
 use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
@@ -35,7 +36,8 @@ pub struct Replay {
     /// The steps that ran to another outcome than the one journaled, in the order they were
     /// journaled.
     pub diverged: Vec<Divergence>,
-    /// The first entry the history lacks, if it has a gap. Nothing after it ran again.
+    /// The first entry the history lacks, if it has a gap. Nothing after it ran again. It is 1 if
+    /// the node deleted its oldest history.
     pub gap: Option<u64>,
 }
 
@@ -70,7 +72,8 @@ impl fmt::Display for Divergence {
 /// Reads the journal and its archive without writing, so it can replay a stopped node's journal,
 /// or a copy. A node that took a leader's snapshot in place of entries it lacked has a gap in its
 /// history there, and replay stops at it, since the snapshot holds the leader's state as it was
-/// when sent, not as of the snapshot's last entry.
+/// when sent, not as of the snapshot's last entry. For a node that deleted its oldest history (see
+/// [`Node::keep_history`](crate::Node::keep_history)) nothing runs.
 pub fn replay(
     path: &Path,
     partition: Partition,
@@ -83,8 +86,8 @@ pub fn replay(
     });
     let mut agents: HashMap<_, _> = agents.collect();
     let mut requests = Requests::default();
-    // What is queued, which only admission needs.
-    let mut backlog = 0;
+    // Only admission needs these.
+    let (mut backlog, mut usage) = (0, Usage::default());
     let mut replay = Replay::default();
     let mut bindings = HashMap::new();
     let history = journal::history(path, partition.depth, partition.prefix, |entry| {
@@ -122,10 +125,11 @@ pub fn replay(
             let Some((agent, state)) = agents.get_mut(&id) else {
                 continue;
             };
-            if let AgentRecord::Step(step) | AgentRecord::Rejected(step) = &record {
-                let job = agent.redo(step, state.clone()).ok_or_else(|| {
-                    Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
-                })?;
+            if let AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) = &record {
+                let idle =
+                    || Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index));
+                let step = agent.restore(ran.clone()).ok_or_else(idle)?;
+                let job = agent.redo(&step, state.clone()).ok_or_else(idle)?;
                 let replayed = if bindings.get(&id) == Some(&agent.binding()) {
                     replay.steps += 1;
                     match workers.run(job) {
@@ -142,12 +146,12 @@ pub fn replay(
                     replay.diverged.push(Divergence {
                         agent: id,
                         index: entry.index,
-                        journaled: (step.status, step.outputs.clone()),
+                        journaled: (step.status, step.outputs),
                         replayed,
                     });
                 }
             }
-            state.extend(apply(agent, record, &mut backlog));
+            state.extend(apply(agent, record, &mut backlog, &mut usage));
         }
         replay.entries += 1;
         Ok(())
