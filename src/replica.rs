@@ -19,9 +19,8 @@
 //! The replica draws them again from a stream per node and partition, so that a simulated run is
 //! the same every time its seed runs, without aligning all the groups' elections.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::mem;
-use std::sync::Arc;
 
 use raft::eraftpb::{
     ConfState, Entry, HardState, Message, MessageType, Snapshot, SnapshotMetadata,
@@ -34,6 +33,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use slog::{Discard, Logger, o};
 
+pub(crate) use self::log::Covered;
 use self::log::Log;
 use crate::journal::{Saved, Write};
 use crate::{Error, Result};
@@ -45,6 +45,9 @@ const ELECTION_TICKS: usize = 10;
 /// 256 by default, more than a connection buffers or a follower takes while its disk is busy
 /// (`READ_AHEAD` in `node::server`), and an append lost there costs a heartbeat and a round trip.
 const WINDOW: usize = 16;
+/// How much a leader keeps in memory for a follower that is being sent a snapshot. A partition that
+/// logs more than this meanwhile sends another.
+const MAX_TRIMMED: usize = 256 << 20;
 
 /// The exact boundary handed to the journal. Later Ready records can arrive
 /// before the disk reports success, including a replacement snapshot.
@@ -81,6 +84,9 @@ pub(crate) struct Replica {
     outbox: Vec<Message>,
     /// Snapshots to send, held until the caller fills them in.
     snapshots: Vec<Message>,
+    /// The followers that were sent a snapshot and lack entries trimmed since, each with the last
+    /// entry that it has or that its snapshot covers.
+    recovering: BTreeMap<u64, u64>,
     random: ChaCha20Rng,
     /// raft-rs draws a new timeout whenever its term or role changes, so the replica does too.
     drawn: Option<(u64, StateRole)>,
@@ -139,6 +145,7 @@ impl Replica {
             held: Vec::new(),
             outbox: Vec::new(),
             snapshots: Vec::new(),
+            recovering: BTreeMap::new(),
             random,
             drawn: None,
         })
@@ -258,6 +265,7 @@ impl Replica {
             let status = if success {
                 SnapshotStatus::Finish
             } else {
+                self.recovering.remove(&peer);
                 SnapshotStatus::Failure
             };
             self.node.report_snapshot(peer, status);
@@ -393,6 +401,7 @@ impl Replica {
                         "snapshot for peer {} exceeds the transfer limit",
                         message.to
                     );
+                    self.recovering.remove(&message.to);
                     self.node
                         .report_snapshot(message.to, SnapshotStatus::Failure);
                 }
@@ -405,6 +414,8 @@ impl Replica {
     fn send(&mut self, messages: Vec<Message>) {
         for message in messages {
             if message.msg_type() == MessageType::MsgSnapshot {
+                let covered = message.get_snapshot().get_metadata().index;
+                self.recovering.insert(message.to, covered);
                 self.snapshots.push(message);
             } else {
                 self.outbox.push(message);
@@ -453,11 +464,29 @@ impl Replica {
     }
 
     /// The entries that a snapshot through `index` covers, which this replica has applied. raft-rs
-    /// may read entries after what it has applied again. Next come those that the last compaction
-    /// trimmed, which the log has no more use for. Freeing them takes milliseconds, so the caller
-    /// can do it elsewhere.
-    pub(crate) fn cover(&mut self, index: u64) -> [Arc<Vec<Entry>>; 2] {
-        self.node.mut_store().cover(index)
+    /// may read entries after what it has applied again. Compacting then trims them.
+    pub(crate) fn cover(&mut self, index: u64) -> Covered {
+        let unneeded = self.unneeded();
+        self.node.mut_store().cover(index, unneeded)
+    }
+
+    /// The last of the trimmed entries that every follower has. The copy of a large partition takes
+    /// longer than the log does to outgrow its snapshot. Without what compactions trim meanwhile, a
+    /// follower would need another copy, and never catch up.
+    fn unneeded(&mut self) -> u64 {
+        let leads = self.is_leader();
+        let log = self.node.store();
+        let start = log.first() - 1;
+        let peers = self.node.raft.prs();
+        self.recovering.retain(|&id, reached| {
+            let matched = peers.get(id).map_or(0, |peer| peer.matched);
+            *reached = matched.max(*reached);
+            leads && *reached >= log.freed.0 && matched < start
+        });
+        if log.trimmed_bytes >= MAX_TRIMMED {
+            return start;
+        }
+        self.recovering.values().copied().min().unwrap_or(start)
     }
 
     /// Replaces the entries through `index`, the last ones covered, with `state`: what they built.

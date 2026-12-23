@@ -1,6 +1,7 @@
 //! The log as raft-rs reads it: the snapshot it starts from and the entries after it, as the
 //! journal holds them once the replica's writes are durable.
 
+use std::collections::VecDeque;
 use std::mem;
 use std::sync::Arc;
 
@@ -11,9 +12,13 @@ pub(super) struct Log {
     /// As the journal held it when the replica opened, which is the only time raft-rs reads it.
     pub(super) state: RaftState,
     pub(super) snapshot: Snapshot,
-    /// What the last compaction trimmed, until the next one starts. A follower that is behind by less
-    /// catches up from these rather than from a copy of the whole store.
-    trimmed: Arc<Vec<Entry>>,
+    /// The index and term of the last entry no longer in memory.
+    pub(super) freed: (u64, u64),
+    /// What each compaction trimmed, until the next one starts and no follower needs it. One that is
+    /// behind by less catches up from these rather than from a copy of the whole store.
+    trimmed: VecDeque<Arc<Vec<Entry>>>,
+    /// What the data of those entries adds up to.
+    pub(super) trimmed_bytes: usize,
     /// The first entries after the snapshot, while a checkpoint shares them.
     covered: Arc<Vec<Entry>>,
     /// The entries after those.
@@ -22,13 +27,27 @@ pub(super) struct Log {
     pub(super) bytes: usize,
 }
 
+/// See [`Replica::cover`](super::Replica::cover).
+pub(crate) struct Covered {
+    pub(crate) entries: Arc<Vec<Entry>>,
+    /// What the log has no more use for. Freeing it takes milliseconds.
+    pub(crate) unused: Vec<Arc<Vec<Entry>>>,
+}
+
+fn bytes(entries: &[Entry]) -> usize {
+    entries.iter().map(|entry| entry.data.len()).sum()
+}
+
 impl Log {
     pub(super) fn new(state: RaftState, snapshot: Snapshot, entries: Vec<Entry>) -> Self {
+        let covered = snapshot.get_metadata();
         Self {
             state,
-            bytes: entries.iter().map(|entry| entry.data.len()).sum(),
+            bytes: bytes(&entries),
+            freed: (covered.index, covered.term),
             snapshot,
-            trimmed: Arc::default(),
+            trimmed: VecDeque::new(),
+            trimmed_bytes: 0,
             covered: Arc::default(),
             entries,
         }
@@ -50,48 +69,50 @@ impl Log {
         if let Some(first) = entries.first() {
             let replaced = self.entries.drain(self.position(first.index)..);
             self.bytes -= replaced.map(|entry| entry.data.len()).sum::<usize>();
-            self.bytes += entries.iter().map(|entry| entry.data.len()).sum::<usize>();
+            self.bytes += bytes(entries);
             self.entries.extend_from_slice(entries);
         }
     }
 
-    /// See [`Replica::cover`](super::Replica::cover).
-    pub(super) fn cover(&mut self, index: u64) -> [Arc<Vec<Entry>>; 2] {
+    /// See [`Replica::cover`](super::Replica::cover). No one needs the entries through `unneeded`.
+    pub(super) fn cover(&mut self, index: u64, unneeded: u64) -> Covered {
         let rest = self.entries.split_off(self.position(index + 1));
         self.covered = Arc::new(mem::replace(&mut self.entries, rest));
-        [self.covered.clone(), mem::take(&mut self.trimmed)]
+        let mut unused = Vec::new();
+        while let Some(last) = self.trimmed.front().and_then(|entries| entries.last())
+            && last.index <= unneeded
+        {
+            self.freed = (last.index, last.term);
+            unused.extend(self.trimmed.pop_front());
+        }
+        self.trimmed_bytes -= unused.iter().map(|entries| bytes(entries)).sum::<usize>();
+        Covered {
+            entries: self.covered.clone(),
+            unused,
+        }
     }
 
     /// Replaces the entries last covered with `snapshot`.
     pub(super) fn compact(&mut self, snapshot: Snapshot) {
-        self.trimmed = mem::take(&mut self.covered);
-        let trimmed = self.trimmed.iter().map(|entry| entry.data.len());
-        self.bytes -= trimmed.sum::<usize>();
+        let trimmed = mem::take(&mut self.covered);
+        self.trimmed_bytes += bytes(&trimmed);
+        self.bytes -= bytes(&trimmed);
+        self.trimmed.push_back(trimmed);
         self.snapshot = snapshot;
-    }
-
-    /// The first entry still in memory.
-    fn oldest(&self) -> u64 {
-        self.trimmed
-            .first()
-            .map_or(self.first(), |entry| entry.index)
     }
 
     /// The entries still in memory from `index` on.
     fn from(&self, index: u64) -> raft::Result<impl Iterator<Item = &Entry>> {
-        let position = index.checked_sub(self.oldest());
+        let position = index.checked_sub(self.freed.0 + 1);
         let position = position.ok_or(raft::Error::Store(StorageError::Compacted))?;
         let position = usize::try_from(position).expect("the log fits in memory");
-        let entries = self.trimmed.iter().chain(&*self.covered);
+        let trimmed = self.trimmed.iter().flat_map(|entries| entries.iter());
+        let entries = trimmed.chain(&*self.covered);
         Ok(entries.chain(&self.entries).skip(position))
     }
 
     pub(super) fn restore(&mut self, snapshot: Snapshot) {
-        self.trimmed = Arc::default();
-        self.covered = Arc::default();
-        self.entries.clear();
-        self.bytes = 0;
-        self.snapshot = snapshot;
+        *self = Self::new(self.state.clone(), snapshot, Vec::new());
     }
 }
 
@@ -124,9 +145,8 @@ impl Storage for Log {
     }
 
     fn term(&self, index: u64) -> raft::Result<u64> {
-        let covered = self.snapshot.get_metadata();
-        if index == covered.index {
-            return Ok(covered.term);
+        if index == self.freed.0 {
+            return Ok(self.freed.1);
         }
         let entry = self.from(index)?.next();
         entry
@@ -135,7 +155,7 @@ impl Storage for Log {
     }
 
     fn first_index(&self) -> raft::Result<u64> {
-        Ok(self.oldest())
+        Ok(self.freed.0 + 1)
     }
 
     fn last_index(&self) -> raft::Result<u64> {

@@ -182,54 +182,49 @@ fn random_faults_never_change_a_committed_entry() {
 #[test]
 fn a_follower_behind_by_one_compaction_needs_no_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
-    for id in MEMBERS {
-        let (replica, disk) = open(dir.path(), id, &[]);
-        nodes.insert(id, replica);
-        disks.insert(id, disk);
-    }
-    nodes.get_mut(&1).unwrap().campaign().unwrap();
-    deliver_all(&mut nodes, &mut disks, &mut Vec::new());
-
+    let (mut nodes, mut disks) = elected(dir.path());
     for (compactions, needs_snapshot) in [(1, false), (2, true)] {
-        let mut away = nodes.remove(&3).unwrap();
-        for _ in 0..compactions {
-            for _ in 0..3 {
-                let leader = nodes.get_mut(&1).unwrap();
-                leader.propose(b"entry".to_vec()).unwrap();
-                let mut network = Vec::new();
-                advance(&mut nodes, &mut disks, &mut network, None);
-                while let Some(message) = network.pop() {
-                    if let Some(node) = nodes.get_mut(&message.to) {
-                        node.receive(message).unwrap();
-                    }
-                    advance(&mut nodes, &mut disks, &mut network, None);
-                }
-            }
-            let leader = nodes.get_mut(&1).unwrap();
-            leader.cover(leader.applied());
-            leader.compact(leader.applied(), Vec::new()).unwrap();
-        }
-        away.advance();
+        let away = nodes.remove(&3).unwrap();
+        compact(&mut nodes, &mut disks, compactions);
         nodes.insert(3, away);
-
-        let mut snapshots = 0;
-        for _ in 0..5 {
-            nodes.get_mut(&1).unwrap().tick();
-            let mut network = Vec::new();
-            advance(&mut nodes, &mut disks, &mut network, None);
-            while let Some(message) = network.pop() {
-                snapshots += usize::from(message.msg_type() == MessageType::MsgSnapshot);
-                nodes
-                    .get_mut(&message.to)
-                    .unwrap()
-                    .receive(message)
-                    .unwrap();
-                advance(&mut nodes, &mut disks, &mut network, None);
-            }
+        let snapshots = catch_up(&mut nodes, &mut disks);
+        assert_eq!(!snapshots.is_empty(), needs_snapshot);
+        for snapshot in snapshots {
+            nodes.get_mut(&3).unwrap().receive(snapshot).unwrap();
         }
+        assert!(catch_up(&mut nodes, &mut disks).is_empty());
         assert_eq!(nodes[&3].applied(), nodes[&1].applied());
-        assert_eq!(snapshots > 0, needs_snapshot);
+    }
+}
+
+#[test]
+fn a_leader_keeps_what_a_follower_needs_after_its_snapshot() {
+    for (trimmed_bytes, needs_another) in [(0, false), (MAX_TRIMMED, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut nodes, mut disks) = elected(dir.path());
+        let away = nodes.remove(&3).unwrap();
+        compact(&mut nodes, &mut disks, 2);
+        nodes.insert(3, away);
+        let snapshot = catch_up(&mut nodes, &mut disks).pop().unwrap();
+
+        let away = nodes.remove(&3).unwrap();
+        compact(&mut nodes, &mut disks, 2);
+        nodes.get_mut(&1).unwrap().node.mut_store().trimmed_bytes += trimmed_bytes;
+        compact(&mut nodes, &mut disks, 1);
+        if !needs_another {
+            let covered = snapshot.get_snapshot().get_metadata().index;
+            assert_eq!(nodes[&1].node.store().freed.0, covered);
+        }
+        nodes.insert(3, away);
+        nodes.get_mut(&3).unwrap().receive(snapshot).unwrap();
+        let another = catch_up(&mut nodes, &mut disks);
+        assert_eq!(!another.is_empty(), needs_another);
+        if !needs_another {
+            assert_eq!(nodes[&3].applied(), nodes[&1].applied());
+            compact(&mut nodes, &mut disks, 1);
+            let leader = nodes.get_mut(&1).unwrap();
+            assert_eq!(leader.node.store().freed.0, leader.applied() - 3);
+        }
     }
 }
 
@@ -241,6 +236,62 @@ fn elections_have_reproducible_independent_streams_per_partition() {
     };
     assert_eq!(draws(0), draws(0));
     assert_ne!(draws(0), draws(1));
+}
+
+type Nodes = BTreeMap<u64, Replica>;
+type Disks = BTreeMap<u64, Disk>;
+
+/// Three nodes, of which node 1 leads.
+fn elected(dir: &Path) -> (Nodes, Disks) {
+    let (mut nodes, mut disks) = (Nodes::new(), Disks::new());
+    for id in MEMBERS {
+        let (replica, disk) = open(dir, id, &[]);
+        nodes.insert(id, replica);
+        disks.insert(id, disk);
+    }
+    nodes.get_mut(&1).unwrap().campaign().unwrap();
+    exchange(&mut nodes, &mut disks);
+    (nodes, disks)
+}
+
+/// Has the leader compact its log after every three entries, this many times.
+fn compact(nodes: &mut Nodes, disks: &mut Disks, times: usize) {
+    for _ in 0..times {
+        for _ in 0..3 {
+            let leader = nodes.get_mut(&1).unwrap();
+            leader.propose(b"entry".to_vec()).unwrap();
+            exchange(nodes, disks);
+        }
+        let leader = nodes.get_mut(&1).unwrap();
+        leader.cover(leader.applied());
+        leader.compact(leader.applied(), Vec::new()).unwrap();
+    }
+}
+
+/// Gives node 1 time to send the others what they lack. Returns the snapshots, undelivered.
+fn catch_up(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
+    let mut snapshots = Vec::new();
+    for _ in 0..5 {
+        nodes.get_mut(&1).unwrap().tick();
+        snapshots.extend(exchange(nodes, disks));
+    }
+    snapshots
+}
+
+/// Delivers what the nodes send each other, except snapshots, which it returns.
+fn exchange(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
+    let (mut network, mut snapshots) = (Vec::new(), Vec::new());
+    loop {
+        advance(nodes, disks, &mut network, None);
+        let Some(message) = network.pop() else {
+            return snapshots;
+        };
+        if message.msg_type() == MessageType::MsgSnapshot {
+            snapshots.push(message);
+        } else if let Some(node) = nodes.get_mut(&message.to) {
+            node.receive(message).unwrap();
+        }
+    }
 }
 
 /// What a stand-in for the runtime builds from `entries`: their data, in order.

@@ -21,16 +21,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
 use std::{fmt, mem};
 
-use raft::eraftpb::{Entry, Message, MessageType};
+use raft::eraftpb::{Message, MessageType};
 
 use crate::agent::{Agent, AgentId, Call, State, Template, TenantId};
 use crate::journal::{Archive, Journal, Saved, Write};
 use crate::partition::{Channels, Mail, Partition};
 use crate::record::{AgentRecord, Batch};
-use crate::replica::Replica;
+use crate::replica::{Covered, Replica};
 use crate::store::{self, Stage, Store, Unsynced};
 use crate::{Error, Result};
 
@@ -143,10 +142,7 @@ pub(crate) struct Checkpoint {
     snapshot: Batch,
     /// The retry window, which `sync` moves to the snapshot.
     requests: Recent,
-    /// What the snapshot covers.
-    entries: Arc<Vec<Entry>>,
-    /// What the log has no more use for, for `sync` to free.
-    trimmed: Arc<Vec<Entry>>,
+    covered: Covered,
     store: Unsynced,
     archive: Archive,
 }
@@ -159,8 +155,8 @@ impl Checkpoint {
         }
         self.store
             .sync(self.start, self.index, self.snapshot.as_bytes())?;
-        self.trimmed = Arc::default();
-        self.archive.append(&self.entries)
+        self.covered.unused.clear();
+        self.archive.append(&self.covered.entries)
     }
 }
 
