@@ -20,17 +20,17 @@ fn a_step_holds_no_more_outputs_than_a_worker_may_return() {
 }
 
 fn sample() -> Vec<Record> {
-    let waiting = Step {
-        result: None,
+    let waiting = Ran {
         time: 1_700_000_000_000_000_000,
         seed: [7; 32],
+        shared: 3,
         status: Status::Waiting,
         outputs: vec![Output::Call(b"amount".to_vec())],
     };
-    let done = Step {
-        result: Some(b"1".to_vec()),
+    let done = Ran {
         time: 1_700_000_000_500_000_000,
         seed: [9; 32],
+        shared: 0,
         status: Status::Done,
         outputs: vec![
             Output::Put {
@@ -56,7 +56,7 @@ fn sample() -> Vec<Record> {
                 message: b"counted".to_vec(),
             }),
         ),
-        Record::Agent(AgentId(1), AgentRecord::Step(waiting)),
+        Record::Agent(AgentId(1), AgentRecord::Ran(waiting)),
         Record::Agent(
             AgentId(2),
             AgentRecord::Grant {
@@ -65,7 +65,7 @@ fn sample() -> Vec<Record> {
                 tenant: TenantId(1),
             },
         ),
-        Record::Agent(AgentId(2), AgentRecord::Step(done.clone())),
+        Record::Agent(AgentId(2), AgentRecord::Ran(done.clone())),
         Record::Agent(AgentId(2), AgentRecord::Rejected(done)),
         Record::Sent {
             sender: AgentId(2),
@@ -105,7 +105,15 @@ fn sample() -> Vec<Record> {
 
 /// Records found only in snapshots.
 fn snapshot_sample(elsewhere: Partition) -> Vec<Record> {
+    let step = Step {
+        result: Some(b"1".to_vec()),
+        time: 1_700_000_000_500_000_000,
+        seed: [9; 32],
+        status: Status::Waiting,
+        outputs: vec![Output::Called([5; 32])],
+    };
     vec![
+        Record::Agent(AgentId(1), AgentRecord::Step(step)),
         Record::Agent(
             AgentId(1),
             AgentRecord::State(State::from([("count".into(), "1".into())])),
@@ -218,10 +226,26 @@ fn records_decode_as_they_were_encoded() {
 #[test]
 fn the_encoding_never_changes() {
     let bytes = encode(&sample());
-    assert_eq!(
-        (bytes.len(), crc32fast::hash(&bytes)),
-        (1190, 3_680_759_788)
-    );
+    assert_eq!((bytes.len(), crc32fast::hash(&bytes)), (1294, 889_088_781));
+}
+
+#[test]
+fn a_step_that_an_older_log_rejected_still_reads() {
+    let step = Step {
+        result: None,
+        time: 5,
+        seed: [7; 32],
+        status: Status::Waiting,
+        outputs: vec![Output::Call(b"amount".to_vec())],
+    };
+    let mut batch = Batch::default();
+    batch.append(kind::OLD_REJECTED, |out| {
+        put_u64s(out, [1]);
+        encode_step(out, &step);
+    });
+    let aborted = AgentRecord::Step(step.abort());
+    let decoded = decode(batch.as_bytes()).unwrap();
+    assert_eq!(decoded, [Record::Agent(AgentId(1), aborted)]);
 }
 
 #[test]

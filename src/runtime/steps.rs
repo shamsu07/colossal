@@ -101,16 +101,16 @@ impl Runtime {
             && (!agent.fits_history(&step)
                 || self.usage.histories + step.footprint() > MAX_HISTORIES))
             || (messages > 0 && queued - freed + messages > MAX_QUEUE - MAX_BACKLOG);
+        let ran = agent.shorten(&step);
         let step = if rejected {
             // The worker outcome still belongs to replay. Never publish an effect or
             // commit writes from a step the partition lacked room to keep.
-            self.batch.append_rejected(id, &step);
+            self.batch.append_rejected(id, &ran);
             step.abort()
         } else {
-            self.batch.append_step(id, &step);
+            self.batch.append_ran(id, &ran);
             step
         };
-        self.usage.step(agent, &step);
         let sender = (id, agent.tenant());
         let sent: Vec<_> = step
             .messages()
@@ -120,7 +120,7 @@ impl Runtime {
             })
             .collect();
         let backlog = self.backlog.entry(agent.tenant()).or_default();
-        let writes = settle(agent, step, backlog);
+        let writes = settle(agent, step, backlog, &mut self.usage);
         self.unproposed
             .extend(agent.releasable().map(Release::Call));
         self.wake(id);

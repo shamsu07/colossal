@@ -479,8 +479,7 @@ fn run(templates: &[Option<Compiled>], request: Reader<'_>) -> Result<Reply> {
     };
     for step in &replay {
         let outcome = live.run(input(&event, step.result.as_deref()), step.time, step.seed);
-        if !outcome.is_ok_and(|(status, outputs)| status == step.status && outputs == step.outputs)
-        {
+        if !outcome.is_ok_and(|(status, outputs)| step.matches(status, &outputs)) {
             return Ok(Reply::Diverged);
         }
     }

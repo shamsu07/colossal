@@ -1,13 +1,15 @@
 use super::*;
 
 #[test]
-fn a_profile_one_binding_cannot_run_with_different_limits() {
-    let old: [u8; 32] = Sha256::new()
-        .chain_update(b"colossal/wasmtime-51.0.1/profile-1\0")
-        .chain_update(b"module")
-        .finalize()
-        .into();
-    assert_ne!(Template::new(b"module").revision(), old);
+fn a_binding_to_an_earlier_profile_cannot_run_with_different_limits() {
+    for profile in 1..=2 {
+        let old: [u8; 32] = Sha256::new()
+            .chain_update(format!("colossal/wasmtime-51.0.1/profile-{profile}\0"))
+            .chain_update(b"module")
+            .finalize()
+            .into();
+        assert_ne!(Template::new(b"module").revision(), old);
+    }
 }
 
 fn agent() -> Agent {
@@ -71,6 +73,11 @@ fn a_step_that_breaks_the_rules_fails() {
         (Status::Done, vec![send(8)], Status::Failed),
         (Status::Waiting, vec![], Status::Failed),
         (Status::Waiting, vec![call(), call()], Status::Failed),
+        (
+            Status::Waiting,
+            vec![call(), Output::Called([0; 32])],
+            Status::Failed,
+        ),
         (Status::Done, vec![call()], Status::Failed),
     ];
     for (status, outputs, journaled) in cases {

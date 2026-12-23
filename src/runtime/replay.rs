@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use super::Usage;
 use super::apply::apply;
 use super::requests::{Requests, digest_of};
 use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
@@ -83,8 +84,8 @@ pub fn replay(
     });
     let mut agents: HashMap<_, _> = agents.collect();
     let mut requests = Requests::default();
-    // What is queued, which only admission needs.
-    let mut backlog = 0;
+    // Only admission needs these.
+    let (mut backlog, mut usage) = (0, Usage::default());
     let mut replay = Replay::default();
     let mut bindings = HashMap::new();
     let history = journal::history(path, partition.depth, partition.prefix, |entry| {
@@ -122,10 +123,11 @@ pub fn replay(
             let Some((agent, state)) = agents.get_mut(&id) else {
                 continue;
             };
-            if let AgentRecord::Step(step) | AgentRecord::Rejected(step) = &record {
-                let job = agent.redo(step, state.clone()).ok_or_else(|| {
-                    Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index))
-                })?;
+            if let AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) = &record {
+                let idle =
+                    || Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index));
+                let step = agent.restore(ran.clone()).ok_or_else(idle)?;
+                let job = agent.redo(&step, state.clone()).ok_or_else(idle)?;
                 let replayed = if bindings.get(&id) == Some(&agent.binding()) {
                     replay.steps += 1;
                     match workers.run(job) {
@@ -142,12 +144,12 @@ pub fn replay(
                     replay.diverged.push(Divergence {
                         agent: id,
                         index: entry.index,
-                        journaled: (step.status, step.outputs.clone()),
+                        journaled: (step.status, step.outputs),
                         replayed,
                     });
                 }
             }
-            state.extend(apply(agent, record, &mut backlog));
+            state.extend(apply(agent, record, &mut backlog, &mut usage));
         }
         replay.entries += 1;
         Ok(())

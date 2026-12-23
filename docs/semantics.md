@@ -61,7 +61,7 @@ Each startup handshake can still block the next turn for up to ten seconds, and 
 takes longer stops the node.
 Each run or replay step has a ten-second host deadline in addition to guest fuel.
 Limits include 16 MiB per module, 64 MiB of guest linear memory, 4,096 outputs per step and
-an 8 MiB encoded answer. Execution profile 2 limits final state and open history to 16 MiB
+an 8 MiB encoded answer. Execution profile 3 limits final state and open history to 16 MiB
 each and requires an invocation to finish by step 64. A budget rejection terminates that
 invocation and preserves the evidence for replay. See [execution limits](limits.md).
 

@@ -17,6 +17,11 @@ release will list what changed for operators and for agent authors.
 
 ## Unreleased
 
+- Agents that send their model the whole conversation at every step cost far less. The log holds
+  each result once, where it held it twice, and only what a request adds to an earlier one. A
+  waiting agent keeps the requests that were answered as digests. This changes what a history
+  counts, so the execution profile is now 3, and agents bound to profile 2 need the build that
+  bound them.
 - A follower that is briefly behind catches up from the leader's log. It used to need a copy of the
   whole store after any compaction.
 - A node that comes back after a power cut can vote again within seconds. Its peers used to wait for

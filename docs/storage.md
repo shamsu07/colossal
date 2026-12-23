@@ -12,7 +12,7 @@ provider records until recovery is verified.
 | --- | --- |
 | Shared journal `COLWAL\0\x03`, redb 5 checkpoints | Reopen with the same identity and execution profile. Back up and restore a complete node. |
 | Shared journal `COLWAL\0\x02` | As above. Opening rewrites it as `\x03`, which older builds refuse. Keep a backup for rollback. |
-| Profile 1 histories bound to the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changes history and state limits. No automatic conversion is available. |
+| Histories bound to profile 1 or 2, the earlier worker rules | Keep the exact original binary, Wasm and tenant mapping. Profile 2 changed history and state limits, and profile 3 what a history counts. No automatic conversion is available. |
 | Backup `COLBAK\0\x01` | Restore to a new directory. The backup alone cannot serve as a node. |
 | Per-partition journals, shared journal v1, missing metadata, other versions or a standalone `Runtime` | No automated conversion. Retain the matching binary and original directory. |
 
@@ -25,8 +25,8 @@ doesn't know. Do not mix releases, downgrade a live directory or change
 depth, members or agent code as part of a restore.
 
 The journal format version and execution profile are independent. A copy of
-a profile 1 journal retains its original bindings. Replay that copy with the
-original build. Moving bound histories to profile 2 requires an explicit
+a journal keeps the profile its agents were bound to. Replay that copy with the
+original build. Moving bound histories to a later profile requires an explicit
 offline migration and replay checks before accepting traffic. Never
 replace a revision digest to force an upgrade.
 
@@ -35,6 +35,14 @@ fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs
 replay evidence for its agents.
+
+## What a step adds to the log
+
+A call's result is written once, when it arrives. The step that resumes with it adds the time and
+random seed it ran with, and what it did. If it makes another call, the log holds only what the
+request adds to the invocation's longest one so far, as long as the two begin alike. A chat or tool
+loop that sends its model the whole conversation each time therefore costs about the
+conversation's own size, and a snapshot holds that request whole.
 
 ## Journal writer
 

@@ -5,7 +5,8 @@ use std::path::Path;
 use colossal::{AgentId, Handle, Partition, Template, TenantId, Workers, replay};
 
 use super::{
-    COUNTER, Runner, TENANT, WORKER, amount_call, forward, open, relay, stamp, tally, trimmed,
+    COUNTER, Runner, TENANT, WORKER, amount_call, conversation, forward, open, relay, stamp, tally,
+    trimmed,
 };
 
 /// The counter, the tally, the stamp and the relay, as agents 1 to 4, with `counter` as agent 1's
@@ -78,4 +79,36 @@ fn a_step_that_runs_to_another_outcome_is_reported() {
     assert!(replay.diverged.iter().all(|step| step.agent == AgentId(1)));
     let first = replay.diverged[0].to_string();
     assert!(first.contains("journaled (Waiting, [Call("), "{first}");
+}
+
+#[test]
+fn a_conversation_sent_whole_each_time_survives_restarts_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let agents: &[&[u8]] = &[&conversation()];
+    let id = AgentId(1);
+    let mut said = b"question".to_vec();
+    let mut runtime = open(&path, agents);
+    runtime.send(id, &said).unwrap();
+    for turn in 0..11 {
+        let call = runtime.run().unwrap().remove(0);
+        assert_eq!(call.request, said);
+        // The next leader builds the same request again from what the log holds.
+        drop(runtime);
+        runtime = open(&path, agents);
+        assert_eq!(runtime.run().unwrap(), std::slice::from_ref(&call));
+        let answer = vec![turn; 16 << 10];
+        runtime.resume(&call, &answer).unwrap();
+        said.extend(answer);
+    }
+    assert!(runtime.run().unwrap().is_empty());
+    assert_eq!(runtime.state(id).unwrap()["said"].len(), said.len());
+    drop(runtime);
+    assert!(trimmed(&path), "the journal was never trimmed");
+
+    let mut workers = Workers::new(Path::new(WORKER));
+    let agent = (id, TENANT, Template::new(&conversation()));
+    let replay = replay(&path, Partition::ALL, &[agent], &mut workers).unwrap();
+    assert!(replay.diverged.is_empty(), "{}", replay.diverged[0]);
+    assert_eq!((replay.steps, replay.gap), (12, None));
 }
