@@ -29,6 +29,7 @@ mod reply {
     pub(super) const FAILED: u8 = 4;
     pub(super) const UNKNOWN: u8 = 5;
     pub(super) const BUSY: u8 = 6;
+    pub(super) const PENDING: u8 = 7;
 }
 
 /// From a peer, which expects no reply, or from a client, which does.
@@ -70,6 +71,10 @@ pub enum Reply {
     Unknown,
     /// See [`Error::Busy`](crate::Error::Busy).
     Busy,
+    /// The answer is still to come. Only [`Node::serve`](super::Node::serve) says so, every half
+    /// second, so that a client can tell a node that is slow from one that is gone, as with gRPC's
+    /// keepalive.
+    Pending,
 }
 
 impl Request {
@@ -230,6 +235,7 @@ impl Reply {
             }
             Self::Unknown => out.push(reply::UNKNOWN),
             Self::Busy => out.push(reply::BUSY),
+            Self::Pending => out.push(reply::PENDING),
         }
         out
     }
@@ -253,6 +259,7 @@ impl Reply {
             reply::FAILED => Self::Failed(String::from_utf8_lossy(frame.0).into_owned()),
             reply::UNKNOWN => Self::Unknown,
             reply::BUSY => Self::Busy,
+            reply::PENDING => Self::Pending,
             _ => return Err(corrupt("reply kind")),
         })
     }

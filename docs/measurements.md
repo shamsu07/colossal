@@ -496,7 +496,8 @@ loop until their fuel runs out, about 150 ms, it waits 39 and 166 ms.
 | 6 replies over 8 MiB, 9 the agent couldn't read | 15 | 15 |
 
 - After a kill the longest commit took 1.6 s. When the leader went silent instead, clients waited
-  out their 10-second reply timeout.
+  out their 10-second reply timeout. They now leave a node after
+  [2 seconds of silence](semantics.md#network-and-retries), which we haven't measured on AWS.
 - A call that takes over 30 seconds, or a reply over 8 MiB, still pauses its agent until an operator
   steps in. An agent that crashes on a reply loses that event, and its user isn't told.
 - **Too many open tool loops fail.** With 300 at once, 86 were ended: each holds its whole history

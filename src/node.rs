@@ -21,7 +21,7 @@
 //! the last (L2-D2). [`Node::propose`] syncs, once the caller has handed the node what arrived: the
 //! more that arrives between syncs, the more each one carries, as in a group commit.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::Path;
@@ -487,6 +487,13 @@ impl Node {
         self.check_running()?;
         let partition = Partition::of(id, self.cluster.depth);
         self.partitions[&partition].state(id)
+    }
+
+    /// The connections with an answer to come.
+    fn waiting(&self) -> BTreeSet<u64> {
+        let receipts = self.held.values().map(|(connection, ..)| *connection);
+        let reads = self.reads.values().flat_map(|reads| &reads.queue);
+        receipts.chain(reads.map(|read| read.connection)).collect()
     }
 
     /// The term in which this node serves `partition`'s lead, if it does.

@@ -36,6 +36,9 @@ const RECONNECT: Duration = Duration::from_secs(1);
 /// How long a peer may stay silent before its connection is given up on, as in etcd. A machine that
 /// loses power doesn't close it, and once the machine is back, TCP can take a minute to notice.
 const SILENCE: Duration = Duration::from_secs(5);
+/// How often a client hears that its answer is to come. It leaves after 2 seconds of silence, and
+/// ticks can't time this, since they fall behind when a turn takes long.
+const PENDING: Duration = Duration::from_millis(500);
 /// The bytes of messages that a group takes while its disk is busy. It holds a leader's window of
 /// 16 appends twice over, since dropping one makes Raft stop and look for where to go on.
 const READ_AHEAD: usize = 32 << 20;
@@ -92,6 +95,7 @@ impl Node {
         let mut report_syncs = false;
         let mut next = Instant::now() + TICK;
         let mut checked = Instant::now();
+        let mut pending = checked;
         loop {
             let sync = !self.syncing.is_empty() && self.next_sync > checked;
             let sync = sync.then_some(self.next_sync);
@@ -112,6 +116,10 @@ impl Node {
             self.collect_receipts();
             if !self.replies.is_empty() {
                 server.send_replies(self.replies.drain(..));
+            }
+            if Instant::now() >= pending {
+                server.send_pending(self);
+                pending = Instant::now() + PENDING;
             }
             workers.pump()?;
             let until = Instant::now() + Duration::from_micros(500);
@@ -617,6 +625,15 @@ impl Server {
             }
             open
         });
+    }
+
+    /// Tells each client that `node` owes an answer, or that is still sending its request, that the
+    /// node is there.
+    fn send_pending(&mut self, node: &Node) {
+        let mut waiting = node.waiting();
+        let sending = self.accepted.iter().filter(|(_, it)| it.is_receiving());
+        waiting.extend(sending.map(|(&id, _)| id));
+        self.send_replies(waiting.into_iter().map(|id| (id, Reply::Pending)));
     }
 
     /// Send at most one block per turn. Heartbeats and append responses take priority.

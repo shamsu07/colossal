@@ -1,5 +1,6 @@
 //! Three node processes on localhost, carrying Raft messages and mail over TCP.
 
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -262,6 +263,23 @@ fn node_processes_carry_mail_and_outlast_their_leaders() {
     nodes.kill(second);
     send(&mut client);
     wait_for(&mut client, counter, 15);
+}
+
+#[test]
+fn a_client_soon_leaves_a_leader_that_freezes() {
+    let agent = AgentId(1);
+    let nodes = Nodes::start(0, &[(agent, &tally())]);
+    let mut client = Client::new(nodes.cluster.clone());
+    client.send(agent, b"x").unwrap();
+    let leader = client.leader(agent).unwrap();
+    let process = nodes.running[&leader].id().to_string();
+    let mut freeze = Command::new("kill");
+    assert!(freeze.args(["-STOP", &process]).status().unwrap().success());
+    let start = Instant::now();
+    client.send(agent, b"x").unwrap();
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert_ne!(client.leader(agent), Some(leader));
+    wait_for(&mut client, agent, 2);
 }
 
 #[test]

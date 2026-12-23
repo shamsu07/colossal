@@ -45,6 +45,10 @@ Flushes on one socket share a 256 KiB application write budget per poll turn.
   partition remembers the latest 100,000 distinct keyed requests across both methods, including
   the original grant handle. A different request under the same ID is refused. After eviction
   the same ID can execute again. A different partition has a separate window.
+- A node that owes a client an answer, or is still reading its request, says so every half second.
+  `Client` waits for as long as it hears that, however slow the node's disk is. After two seconds of
+  silence it takes the node for gone and tries the next one, with the same request ID if it was a
+  send or a grant. It makes up to 200 tries.
 - External listeners and clients require [mutual TLS](transport.md). A client can read,
   send and grant within its tenant. Retry IDs are scoped by tenant and principal. Only a
   pinned peer can send Raft traffic or mail. Plaintext loopback trusts every local process.

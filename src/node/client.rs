@@ -24,7 +24,10 @@ use crate::{Error, Result};
 const TRIES: u32 = 200;
 const PAUSE: Duration = Duration::from_millis(50);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a node may stay silent before the client tries the next. A slow one says that it is
+/// there (see [`Reply::Pending`]). A limit on the wait for an answer would have clients send large
+/// inputs again just when a disk has too much to do.
+const SILENCE: Duration = Duration::from_secs(2);
 
 /// Sends requests to the leaders of a [`Cluster`]'s partitions, finding them as it goes.
 ///
@@ -239,8 +242,8 @@ impl Client {
                 let Ok(mut stream) = TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
                     return Ok(None);
                 };
-                stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
-                stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
+                stream.set_read_timeout(Some(SILENCE))?;
+                stream.set_write_timeout(Some(SILENCE))?;
                 stream.set_nodelay(true)?;
                 let connection = if let Some(tls) = &self.tls {
                     let mut session = tls.connect(node)?;
@@ -278,7 +281,12 @@ fn is_open(stream: &TcpStream) -> bool {
 
 fn exchange(stream: &mut (impl Read + Write), frame: &[u8]) -> Result<Reply> {
     write_frame(stream, frame)?;
-    Reply::decode(&read_frame(stream, MAX_FRAME)?)
+    loop {
+        match Reply::decode(&read_frame(stream, MAX_FRAME)?)? {
+            Reply::Pending => {}
+            reply => return Ok(reply),
+        }
+    }
 }
 
 fn unexpected(reply: &Reply) -> Error {
@@ -326,6 +334,57 @@ mod tests {
         }
         drop(client);
         node.join().unwrap();
+    }
+
+    /// Two nodes, of which the client asks the first one first.
+    fn pair() -> ([TcpListener; 2], Client) {
+        let nodes = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+        let addresses = nodes.each_ref().map(|node| node.local_addr().unwrap());
+        let cluster = Cluster {
+            nodes: (1..).zip(addresses).collect(),
+            depth: 0,
+        };
+        (nodes, Client::new(cluster))
+    }
+
+    #[test]
+    fn a_client_leaves_a_node_that_goes_silent() {
+        let ([silent, other], mut client) = pair();
+        let nodes = thread::spawn(move || {
+            let mut unanswered = silent.accept().unwrap().0;
+            let sent = read_frame(&mut unanswered, MAX_FRAME).unwrap();
+            let mut stream = other.accept().unwrap().0;
+            assert_eq!(read_frame(&mut stream, MAX_FRAME).unwrap(), sent);
+            write_frame(&mut stream, &Reply::Done.encode()).unwrap();
+        });
+        let start = Instant::now();
+        client.send(AgentId(1), b"event").unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        nodes.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_sends_once_to_a_node_that_is_slow_but_says_so() {
+        let ([slow, other], mut client) = pair();
+        let nodes = thread::spawn(move || {
+            let mut stream = slow.accept().unwrap().0;
+            read_frame(&mut stream, MAX_FRAME).unwrap();
+            let start = Instant::now();
+            while start.elapsed() < SILENCE + Duration::from_millis(500) {
+                write_frame(&mut stream, &Reply::Pending.encode()).unwrap();
+                thread::sleep(Duration::from_millis(500));
+            }
+            write_frame(&mut stream, &Reply::Done.encode()).unwrap();
+            // Once the client hangs up, it has sent nothing else to either node.
+            assert!(read_frame(&mut stream, MAX_FRAME).is_err());
+            for node in [slow, other] {
+                node.set_nonblocking(true).unwrap();
+                assert!(node.accept().is_err());
+            }
+        });
+        client.send(AgentId(1), b"event").unwrap();
+        drop(client);
+        nodes.join().unwrap();
     }
 
     #[test]

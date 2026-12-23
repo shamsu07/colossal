@@ -183,6 +183,12 @@ impl Connection {
         frames
     }
 
+    /// Whether a client has sent part of a request. A busy node takes several turns to read one.
+    pub(super) fn is_receiving(&self) -> bool {
+        let frame = self.received.front().get(8..);
+        frame.is_some_and(Request::client_frame)
+    }
+
     pub(super) fn send(&mut self, frame: &[u8]) {
         if !self.overflow {
             self.overflow = !self

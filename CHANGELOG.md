@@ -29,6 +29,9 @@ release will list what changed for operators and for agent authors.
 - Leaders spread out again after a fault. Each partition prefers one node, and whichever node leads
   it instead hands it back within about 30 seconds of that node catching up. One node could end up
   leading most partitions until the next fault.
+- A client leaves a node that freezes or is cut off after 2 seconds, where it used to wait 10. A node
+  that is only slow says every half second that the answer is to come, and the client waits for it
+  without sending its request again.
 - A gateway tries a call again, with the same key, when its provider drops the connection or answers
   408, 429 or 5xx.
 - A call may take ten minutes, up from 30 seconds, with all its attempts. An agent can wait for a long
