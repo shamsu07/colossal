@@ -14,6 +14,17 @@ What changed in each release, for operators and for agent authors.
 - An agent's history replays only under the execution profile and module that made it. See the
   [storage guide](docs/storage.md) for what each build can open.
 
+## Unreleased
+
+- `colossal node --once-endpoints FILE` takes providers that ignore `Idempotency-Key` and would act on
+  a repeated call again. A node sends each call to one at most once. If the answer is lost, it holds
+  the call.
+- `colossal calls` lists, shows and [settles](docs/semantics.md#providers-that-would-act-twice) held
+  calls. It needs the new `operator` identity, which each node's `identities` file must list. The
+  journal keeps who settled a call, and `colossal replay` prints it.
+- A settled call is a new kind of record in the journal, still version 3. 0.1.0 can't open a journal
+  that has one.
+
 ## 0.1.0
 
 The first release. **Colossal is experimental**: try it, and read what is missing before you rely on it.

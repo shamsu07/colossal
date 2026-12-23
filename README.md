@@ -138,9 +138,10 @@ every partition.
 | You investigate a run | Offline replay checks recorded steps for divergence and reports gaps or unconfirmed history. |
 
 **External writes need provider support.** A provider can accept a request just before a
-node fails to record the response. The gateway sends a stable `Idempotency-Key`. Configure
-only providers that deduplicate that key and return the original result throughout the
-recovery window. See [workers and calls](docs/semantics.md#workers-and-calls).
+node fails to record the response. The gateway sends a stable `Idempotency-Key`, and a provider
+that deduplicates it can be called again. Colossal sends a call to
+[any other provider](docs/semantics.md#providers-that-would-act-twice) at most once, and holds it for
+an operator if the answer is lost.
 
 For a closer look, start with the [Rust API](src/lib.rs). Embed a `Runtime` to control a
 single partition, or run a `Node` and use a `Client` over TCP. External connections require

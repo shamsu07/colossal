@@ -1,14 +1,18 @@
 //! `colossal node DIR ID DEPTH NODES AGENT...` serves as node `ID` of a cluster, with its journal
 //! and stores in `DIR`. `NODES` lists every node as `ID=HOST:PORT,...`, and each `AGENT` is
 //! `ID:TENANT:WASM`. Every node must be given the same cluster and agents. Place
-//! `--tls DIR` before any `--idempotent-endpoints FILE`, that before any `--keep-history GIB`, and
-//! all of them before the agents. `--keep-history` bounds the history on disk by deleting the
-//! oldest. Leave it off on one node, since replay needs all of it.
+//! `--tls DIR` before any `--idempotent-endpoints FILE`, that before any `--once-endpoints FILE`,
+//! that before any `--keep-history GIB`, and all of them before the agents. `--once-endpoints` names
+//! the providers that would act again on a repeated call. `--keep-history` bounds the history on
+//! disk by deleting the oldest. Leave it off on one node, since replay needs all of it.
+//!
+//! `colossal calls DEPTH NODES` lists, shows and settles calls to those providers (see `calls.rs`).
 //!
 //! `colossal replay JOURNAL DEPTH AGENT...` runs each step of the `AGENT`s, given as for `node`,
 //! again from the history of their partitions, of depth `DEPTH`, in the journal at `JOURNAL`, and
-//! prints those that ran to another outcome. A node's journal is `DIR/journal`. Run it on a
-//! stopped node's journal, or a copy. Gaps, unverified tails, no steps or divergence exit 1.
+//! prints those that ran to another outcome and the calls that operators settled. A node's journal
+//! is `DIR/journal`. Run it on a stopped node's journal, or a copy. Gaps, unverified tails, no steps
+//! or divergence exit 1.
 //!
 //! `colossal gateway` runs a tenant's gateway, which a node starts itself.
 //!
@@ -33,12 +37,18 @@ use colossal::{
     AgentId, Cluster, Gateways, Node, Partition, Result, Runtime, Template, TenantId, Workers,
 };
 
+mod calls;
+
 const COUNTER: &[u8] = include_bytes!(env!("COUNTER_WASM"));
 const AGENTS: u64 = 10_000;
 const USAGE: &str = "\
 usage: colossal demo
        colossal --version
-       colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] [--keep-history GIB] ID:TENANT:WASM...
+       colossal node DIR ID DEPTH ID=HOST:PORT,... [--tls DIR] [--idempotent-endpoints FILE] [--once-endpoints FILE] [--keep-history GIB] ID:TENANT:WASM...
+       colossal calls DEPTH ID=HOST:PORT,... [--tls DIR] list
+       colossal calls DEPTH ID=HOST:PORT,... [--tls DIR] show AGENT
+       colossal calls DEPTH ID=HOST:PORT,... [--tls DIR] settle AGENT CALL --happened REPLY_FILE
+       colossal calls DEPTH ID=HOST:PORT,... [--tls DIR] settle AGENT CALL --did-not-happen REASON
        colossal replay JOURNAL DEPTH ID:TENANT:WASM...
        colossal backup DIR COPY
        colossal restore COPY DIR
@@ -55,6 +65,9 @@ fn main() -> Result<()> {
         }
         [command, dir, id, depth, nodes, rest @ ..] if command == "node" => {
             serve(Path::new(dir), parse(id), parse_cluster(depth, nodes), rest)
+        }
+        [command, depth, nodes, rest @ ..] if command == "calls" => {
+            calls::run(parse_cluster(depth, nodes), rest)
         }
         [command, from, to] if command == "backup" => {
             let starts = colossal::backup(Path::new(from), Path::new(to))?;
@@ -80,6 +93,9 @@ fn serve(dir: &Path, id: u64, cluster: Cluster, mut args: &[String]) -> Result<(
     let mut gateways = Gateways::new(&env::current_exe()?);
     if let Some(file) = take_option(&mut args, "--idempotent-endpoints") {
         gateways.add_endpoints(&fs::read_to_string(file)?)?;
+    }
+    if let Some(file) = take_option(&mut args, "--once-endpoints") {
+        gateways.add_once_endpoints(&fs::read_to_string(file)?)?;
     }
     let history: Option<u64> = take_option(&mut args, "--keep-history").map(parse);
     let mut node = Node::open(dir, id, cluster)?;
@@ -114,6 +130,9 @@ fn replay(journal: &str, depth: u8, agents: &[String]) -> Result<()> {
         let replay = colossal::replay(Path::new(journal), partition, &agents, &mut workers)?;
         for divergence in &replay.diverged {
             println!("{divergence}");
+        }
+        for settlement in &replay.settled {
+            println!("{}", calls::describe(settlement));
         }
         println!(
             "{partition:?}: ran {} steps again from {} entries: {} diverged",

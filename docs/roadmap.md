@@ -24,7 +24,7 @@ one Mac.
 | 3. Many agents | Each agent handles one invocation at a time. A wait releases the worker and keeps the mailbox ordered. | [Runtime](../tests/runtime/invocations.rs) |
 | 4. Deterministic steps | Meter guest instructions and host copies. Record time, random seed, results and outcomes, including steps with no output. | [Worker](../src/worker.rs) |
 | 5. Messaging | Require a capability. Deliver a committed message or one bounce. Preserve order and deduplicate retries. | [Partitions](../tests/runtime/partitions.rs) |
-| 6. External calls | Give a configured HTTP provider a stable idempotency key. Persist a response before relying on the continuation. | [Gateway](../tests/runtime/gateway.rs) |
+| 6. External calls | Give a configured HTTP provider a stable idempotency key. Persist a response before relying on the continuation. Send a call to a provider that would act twice only once, and let an operator settle it. | [Gateway](../tests/runtime/gateway.rs), [disputed calls](../tests/runtime/calls.rs) |
 | 7. Cost | Measure startup, execution, replay and memory for Rust and Go guests. | [Measurements](measurements.md#cost-of-a-step) |
 | 8. Replication | Recover committed work across leader replacement within a fixed Raft group. | [Replica](../src/replica.rs) and [simulation](../tests/runtime/simulation.rs) |
 | 9. Isolation | Keep guest execution in tenant-specific workers. Keep credentials in the trusted node and tenant gateway. | [Isolation](../tests/runtime/isolation.rs) |
@@ -63,9 +63,7 @@ before quoting sustainable throughput.
 - Pass the [Linux checks](linux-checks.md) on the machines you deploy to. macOS is a development target.
 - Track per-tenant request rates, process memory, storage sync stalls, snapshot creation
   and worker startup. Prove sustained operation at the intended deployment size.
-- Add operator tooling for disputed calls, revision migration and replay across execution
-  profiles. A tool with an expiring key or no recovery contract needs a
-  separate dispatch and reconciliation policy before it can run automatically.
+- Add revision migration and replay across execution profiles.
 
 ## v1.1 product direction
 
@@ -81,7 +79,8 @@ for adoption. Defer another execution engine or a broad SDK until a real integra
 
 Evaluate a versioned handler contract that commits state, commands and wait conditions together
 and consumes each result in a later transaction. Test approval, cancellation and late receipts.
-Connect the kernel's dispatch claim to an operator workflow for disputed writes. Require
+Build the operator workflow for disputed writes on
+[held calls](semantics.md#providers-that-would-act-twice). Require
 reconciliation before authorizing a replacement. The pilot succeeds when an independent
 team can recover its own disputed action and chooses to put a second workflow through the
 same interface. Demand is still unverified.
