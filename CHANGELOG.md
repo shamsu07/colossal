@@ -29,6 +29,8 @@ release will list what changed for operators and for agent authors.
 - Large events no longer stall a partition. A follower takes 32 MiB of a group's entries while its
   disk is busy, where it used to drop what came after 256 KiB, and a leader sends at most 16 appends
   ahead of the answers.
+- A slow disk costs a leader its lead less often. A follower answers heartbeats at once, where it
+  used to wait until its earlier writes were on disk.
 - Steps start faster. A worker keeps their memory mapped and clears it between steps.
 - `colossal` with no arguments prints its usage. The demo is `colossal demo`, and it runs in a
   directory of its own.

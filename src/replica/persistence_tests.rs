@@ -93,7 +93,7 @@ fn batches_in_flight_each_release_what_waits_for_them() {
 }
 
 #[test]
-fn a_heartbeat_waits_for_the_append_without_needing_a_second_sync() {
+fn a_heartbeat_is_answered_while_an_append_waits_for_the_disk() {
     let mut replica = follower();
     append(&mut replica, 1, 1, 0);
     submit(&mut replica);
@@ -102,14 +102,11 @@ fn a_heartbeat_waits_for_the_append_without_needing_a_second_sync() {
     heartbeat.context = b"read".to_vec();
     replica.receive(heartbeat).unwrap();
     assert!(replica.advance().is_empty());
-    assert!(replica.take_messages(false).is_empty());
-    replica.persisted();
-    replica.advance();
-    let replies = replica.take_messages(false);
-    assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0].msg_type(), MessageType::MsgAppendResponse);
-    assert_eq!(replies[1].msg_type(), MessageType::MsgHeartbeatResponse);
-    assert_eq!(replies[1].context, b"read");
+    let answers = replica.take_messages(false);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].msg_type(), MessageType::MsgHeartbeatResponse);
+    assert_eq!(answers[0].context, b"read");
+    assert_eq!(finish(&mut replica), [(1, 1)]);
     assert_eq!(replica.applied(), 1);
     assert!(replica.take_writes().is_empty());
 }

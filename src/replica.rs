@@ -302,7 +302,14 @@ impl Replica {
                 }
             }
             let number = ready.number();
-            let messages = ready.take_persisted_messages();
+            // An answer to a heartbeat promises no vote and no entry, so like etcd's raft we don't
+            // hold it. A leader steps down when its peers are silent for an election timeout, and a
+            // slow disk can take longer than that to sync.
+            let (heard, messages) = ready
+                .take_persisted_messages()
+                .into_iter()
+                .partition::<Vec<_>, _>(|m| m.msg_type() == MessageType::MsgHeartbeatResponse);
+            self.send(heard);
             self.node.advance_append_async(ready);
             if must_sync {
                 self.unpersisted = Some(number);
