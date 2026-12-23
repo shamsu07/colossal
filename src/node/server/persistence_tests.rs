@@ -313,11 +313,11 @@ fn a_follower_takes_a_window_of_large_appends_during_a_sync() {
             server.receive(&mut node)?;
         }
         leader.join().unwrap();
-        for _ in 0..2 {
-            release.send(()).unwrap();
-            finish(&mut node, writer)?;
-            node.start_sync(writer, &mut server)?;
-        }
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
+        node.start_sync(writer, &mut server)?;
+        release.send(()).unwrap();
+        finish(&mut node, writer)?;
         let acks = node.take_messages();
         let Some((1, Request::Raft(_, ack))) = acks.last() else {
             panic!("no answer")
