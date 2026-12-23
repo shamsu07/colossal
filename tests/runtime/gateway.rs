@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal::{CallId, Client, Cluster, Gateways};
+use rustix::net::sockopt::set_socket_send_buffer_size;
 use rustix::process::{Resource, getrlimit, setrlimit};
 
 use super::isolation::fake_worker;
@@ -54,6 +55,8 @@ pub(super) fn api(answer: impl Fn(u128, &mut &TcpStream) + Send + Sync + 'static
     thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
+            // Large replies at once can use up macOS's network memory, and it then refuses writes.
+            set_socket_send_buffer_size(&stream, 64 << 10).unwrap();
             let answer = Arc::clone(&answer);
             thread::spawn(move || {
                 for line in BufReader::new(&stream).lines().map_while(Result::ok) {
