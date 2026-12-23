@@ -1,11 +1,9 @@
-<p align="center">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/colossal-dark.svg">
-    <img src="colossal-logo.svg" width="156" height="156" alt="Colossal rhino">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/colossal-dark.svg">
+    <img src="docs/assets/logo/colossal.svg" width="440" alt="Colossal">
   </picture>
-</p>
-
-<h1 align="center">Colossal</h1>
+</h1>
 
 <p align="center">
   <strong>Run more agents on fewer machines.</strong><br>
