@@ -437,7 +437,7 @@ impl Server {
         let can_send = self.outgoing.as_ref().is_some_and(|transfer| {
             self.peers
                 .get(&transfer.peer)
-                .is_some_and(|connection| connection.unsent.bytes().is_empty())
+                .is_some_and(|connection| connection.unsent.len() == 0)
         });
         let connections = || self.accepted.values().chain(self.peers.values());
         let left = if can_send || connections().any(|connection| connection.readable) {
@@ -556,9 +556,7 @@ impl Server {
         self.peers.retain(|_, connection| {
             let open = now.saturating_duration_since(connection.heard) < SILENCE
                 && (!connection.wants_read() || connection.receive(&mut self.scratch));
-            connection
-                .received
-                .consume(connection.received.bytes().len());
+            connection.received.consume(connection.received.len());
             open
         });
         Ok(())
@@ -633,7 +631,7 @@ impl Server {
             return Ok(());
         };
         let connection = self.peers.get_mut(&transfer.peer).expect("checked above");
-        if connection.unsent.bytes().len() < transfer::CHUNK {
+        if connection.unsent.len() < transfer::CHUNK {
             let (block, done) = transfer.next()?;
             connection.send(&block);
             if done {

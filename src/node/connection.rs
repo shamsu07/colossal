@@ -94,7 +94,7 @@ impl Connection {
     }
 
     pub(super) fn wants_write(&self) -> bool {
-        let pending = !self.unsent.bytes().is_empty();
+        let pending = self.unsent.len() > 0;
         self.tls
             .as_ref()
             .map_or(pending, |tls| tls.wants_write(pending))
@@ -127,7 +127,7 @@ impl Connection {
     pub(super) fn receive(&mut self, buffer: &mut [u8]) -> bool {
         self.readable = true;
         let mut encrypted = READ_BUDGET;
-        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.bytes().len()));
+        let mut budget = READ_BUDGET.min(MAX_UNSENT.saturating_sub(self.received.len()));
         while budget > 0 {
             let size = buffer.len().min(budget);
             let read = match &mut self.tls {
@@ -166,13 +166,14 @@ impl Connection {
     pub(super) fn frames(&mut self) -> Vec<Option<Vec<u8>>> {
         let mut frames = Vec::new();
         let mut at = 0;
-        while let Some(len) = self.received.bytes()[at..].first_chunk() {
+        let received = self.received.all();
+        while let Some(len) = received[at..].first_chunk() {
             let len = u64::from_le_bytes(*len);
             let Some(len) = usize::try_from(len).ok().filter(|_| len <= MAX_FRAME) else {
                 frames.push(None);
                 break;
             };
-            let Some(frame) = self.received.bytes().get(at + 8..at + 8 + len) else {
+            let Some(frame) = received.get(at + 8..at + 8 + len) else {
                 break;
             };
             frames.push(Some(frame.to_vec()));
@@ -196,25 +197,27 @@ impl Connection {
         if self.overflow {
             return false;
         }
-        let mut sent = 0;
-        let end = self.write_budget.min(self.unsent.bytes().len());
-        while sent < end || self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
-            let bytes = &self.unsent.bytes()[sent..end];
+        loop {
+            let bytes = self.unsent.front();
+            let bytes = &bytes[..bytes.len().min(self.write_budget)];
+            if bytes.is_empty() && !self.tls.as_ref().is_some_and(|tls| tls.wants_write(false)) {
+                return true;
+            }
             let write = match &mut self.tls {
                 Some(channel) => channel.write(&mut self.stream, bytes),
                 None => self.stream.write(bytes),
             };
             match write {
                 Ok(0) => return false,
-                Ok(written) => sent += written,
-                Err(err) if is_waiting(&err) => break,
+                Ok(written) => {
+                    self.write_budget -= written;
+                    self.unsent.consume(written);
+                }
+                Err(err) if is_waiting(&err) => return true,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
         }
-        self.write_budget -= sent;
-        self.unsent.consume(sent);
-        true
     }
 }
 
@@ -238,7 +241,7 @@ mod tests {
         assert!(fcntl_getfd(&stream).unwrap().contains(FdFlags::CLOEXEC));
         let mut connection = open(stream).unwrap();
         connection.send(&[7]);
-        while !connection.unsent.bytes().is_empty() {
+        while connection.unsent.len() > 0 {
             assert!(connection.receive(&mut [0; 16]) && connection.flush());
             assert!(start.elapsed() < Duration::from_secs(5));
         }
@@ -272,7 +275,7 @@ mod tests {
         writer.send(&[2]);
         assert!(writer.flush());
         assert!(writer.flush());
-        assert_eq!(writer.unsent.bytes().len(), 9);
+        assert_eq!(writer.unsent.len(), 9);
         writer.write_budget = READ_BUDGET;
         assert!(writer.flush());
         let mut replies = [0; 18];
@@ -301,9 +304,9 @@ mod tests {
         let start = Instant::now();
         while frames.len() < 2 {
             assert!(start.elapsed() < Duration::from_secs(5));
-            let before = reader.received.bytes().len();
+            let before = reader.received.len();
             let open = reader.receive(&mut vec![0; READ_SIZE]);
-            assert!(reader.received.bytes().len() - before <= READ_BUDGET);
+            assert!(reader.received.len() - before <= READ_BUDGET);
             frames.extend(reader.frames());
             turns += 1;
             if !open {
