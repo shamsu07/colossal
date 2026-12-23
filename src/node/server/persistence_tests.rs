@@ -639,7 +639,9 @@ fn a_busy_journal_moves_to_the_next_file_beside_commits() {
         node.start_sync(writer, &mut server)?;
         finish(&mut node, writer)?;
         assert_eq!(node.take_replies(), [(1, Reply::Done)]);
-        assert!(next.metadata()?.len() < 32 << 20, "still being written");
+        // The other thread may not have made the file yet.
+        let written = next.metadata().map_or(0, |file| file.len());
+        assert!(written < 32 << 20, "still being written");
         while node.next.is_none() {
             assert!(Instant::now() < deadline);
             server.wait(writer.poll_fds(node.syncing.start).into_iter(), deadline)?;
