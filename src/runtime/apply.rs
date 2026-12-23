@@ -51,7 +51,11 @@ impl Runtime {
             self.released
                 .extend(self.agents.values().filter_map(Agent::releasable));
             self.mail.extend(self.channels.lead());
-            self.ready.extend(self.agents.keys());
+            let mut agents: Vec<_> = self.agents.keys().copied().collect();
+            agents.sort_unstable();
+            for id in agents {
+                self.wake(id);
+            }
         }
         let commit = self.replica.applied();
         let waiting = &mut self.waiting;

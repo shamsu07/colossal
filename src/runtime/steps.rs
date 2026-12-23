@@ -25,7 +25,7 @@ impl Runtime {
         self.take_up_to(usize::MAX)
     }
 
-    /// Load only jobs that workers have capacity to accept, rotating past busy low IDs.
+    /// Load only jobs that workers have capacity to accept.
     pub(crate) fn take_up_to(&mut self, limit: usize) -> Result<Vec<Job>> {
         if self.stopped {
             return Err(Error::Stopped);
@@ -37,7 +37,6 @@ impl Runtime {
     }
 
     fn start_jobs(&mut self, limit: usize) -> Result<Vec<Job>> {
-        use std::ops::Bound::{Excluded, Unbounded};
         let mut jobs = Vec::new();
         while self.serving
             && let Some(store) = self.store.as_deref()
@@ -45,13 +44,8 @@ impl Runtime {
             && self.usage.jobs < MAX_JOBS
             && self.usage.job_bytes <= MAX_JOB_BYTES - (64 << 20)
             && !self.is_full()
+            && let Some(id) = self.ready.pop()
         {
-            let mut later = self.ready.range((Excluded(self.last_job), Unbounded));
-            let Some(&id) = later.next().or_else(|| self.ready.first()) else {
-                break;
-            };
-            self.last_job = id;
-            self.ready.remove(&id);
             if let Some(agent) = self.agents.get_mut(&id) {
                 let unstored = &self.unstored;
                 if let Some(job) = agent.start(|| read_state(store, unstored, id))? {
@@ -65,6 +59,13 @@ impl Runtime {
             self.bind(job.agent);
         }
         Ok(jobs)
+    }
+
+    /// Notes that `id`, if this node has it, may have a step to start.
+    pub(super) fn wake(&mut self, id: AgentId) {
+        if let Some(agent) = self.agents.get(&id) {
+            self.ready.insert(agent.tenant(), id);
+        }
     }
 
     /// Journals the step `answer` is for, to be proposed with the next entry. An answer to a job
@@ -122,7 +123,7 @@ impl Runtime {
         let writes = settle(agent, step, backlog);
         self.unproposed
             .extend(agent.releasable().map(Release::Call));
-        self.ready.insert(id);
+        self.wake(id);
         if !writes.is_empty() {
             let (entries, held) = self.unstored.entry(id).or_default();
             *entries += 1;
@@ -300,6 +301,23 @@ mod tests {
         }
         runtime.propose().unwrap();
         assert_eq!(runtime.state(ids[0]).unwrap()["k"], "pending");
+    }
+
+    #[test]
+    fn a_tenants_busy_agents_leave_the_next_job_to_another_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime =
+            Runtime::open(&dir.path().join("journal"), Partition::ALL, 1, &[1]).unwrap();
+        runtime.campaign().unwrap();
+        for (id, tenant) in [(1, 1), (2, 1), (3, 1), (4, 2)] {
+            let id = AgentId(id);
+            let template = Template::new(b"");
+            runtime.add(id, TenantId(tenant), &template).unwrap();
+            runtime.send(id, b"go").unwrap();
+        }
+        let jobs = runtime.take_up_to(2).unwrap();
+        let tenants: Vec<_> = jobs.iter().map(|job| job.tenant.0).collect();
+        assert_eq!(tenants, [1, 2]);
     }
 
     #[test]

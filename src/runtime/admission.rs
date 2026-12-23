@@ -50,9 +50,7 @@ impl Runtime {
                 self.admit(id, event)?;
                 self.bind(id);
                 self.batch.append_input(request, id, event);
-                if self.agents.contains_key(&id) {
-                    self.ready.insert(id);
-                }
+                self.wake(id);
                 self.apply(Record::Input {
                     request,
                     agent: id,
@@ -222,9 +220,7 @@ impl Runtime {
         };
         self.bind(agent);
         self.batch.append_received(from, seq, agent, &event);
-        if self.agents.contains_key(&agent) {
-            self.ready.insert(agent);
-        }
+        self.wake(agent);
         self.apply(Record::Received {
             from,
             seq,
@@ -287,7 +283,7 @@ impl Runtime {
         )?;
         self.usage.results += result.len();
         self.batch.append_response(call.agent, result);
-        self.ready.insert(call.agent);
+        self.wake(call.agent);
         Ok(())
     }
 
@@ -406,9 +402,7 @@ impl Runtime {
     pub(super) fn queue(&mut self, id: AgentId, event: Event) {
         self.bind(id);
         self.batch.append_event(id, &event);
-        if self.agents.contains_key(&id) {
-            self.ready.insert(id);
-        }
+        self.wake(id);
         self.apply_to(id, AgentRecord::Event(event));
     }
 

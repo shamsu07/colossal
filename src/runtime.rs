@@ -19,7 +19,7 @@
 //! Only the serving leader uses `admission` and `steps`, while every replica runs `apply` on
 //! committed records.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, mem};
 
@@ -35,10 +35,12 @@ use crate::{Error, Result};
 
 mod admission;
 mod apply;
+mod ready;
 mod replay;
 mod requests;
 mod steps;
 
+use ready::Ready;
 pub use replay::{Divergence, Replay, replay};
 use requests::{Recent, Requests};
 
@@ -107,9 +109,7 @@ pub struct Runtime {
     usage: Usage,
     /// What the next entry releases once it commits.
     unproposed: Vec<Release>,
-    /// Agents that may have a step to start.
-    ready: BTreeSet<AgentId>,
-    last_job: AgentId,
+    ready: Ready,
     /// What each tenant's agents have waiting in their queues, as [`Event::footprint`] counts it.
     backlog: HashMap<TenantId, usize>,
     /// Ordered by log index. A retry can add a receipt at the same index.
@@ -222,7 +222,6 @@ impl Runtime {
             streaming: false,
             pending_install: None,
             bindings: BTreeMap::new(),
-            last_job: AgentId(0),
             agents: HashMap::new(),
             parked: HashMap::new(),
             channels: Channels::new(partition),
@@ -233,7 +232,7 @@ impl Runtime {
             sealed: Vec::new(),
             usage: Usage::default(),
             unproposed: Vec::new(),
-            ready: BTreeSet::new(),
+            ready: Ready::default(),
             backlog: HashMap::new(),
             waiting: VecDeque::new(),
             released: Vec::new(),
@@ -280,7 +279,7 @@ impl Runtime {
             }
             if runtime.serving {
                 runtime.released.extend(runtime.agents[&id].releasable());
-                runtime.ready.insert(id);
+                runtime.wake(id);
             }
             runtime.flush()
         })
