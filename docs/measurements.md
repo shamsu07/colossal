@@ -20,31 +20,50 @@ last value and sequence.
 
 ### Three machines on AWS
 
-Commit `be8dabd` on 22 December 2026, with the [trial procedure](linux-checks.md). Three nodes and a
+Commit `3fd5b87` on 22 December 2026, with the [trial procedure](linux-checks.md). Three nodes and a
 separate client, each an `m7i-flex.large` (2 vCPUs, 8 GiB) on hardware of its own in `ap-south-1a`,
 with a 40 GB gp3 volume at its default 3,000 writes a second. Ubuntu 24.04, kernel 7.0.0-1021-aws,
-ext4, mutual TLS. A ping between them takes 0.23–0.39 ms. Each cell gives three trials of five
-seconds.
+ext4 with `lazytime`, mutual TLS. A ping between them takes 0.23–0.39 ms. Each cell gives three
+trials of five seconds.
 
 | Partitions | Clients | p50 | p99 | Commits/s |
 |---:|---:|---:|---:|---:|
-| 1 | 1 | 1.33–1.41 ms | 2.43–2.47 ms | 684–715 |
-| 1 | 4 | 1.25–1.29 ms | 1.88–1.98 ms | 2,940–3,070 |
-| 1 | 16 | 1.47–1.56 ms | 2.84–2.90 ms | 9,970–10,480 |
-| 1 | 64 | 1.75–1.80 ms | 3.52–4.12 ms | 33,700–34,400 |
-| 8 | 1 | 1.36–1.39 ms | 2.47–2.57 ms | 685–708 |
-| 8 | 4 | 1.48–1.49 ms | 2.03–2.07 ms | 2,670–2,690 |
-| 8 | 16 | 1.73–1.75 ms | 2.87–2.94 ms | 8,740–8,800 |
-| 8 | 64 | 2.14–2.16 ms | 5.11–5.35 ms | 27,300–27,700 |
+| 1 | 1 | 1.35–1.36 ms | 1.88–1.97 ms | 722–728 |
+| 1 | 4 | 1.34–1.35 ms | 1.88–1.96 ms | 2,880–2,910 |
+| 1 | 16 | 1.49–1.50 ms | 2.21–2.27 ms | 10,430–10,440 |
+| 1 | 64 | 1.67–1.72 ms | 4.20–4.51 ms | 35,200–36,200 |
+| 8 | 1 | 1.40–1.43 ms | 2.08–2.10 ms | 685–695 |
+| 8 | 4 | 1.39–1.40 ms | 1.96–1.98 ms | 2,800–2,810 |
+| 8 | 16 | 1.53 ms | 2.14–2.23 ms | 9,980–10,020 |
+| 8 | 64 | 1.81–1.88 ms | 3.66–4.03 ms | 31,600–32,600 |
 
-G3.2's cloud bound holds in every trial with one and four clients. With 16, p99 is inside it and p50
-is at the line on one partition and over it on eight. With 64, p50 misses it everywhere, and p99 in
-one trial of three on one partition and in all three on eight. The nodes' CPUs are nearly full by
-then: in the longer run below, the busiest one used 80% of its two vCPUs.
+G3.2's cloud bound holds in every trial with one and four clients, and with 16 on one partition. With
+16 on eight partitions, p50 is 0.03 ms over. With 64, p50 misses it everywhere. p99 misses it on one
+partition, and in one trial of three on eight.
+
+p50 has little room there. One client, with nothing to wait for, already takes 1.35–1.43 ms: 0.9 ms
+for the disk and the rest for two trips over the network. With 64, the leader of the one partition
+has 20% of its CPU idle, and its loop now and then stops for about 2 ms wherever it happens to be.
+Agents' steps run on the same two vCPUs, so we take that for the scheduler giving them their turn.
+We haven't traced it.
 
 The disk is most of what is left with one client. A durable 4 KiB write to gp3 takes 0.9 ms at the
 median and 1.3 ms at p99, because the volume is on the network. The [design](design/architecture.md)
 assumes local drives with power-loss protection, which take microseconds.
+
+`lazytime` keeps ext4 from recording each change of the journal's modification time. A build shortly
+before this one, with 64 clients, in turn with it and without it:
+
+| Partitions | `lazytime` | p50 | p99 | Commits/s |
+|---:|---|---:|---:|---:|
+| 1 | on | 1.68–1.71 ms | 5.22–5.26 ms | 34,400–35,200 |
+| 1 | off | 1.79–1.81 ms | 5.26–5.29 ms | 32,300 |
+| 8 | on | 1.99–2.00 ms | 5.32–5.48 ms | 29,700–29,900 |
+| 8 | off | 2.05–2.08 ms | 5.52–5.68 ms | 28,600–28,700 |
+
+That build still trimmed its logs on the node's loop, which took about 2 ms for each partition on all
+three nodes at once. Moving that off the loop took p99 on eight partitions from 5.10–5.27 to
+4.05–4.37 ms, in three runs each.
 
 Overlapping batches only helps if they don't share a block in Linux's page cache. This kernel keeps
 the file's zeros in large folios, and a batch waits until the others in its folio are written. So the
@@ -60,11 +79,11 @@ The first build we ran there (`041e278`) took 3.3 ms at p50 with one client and 
 at 9,200–10,100 commits a second. Its syncs also waited for ext4 to record new blocks, 2.9 ms each.
 
 For a longer run, two tenants shared eight partitions and 64 clients sent for a minute, ten times
-over. Every round committed 25,900–27,400 inputs a second, with p50 at 2.14–2.19 ms and p99 at
-5.4–7.4 ms, and nothing was refused. Agents handle about 18,000 a second on these machines, so each
-round then took 28–30 s to catch up, and every count was right. On the two nodes we sampled, resident
-memory passed 600 MiB in the first two minutes and then stayed between 610 and 705 MiB. A node's
-files grew to 3.3 GiB, since the archive keeps all history.
+over. Every round committed 29,100–30,800 inputs a second, with p50 at 1.89–1.95 ms and p99 at
+4.2–5.2 ms, and nothing was refused. Agents handle about 20,500 a second on these machines, so each
+round then took 24–28 s to catch up, and every count was right. From the fourth minute on we sampled
+each node every five seconds. Resident memory stayed between 620 and 777 MiB and didn't grow over
+the last five minutes. A node's files grew to 3.9 GiB, since the archive keeps all history.
 
 ### One drive per node
 
@@ -88,6 +107,13 @@ Letting batches overlap, which helps on AWS, cost a little here. In runs side by
 before it (`25d6a98`) took 251–252 µs at p50 and 360–380 µs at p99 with one client, and this one
 259–263 µs and 532–540 µs. Batches now fill whole pages, so the journal moves to a new file more
 often, and each one opens the file again, which takes about 10 µs on macOS.
+
+This table and the next two are older than `3fd5b87`, which sends entries to followers while the
+leader's disk is busy. We ran it in turn with `be8dabd`, three times each, on the same Mac in
+low-power mode. With eight partitions and 4 to 64 clients the new one did 5–8% more commits a second.
+With one partition it was within 2% for 1 and 64 clients, but did 6% fewer with 4 and 11% fewer with
+16 (p50 of 790 µs instead of 708 µs). That is probably because a follower on a fast drive now starts
+its sync with part of a batch.
 
 ### The kernel's own share
 
@@ -164,6 +190,11 @@ For where the time goes inside a node, see [journal timing](linux-checks.md#memo
 - **Direct writes (`O_DIRECT`) for the journal.** As fast as dropping the zeros from the page cache,
   but then the frames aren't cached either. Moving to the next file reads the live ones back, and on
   gp3 with eight partitions that held up commits for 0.66–1.42 s. From the cache it takes 43–89 ms.
+- **Starting syncs in bursts, or up to five at once,** did 1–2% more on AWS.
+- **Running workers at a lower priority** (`SCHED_IDLE` or nice 19) did 3–5% more on AWS on one
+  partition and nothing on eight. p99 stayed where it was.
+- **Writing the archive in paced 128 KiB pieces.** p99 with 64 clients on AWS rose from 4.8 to
+  5.5 ms.
 - **A 4 MiB compaction floor, floors that differ by partition, and link-time optimisation** all
   stayed within the noise.
 
@@ -193,33 +224,37 @@ COLOSSAL_SNAPSHOT_MIB=1024 cargo test --release --test runtime \
 
 The same counter in [Rust](../agents/counter) and [Go](../agents/counter-go): it reads its count,
 makes one external call and writes the sum. Each timing covers 1,000 runs, and the ranges three runs
-of the whole measurement. Workers ran under macOS's sandbox, without the pooling allocator or the
-copy-on-write snapshots that the design counts on.
+of the whole measurement. Workers ran under macOS's sandbox. They run steps in memory that stays
+mapped (wasmtime's pooling allocator), without the copy-on-write snapshots that the design counts on.
+The Mac was in low-power mode, where it is about 1.5 times slower.
 
 | | Rust | Go |
 |---|---|---|
 | Wasm size | 27 KiB | 1,855 KiB |
-| Compile, once per template and worker | 16–18 ms | 629–637 ms |
-| Fresh instance, p50 / p99 | 4.5–4.6 / 7.0–11.1 µs | 92–93 / 120–123 µs |
-| First step, p50 / p99 | 2.3 / 4.6–5.8 µs | 1.6–1.7 / 3.8–4.0 µs |
-| Second step on a warm instance, p50 / p99 | 0.46 / 0.58–0.63 µs | 0.58 / 0.75 µs |
-| Rebuild by replay, p50 / p99 | 8.0–8.4 / 13–16 µs | 96–97 / 125–129 µs |
+| Compile, once per template and worker | 28–31 ms | 932–938 ms |
+| Fresh instance, p50 / p99 | 3.8–4.0 / 7.2–7.4 µs | 132–133 / 140–145 µs |
+| First step, p50 / p99 | 3.4–3.5 / 6.8–9.0 µs | 2.5–2.6 / 2.8–3.2 µs |
+| Second step on a warm instance, p50 / p99 | 0.67–0.71 / 0.75–0.83 µs | 0.88–0.96 / 1.0–1.2 µs |
+| Rebuild by replay, p50 / p99 | 7.2 / 10.9–13.5 µs | 134–136 / 143–147 µs |
 | Linear memory of a waiting instance | 1,152 KiB | 2,368 KiB |
-| Resident memory of a waiting instance | 70 KiB | 1,497 KiB |
-| One invocation, end to end | 72–78 µs | 261–271 µs |
+| Resident memory of a waiting instance | 70 KiB | 1,494 KiB |
+| One invocation, end to end | 81–84 µs | 359–364 µs |
+
+Without the pooling allocator, in the same session, a fresh Rust instance took 6.9–7.0 / 11.5–13.0 µs,
+a rebuild 10.4–11.0 / 17.3–18.6 µs and an invocation 93–96 µs. Go gained about 4%.
 
 - **Rebuild by replay** is a fresh instance plus the first step. A worker does this before each step
   that resumes an invocation, since workers keep no instances yet.
 - **End to end** is two steps, each a round trip to the worker process, two journal syncs shared by
   1,000 agents, and the store reads and writes.
-- An idle agent takes 398 bytes of memory, measured over 100,000 agents. Its state is on disk.
-- One invocation takes 408 bytes of journal, in two entries.
+- An idle agent takes 371–373 bytes of memory, measured over 100,000 agents. Its state is on disk.
+- One invocation takes 293 bytes of journal, in two entries that 1,000 agents share.
 
 | Gate | Design | Rust | Go |
 |---|---|---|---|
-| G1.1 fresh instance, p99 | ≤ 10 µs | 7–11 µs, at the line | 12 times over |
+| G1.1 fresh instance, p99 | ≤ 10 µs | 7.2–7.4 µs | 14 times over |
 | G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 10 times over |
-| G2.2 invocation start, p99, with 64 KiB of state | ≤ 1 ms | 13–16 µs with a few bytes of state | 125–129 µs with a few bytes of state |
+| G2.2 invocation start, p99, with 64 KiB of state | ≤ 1 ms | 11–14 µs with a few bytes of state | 143–147 µs with a few bytes of state |
 
 Go's extra cost is start-up: instantiating a 1.9 MB module and starting its runtime, for every fresh
 instance. The design's answer is to start from a snapshot taken after start-up.
@@ -248,13 +283,26 @@ stop that skips the operating system's shutdown.
 | Power cut | Led | Inputs acknowledged | Lost |
 |---|---:|---:|---:|
 | After a 20 s load | 5 of 8 | 536,372 | 0 |
-| 30 s into a 120 s load | 6 of 8 | 2,612,336 | 0 |
+| During a 120 s load | 6 of 8 | 2,612,336 | 0 |
+| The same, a later build | 5 of 8 | 3,162,657 | 0 |
+| The same, with the fix below | 5 of 8 | 3,087,776 | 0 |
+| The same, with the fix below | 5 of 8 | 3,133,505 | 0 |
 
 In the second, the other two nodes led all eight partitions within 2.4 s of the last ping that the
-machine answered, and the load went on. Both times every agent's count, last value and sequence was
-right with the machine off, with it back, and with another node killed, so that the recovered one had
-to vote. The system logs show no shutdown before either cut. An EC2 stop doesn't test a drive that
-loses its own write cache, since the volume keeps what it has accepted.
+machine answered, and the load went on. Each time we checked every agent's count, last value and
+sequence with the machine off, with it back, and with another node killed, so that the recovered one
+had to vote.
+
+One of those checks failed, on `3fd5b87`. With the other node killed 6 s after the machine was back,
+no partition had a leader for 16 s, until that node was running again. Every count was then right. The
+remaining node was still using its connection from before the cut, and TCP can take a minute to find
+out that such a connection is dead. Since `3d1e115` a node gives up on a peer it hasn't heard from for
+5 s and dials again. The last two cuts are on that build. They passed every check, and all eight
+partitions had a leader again within 2 s of the kill. Two speed trials on it, with 64 clients on eight
+partitions, gave 32,200 commits a second with p50 at 1.83–1.85 ms and p99 at 3.57–4.12 ms.
+
+The system logs show no shutdown before any of the cuts. An EC2 stop doesn't test a drive that loses
+its own write cache, since the volume keeps what it has accepted.
 
 ## Three-machine procedure
 

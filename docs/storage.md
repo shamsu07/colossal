@@ -67,6 +67,10 @@ so damage to a row at rest can go unnoticed.
 The journal's file ends in zeros, which later batches overwrite, so that a sync has only data
 to write. Opening, backup and replay read as far as the zeros.
 
+Overwriting still changes the file's modification time, and ext4 records that in a journal of its
+own. Mount the volume with `lazytime`, which keeps such changes in memory. It has [no effect on what
+survives a power cut](measurements.md#three-machines-on-aws), and commits get a little faster.
+
 Once a TCP server's journal has reached 4 MiB, that thread also prepares the file that will take its
 place: 64 MiB of zeros at `journal.next`, 256 KiB to a sync. When the journal has used up its own
 zeros and at most half of it is live, the next batch's sync writes the live frames over the start of
@@ -83,8 +87,9 @@ file as it was, as does damage that no missing sector explains. This relies on a
 each 512-byte sector whole and keeps what it has synced. If the drive loses a sector it had synced
 at the very end of the log, opening takes that for a power cut and drops acknowledged entries.
 
-The event loop polls these threads alongside sockets and worker pipes. It tracks the Raft updates
-and replies submitted by each group. A completion cannot release a later vote or append that still
+The event loop polls these threads alongside sockets and worker pipes. A leader sends new entries to
+its followers at once, even while every writer is busy. The loop tracks the Raft updates and replies
+submitted by each group. A completion cannot release a later vote or append that still
 needs a write, or whose batch started later. Even if both followers acknowledge first, the leader
 waits for local durability and application before acknowledging that input. Tests [hold the writer
 at sync](../src/node/server/persistence_tests.rs) to exercise this ordering.
