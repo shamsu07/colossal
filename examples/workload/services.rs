@@ -5,8 +5,8 @@
 //!
 //! - `error`: status 500, `limit`: status 429
 //! - `drop`: hangs up without an answer, `half`: hangs up in the middle of it
-//! - `slow`: takes 40 seconds
-//! - `huge`: an answer over 8 MiB, `junk`: one that the agent can't read
+//! - `slow`: takes 15 times as long, which for the model is 12 seconds to 5 minutes
+//! - `huge`: an answer over 8 MiB, which no gateway takes, `junk`: one that the agent can't read
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -90,7 +90,7 @@ impl Services {
             Some("error") => status = "500 Internal Server Error",
             Some("limit") => status = "429 Too Many Requests",
             Some("drop") => return Ok(()),
-            Some("slow") => delay = Duration::from_secs(40),
+            Some("slow") => delay *= 15,
             Some("huge") => size = 9 << 20,
             _ => {}
         }
@@ -115,11 +115,12 @@ impl Services {
     fn note(&self, service: String, key: String, random: &mut Random) -> Option<&'static str> {
         let mut seen = self.seen.lock().expect("no panics");
         *seen.totals.entry(service).or_default() += 1;
+        // Drawn for a repeated call too, or its answer would differ.
+        let mut draw = random.between(0, 999);
         if !seen.keys.insert(key) {
             *seen.totals.entry("repeated".to_owned()).or_default() += 1;
             return None;
         }
-        let mut draw = random.between(0, 999);
         let (fault, _) = self.faults.iter().find(|(_, share)| {
             let met = draw < *share;
             draw = draw.saturating_sub(*share);
