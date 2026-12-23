@@ -73,17 +73,20 @@ pub(crate) fn encode_inputs(
 ) {
     match response {
         None => out.push(0),
-        Some(Response::Answer(result)) => {
-            out.push(1);
-            put_bytes(out, result);
-        }
-        Some(Response::Failed(reason)) => {
-            out.push(2);
-            put_bytes(out, reason.as_bytes());
-        }
+        Some(response) => put_response(out, response),
     }
     out.extend(time.to_le_bytes());
     out.extend(seed);
+}
+
+/// A kind byte, 1 for an answer and 2 for a failure, then its bytes.
+pub(crate) fn put_response(out: &mut Vec<u8>, response: &Response) {
+    let (kind, bytes) = match response {
+        Response::Answer(result) => (1, result.as_slice()),
+        Response::Failed(reason) => (2, reason.as_bytes()),
+    };
+    out.push(kind);
+    put_bytes(out, bytes);
 }
 
 /// A step's status and outputs, which take the rest of the record.
@@ -160,11 +163,11 @@ fn decode_bounded(outcome: Reader<'_>) -> Result<(Status, Vec<Output>)> {
 }
 
 pub(crate) fn decode_inputs(step: &mut Reader<'_>) -> Result<(Option<Response>, i64, [u8; 32])> {
-    let response = match step.byte()? {
-        0 => None,
-        1 => Some(Response::Answer(step.bytes()?.to_vec())),
-        2 => Some(Response::Failed(step.string()?)),
-        _ => return Err(corrupt("unknown step input")),
+    let response = if step.0.first() == Some(&0) {
+        step.byte()?;
+        None
+    } else {
+        Some(step.response()?)
     };
     let time = i64::from_le_bytes(step.array()?);
     Ok((response, time, step.array()?))
@@ -199,7 +202,7 @@ pub(crate) fn decode_outcome(mut outcome: Reader<'_>) -> Result<(Status, Vec<Out
     Ok((status, outputs))
 }
 
-pub(super) fn put_u64s<const N: usize>(out: &mut Vec<u8>, fields: [u64; N]) {
+pub(crate) fn put_u64s<const N: usize>(out: &mut Vec<u8>, fields: [u64; N]) {
     for field in fields {
         out.extend(field.to_le_bytes());
     }
@@ -295,6 +298,14 @@ impl<'a> Reader<'a> {
                 message: self.bytes()?.to_vec(),
             },
             _ => return Err(corrupt("unknown event kind")),
+        })
+    }
+
+    pub(crate) fn response(&mut self) -> Result<Response> {
+        Ok(match self.byte()? {
+            1 => Response::Answer(self.bytes()?.to_vec()),
+            2 => Response::Failed(self.string()?),
+            _ => return Err(corrupt("unknown response kind")),
         })
     }
 

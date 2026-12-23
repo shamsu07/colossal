@@ -1,7 +1,7 @@
 //! Reading back the records of an entry or snapshot.
 
 use super::fields::{corrupt, decode_ran};
-use super::{AgentRecord, ChannelRecord, Reader, Record, RequestId, decode_step, kind};
+use super::{AgentRecord, ChannelRecord, Reader, Record, RequestId, Settled, decode_step, kind};
 use crate::Result;
 use crate::agent::{AgentId, Handle, Response, State, TenantId};
 
@@ -84,6 +84,15 @@ impl Reader<'_> {
             kind::ANSWER => AgentRecord::Response(Response::Answer(self.bytes()?.to_vec())),
             kind::FAILED => AgentRecord::Response(Response::Failed(self.string()?)),
             kind::UNCERTAIN => AgentRecord::Uncertain,
+            kind::SETTLED => AgentRecord::Settled(Settled {
+                time: i64::from_le_bytes(self.array()?),
+                response: self.response()?,
+                by: if self.0.is_empty() {
+                    None
+                } else {
+                    Some(self.u64()?)
+                },
+            }),
             kind::OLD_REJECTED => AgentRecord::Step(decode_step(self)?.refuse()),
             kind::RAN => AgentRecord::Ran(decode_ran(self)?),
             kind::REJECTED => AgentRecord::Rejected(decode_ran(self)?),

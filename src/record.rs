@@ -17,11 +17,12 @@ mod fields;
 mod tests;
 
 pub(crate) use decode::decode;
+use fields::put_ran;
 pub(crate) use fields::{
     Reader, decode_inputs, decode_outcome, decode_step, encode_inputs, encode_outcome, encode_step,
-    put_bytes, put_event, put_letter, put_partition, put_rooms, read_frame, write_frame,
+    put_bytes, put_event, put_letter, put_partition, put_response, put_rooms, put_u64s, read_frame,
+    write_frame,
 };
-use fields::{put_ran, put_u64s};
 
 use std::{fmt, io};
 
@@ -110,6 +111,8 @@ pub(crate) enum AgentRecord {
     Response(Response),
     /// The outcome of the sole outstanding call needs reconciliation.
     Uncertain,
+    /// An operator settled the sole outstanding call.
+    Settled(Settled),
     /// The agent's next step.
     Ran(Ran),
     /// A reproduced worker answer whose effects were refused by the leader's resource budget.
@@ -124,6 +127,16 @@ pub(crate) enum AgentRecord {
     },
     /// What the agent's finished invocations wrote, as the leader's store held it.
     State(State),
+}
+
+/// What an operator found out about a call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Settled {
+    /// `None` on a cluster that doesn't authenticate its clients.
+    pub(crate) by: Option<u64>,
+    /// Nanoseconds since the Unix epoch.
+    pub(crate) time: i64,
+    pub(crate) response: Response,
 }
 
 /// What a record holds: the byte after its length.
@@ -151,6 +164,7 @@ mod kind {
     pub(super) const RAN: u8 = 19;
     pub(super) const REJECTED: u8 = 20;
     pub(super) const FAILED: u8 = 21;
+    pub(super) const SETTLED: u8 = 22;
 }
 
 /// One entry's records, encoded as they are added.
@@ -195,6 +209,17 @@ impl Batch {
         self.append(kind, |out| {
             put_u64s(out, [agent.0]);
             put_bytes(out, bytes);
+        });
+    }
+
+    pub(crate) fn append_settled(&mut self, agent: AgentId, settled: &Settled) {
+        self.append(kind::SETTLED, |out| {
+            put_u64s(out, [agent.0]);
+            out.extend(settled.time.to_le_bytes());
+            put_response(out, &settled.response);
+            if let Some(by) = settled.by {
+                put_u64s(out, [by]);
+            }
         });
     }
 
@@ -311,6 +336,7 @@ impl Batch {
             AgentRecord::Event(event) => self.append_event(agent, event),
             AgentRecord::Response(response) => self.append_response(agent, response),
             AgentRecord::Uncertain => self.append_uncertain(agent),
+            AgentRecord::Settled(settled) => self.append_settled(agent, settled),
             AgentRecord::Step(step) => self.append_step(agent, step),
             AgentRecord::Ran(ran) => self.append_ran(agent, ran),
             AgentRecord::Rejected(ran) => self.append_rejected(agent, ran),

@@ -142,7 +142,7 @@ fn open_nodes(path: &Path, depth: u8) -> BTreeMap<u64, Node> {
 }
 
 /// Ticks every node, then delivers what they send, except what `lose` takes.
-fn tick(nodes: &mut BTreeMap<u64, Node>, mut lose: impl FnMut(&Message) -> bool) {
+pub(super) fn tick(nodes: &mut BTreeMap<u64, Node>, mut lose: impl FnMut(&Message) -> bool) {
     let mut sent = Vec::new();
     for node in nodes.values_mut() {
         node.tick().unwrap();

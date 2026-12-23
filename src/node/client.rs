@@ -11,11 +11,12 @@ use std::time::Duration;
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustls::{ClientConnection, StreamOwned};
 
+use super::ClaimedCall;
 use super::Cluster;
 use super::auth::{Principal, Tls, require_loopback};
 use super::connection::MAX_FRAME;
 use super::wire::{Reply, Request};
-use crate::agent::{AgentId, Handle, State};
+use crate::agent::{AgentId, CallId, Handle, Response, State};
 use crate::gateway::Preview;
 use crate::partition::Partition;
 use crate::record::{RequestId, read_frame, write_frame};
@@ -104,7 +105,7 @@ impl Client {
             agent: id,
             event: event.to_vec(),
         };
-        match self.request(id, &request)? {
+        match self.request_of(id, &request)? {
             Reply::Done => Ok(()),
             reply => Err(unexpected(&reply)),
         }
@@ -129,7 +130,7 @@ impl Client {
             holder,
             target,
         };
-        match self.request(holder, &grant)? {
+        match self.request_of(holder, &grant)? {
             Reply::Granted(handle) => Ok(handle),
             reply => Err(unexpected(&reply)),
         }
@@ -138,7 +139,7 @@ impl Client {
     /// Agent `id`'s committed state after the leader has confirmed its authority with a quorum.
     /// A committed input may still be waiting for its agent to run.
     pub fn state(&mut self, id: AgentId) -> Result<State> {
-        match self.request(id, &Request::State(id))? {
+        match self.request_of(id, &Request::State(id))? {
             Reply::State(state) => Ok(state),
             reply => Err(unexpected(&reply)),
         }
@@ -159,8 +160,50 @@ impl Client {
             stream,
             from,
         };
-        match self.request(id, &request)? {
+        match self.request_of(id, &request)? {
             Reply::Preview(preview) => Ok(preview),
+            reply => Err(unexpected(&reply)),
+        }
+    }
+
+    /// The calls to once endpoints (see
+    /// [`Gateways::add_once_endpoints`](crate::Gateways::add_once_endpoints)) that have no answer
+    /// yet, by partition and agent. Only an operator may ask, and gets their tenant's.
+    pub fn calls(&mut self) -> Result<Vec<ClaimedCall>> {
+        let mut calls = Vec::new();
+        for partition in Partition::all(self.cluster.depth) {
+            let mut next = Some(AgentId(0));
+            while let Some(from) = next {
+                let request = Request::Calls {
+                    partition,
+                    from,
+                    tenant: None,
+                };
+                let page = match self.request(partition, &request)? {
+                    Reply::Calls(page) => page,
+                    reply => return Err(unexpected(&reply)),
+                };
+                let last = page.last().map(|last| last.call.agent.0);
+                next = last.and_then(|last| last.checked_add(1)).map(AgentId);
+                calls.extend(page);
+            }
+        }
+        Ok(calls)
+    }
+
+    /// Gives agent `id` what became of its `call`, which must be held (see [`ClaimedCall`]): what
+    /// the provider answered, or why it did not act, in at most 1 KiB. Only an operator may, once
+    /// they have checked with the provider, and the journal keeps their id with it. Returns once it
+    /// has committed. After [`Error::OutcomeUnknown`], look at [`Client::calls`] again.
+    pub fn settle(&mut self, id: AgentId, call: CallId, response: Response) -> Result<()> {
+        let request = Request::Settle {
+            agent: id,
+            call,
+            response,
+            by: None,
+        };
+        match self.request_of(id, &request)? {
+            Reply::Done => Ok(()),
             reply => Err(unexpected(&reply)),
         }
     }
@@ -171,10 +214,14 @@ impl Client {
         self.leaders.get(&partition).copied()
     }
 
+    /// Asks the leader of `agent`'s partition (see [`Client::request`]).
+    fn request_of(&mut self, agent: AgentId, request: &Request) -> Result<Reply> {
+        self.request(Partition::of(agent, self.cluster.depth), request)
+    }
+
     /// Fails with [`Error::NotServing`] if no leader answers in time, or [`Error::OutcomeUnknown`]
     /// if one may have taken a write without saying so.
-    fn request(&mut self, agent: AgentId, request: &Request) -> Result<Reply> {
-        let partition = Partition::of(agent, self.cluster.depth);
+    fn request(&mut self, partition: Partition, request: &Request) -> Result<Reply> {
         if self.tls.is_none() {
             require_loopback(&self.cluster.nodes)?;
         }
@@ -186,11 +233,14 @@ impl Client {
             let at = nodes.iter().position(|&each| each == node).unwrap_or(0);
             nodes[(at + 1) % nodes.len()]
         };
-        let reads = matches!(request, Request::State(_) | Request::Preview { .. });
+        let reads = matches!(
+            request,
+            Request::State(_) | Request::Preview { .. } | Request::Calls { .. }
+        );
         let keyed = matches!(request, Request::Send { .. } | Request::GrantOnce { .. });
         let mut unsure = false;
         let frame = request.encode();
-        let mut node = self.leader(agent).unwrap_or(first);
+        let mut node = self.leaders.get(&partition).copied().unwrap_or(first);
         for _ in 0..TRIES {
             if !self.cluster.nodes.contains_key(&node) {
                 node = first;

@@ -5,8 +5,9 @@
 //! invocation that began first goes first, and a partition short of room for histories has few
 //! calls out: finishing what was started is what frees the room.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use crate::agent::Response;
 use crate::gateway::{Gateways, PER_TENANT};
 use crate::node::Node;
 use crate::{AgentId, Call, CallId, Error, Partition, Result, TenantId};
@@ -19,9 +20,10 @@ const ROOM_PER_CALL: usize = 256 << 10;
 pub(super) struct Dispatch {
     /// No set is empty.
     waiting: BTreeMap<(Partition, TenantId), BTreeSet<Waiting>>,
-    /// The calls that gateways have, of the partitions this node serves.
+    /// The calls that gateways have or that wait for their claims to commit, of the partitions this
+    /// node serves.
     out: BTreeMap<Partition, HashSet<CallId>>,
-    pub(super) results: VecDeque<(Call, Vec<u8>)>,
+    results: VecDeque<(Call, Response)>,
 }
 
 /// A committed call, in the order to make them. Its request stays in the invocation until a gateway
@@ -53,8 +55,29 @@ impl Dispatch {
         }
     }
 
-    /// Notes that a gateway is done with `call`.
-    pub(super) fn returned(&mut self, node: &Node, call: &Call) {
+    /// Takes what a gateway says came of `call`.
+    pub(super) fn returned(
+        &mut self,
+        node: &mut Node,
+        call: Call,
+        result: Result<Vec<u8>>,
+    ) -> Result<()> {
+        self.free(node, &call);
+        let response = match result {
+            Ok(result) => Response::Answer(result),
+            Err(Error::CallFailed(reason)) => Response::Failed(reason),
+            Err(Error::OutcomeUnknown) => {
+                node.lose(&call);
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        self.results.push_back((call, response));
+        Ok(())
+    }
+
+    /// Notes that no gateway has `call`, or will.
+    fn free(&mut self, node: &Node, call: &Call) {
         let partition = Partition::of(call.agent, node.cluster.depth);
         if let Some(out) = self.out.get_mut(&partition) {
             out.remove(&call.id);
@@ -65,38 +88,59 @@ impl Dispatch {
     /// is full. Keep its result until that partition makes room.
     pub(super) fn resume(&mut self, node: &mut Node) -> Result<()> {
         for _ in 0..self.results.len() {
-            let (call, result) = self.results.pop_front().expect("one turn per result");
-            match node.resume(&call, &result) {
-                Ok(()) => {}
-                Err(Error::Busy) => self.results.push_back((call, result)),
-                Err(err) => return Err(err),
-            }
+            let (call, response) = self.results.pop_front().expect("one turn per result");
+            let busy = node.answer(call, response)?;
+            self.results.extend(busy);
         }
         Ok(())
     }
 
     /// Hands over the calls that can go out now. The tenant with the fewest out goes first, so that
-    /// none holds up another, and each tenant's oldest invocation before its others.
-    pub(super) fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<()> {
+    /// none holds up another, and each tenant's oldest invocation before its others. Of those to
+    /// once endpoints it only claims them, and hands them over once the log has the claims. Returns
+    /// whether it claimed any, for the node to journal.
+    pub(super) fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<bool> {
+        let decided = node.claims.take_decided();
         // A retained result still owns one gateway slot and both bodies.
         // Skip only the partitions that have not consumed their results yet.
         let depth = node.cluster.depth;
         let mut paused = BTreeSet::new();
+        let mut slots = 0;
         let mut requests = 0;
         let mut replies = 0;
-        for (call, reply) in &self.results {
+        for (call, reply) in self.results.iter().chain(node.claims.undelivered()) {
             paused.insert(Partition::of(call.agent, depth));
+            slots += 1;
             requests += call.request.len();
             replies += reply.len();
         }
         gateways.retain(replies);
         gateways.dispatch()?;
+        // So does a call that waits for its claim.
+        let mut claims: HashMap<TenantId, usize> = HashMap::new();
+        for call in node.claims.proposed() {
+            *claims.entry(call.tenant).or_default() += 1;
+            slots += 1;
+            requests += call.request.len();
+        }
+        for (call, is_claimed) in decided {
+            if is_claimed {
+                // Its room is its own since the claim.
+                gateways.start(call)?;
+            } else {
+                self.free(node, &call);
+            }
+        }
         // Another node makes the calls of a partition that this one has stopped serving.
         self.out
             .retain(|partition, _| node.partitions[partition].is_serving());
-        if gateways.capacity() <= self.results.len() {
-            return Ok(());
+        if gateways.capacity() <= slots {
+            return Ok(false);
         }
+        let mut claimed = false;
+        let out = |gateways: &Gateways, claims: &HashMap<_, _>, tenant| {
+            gateways.calls_out(tenant) + claims.get(&tenant).copied().unwrap_or(0)
+        };
         let mut first: BTreeSet<_> = self
             .waiting
             .iter()
@@ -105,19 +149,19 @@ impl Dispatch {
             })
             .map(|(key, calls)| {
                 let call = calls.first().expect("no set is empty");
-                (gateways.calls_out(key.1), *call, *key)
+                (out(gateways, &claims, key.1), *call, *key)
             })
             .collect();
-        while gateways.capacity() > self.results.len()
+        while gateways.capacity() > slots
             && let Some((counted, waiting, key)) = first.pop_first()
         {
             let (partition, tenant) = key;
-            let out = gateways.calls_out(tenant);
-            if counted < out {
-                first.insert((out, waiting, key));
+            let now = out(gateways, &claims, tenant);
+            if counted < now {
+                first.insert((now, waiting, key));
                 continue;
             }
-            if out >= PER_TENANT
+            if now >= PER_TENANT
                 || waiting.bytes > gateways.request_room(requests)
                 || !self.may_start(node, partition)
             {
@@ -127,7 +171,7 @@ impl Dispatch {
             calls.pop_first();
             match calls.first() {
                 Some(next) => {
-                    first.insert((out, *next, key));
+                    first.insert((now, *next, key));
                 }
                 None => {
                     self.waiting.remove(&key);
@@ -137,11 +181,19 @@ impl Dispatch {
             if let Some(call) = node.runtime(agent).releasable(agent)
                 && call.id == waiting.id
             {
-                gateways.start_beside(call, requests)?;
+                if gateways.sends_once(&call) {
+                    *claims.entry(tenant).or_default() += 1;
+                    slots += 1;
+                    requests += call.request.len();
+                    node.claim(call)?;
+                    claimed = true;
+                } else {
+                    gateways.start_beside(call, requests)?;
+                }
                 self.out.entry(partition).or_default().insert(waiting.id);
             }
         }
-        Ok(())
+        Ok(claimed)
     }
 
     /// Whether `partition` has room for the history of one more call. It may always have one out,
@@ -208,6 +260,38 @@ mod tests {
         results.map(|(call, _)| call).collect()
     }
 
+    #[test]
+    fn a_call_to_a_once_endpoint_goes_out_only_after_its_claim_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = node(dir.path(), 0, [(1, 1), (2, 1)]);
+        let program = dir.path().join("gateway");
+        fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut gateways = Gateways::new(&program);
+        let endpoint = "1\tpay\thttp://localhost/\tkey\n";
+        gateways.add_once_endpoints(endpoint).unwrap();
+        let mut dispatch = Dispatch::default();
+        let calls = begin(&mut node, &[1], b"pay");
+        dispatch.enqueue(&mut node, calls);
+        assert!(dispatch.start(&mut node, &mut gateways).unwrap());
+        assert!(!dispatch.start(&mut node, &mut gateways).unwrap());
+        assert_eq!(gateways.calls_out(TenantId(1)), 0, "sent on a mere claim");
+
+        node.propose().unwrap();
+        node.collect_receipts();
+        dispatch.start(&mut node, &mut gateways).unwrap();
+        assert_eq!(gateways.calls_out(TenantId(1)), 1);
+
+        // Losing the lead before the log has the claim leaves the call to whoever leads next.
+        let calls = begin(&mut node, &[2], b"pay");
+        dispatch.enqueue(&mut node, calls);
+        dispatch.start(&mut node, &mut gateways).unwrap();
+        node.claims.decide(node.tokens, false);
+        dispatch.start(&mut node, &mut gateways).unwrap();
+        assert_eq!(gateways.calls_out(TenantId(1)), 1);
+        assert_eq!(dispatch.out[&Partition::ALL].len(), 1);
+    }
+
     fn agents(calls: &[Call]) -> Vec<u64> {
         calls.iter().map(|call| call.agent.0).collect()
     }
@@ -219,7 +303,8 @@ mod tests {
         assert_ne!(Partition::of(AgentId(0), 1), Partition::of(AgentId(2), 1));
         let calls = begin(&mut node, &[0, 2], &[1]);
         let mut dispatch = Dispatch::default();
-        dispatch.results.push_back((calls[0].clone(), vec![7]));
+        let answer = Response::Answer(vec![7]);
+        dispatch.results.push_back((calls[0].clone(), answer));
         dispatch.enqueue(&mut node, calls);
         let mut gateways = Gateways::new(dir.path());
         dispatch.start(&mut node, &mut gateways).unwrap();
@@ -268,13 +353,13 @@ mod tests {
         assert!(start(&mut dispatch, &mut node).is_empty());
 
         // The history of the first grows until there is no room for another call's.
-        dispatch.returned(&node, &first[0]);
+        dispatch.free(&node, &first[0]);
         node.resume(&first[0], &vec![1; 900 << 10]).unwrap();
         let next = step(&mut node, &[1]);
         dispatch.enqueue(&mut node, next);
-        dispatch.returned(&node, &first[1]);
+        dispatch.free(&node, &first[1]);
         assert!(start(&mut dispatch, &mut node).is_empty());
-        dispatch.returned(&node, &first[2]);
+        dispatch.free(&node, &first[2]);
         assert_eq!(agents(&start(&mut dispatch, &mut node)), [8]);
     }
 
@@ -310,6 +395,39 @@ mod tests {
     }
 
     #[test]
+    fn claims_take_the_room_that_their_calls_will() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gateways = Gateways::new(dir.path());
+        let endpoint = "1\tpay\thttp://localhost/\tkey\n";
+        gateways.add_once_endpoints(endpoint).unwrap();
+        let ids = 1..=300;
+        let mut node = node(dir.path(), 1, ids.clone().map(|id| (id, 1)));
+        for id in ids.map(AgentId) {
+            node.runtime(id).send(id, b"").unwrap();
+        }
+        let calls = step(&mut node, b"pay");
+        let mut dispatch = Dispatch::default();
+        dispatch.enqueue(&mut node, calls);
+        for _ in 0..2 {
+            dispatch.start(&mut node, &mut gateways).unwrap();
+            assert_eq!(node.claims.proposed().count(), PER_TENANT);
+        }
+
+        // Eight of these fill the 64 MiB of requests.
+        let ids: Vec<_> = (1..=9).collect();
+        let dir = dir.path().join("large");
+        let mut node = self::node(&dir, 1, ids.iter().map(|&id| (id, 1)));
+        let request = [&b"pay\n"[..], &vec![1; (8 << 20) - (128 << 10)]].concat();
+        let calls = begin(&mut node, &ids, &request);
+        let mut dispatch = Dispatch::default();
+        dispatch.enqueue(&mut node, calls);
+        for _ in 0..2 {
+            dispatch.start(&mut node, &mut gateways).unwrap();
+            assert_eq!(node.claims.proposed().count(), 8);
+        }
+    }
+
+    #[test]
     fn a_request_too_big_for_now_waits_without_holding_up_another_tenant() {
         let dir = tempfile::tempdir().unwrap();
         let of = |id| Partition::of(AgentId(id), 1);
@@ -325,7 +443,8 @@ mod tests {
             request: vec![0; (64 << 20) - 10],
         };
         let mut dispatch = Dispatch::default();
-        dispatch.results.push_back((retained, Vec::new()));
+        let answer = Response::Answer(Vec::new());
+        dispatch.results.push_back((retained, answer));
         dispatch.enqueue(&mut node, calls);
         let mut gateways = Gateways::new(dir.path());
         dispatch.start(&mut node, &mut gateways).unwrap();

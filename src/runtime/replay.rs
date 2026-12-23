@@ -15,10 +15,12 @@ use std::path::Path;
 use super::Usage;
 use super::apply::apply;
 use super::requests::{Requests, digest_of};
-use crate::agent::{Agent, AgentId, Event, Output, State, Status, Template, TenantId};
+use crate::agent::{
+    Agent, AgentId, CallId, Event, Output, Response, State, Status, Template, TenantId,
+};
 use crate::journal;
 use crate::partition::Partition;
-use crate::record::{self, AgentRecord, Record};
+use crate::record::{self, AgentRecord, Record, Settled};
 use crate::worker::Workers;
 use crate::{Error, Result};
 
@@ -36,6 +38,8 @@ pub struct Replay {
     /// The steps that ran to another outcome than the one journaled, in the order they were
     /// journaled.
     pub diverged: Vec<Divergence>,
+    /// The calls that operators settled, in the order they did.
+    pub settled: Vec<Settlement>,
     /// The first entry the history lacks, if it has a gap. Nothing after it ran again. It is 1 if
     /// the node deleted its oldest history.
     pub gap: Option<u64>,
@@ -49,6 +53,20 @@ pub struct Divergence {
     pub index: u64,
     journaled: (Status, Vec<Output>),
     replayed: Option<(Status, Vec<Output>)>,
+}
+
+/// A call that an operator settled (see [`Client::settle`](crate::Client::settle)).
+#[derive(Debug)]
+pub struct Settlement {
+    pub agent: AgentId,
+    /// The log entry that journaled it.
+    pub index: u64,
+    pub call: CallId,
+    /// The operator's id, unless the cluster doesn't authenticate its clients.
+    pub by: Option<u64>,
+    /// Nanoseconds since the Unix epoch.
+    pub time: i64,
+    pub response: Response,
 }
 
 impl fmt::Display for Divergence {
@@ -150,6 +168,18 @@ pub fn replay(
                         replayed,
                     });
                 }
+            }
+            if let AgentRecord::Settled(Settled { by, time, response }) = &record
+                && let Some(call) = agent.open_call()
+            {
+                replay.settled.push(Settlement {
+                    agent: id,
+                    index: entry.index,
+                    call,
+                    by: *by,
+                    time: *time,
+                    response: response.clone(),
+                });
             }
             state.extend(apply(agent, record, &mut backlog, &mut usage));
         }

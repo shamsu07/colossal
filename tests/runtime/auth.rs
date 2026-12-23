@@ -7,7 +7,7 @@ use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal::{AgentId, Client, Cluster, Error, Gateways, Node, RequestId};
+use colossal::{AgentId, CallId, Client, Cluster, Error, Gateways, Node, RequestId, Response};
 
 use super::processes::{localhost_cluster, node_list};
 use super::{COLOSSAL, WORKER, tally};
@@ -18,6 +18,7 @@ node 3 node-3.pem
 client 10 1 first.pem
 client 11 1 second.pem
 client 13 2 other.pem
+operator 20 1 operator.pem
 ";
 
 fn openssl(root: &Path, args: &str) {
@@ -54,7 +55,7 @@ keyUsage = critical,keyCertSign
         "req -new -x509 -key ca.key -subj /CN=Test -extensions ca -days 1 -out ca.pem",
     );
     let names = [
-        "node-1", "node-2", "node-3", "first", "second", "other", "unlisted",
+        "node-1", "node-2", "node-3", "first", "second", "other", "operator", "unlisted",
     ];
     for (serial, name) in (1..).zip(names) {
         let dir = root.join(name);
@@ -165,6 +166,8 @@ fn authenticated_nodes_restrict_tenants_and_scope_retries() {
     assert!(client("node-1").is_err());
     let mut first = client("first").unwrap();
     let mut second = client("second").unwrap();
+    let mut operator = client("operator").unwrap();
+    assert_eq!(operator.calls().unwrap(), []);
     let own = AgentId(1);
     let other = AgentId(2);
     let request = RequestId(17);
@@ -182,6 +185,13 @@ fn authenticated_nodes_restrict_tenants_and_scope_retries() {
         first.grant(other, own).map(drop),
         first.state(AgentId(99)).map(drop),
         first.preview(other, 0, 0).map(drop),
+        first.calls().map(drop),
+        first.settle(own, CallId(1), Response::Answer(Vec::new())),
+        operator.settle(other, CallId(1), Response::Answer(Vec::new())),
+        operator.state(own).map(drop),
+        operator.send(own, b"no"),
+        operator.grant(own, own).map(drop),
+        operator.preview(own, 0, 0).map(drop),
     ] {
         assert!(matches!(result, Err(Error::Refused(reason)) if reason == "access denied"));
     }

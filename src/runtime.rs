@@ -35,13 +35,14 @@ use crate::{Error, Result};
 
 mod admission;
 mod apply;
+mod claims;
 mod ready;
 mod replay;
 mod requests;
 mod steps;
 
 use ready::Ready;
-pub use replay::{Divergence, Replay, replay};
+pub use replay::{Divergence, Replay, Settlement, replay};
 use requests::{Recent, Requests};
 
 // Every partition has its own allowance. Leave room for at least one maximum
@@ -64,6 +65,8 @@ const MAX_BACKLOG: usize = 16 << 20;
 const MAX_TEMPLATE: usize = 16 << 20;
 /// What one external call may return.
 const MAX_RESULT: usize = 8 << 20;
+/// Small enough to need no room, so that a failure never has to wait for any.
+const MAX_REASON: usize = 1 << 10;
 
 #[derive(Default)]
 struct Usage {

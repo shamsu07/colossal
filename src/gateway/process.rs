@@ -13,9 +13,13 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use std::{process, thread};
 
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
+
 use super::preview::Watched;
 use super::{
     CALL_TIME, Failure, MAX_BODY, PER_TENANT, Preview, code, raise_open_files, secure_uri,
+    split_request,
 };
 use crate::Result;
 use crate::agent::CallId;
@@ -84,6 +88,7 @@ fn answer(id: CallId, result: &Result<Reply<'_>, Failure>) {
         Err(Failure::Unknown) => head.push(code::UNKNOWN),
         Err(Failure::Oversized) => head.push(code::OVERSIZED),
         Err(Failure::Unavailable) => head.push(code::UNAVAILABLE),
+        Err(Failure::Unreachable) => head.push(code::UNREACHABLE),
     }
     // If the node has gone, nothing waits for the answer.
     let _ = write_answer(&head, body);
@@ -166,6 +171,39 @@ struct Endpoint {
     credential: String,
     /// Whether the node hears of a reply while it arrives.
     streams: bool,
+    /// Whether it would act on a repeated call again.
+    once: bool,
+}
+
+/// Looking up a host or connecting to it, TLS included, which comes before a request. The HTTP
+/// library's errors don't all say whether it had sent the request, so every one from here becomes
+/// `ConnectionFailed`, which it uses for nothing later.
+#[derive(Debug, Default)]
+struct Reach<T>(T);
+
+impl Resolver for Reach<DefaultResolver> {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout);
+        found.map_err(|_| ureq::Error::ConnectionFailed)
+    }
+}
+
+impl Connector for Reach<DefaultConnector> {
+    type Out = <DefaultConnector as Connector>::Out;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let connected = self.0.connect(details, chained);
+        connected.map_err(|_| ureq::Error::ConnectionFailed)
+    }
 }
 
 impl Gateway {
@@ -184,7 +222,11 @@ impl Gateway {
             .output_buffer_size(16 << 10)
             .build();
         let mut gateway = Self {
-            http: config.into(),
+            http: ureq::Agent::with_parts(
+                config,
+                Reach::<DefaultConnector>::default(),
+                Reach::<DefaultResolver>::default(),
+            ),
             endpoints: HashMap::new(),
             room: Room {
                 left: Mutex::new(MAX_REPLIES),
@@ -197,35 +239,59 @@ impl Gateway {
                 url: endpoints.string()?,
                 credential: endpoints.string()?,
                 streams: endpoints.byte()? != 0,
+                once: endpoints.byte()? != 0,
             };
             gateway.endpoints.insert(name, endpoint);
         }
         Ok(gateway)
     }
 
-    /// The provider deduplicates by key, so a failure that may pass is tried again until `deadline`.
+    /// Tries a failure that may pass again until `deadline`, unless that could repeat what a once
+    /// endpoint did.
     fn call(&self, id: CallId, request: &[u8], deadline: Instant) -> Result<Reply<'_>, Failure> {
-        let (name, body) = match request.iter().position(|&byte| byte == b'\n') {
-            Some(newline) => (&request[..newline], &request[newline + 1..]),
-            None => (request, &[][..]),
-        };
+        let (name, body) = split_request(request);
         let endpoint = self.endpoints.get(name).ok_or(Failure::Missing)?;
         let uri = secure_uri(&endpoint.url).ok_or(Failure::Insecure)?;
         let mut retries = 0;
         loop {
-            if let Some(reply) = self.attempt(&uri, endpoint, id, body, deadline)? {
-                return Ok(reply);
+            let failure = match self.attempt(&uri, endpoint, id, body, deadline) {
+                Ok(reply) => return Ok(reply),
+                Err(failure) => failure,
+            };
+            let may_pass = match failure {
+                Failure::Unreachable | Failure::Refused(429) => true,
+                // 409 can mean that an attempt before this one is still running, maybe another node's.
+                Failure::Unknown | Failure::Refused(409) => !endpoint.once,
+                // The provider has acted, or may have if it redirects, but this can't have its answer.
+                Failure::Oversized | Failure::Unavailable | Failure::Refused(300..400)
+                    if endpoint.once =>
+                {
+                    return Err(Failure::Unknown);
+                }
+                Failure::Missing
+                | Failure::Insecure
+                | Failure::Refused(_)
+                | Failure::Oversized
+                | Failure::Unavailable => false,
+            };
+            if !may_pass {
+                return Err(failure);
             }
             let wait = retry_after(id, retries);
             if deadline.saturating_duration_since(Instant::now()) <= wait {
-                return Err(Failure::Unknown);
+                // Of an idempotent call, any earlier attempt may have reached the provider.
+                return Err(if endpoint.once {
+                    failure
+                } else {
+                    Failure::Unknown
+                });
             }
             thread::sleep(wait);
             retries += 1;
         }
     }
 
-    /// Returns `None` after a failure that may pass.
+    /// Fails with [`Failure::Unknown`] whenever the provider may have acted.
     fn attempt(
         &self,
         uri: &ureq::http::Uri,
@@ -233,24 +299,26 @@ impl Gateway {
         id: CallId,
         body: &[u8],
         deadline: Instant,
-    ) -> Result<Option<Reply<'_>>, Failure> {
+    ) -> Result<Reply<'_>, Failure> {
         let left = deadline.saturating_duration_since(Instant::now());
-        let sent = self
-            .http
-            .post(uri)
-            .config()
-            .timeout_global(Some(left))
+        let mut config = self.http.post(uri).config().timeout_global(Some(left));
+        if endpoint.once {
+            // The other end may close an idle connection just as a request goes out on it, which
+            // leaves the outcome unknown.
+            config = config.max_idle_age(Duration::ZERO);
+        }
+        let sent = config
             .build()
             .header("Authorization", format!("Bearer {}", endpoint.credential))
             .header("Idempotency-Key", id.to_string())
             .send(body);
         let mut response = match sent {
             Ok(response) if response.status().is_success() => response,
-            // 409 can mean that an attempt before this one is still running, maybe another node's.
-            Err(ureq::Error::StatusCode(408 | 409 | 429 | 500..)) => return Ok(None),
+            Err(ureq::Error::ConnectionFailed) => return Err(Failure::Unreachable),
+            Err(ureq::Error::StatusCode(408 | 500..)) => return Err(Failure::Unknown),
             Ok(redirect) => return Err(Failure::Refused(redirect.status().as_u16())),
             Err(ureq::Error::StatusCode(status)) => return Err(Failure::Refused(status)),
-            Err(_) => return Ok(None),
+            Err(_) => return Err(Failure::Unknown),
         };
         let most = match response.body().content_length() {
             Some(len) => usize::try_from(len).unwrap_or(usize::MAX),
@@ -279,7 +347,8 @@ impl Gateway {
         if body.len() > MAX_BODY {
             return Err(Failure::Oversized);
         }
-        Ok(read.is_ok().then_some(Reply { body, _room: room }))
+        read.map_err(|_| Failure::Unknown)?;
+        Ok(Reply { body, _room: room })
     }
 }
 
@@ -294,26 +363,85 @@ fn retry_after(id: CallId, retries: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::record::put_bytes;
+
+    /// Makes a call to a `once` or idempotent endpoint at `url`, for up to 300 ms.
+    fn call(url: &str, once: bool) -> Result<Vec<u8>, Failure> {
+        let mut endpoints = Vec::new();
+        for field in ["lookup", url, "key"] {
+            put_bytes(&mut endpoints, field.as_bytes());
+        }
+        endpoints.extend([0, once.into()]);
+        let gateway = Gateway::new(Reader(&endpoints)).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let reply = gateway.call(CallId(1), b"lookup", deadline);
+        reply.map(|reply| reply.body.clone())
+    }
+
+    /// Calls a once endpoint whose provider gives `answers`, each on a connection of its own, and
+    /// returns how many it gave.
+    fn call_once(answers: &'static [&'static str]) -> (Result<Vec<u8>, Failure>, usize) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let given = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&given);
+        thread::spawn(move || {
+            for (stream, answer) in listener.incoming().zip(answers) {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4 << 10]).unwrap();
+                count.fetch_add(1, Ordering::Relaxed);
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        (call(&url, true), given.load(Ordering::Relaxed))
+    }
 
     #[test]
     fn a_provider_that_never_answers_leaves_the_outcome_unknown() {
         // It takes connections, but nothing reads them.
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("http://{}", silent.local_addr().unwrap());
         let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
-        for address in [silent.local_addr(), gone] {
-            let mut endpoints = Vec::new();
-            for field in ["lookup", &format!("http://{}", address.unwrap()), "key"] {
-                put_bytes(&mut endpoints, field.as_bytes());
-            }
-            endpoints.push(0);
-            let gateway = Gateway::new(Reader(&endpoints)).unwrap();
-            let deadline = Instant::now() + Duration::from_millis(300);
-            let result = gateway.call(CallId(1), b"lookup", deadline);
-            assert!(matches!(result, Err(Failure::Unknown)));
+        let gone = format!("http://{}", gone.unwrap());
+        assert!(matches!(call(&silent, false), Err(Failure::Unknown)));
+        assert!(matches!(call(&gone, false), Err(Failure::Unknown)));
+        assert!(matches!(call(&silent, true), Err(Failure::Unknown)));
+        // Nothing can have been sent, so the agent may know.
+        assert!(matches!(call(&gone, true), Err(Failure::Unreachable)));
+    }
+
+    #[test]
+    fn a_once_endpoint_that_may_have_acted_is_not_asked_again() {
+        for lost in [
+            &["", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1"][..],
+            &["HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n1"],
+            &["HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\n\r\n1"],
+            &["HTTP/1.1 303 See Other\r\nContent-Length: 0\r\n\r\n"],
+            &["HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n"],
+            &["HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"],
+        ] {
+            let (result, asked) = call_once(lost);
+            assert!(matches!(result, Err(Failure::Unknown)), "{lost:?}");
+            assert_eq!(asked, 1, "{lost:?}");
         }
+    }
+
+    #[test]
+    fn a_once_endpoint_that_refused_did_not_act() {
+        let conflict = &["HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n"];
+        let (result, asked) = call_once(conflict);
+        assert!(matches!(result, Err(Failure::Refused(409))));
+        assert_eq!(asked, 1);
+        let (result, asked) = call_once(&[
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1",
+        ]);
+        assert_eq!(result.ok(), Some(b"1".to_vec()));
+        assert_eq!(asked, 2);
     }
 
     #[test]

@@ -28,7 +28,9 @@ pub enum Error {
 
     /// The request reached the cluster but no answer came back, so it may or may not take effect.
     /// [`Client::send`](crate::Client::send) has already sent it again under the same request id
-    /// until it gave up, so look before sending it again.
+    /// until it gave up, so look before sending it again. Of a call to a once endpoint (see
+    /// [`Gateways::add_once_endpoints`](crate::Gateways::add_once_endpoints)), the provider may or
+    /// may not have acted.
     #[error("the request may or may not have taken effect")]
     OutcomeUnknown,
 

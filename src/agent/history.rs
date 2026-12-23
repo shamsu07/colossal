@@ -14,9 +14,11 @@ const MAX_STEPS: usize = 64;
 
 /// What came of a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Response {
+pub enum Response {
     Answer(Vec<u8>),
-    /// Why there is no answer. The call may still have taken effect.
+    /// Why there is no answer. The call may still have taken effect, unless it went to an endpoint
+    /// that is sent each call once (see
+    /// [`Gateways::add_once_endpoints`](crate::Gateways::add_once_endpoints)).
     Failed(String),
 }
 

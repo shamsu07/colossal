@@ -43,7 +43,8 @@ record the same confirmation from the contributor in the review.
 |---|---|
 | `node` | A node's replicas, shared journal sync, read barriers and replies to peers and clients. |
 | `node::server` | Serving a node over TCP with bounded socket buffers and snapshot transfers. |
-| `node::auth` | Mutual TLS, peer pins, client authorization and principal-scoped retries. |
+| `node::auth` | Mutual TLS, peer pins, client and operator authorization, and principal-scoped retries. |
+| `node::claims` | Calls that must go out at most once: sending them after their claim commits, passing their answers on, and settling those whose answers are lost. |
 | `maintenance` | Checking, copying and restoring stopped nodes. |
 | `runtime` | A node's replica of one partition: applies committed entries, admits input on the leader, hands agents' steps out and journals the answers, releases calls and mail. |
 | `runtime::admission` | What the leader takes in, within the partition's budgets. |

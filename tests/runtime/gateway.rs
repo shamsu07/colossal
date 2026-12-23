@@ -565,6 +565,16 @@ fn a_stopped_gateways_calls_are_made_once_more_with_the_same_key() {
         Err(Error::CallFailed(reason)) if reason == "the gateway stopped"
     ));
     assert_eq!(*keys.lock().unwrap(), [1, 1, 2, 2]);
+
+    // The provider may have acted, so a call to a once endpoint isn't made again.
+    let line = format!("1\tonce\t{url}\t{CREDENTIAL}\n");
+    gateways.add_once_endpoints(&line).unwrap();
+    kills.store(1, Ordering::Relaxed);
+    let result = make(&mut gateways, &call(3, TENANT, b"once"));
+    assert!(matches!(result, Err(Error::OutcomeUnknown)));
+    let result = make(&mut gateways, &call(4, TENANT, b"once"));
+    assert_eq!(result.unwrap(), b"1");
+    assert_eq!(*keys.lock().unwrap(), [1, 1, 2, 2, 3, 4]);
 }
 
 #[test]
@@ -579,7 +589,7 @@ fn a_gateway_stops_with_its_node_whatever_calls_it_has() {
     let command = command.arg("gateway").stdin(Stdio::piped());
     let mut gateway = command.stdout(Stdio::null()).spawn().unwrap();
     let mut node = gateway.stdin.take().unwrap();
-    node.write_all(&field(&[&endpoint[..], &[0]].concat()))
+    node.write_all(&field(&[&endpoint[..], &[0, 0]].concat()))
         .unwrap();
     node.write_all(&field(&request)).unwrap();
     calls.recv_timeout(Duration::from_secs(10)).unwrap();
