@@ -5,8 +5,12 @@ Start with the [roadmap](docs/roadmap.md) and the module guide below.
 ## Rights to contribute
 
 By intentionally submitting code, examples, or documentation for inclusion in Colossal,
-you offer your contribution under the [Apache License 2.0](LICENSE), including its
+you offer your contribution under the [Apache License 2.0](licenses/Apache-2.0.txt), including its
 patent grant in Section 3. Copyright stays with the respective rights holders.
+
+Colossal itself is under the [Functional Source License](README.md#license), which lets only us sell it
+or host it for others as a business. Your contribution becomes part of that. You can still use your own
+work as you like.
 
 Read the [Developer Certificate of Origin 1.1](https://developercertificate.org/)
 and confirm it in your pull request. Only submit work you have the right to contribute.
@@ -185,14 +189,14 @@ Write for a reader who knows Rust and has the design open.
 ## Dependencies
 
 - Add a crate for a hard problem it solves well. Check its upkeep, its dependency tree, its license
-  (compatible with Apache-2.0) and its use of `unsafe`, and say why in the commit.
+  (permissive, such as MIT or Apache-2.0) and its use of `unsafe`, and say why in the commit.
 - Turn off default features and enable only what we use.
 - `Cargo.lock` is committed.
 
 ## Releases
 
 [`scripts/package.sh`](scripts/package.sh) builds the Linux programs and packs them with
-[LICENSE](LICENSE), [NOTICE](NOTICE) and the licenses of the crates and the Rust library in them.
+[LICENSE](LICENSE), [NOTICE](NOTICE) and the licenses of the agent, the crates and the Rust library in them.
 The [release workflow](.github/workflows/release.yml) runs it.
 
 1. Set the version in `Cargo.toml` and in the README's download, and give it a section in the

@@ -16,6 +16,11 @@ What changed in each release, for operators and for agent authors.
 
 ## Unreleased
 
+- Colossal has a new license, the [Functional Source License](README.md#license). You can still run it
+  for free, in production too, and build products on it. You can't sell Colossal itself or a hosted
+  version of it. Each version moves to Apache 2.0 two years after we publish it. The agents, the
+  examples and the documentation stay under Apache 2.0, and so does everything we published before this
+  change, including 0.1.0.
 - `colossal node --once-endpoints FILE` takes providers that ignore `Idempotency-Key` and would act on
   a repeated call again. A node sends each call to one at most once. If the answer is lost, it holds
   the call.

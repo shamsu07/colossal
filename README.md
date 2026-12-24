@@ -15,7 +15,7 @@
   <a href="docs/roadmap.md"><img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-985212?labelColor=253B33"></a>
   <a href="rust-toolchain.toml"><img alt="Rust 1.98.1" src="https://img.shields.io/badge/Rust-1.98.1-005231?logo=rust&amp;logoColor=white&amp;labelColor=253B33"></a>
   <a href="agents/counter/src/lib.rs"><img alt="Agents run on WebAssembly" src="https://img.shields.io/badge/agents-WebAssembly-005231?logo=webassembly&amp;logoColor=white&amp;labelColor=253B33"></a>
-  <a href="LICENSE"><img alt="Apache-2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-005231?labelColor=253B33"></a>
+  <a href="LICENSE"><img alt="FSL-1.1-ALv2 license" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-005231?labelColor=253B33"></a>
 </p>
 
 <p align="center">
@@ -173,8 +173,23 @@ commit, OS, steps to reproduce, and the failing simulation seed if available.
 
 ## License
 
-Colossal's code, examples, and documentation are licensed under the
-[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+Colossal is [fair source](https://fair.io/about/). Its code is under the
+[Functional Source License 1.1](LICENSE), and each version moves to Apache 2.0 two years
+after we publish it.
 
-The rhino logos are excluded from Apache 2.0. You may copy, display, and distribute
+You can run Colossal for free, in production and at any size, on your own machines or
+rented ones. You can change it, and you can build products on it and sell them. You can't
+sell Colossal itself, hosted or not, or a product made from it that does much the same.
+The license has the exact terms.
+
+A product may let its customers add agents of their own if they buy it for something else,
+such as customer support. If what they buy is a place to run agents,
+[ask us](https://github.com/shamsu07/colossal/issues) first.
+
+The [agents](agents), the [examples](examples), and the documentation are under the
+[Apache License 2.0](licenses/Apache-2.0.txt), so you can copy them into your own code.
+So is everything we published before the license changed, including 0.1.0. See
+[NOTICE](NOTICE) for attribution.
+
+The rhino logos are under neither license. You may copy, display, and distribute
 them unchanged to identify Colossal, including in forks. Other uses require permission.
