@@ -21,7 +21,9 @@ mkdir -p "$licenses"
 cargo build --release --locked --bins --target "$target"
 cp "target/$target/release/colossal" "target/$target/release/colossal-worker" LICENSE NOTICE "$package"
 
-# Rust's library is in the programs, and in the agent that the demo embeds.
+# For the agent that the demo embeds, and for crates that come without their license's text.
+cp licenses/Apache-2.0.txt "$licenses"
+# Rust's library is in the programs, and in that agent.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$licenses/rust-library.html"
 
 cargo tree --locked --target "$target" --edges normal --prefix none --format '{p}|{l}' |
@@ -34,7 +36,7 @@ while IFS='|' read -r crate license; do
         mkdir "$licenses/$crate"
         cp --parents --target-directory "$licenses/$crate" "${files[@]}"
     elif [[ $license != *Apache-2.0* ]]; then
-        # The package has the text of Apache 2.0 itself.
+        # The package has the text of Apache 2.0.
         fail "$crate has no license file: $license"
     fi
 done <"$licenses/crates.txt"
