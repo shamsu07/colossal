@@ -1,0 +1,1 @@
+process.env.FIRECRAWL_CONCURRENCY = "20";

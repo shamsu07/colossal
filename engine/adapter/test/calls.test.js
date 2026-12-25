@@ -1,0 +1,33 @@
+import { equal, rejects, test } from "./test.js";
+
+test("a request reaches the host whole", async () => {
+  const response = await fetch(new URL("/a?b=1", "https://echo.example"), {
+    method: "post",
+    headers: { "X-Two": "2", Accept: "*/*" },
+    body: JSON.stringify({ text: "é" }),
+  });
+  equal([response.status, response.ok, response.url], [200, true, "https://echo.example/a?b=1"]);
+  const { method, url, headers, body } = await response.json();
+  equal([method, url], ["POST", "https://echo.example/a?b=1"]);
+  equal([headers, body], [[["accept", "*/*"], ["x-two", "2"]], '{"text":"é"}']);
+});
+
+test("a call that brings no answer rejects as in Node", async () => {
+  const error = await rejects(fetch("https://echo.example/lost"), "TypeError");
+  equal([error.message, error.cause.message], ["fetch failed", "nobody is there"]);
+});
+
+test("aborted calls reject at once, and their late answers are ignored", async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const calls = [1, 2, 3, 4, 5, 6].map((id) => fetch(`https://echo.example/${id}`, { signal }));
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  controller.abort();
+  for (const call of calls) await rejects(call, "AbortError");
+  await rejects(fetch("https://echo.example/", { signal }), "AbortError");
+  await new Promise((resolve) => setTimeout(resolve, 100_000));
+});
+
+test("a call can be given a time limit", async () => {
+  await rejects(fetch("https://echo.example/", { signal: AbortSignal.timeout(2) }), "TimeoutError");
+});
