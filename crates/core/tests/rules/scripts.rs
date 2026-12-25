@@ -1,28 +1,21 @@
 //! Worlds with boundaries and agents in them, for the scripts that run there.
 
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Caller, CodeVersion, Command, Digest, Key, Limits, Money,
-    NewAgent, Record, Refusal, Request, RequestId,
+    AgentChange, AgentId, AgentRef, Caller, Command, Digest, Key, Limits, Money, NewAgent, Record,
+    Refusal, Request, RequestId,
 };
 
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    HOME, ROOM, Script, TOP, booker, call, done, picky, racer, talker, thinker,
+    CODE, HOME, ROOM, Script, TOP, booker, call, done, groundwork, picky, racer, talker, thinker,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.
 pub(crate) fn world(script: Script, limits: Limits) -> World {
     let mut world = World::new(script);
-    let boundaries = [
-        (TOP, None, Limits::NONE),
-        (HOME, Some(TOP), limits),
-        (ROOM, Some(HOME), Limits::NONE),
-    ];
-    for (id, parent, limits) in boundaries {
-        world
-            .command(Command::MakeBoundary { id, parent, limits })
-            .unwrap();
+    for command in groundwork(limits) {
+        world.command(command).unwrap();
     }
     world
 }
@@ -85,7 +78,7 @@ impl World {
         let new = NewAgent {
             id: AgentId(id),
             boundary: HOME,
-            code: CodeVersion(1),
+            code: CODE,
             text: text.into(),
         };
         self.command(Command::MakeAgent(new)).unwrap();

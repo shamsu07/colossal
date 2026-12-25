@@ -37,13 +37,19 @@ pub enum Refusal {
     #[error("the request is over an hour old, or from the future")]
     RequestExpired,
 
+    /// No program that agents in this boundary may run.
+    #[error("no such program")]
+    NoProgram,
+    #[error("an agent runs the program")]
+    ProgramInUse,
+
     #[error("no such agent")]
     NoAgent,
     #[error("the agent exists")]
     AgentExists,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
-    #[error("the message is too large")]
+    #[error("the message or program is too large")]
     TooLarge,
     #[error("no room at {0}")]
     NoRoom(Level),
@@ -96,6 +102,8 @@ pub enum Breach {
     AgentExists,
     #[error("the helper's boundary is not inside its maker's")]
     OutsideBoundary,
+    #[error("no such program in the helper's boundary or around it")]
+    NoProgram,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
     #[error("not a helper of this agent")]

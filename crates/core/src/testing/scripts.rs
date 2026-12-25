@@ -1,8 +1,8 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryId, Effect, Event, Input, Money, Name, Outcome, Sending, StepResult,
-    Terms, Time,
+    AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Limits, Money,
+    Name, Outcome, Sending, StepResult, Terms, Time,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -16,7 +16,26 @@ pub const TOP: BoundaryId = BoundaryId(1);
 pub const HOME: BoundaryId = BoundaryId(2);
 pub const ROOM: BoundaryId = BoundaryId(3);
 
+/// What agents run in tests, and nothing looks into. The fourth record adds it.
+pub const CODE: CodeVersion = CodeVersion(4);
+
 const MINUTE: u64 = 60_000;
+
+/// What the first records of a test do: they make the boundaries, where the limits are those of
+/// `HOME`, and add a program that all may run.
+pub fn groundwork(limits: Limits) -> [Command; 4] {
+    let boundary = |id, parent, limits| Command::MakeBoundary { id, parent, limits };
+    [
+        boundary(TOP, None, Limits::NONE),
+        boundary(HOME, Some(TOP), limits),
+        boundary(ROOM, Some(HOME), Limits::NONE),
+        Command::AddProgram {
+            boundary: TOP,
+            start: Digest([0; 32]),
+            text: b"a program".to_vec(),
+        },
+    ]
+}
 
 /// Ends the turn with these effects, and a reply that tells how many there are.
 pub fn done(effects: Vec<Effect>) -> StepResult {

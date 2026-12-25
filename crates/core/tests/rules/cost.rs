@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, CodeVersion, Command, Effect, EffectId,
-    Entry, Evidence, Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending,
-    StepNumber, StepResult, Terms, Time, TurnNumber, next_run,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence,
+    Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending, StepNumber,
+    StepResult, Terms, Time, TurnNumber, next_run,
 };
 
 use crate::by_hand::step_of;
-use crate::scripts::{HOME, ROOM, TOP, done, request};
+use crate::scripts::{CODE, ROOM, done, groundwork, request};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -78,10 +78,8 @@ fn measure(agents: u64) {
         number: 0,
         time: world.time,
     };
-    for (id, parent) in [(TOP, None), (HOME, Some(TOP)), (ROOM, Some(HOME))] {
-        let limits = Limits::NONE;
-        let command = Command::MakeBoundary { id, parent, limits };
-        let request = request(&world, 1_000_000 + id.0);
+    for (nonce, command) in (1_000_000..).zip(groundwork(Limits::NONE)) {
+        let request = request(&world, nonce);
         bare.apply(Record::Outside { request, command });
     }
     let names = [
@@ -141,7 +139,7 @@ fn make(
     let new = NewAgent {
         id: AgentId(id.into()),
         boundary,
-        code: CodeVersion(1),
+        code: CODE,
         text: vec![b't'; KB],
     };
     let birth = RecordNumber(bare.number + 1);

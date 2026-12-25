@@ -9,8 +9,8 @@ use std::fmt::{Debug, Write};
 
 use colossal_core::{
     AgentChange, Body, Breach, CallState, Command, Deed, Due, Effect, Event, Evidence, Fate, Held,
-    HoldCause, Key, Level, Origin, Outcome, Part, Period, Reason, Record, Row, Sender, Sending,
-    Stage, StepResult, Task, Time, WaitOn,
+    HoldCause, Key, Level, Origin, Outcome, Part, Period, Reason, Record, Row, Section, Sender,
+    Sending, Stage, StepResult, Task, Time, WaitOn,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -141,6 +141,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         check("Row", take, row, |bytes| decode_row(bytes).ok()),
         check("Record", take, record, read_record),
         in_key::<Key>("Key"),
+        in_key::<Section>("Section"),
         in_key::<Part>("Part"),
         in_key::<Task>("Task"),
         in_key::<Due>("Due"),

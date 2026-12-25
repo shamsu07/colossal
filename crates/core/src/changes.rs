@@ -2,7 +2,8 @@
 //!
 //! A transition writes here, and nothing reaches the rows before the whole record is accepted. So a
 //! refused record changes nothing, whatever it had done by then. Everything is counted here too:
-//! an agent's bytes follow from its rows, and its row among the tasks from its head.
+//! the bytes of agents and boundaries follow from their rows, and an agent's row among the tasks and
+//! the users of its programs from its head.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -12,9 +13,10 @@ use std::ops::Range;
 use crate::agent::Agent;
 use crate::apply::Applied;
 use crate::boundary::Boundary;
-use crate::ids::{AgentRef, RecordNumber, Time};
+use crate::ids::{AgentRef, Place, RecordNumber, Time};
+use crate::key::{Key, Part, Section};
 use crate::receipt::Fate;
-use crate::rows::{Key, Part, Row, Rows, merge, read, read_known};
+use crate::rows::{Row, Rows, merge, read, read_known};
 use crate::state;
 use crate::task::Task;
 
@@ -25,8 +27,8 @@ pub(crate) type Written = BTreeMap<Key, Option<Row>>;
 pub(crate) struct Changes<'a> {
     below: &'a dyn Rows,
     written: Written,
-    /// By how much agents grew and shrank since [`count_bytes`](Self::count_bytes).
-    uncounted: BTreeMap<AgentRef, Growth>,
+    /// By how much the rows of each grew and shrank since [`count_bytes`](Self::count_bytes).
+    uncounted: BTreeMap<Place, Growth>,
     /// The number of the record.
     pub(crate) number: RecordNumber,
     pub(crate) now: Time,
@@ -92,16 +94,17 @@ impl<'a> Changes<'a> {
         self.write(key, content)
     }
 
-    /// Changes the head of an agent, and with it whether the agent is among the tasks. Don't change
-    /// one that was read before another transition ran.
+    /// Changes the head of an agent, and with it whether the agent is among the tasks and the users
+    /// of a program. Don't change one that was read before another transition ran.
     pub(crate) fn update_agent(
         &mut self,
         agent: AgentRef,
         change: impl FnOnce(&mut Agent),
     ) -> io::Result<()> {
         let mut head = state::agent(self, agent)?;
-        let was_ready = head.is_ready();
+        let (was_ready, programs) = (head.is_ready(), head.programs());
         change(&mut head);
+        self.count_users(head.boundary, programs, head.programs())?;
         let task = Key::Task(Task::Step(agent));
         if head.is_ready() {
             self.write(task, ())?;
@@ -125,32 +128,36 @@ impl<'a> Changes<'a> {
 
     /// Brings the bytes of agents and boundaries up to date with the rows.
     pub(crate) fn count_bytes(&mut self) -> io::Result<()> {
-        for (agent, growth) in mem::take(&mut self.uncounted) {
+        for (place, growth) in mem::take(&mut self.uncounted) {
             if growth.added == growth.removed {
                 continue;
             }
-            let boundary = state::agent(self, agent)?.boundary;
-            self.update(Key::Agent(agent, Part::Head), |agent: &mut Agent| {
-                agent.bytes = growth.on(agent.bytes);
-            })?;
+            let boundary = match place {
+                Place::Boundary(boundary) => boundary,
+                Place::Agent(agent) => {
+                    self.update(Key::Agent(agent, Part::Head), |agent: &mut Agent| {
+                        agent.bytes = growth.on(agent.bytes);
+                    })?;
+                    state::agent(self, agent)?.boundary
+                }
+            };
             for (level, _) in state::levels(self, boundary)? {
-                self.update(Key::Boundary(level), |boundary: &mut Boundary| {
-                    boundary.bytes = growth.on(boundary.bytes);
-                })?;
+                self.update(
+                    Key::Boundary(level, Section::Head),
+                    |boundary: &mut Boundary| {
+                        boundary.bytes = growth.on(boundary.bytes);
+                    },
+                )?;
             }
         }
         Ok(())
     }
 
     fn change(&mut self, key: Key, row: Option<Row>) -> io::Result<()> {
-        if let Key::Agent(agent, part) = &key {
-            let bytes = |row: &Row| match row.bytes() {
-                0 => 0,
-                content => part.bytes() + content,
-            };
-            let before = self.get(&key)?.as_ref().map_or(0, bytes);
-            let growth = self.uncounted.entry(*agent).or_default();
-            growth.added += row.as_ref().map_or(0, bytes);
+        if let Some(place) = key.owner() {
+            let before = self.get(&key)?.map_or(0, |row| key.bytes(&row));
+            let growth = self.uncounted.entry(place).or_default();
+            growth.added += row.as_ref().map_or(0, |row| key.bytes(row));
             growth.removed += before;
         }
         self.written.insert(key, row);

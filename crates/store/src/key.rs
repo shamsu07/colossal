@@ -4,8 +4,8 @@
 //! sorts before anything a longer name could go on with. The core's scans rely on this order.
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, Due, EffectId, Key, Name, Part,
-    RecordNumber, RequestId, Sender, StepNumber, Task, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Due, EffectId, Key,
+    Name, Part, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time, TurnNumber,
 };
 
 use crate::partition::Partition;
@@ -100,6 +100,7 @@ structs! {
     AgentId { 0 }
     RecordNumber { 0 }
     BoundaryId { 0 }
+    CodeVersion { 0 }
     TurnNumber { 0 }
     StepNumber { 0 }
     Caller { 0 }
@@ -114,11 +115,16 @@ structs! {
 enums! {
     Key {
         0 Clock,
-        1 Boundary(id),
+        1 Boundary(id, section),
         2 Request(caller, id),
         3 Address(id),
         4 Agent(agent, part),
         5 Task(task),
+    }
+    Section {
+        0 Head,
+        1 Program(code),
+        2 Text(code),
     }
     Part {
         0 Head,

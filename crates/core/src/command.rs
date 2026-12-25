@@ -34,6 +34,20 @@ pub enum Command {
         limits: Limits,
     },
 
+    /// The record's number becomes the program's version.
+    AddProgram {
+        boundary: BoundaryId,
+        /// The hash of the machine's start that was made of its text.
+        start: Digest,
+        #[serde(with = "serde_bytes")]
+        text: Vec<u8>,
+    },
+    /// Only one that no agent runs.
+    RemoveProgram {
+        boundary: BoundaryId,
+        code: CodeVersion,
+    },
+
     MakeAgent(NewAgent),
     Agent {
         agent: AgentRef,

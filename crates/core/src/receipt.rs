@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{Failure, Reason};
 use crate::ids::{AgentRef, Caller, Digest, RecordNumber, RequestId, TurnNumber};
-use crate::rows::{Key, Part, Rows, read, read_known};
+use crate::key::{Key, Part};
+use crate::rows::{Rows, read, read_known};
 
 /// The proof that a request was accepted. It is kept until the request's id is too old to be used
 /// again, and for as long after the request was settled.

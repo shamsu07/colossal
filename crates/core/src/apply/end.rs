@@ -8,9 +8,10 @@ use crate::boundary::Boundary;
 use crate::call::Wait;
 use crate::changes::Changes;
 use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, TurnNumber};
+use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::receipt::Fate;
-use crate::rows::{Key, Part, Rows, read, walk_agent};
+use crate::rows::{Rows, read, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -48,9 +49,12 @@ impl Changes<'_> {
         }
         self.delete(&Key::Address(agent.id))?;
         for (level, _) in state::levels(self, head.boundary)? {
-            self.update(Key::Boundary(level), |boundary: &mut Boundary| {
-                boundary.agents -= 1;
-            })?;
+            self.update(
+                Key::Boundary(level, Section::Head),
+                |boundary: &mut Boundary| {
+                    boundary.agents -= 1;
+                },
+            )?;
         }
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Ended;

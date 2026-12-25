@@ -8,14 +8,15 @@ use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Message, Origin, length};
 use crate::ids::{AgentId, AgentRef, BoundaryId, RecordNumber};
+use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::record::NewAgent;
-use crate::rows::{Key, Part, read};
+use crate::rows::read;
 use crate::state;
 
 impl Changes<'_> {
     pub(super) fn make_boundary(&mut self, id: BoundaryId, boundary: Boundary) -> Result<()> {
-        if read::<Boundary>(self, &Key::Boundary(id))?.is_some() {
+        if read::<Boundary>(self, &Key::Boundary(id, Section::Head))?.is_some() {
             return Err(Refusal::BoundaryExists.into());
         }
         if let Some(parent) = boundary.parent {
@@ -24,13 +25,16 @@ impl Changes<'_> {
                 return Err(Refusal::TooDeep.into());
             }
         }
-        Ok(self.write(Key::Boundary(id), boundary)?)
+        Ok(self.write(Key::Boundary(id, Section::Head), boundary)?)
     }
 
     pub(super) fn make_agent(&mut self, from: Origin, new: NewAgent) -> Result<()> {
         self.boundary(new.boundary)?;
         if self.is_taken(new.id)? {
             return Err(Refusal::AgentExists.into());
+        }
+        if !self.has_program(new.boundary, new.code)? {
+            return Err(Refusal::NoProgram.into());
         }
         if let Some(level) = self.full_of_agents(new.boundary)? {
             return Err(Refusal::TooManyAgents(level).into());
@@ -59,7 +63,7 @@ impl Changes<'_> {
     }
 
     pub(super) fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
-        Ok(read(self, &Key::Boundary(id))?.ok_or(Refusal::NoBoundary)?)
+        Ok(read(self, &Key::Boundary(id, Section::Head))?.ok_or(Refusal::NoBoundary)?)
     }
 
     pub(super) fn is_taken(&self, id: AgentId) -> io::Result<bool> {
@@ -88,11 +92,15 @@ impl Changes<'_> {
         };
         self.write(Key::Address(agent.id), agent.birth)?;
         let head = Agent::new(new.boundary, maker, new.code);
+        self.count_users(new.boundary, [None; 2], head.programs())?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         for (level, _) in state::levels(self, new.boundary)? {
-            self.update(Key::Boundary(level), |boundary: &mut Boundary| {
-                boundary.agents += 1;
-            })?;
+            self.update(
+                Key::Boundary(level, Section::Head),
+                |boundary: &mut Boundary| {
+                    boundary.agents += 1;
+                },
+            )?;
         }
         Ok(agent)
     }

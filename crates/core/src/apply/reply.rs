@@ -7,9 +7,10 @@ use crate::changes::Changes;
 use crate::command::Request;
 use crate::event::{Event, Queued};
 use crate::ids::{AgentRef, Caller, RequestId, Time, TurnNumber};
+use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::{Fate, Receipt};
-use crate::rows::{Key, Part, walk_agent};
+use crate::rows::walk_agent;
 use crate::task::{Due, Task};
 
 impl Changes<'_> {

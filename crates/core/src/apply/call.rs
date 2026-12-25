@@ -20,8 +20,9 @@ use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Outcome, length};
 use crate::ids::{Attempt, CallName, GatewayId, Money, Time};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Key, Part, Rows, read, read_known};
+use crate::rows::{Rows, read, read_known};
 use crate::state;
 
 use super::step::Halt;

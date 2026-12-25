@@ -1,12 +1,12 @@
 //! What boundaries inside each other share, by 3.6 of the design.
 
 use colossal_core::{
-    AgentId, BoundaryId, Breach, CodeVersion, Command, Effect, Level, Limits, Millis, Money,
-    NewAgent, Outcome, Period, Reason, Refusal, Sending, Short, limits,
+    AgentId, BoundaryId, Breach, Command, Effect, Level, Limits, Millis, Money, NewAgent, Outcome,
+    Period, Reason, Refusal, Sending, Short, limits,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, ROOM, TOP, call};
+use crate::scripts::{CODE, HOME, ROOM, TOP, call};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
@@ -15,7 +15,7 @@ fn helper(id: u128, boundary: BoundaryId) -> Effect {
     Effect::Make(NewAgent {
         id: AgentId(id),
         boundary,
-        code: CodeVersion(1),
+        code: CODE,
         text: b"help".to_vec(),
     })
 }
@@ -137,7 +137,7 @@ fn agents_count_in_every_boundary_around_them() {
     let new = NewAgent {
         id: AgentId(3),
         boundary: ROOM,
-        code: CodeVersion(1),
+        code: CODE,
         text: vec![],
     };
     let refused = world.command(Command::MakeAgent(new));

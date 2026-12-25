@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::apply::program::Used;
 use crate::error::Breach;
 use crate::event::Event;
 use crate::ids::{
@@ -110,6 +111,26 @@ impl Agent {
             Stage::Ended => 0,
         };
         self.held.is_none() && events > 0
+    }
+
+    /// What the next step runs.
+    pub fn next_code(&self) -> CodeVersion {
+        match self.stage {
+            Stage::Open(turn) => turn.code,
+            Stage::Idle | Stage::Ended => self.code,
+        }
+    }
+
+    /// Those that have to stay for it.
+    pub(crate) fn programs(&self) -> Used {
+        match self.stage {
+            Stage::Idle => [Some(self.code), None],
+            Stage::Open(turn) => [
+                Some(self.code),
+                (turn.code != self.code).then_some(turn.code),
+            ],
+            Stage::Ended => [None, None],
+        }
     }
 
     /// The turn and step that come next.

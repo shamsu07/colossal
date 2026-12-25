@@ -14,6 +14,7 @@ use crate::{Key, Row};
 
 mod history;
 mod invariants;
+mod programs;
 mod provider;
 mod requests;
 pub mod scripts;

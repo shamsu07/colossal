@@ -5,7 +5,7 @@ use crate::{
 };
 
 use super::hash;
-use super::scripts::{HOME, ROOM, TOP, done, seen};
+use super::scripts::{CODE, HOME, ROOM, TOP, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -81,7 +81,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
         8 => Effect::Make(NewAgent {
             id,
             boundary: dice.pick(&[HOME, HOME, HOME, ROOM, ROOM, ROOM, ROOM, TOP]),
-            code: CodeVersion(1),
+            code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
             text,
         }),
         9 => Effect::End { id },

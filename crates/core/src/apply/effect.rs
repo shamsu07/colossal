@@ -7,9 +7,10 @@ use crate::changes::Changes;
 use crate::error::Breach;
 use crate::event::{Body, Event, Message, Origin, Outgoing, Queued};
 use crate::ids::{AgentId, AgentRef, CallName, Name, RecordNumber, Time};
+use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::record::{Effect, NewAgent};
-use crate::rows::{Key, Part, read};
+use crate::rows::read;
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -124,7 +125,8 @@ impl Changes<'_> {
         if head.helpers >= limits::HELPERS {
             return Err(Breach::TooManyHelpers.into());
         }
-        let is_inside = read::<Boundary>(self, &Key::Boundary(new.boundary))?.is_some()
+        let is_inside = read::<Boundary>(self, &Key::Boundary(new.boundary, Section::Head))?
+            .is_some()
             && state::levels(self, new.boundary)?
                 .iter()
                 .any(|(level, _)| *level == head.boundary);
@@ -133,6 +135,9 @@ impl Changes<'_> {
         }
         if self.is_taken(new.id)? {
             return Err(Breach::AgentExists.into());
+        }
+        if !self.has_program(new.boundary, new.code)? {
+            return Err(Breach::NoProgram.into());
         }
         if let Some(level) = self.full_of_agents(new.boundary)? {
             return Err(Breach::TooManyAgents(level).into());

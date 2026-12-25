@@ -1,13 +1,13 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
 use colossal_core::{
-    AgentChange, AgentId, Body, Breach, CodeVersion, Effect, Event, Held, HoldCause, Limits,
-    Micros, Millis, Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step,
-    StepNumber, StepResult, Time, items, limits, value,
+    AgentChange, AgentId, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
+    Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult,
+    Time, items, limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, call, done};
+use crate::scripts::{CODE, HOME, call, done};
 use crate::world::World;
 
 fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
@@ -275,12 +275,12 @@ fn a_step_uses_up_only_events_that_it_was_given() {
 #[test]
 fn a_turn_ends_on_the_code_that_it_began_with() {
     let mut world = open_turn();
-    let (agent, code) = (world.agent(1), CodeVersion(2));
+    let (agent, code) = (world.agent(1), world.add_program(HOME));
     world.change(agent, AgentChange::Upgrade(code)).unwrap();
     let ask = attempt(&world, 1, 1, 1, 2);
     world.settle(ask, answered(5)).unwrap();
     let mut wrong = world.step(1, done(vec![]));
-    assert_eq!(wrong.given.code, CodeVersion(1));
+    assert_eq!(wrong.given.code, CODE);
     wrong.given.code = code;
     assert_eq!(world.apply(Record::Step(wrong)), Err(Refusal::Stale));
     world.finishes(1, vec![]);
@@ -356,7 +356,7 @@ fn helper() -> NewAgent {
     NewAgent {
         id: AgentId(2),
         boundary: HOME,
-        code: CodeVersion(1),
+        code: CODE,
         text: b"help".to_vec(),
     }
 }

@@ -12,6 +12,7 @@ mod end;
 mod mail;
 mod make;
 mod named;
+pub(crate) mod program;
 mod reply;
 mod step;
 mod turn;

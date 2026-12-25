@@ -1,0 +1,147 @@
+//! The keys of the rows.
+
+use std::ops::Range;
+
+use crate::event::{Sender, length};
+use crate::ids::{
+    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, EffectId, Name, Place, RecordNumber,
+    RequestId, StepNumber, TurnNumber,
+};
+use crate::rows::Row;
+use crate::task::Task;
+
+/// The order of the variants and their fields is the order of the rows, and scans rely on it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Key {
+    /// The time of the last record.
+    Clock,
+    Boundary(BoundaryId, Section),
+    /// The receipt of a request.
+    Request(Caller, RequestId),
+    /// The birth of the agent that lives there.
+    Address(AgentId),
+    Agent(AgentRef, Part),
+    Task(Task),
+}
+
+/// The rows of one boundary, side by side.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Section {
+    Head,
+    Program(CodeVersion),
+    /// What a program was made of.
+    Text(CodeVersion),
+}
+
+/// The rows of one agent, side by side.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Part {
+    Head,
+    /// Outlives everything else, because its money has to be settled.
+    Call(EffectId),
+    /// What a call asks for.
+    Request(EffectId),
+    Wait(EffectId),
+    /// The newest wait with this tag.
+    Tag(Name),
+    /// By their numbers, the events for a turn that hasn't begun.
+    Inbox(u64),
+    /// By their numbers, the events for the open turn.
+    Event(u64),
+    Share(Sender),
+    /// By receiver and number, the messages that wait with this agent.
+    Outgoing(AgentRef, u64),
+    Helper(AgentRef),
+    /// Of the open turn, and of turns put aside.
+    Step(TurnNumber, StepNumber),
+    Failure(TurnNumber),
+    /// What a turn that is done said to those outside.
+    Reply(TurnNumber),
+    Value(Name),
+    List(Name),
+    /// The items of a list by number. Those from its span's end on belong to the open turn.
+    Item(Name, u64),
+    /// What the open turn made of a value in this step; the last one counts.
+    ValueDraft(Name, StepNumber),
+    /// What the open turn made of a list in this step; the last one counts.
+    ListDraft(Name, StepNumber),
+}
+
+impl Key {
+    /// Whose bytes the row counts towards. The head of a boundary counts nowhere.
+    pub fn owner(&self) -> Option<Place> {
+        match self {
+            Self::Clock
+            | Self::Boundary(_, Section::Head)
+            | Self::Request(..)
+            | Self::Address(_)
+            | Self::Task(_) => None,
+            Self::Boundary(boundary, Section::Program(_) | Section::Text(_)) => {
+                Some(Place::Boundary(*boundary))
+            }
+            Self::Agent(agent, _) => Some(Place::Agent(*agent)),
+        }
+    }
+
+    /// How many bytes it counts there with this content.
+    pub fn bytes(&self, row: &Row) -> u64 {
+        let name = match self {
+            Self::Clock
+            | Self::Request(..)
+            | Self::Address(_)
+            | Self::Task(_)
+            | Self::Boundary(..) => 0,
+            Self::Agent(_, part) => part.bytes(),
+        };
+        match row.bytes() {
+            0 => 0,
+            content => name + content,
+        }
+    }
+}
+
+impl AgentRef {
+    pub(crate) fn rows(self, parts: Range<Part>) -> Range<Key> {
+        Key::Agent(self, parts.start)..Key::Agent(self, parts.end)
+    }
+
+    /// All its rows from this one on.
+    pub(crate) fn rows_from(self, first: Part) -> Range<Key> {
+        let next = Self {
+            birth: RecordNumber(self.birth.0 + 1),
+            ..self
+        };
+        Key::Agent(self, first)..Key::Agent(next, Part::Head)
+    }
+}
+
+impl Part {
+    /// The steps of one turn.
+    pub(crate) fn steps(turn: TurnNumber) -> Range<Self> {
+        Self::Step(turn, StepNumber(0))..Self::Step(turn.next(), StepNumber(0))
+    }
+
+    /// What the names in it count.
+    pub fn bytes(&self) -> u64 {
+        match self {
+            Self::Value(name)
+            | Self::List(name)
+            | Self::Item(name, _)
+            | Self::ValueDraft(name, _)
+            | Self::ListDraft(name, _) => length(name.0.as_bytes()),
+            Self::Head
+            | Self::Call(_)
+            | Self::Request(_)
+            | Self::Wait(_)
+            | Self::Tag(_)
+            | Self::Inbox(_)
+            | Self::Event(_)
+            | Self::Share(_)
+            | Self::Outgoing(..)
+            | Self::Helper(_)
+            | Self::Step(..)
+            | Self::Failure(_)
+            | Self::Reply(_) => 0,
+        }
+    }
+}

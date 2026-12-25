@@ -7,10 +7,11 @@ use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Outgoing, Queued};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
+use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::Fate;
 use crate::record::HoldCause;
-use crate::rows::{Key, Part, Rows, walk_agent};
+use crate::rows::{Rows, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
 

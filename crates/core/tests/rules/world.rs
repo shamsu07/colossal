@@ -7,8 +7,8 @@ use colossal_core::testing::{Deed, History, Provider, check, check_named_state, 
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryId, Call, CallName, Caller, Command, Digest,
     Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record,
-    RecordNumber, Refusal, RequestId, Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time,
-    next_run, tasks,
+    RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage, Step, StepResult, Task,
+    Terms, Time, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -322,7 +322,9 @@ impl World {
             }
         }
         for (level, charged) in charged {
-            let Some(Row::Boundary(boundary)) = self.state.get(&Key::Boundary(level)) else {
+            let Some(Row::Boundary(boundary)) =
+                self.state.get(&Key::Boundary(level, Section::Head))
+            else {
                 panic!("no boundary {level}");
             };
             let [_, _, all] = boundary.spending;

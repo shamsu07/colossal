@@ -9,9 +9,10 @@ use crate::agent::Stage;
 use crate::changes::Changes;
 use crate::error::Level;
 use crate::event::{Body, Event, Message, Origin, Outgoing, Queued, Share};
-use crate::ids::{AgentRef, CallName, TurnNumber};
+use crate::ids::{AgentRef, CallName, Place, TurnNumber};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Key, Part, ROW, Rows, read, read_known, walk_agent};
+use crate::rows::{ROW, Rows, read, read_known, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -80,7 +81,7 @@ impl Changes<'_> {
         {
             return Ok(Some(Level::Agent));
         }
-        if let Some(level) = self.crowded(to, ROW + bytes)? {
+        if let Some(level) = self.crowded(Place::Agent(to), ROW + bytes)? {
             return Ok(Some(level));
         }
         if let Stage::Open(turn) = head.stage

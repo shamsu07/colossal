@@ -1,14 +1,14 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    AgentId, Attempt, BoundaryId, Breach, Caller, CodeVersion, Command, Effect, Key, Level, Limits,
-    Millis, Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task,
-    Terms, Time, limits,
+    AgentId, Attempt, BoundaryId, Breach, Caller, Command, Effect, Key, Level, Limits, Millis,
+    Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task, Terms,
+    Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
 use crate::mail::from;
-use crate::scripts::{HOME, call, done, message, request};
+use crate::scripts::{CODE, HOME, call, done, message, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -255,7 +255,7 @@ fn an_agent_has_so_many_helpers() {
         Effect::Make(NewAgent {
             id: AgentId(id.into()),
             boundary: HOME,
-            code: CodeVersion(1),
+            code: CODE,
             text: vec![],
         })
     };
@@ -370,7 +370,7 @@ fn a_helper_stays_inside_its_maker_s_boundary() {
         let new = NewAgent {
             id: AgentId(5),
             boundary,
-            code: CodeVersion(1),
+            code: CODE,
             text: vec![],
         };
         let turn = world.by_id(1).turn.0 + 1;

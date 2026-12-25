@@ -3,8 +3,8 @@
 use colossal_core::{
     Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
     Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
-    Part, Record, RecordNumber, Refusal, Row, Seed, Step, StepNumber, StepResult, Task, TurnNumber,
-    next_run, tasks,
+    Part, Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task,
+    TurnNumber, next_run, tasks,
 };
 
 use crate::scripts::{booker, done, world};
@@ -86,7 +86,7 @@ impl World {
     }
 
     pub(crate) fn boundary(&self, id: BoundaryId) -> &Boundary {
-        match self.state.get(&Key::Boundary(id)) {
+        match self.state.get(&Key::Boundary(id, Section::Head)) {
             Some(Row::Boundary(boundary)) => boundary,
             other => panic!("{id}: {other:?}"),
         }

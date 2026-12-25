@@ -8,9 +8,10 @@ use crate::command::{AgentChange, Command, Request};
 use crate::error::{Refusal, Result};
 use crate::event::Origin;
 use crate::ids::{AgentRef, Attempt};
+use crate::key::{Key, Section};
 use crate::limits;
 use crate::receipt::{Fate, Receipt};
-use crate::rows::{Key, read};
+use crate::rows::read;
 use crate::state;
 
 impl Changes<'_> {
@@ -24,10 +25,19 @@ impl Changes<'_> {
             }
             Command::SetLimits { id, limits } => {
                 self.boundary(id)?;
-                self.update(Key::Boundary(id), |boundary: &mut Boundary| {
-                    boundary.limits = limits;
-                })?;
+                self.update(
+                    Key::Boundary(id, Section::Head),
+                    |boundary: &mut Boundary| {
+                        boundary.limits = limits;
+                    },
+                )?;
             }
+            Command::AddProgram {
+                boundary,
+                start,
+                text,
+            } => self.add_program(boundary, start, text)?,
+            Command::RemoveProgram { boundary, code } => self.remove_program(boundary, code)?,
             Command::MakeAgent(new) => {
                 self.make_agent(origin, new)?;
                 fate = Fate::Waiting;
@@ -63,6 +73,9 @@ impl Changes<'_> {
         let head = state::living(self, agent)?;
         match change {
             AgentChange::Upgrade(code) => {
+                if !self.has_program(head.boundary, code)? {
+                    return Err(Refusal::NoProgram.into());
+                }
                 self.update_agent(agent, |agent| agent.code = code)?;
             }
             AgentChange::End => self.end(agent)?,

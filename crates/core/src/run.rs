@@ -10,7 +10,8 @@ use crate::call::Wait;
 use crate::error::Result;
 use crate::event::Event;
 use crate::ids::{AgentRef, Digest, EffectId, Name, Seed, StepNumber, Time, TurnNumber};
-use crate::rows::{Key, Part, Rows, read, walk_agent};
+use crate::key::{Key, Part};
+use crate::rows::{Rows, read, walk_agent};
 use crate::state::{self, Listing};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -14,7 +14,7 @@ pub struct OwnerCount(pub u32);
 impl Partition {
     pub(crate) const COUNT: usize = 65;
 
-    /// Boundaries, receipts and the clock.
+    /// Boundaries with their programs, receipts and the clock.
     pub const SHARED: Self = Self(0);
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -44,7 +44,7 @@ impl Partition {
 
     pub(crate) fn of_key(key: &Key) -> Self {
         match key {
-            Key::Clock | Key::Boundary(_) | Key::Request(..) => Self::SHARED,
+            Key::Clock | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
             Key::Address(id) => Self::of(*id),
             Key::Agent(agent, _) => Self::of(agent.id),
             Key::Task(task) => Self::of_task(task),
@@ -84,7 +84,10 @@ impl Partition {
 
     fn of_command(command: &Command) -> Self {
         let agent = match command {
-            Command::MakeBoundary { .. } | Command::SetLimits { .. } => return Self::SHARED,
+            Command::MakeBoundary { .. }
+            | Command::SetLimits { .. }
+            | Command::AddProgram { .. }
+            | Command::RemoveProgram { .. } => return Self::SHARED,
             Command::MakeAgent(new) => new.id,
             Command::Agent { agent, .. } => agent.id,
             Command::Message { to, .. } => *to,

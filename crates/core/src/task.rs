@@ -9,7 +9,8 @@ use crate::ids::{
     AgentId, AgentRef, Attempt, CallName, Caller, EffectId, Name, RecordNumber, RequestId, Time,
     TurnNumber,
 };
-use crate::rows::{Key, Rows, walk};
+use crate::key::Key;
+use crate::rows::{Rows, walk};
 
 /// In the order in which [`tasks`] returns them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

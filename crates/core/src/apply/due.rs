@@ -4,8 +4,9 @@ use std::io;
 
 use crate::changes::Changes;
 use crate::ids::CallName;
+use crate::key::Key;
 use crate::limits;
-use crate::rows::{Key, Rows};
+use crate::rows::Rows;
 use crate::state;
 use crate::task::{Due, Task, dues};
 

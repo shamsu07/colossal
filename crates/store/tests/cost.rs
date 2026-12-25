@@ -4,17 +4,16 @@
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
-use colossal_core::testing::scripts::done;
 use std::path::Path;
 use std::process;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use colossal_core::testing::scripts::{CODE, ROOM, done, groundwork};
 use colossal_core::{
-    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Entry, Key,
-    Limits, Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time,
-    next_run,
+    AgentId, AgentRef, Caller, Command, Digest, Effect, Entry, Key, Limits, Micros, NewAgent,
+    Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time, next_run,
 };
 use colossal_store::{
     Checkpoint, Log, Memory, OwnerCount, Received, Room, Store, Written, decode_record,
@@ -198,21 +197,16 @@ fn request(time: Time, nonce: u64) -> Request {
 
 /// Makes boundaries three deep, and agents that have done their first turn and sleep.
 fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
-    for (id, parent) in [(0, None), (1, Some(0)), (2, Some(1))] {
-        let request = request(node.time, u64::MAX - id);
-        let command = Command::MakeBoundary {
-            id: BoundaryId(id),
-            parent: parent.map(BoundaryId),
-            limits: Limits::NONE,
-        };
+    for (nonce, command) in (u64::MAX - 4..).zip(groundwork(Limits::NONE)) {
+        let request = request(node.time, nonce);
         node.accept(&Record::Outside { request, command });
     }
     let mut all = Vec::new();
     for agent in 0..agents {
         let new = NewAgent {
             id: id(agent),
-            boundary: BoundaryId(2),
-            code: CodeVersion(1),
+            boundary: ROOM,
+            code: CODE,
             text: b"wake up".to_vec(),
         };
         let request = request(node.time, agent);

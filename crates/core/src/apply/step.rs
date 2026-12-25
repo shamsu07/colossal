@@ -7,10 +7,11 @@ use crate::call::Wait;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Queued, length};
-use crate::ids::{AgentRef, CallName, EffectId, Micros, Name};
+use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place};
+use crate::key::{Key, Part};
 use crate::limits;
 use crate::record::{Effect, Step, StepResult};
-use crate::rows::{Key, Part, Rows, walk_agent};
+use crate::rows::{Rows, walk_agent};
 use crate::state;
 
 /// Why a step is not taken in.
@@ -39,8 +40,7 @@ impl Changes<'_> {
         if head.held.is_some() {
             return Err(Refusal::Held.into());
         }
-        let other_code = matches!(head.stage, Stage::Open(turn) if turn.code != step.given.code);
-        if (step.turn, step.step) != head.next_step() || other_code {
+        if (step.turn, step.step) != head.next_step() || step.given.code != head.next_code() {
             return Err(Refusal::Stale.into());
         }
         let mut events = state::next_events(self, agent, &head)?;
@@ -64,7 +64,7 @@ impl Changes<'_> {
 
     fn take_in(&mut self, step: Step, events: &[(u64, Queued)]) -> Result<(), Halt> {
         let agent = step.agent;
-        let before = self.usage(agent)?;
+        let before = self.usage(Place::Agent(agent))?;
         self.begin_step(&step, events)?;
         let first = EffectId {
             turn: step.turn,
@@ -91,7 +91,7 @@ impl Changes<'_> {
             }
             StepResult::Failed(error) => return Err(Halt::Failed(Reason::Threw(cut(error)))),
         }
-        match self.overgrown(agent, &before)? {
+        match self.overgrown(Place::Agent(agent), &before)? {
             Some(level) => Err(Breach::NoRoom(level).into()),
             None => Ok(()),
         }

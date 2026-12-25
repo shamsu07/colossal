@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Key, Money, Name, Part, Period, Row, Share,
-    Span, Stage, Task, Wait, WaitOn,
+    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Key, Money, Name, Part, Period, Place, Row,
+    Section, Share, Span, Stage, Task, Wait, WaitOn,
 };
 
 use super::State;
+use super::programs::check_programs;
 use super::requests::check_requests;
 
 /// Checks the rows against each other.
@@ -24,7 +25,8 @@ pub fn check(state: &State) {
         for due in leftovers(agent, head, &rows) {
             assert!(dues.contains(&due), "7: nothing brings {due:?}");
         }
-        let bytes: u64 = rows.iter().map(|(part, row)| size(part, row)).sum();
+        let size = |(part, row): (&&Part, &&Row)| Key::Agent(agent, (*part).clone()).bytes(row);
+        let bytes: u64 = rows.iter().map(size).sum();
         assert_eq!(head.bytes, bytes, "6: the bytes of {agent}");
         for level in levels(state, head.boundary) {
             let sums = sums.entry(level).or_default();
@@ -35,8 +37,16 @@ pub fn check(state: &State) {
     }
     check_addresses(state);
     check_requests(state);
+    check_programs(state);
     for (key, row) in state {
-        if let (Key::Boundary(id), Row::Boundary(boundary)) = (key, row) {
+        if let Some(Place::Boundary(owner)) = key.owner() {
+            for level in levels(state, owner) {
+                sums.entry(level).or_default().bytes += key.bytes(row);
+            }
+        }
+    }
+    for (key, row) in state {
+        if let (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) = (key, row) {
             check_boundary(*id, boundary, &sums.remove(id).unwrap_or_default());
         }
     }
@@ -146,16 +156,11 @@ fn waits<'a>(rows: &AgentRows<'a>) -> impl Iterator<Item = (&'a Part, &'a Wait)>
     })
 }
 
-fn size(part: &Part, row: &Row) -> u64 {
-    match row.bytes() {
-        0 => 0,
-        bytes => part.bytes() + bytes,
-    }
-}
-
 pub fn levels(state: &State, boundary: BoundaryId) -> Vec<BoundaryId> {
     let mut levels = vec![boundary];
-    while let Some(Row::Boundary(boundary)) = state.get(&Key::Boundary(levels[levels.len() - 1])) {
+    while let Some(Row::Boundary(boundary)) =
+        state.get(&Key::Boundary(levels[levels.len() - 1], Section::Head))
+    {
         match boundary.parent {
             Some(parent) => levels.push(parent),
             None => break,
