@@ -15,19 +15,36 @@ type Calls = BTreeMap<libc::c_long, Vec<SeccompRule>>;
 
 const STDIN: libc::c_int = 0;
 const STDERR: libc::c_int = 2;
-/// The bits of `mmap`'s flags that say who sees what is written.
-const MAP_TYPE: libc::c_int = 0xf;
+const WRITABLE: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
 
 pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
-    let (calls, others, matching) = match sandbox {
-        // To end the process at once also ends whatever took it over.
-        Sandbox::Engine { .. } => (engine()?, SeccompAction::KillProcess, SeccompAction::Allow),
-        Sandbox::Worker => deny(Vec::new())?,
-        Sandbox::Gateway => deny(rule(vec![
-            compare(0, SeccompCmpOp::Ne, libc::AF_INET)?,
-            compare(0, SeccompCmpOp::Ne, libc::AF_INET6)?,
-        ])?)?,
-    };
+    match sandbox {
+        Sandbox::Engine { .. } => {
+            // The C library asks to move large pieces of memory, and copies them where it can't. The
+            // stack could be moved as well, and what it becomes counts towards no limit.
+            let moves = [(libc::SYS_mremap, Vec::new())].into();
+            deny(moves, libc::ENOMEM)?;
+            // To end the process at once also ends whatever took it over.
+            install(engine()?, SeccompAction::KillProcess, SeccompAction::Allow)
+        }
+        Sandbox::Worker => deny(outside(Vec::new())?, libc::EPERM),
+        Sandbox::Gateway => {
+            let sockets = rule(vec![
+                compare(0, SeccompCmpOp::Ne, libc::AF_INET)?,
+                compare(0, SeccompCmpOp::Ne, libc::AF_INET6)?,
+            ])?;
+            deny(outside(sockets)?, libc::EPERM)
+        }
+    }
+}
+
+/// Lets these calls fail with an error, and allows all others that no other filter keeps back.
+fn deny(calls: Calls, error: libc::c_int) -> io::Result<()> {
+    let refuse = SeccompAction::Errno(error.cast_unsigned());
+    install(calls, SeccompAction::Allow, refuse)
+}
+
+fn install(calls: Calls, others: SeccompAction, matching: SeccompAction) -> io::Result<()> {
     let arch = env::consts::ARCH.try_into().map_err(io::Error::other)?;
     let filter = SeccompFilter::new(calls, others, matching, arch).map_err(io::Error::other)?;
     let filter = BpfProgram::try_from(filter).map_err(io::Error::other)?;
@@ -36,11 +53,13 @@ pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
 
 /// All that a worker calls once it is locked down. It has one thread, so it never waits for a lock.
 /// `docs/linux-checks.md` says how to find these calls.
+///
+/// The limit on memory counts what the process may write to, unless it is shared or a stack. So it
+/// can't make either, nor give up writing to what it has filled, which would no longer count.
 fn engine() -> io::Result<Calls> {
     let mut calls: Calls = [
         libc::SYS_brk,
         libc::SYS_exit_group,
-        libc::SYS_getrandom,
         libc::SYS_mremap,
         libc::SYS_munmap,
         libc::SYS_rt_sigreturn,
@@ -51,11 +70,15 @@ fn engine() -> io::Result<Calls> {
     calls.insert(libc::SYS_read, on(STDIN)?);
     calls.insert(libc::SYS_write, on(STDIN)?);
     calls.insert(libc::SYS_pread64, on(STDERR)?);
-    let no_code = || compare(2, masked(libc::PROT_EXEC), 0);
-    // Shared memory would not count towards the limit.
-    let private = compare(3, masked(MAP_TYPE), libc::MAP_PRIVATE)?;
-    calls.insert(libc::SYS_mmap, rule(vec![no_code()?, private])?);
-    calls.insert(libc::SYS_mprotect, rule(vec![no_code()?])?);
+    let no_code = compare(2, only(WRITABLE), 0)?;
+    let own = compare(
+        3,
+        only(libc::MAP_NORESERVE),
+        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+    )?;
+    calls.insert(libc::SYS_mmap, rule(vec![no_code, own])?);
+    let writable = compare(2, SeccompCmpOp::Eq, WRITABLE)?;
+    calls.insert(libc::SYS_mprotect, rule(vec![writable])?);
     Ok(calls)
 }
 
@@ -63,8 +86,8 @@ fn on(file: libc::c_int) -> io::Result<Vec<SeccompRule>> {
     rule(vec![compare(0, SeccompCmpOp::Eq, file)?])
 }
 
-/// `sockets` says which of them are denied: all of them if there is no rule.
-fn deny(sockets: Vec<SeccompRule>) -> io::Result<(Calls, SeccompAction, SeccompAction)> {
+/// Calls that reach outside of the process. `sockets` says which of those: all if there is no rule.
+fn outside(sockets: Vec<SeccompRule>) -> io::Result<Calls> {
     let mut denied: Calls = [
         libc::SYS_io_uring_setup,
         libc::SYS_kill,
@@ -86,8 +109,7 @@ fn deny(sockets: Vec<SeccompRule>) -> io::Result<(Calls, SeccompAction, SeccompA
     let another = compare(0, SeccompCmpOp::Ne, 0)?;
     denied.insert(libc::SYS_prlimit64, rule(vec![another])?);
     denied.insert(libc::SYS_socket, sockets);
-    let refuse = SeccompAction::Errno(libc::EPERM.unsigned_abs());
-    Ok((denied, SeccompAction::Allow, refuse))
+    Ok(denied)
 }
 
 fn rule(conditions: Vec<SeccompCondition>) -> io::Result<Vec<SeccompRule>> {
@@ -96,11 +118,12 @@ fn rule(conditions: Vec<SeccompCondition>) -> io::Result<Vec<SeccompRule>> {
     ])
 }
 
-fn masked(bits: libc::c_int) -> SeccompCmpOp {
-    SeccompCmpOp::MaskedEq(bits.unsigned_abs().into())
+/// Equal, whatever these bits are.
+fn only(bits: libc::c_int) -> SeccompCmpOp {
+    SeccompCmpOp::MaskedEq((!bits).cast_unsigned().into())
 }
 
 fn compare(argument: u8, how: SeccompCmpOp, value: libc::c_int) -> io::Result<SeccompCondition> {
-    let value = value.unsigned_abs().into();
+    let value = value.cast_unsigned().into();
     SeccompCondition::new(argument, SeccompCmpArgLen::Dword, how, value).map_err(io::Error::other)
 }

@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Its program also is the process that tries to get out.
+[[test]]
+name = "locked"
+harness = false
+
 [dependencies]
 sha2.workspace = true
 wasmtime-48.workspace = true
@@ -16,7 +21,11 @@ wasmtime-48.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+colossal-lock = { path = "../lock" }
+rustix = { workspace = true, features = ["fs", "mm", "process", "stdio"] }
 tempfile.workspace = true
+wasmtime-48 = { workspace = true, features = ["cranelift"] }
+wat = "1.264.0"
 
 # The workspace's, but for `unsafe`, which this crate exists to hold.
 [lints.rust]

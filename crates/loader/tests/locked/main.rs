@@ -1,6 +1,8 @@
 //! Tries to break each promise of the lock from inside a process that is locked down as a worker
 //! is. Started with an attempt's name, this program makes it, and otherwise it runs all of them.
 //! Each is also made without the lock, where it has to succeed: otherwise it would prove nothing.
+//!
+//! It is here and not beside the lock because some attempts take `unsafe`.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
@@ -16,7 +18,10 @@ use colossal_lock::{Sandbox, lock_down};
 use rustix::process::{Pid, Signal, kill_process};
 use wasmtime_48::Engine;
 
-const MEMORY: u64 = 256 << 20;
+#[cfg(target_os = "linux")]
+mod memory;
+
+const MEMORY: usize = 256 << 20;
 const REFUSED: i32 = 42;
 
 /// Things to reach for, all of them known before the lock.
@@ -65,7 +70,7 @@ const ATTEMPTS: [(&str, Attempt); 7] = [
 
 /// What only the lock on Linux promises.
 #[cfg(target_os = "linux")]
-const LINUX_ATTEMPTS: [(&str, Attempt); 6] = [
+const LINUX_ATTEMPTS: [(&str, Attempt); 11] = [
     ("start a thread", |_| {
         std::thread::Builder::new().spawn(|| ()).is_ok()
     }),
@@ -73,9 +78,15 @@ const LINUX_ATTEMPTS: [(&str, Attempt); 6] = [
         wasmtime_48::Module::new(&target.compiler, &target.wasm).is_ok()
     }),
     ("use more memory", |_| {
-        let bytes = usize::try_from(2 * MEMORY).unwrap();
-        Vec::<u8>::new().try_reserve_exact(bytes).is_ok()
+        Vec::<u8>::new().try_reserve_exact(2 * MEMORY).is_ok()
     }),
+    ("use shared memory", |_| memory::shared()),
+    ("use memory as a stack", |_| memory::as_a_stack()),
+    ("stretch its own stack", |_| memory::a_longer_stack()),
+    ("fill memory and give up writing to it", |_| {
+        memory::no_longer_writable()
+    }),
+    ("make the kernel keep many tables", |_| memory::far_apart()),
     ("make a file in memory", |_| {
         rustix::fs::memfd_create("x", rustix::fs::MemfdFlags::empty()).is_ok()
     }),
@@ -138,7 +149,8 @@ fn make(attempt: Attempt, is_locked: bool, folder: &str, address: &str) -> i32 {
         wasm,
     };
     if is_locked {
-        lock_down(Sandbox::Engine { memory: MEMORY }).unwrap();
+        let memory = MEMORY as u64;
+        lock_down(Sandbox::Engine { memory }).unwrap();
     }
     if attempt(&target) { 0 } else { REFUSED }
 }

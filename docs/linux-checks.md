@@ -69,6 +69,15 @@ strace --follow-forks --output-separately --output target/calls/of \
 sed --quiet --separate '/SECCOMP_SET_MODE_FILTER/,$ s/(.*//p' target/calls/of.* | sort | uniq --count
 ```
 
+A worker's limit on memory counts what it may write to, and how many addresses it uses. What the kernel keeps
+for each separate mapping isn't in either: 244 bytes on Linux 7.0 on arm64. That is 16 MB for a worker that
+somebody has taken over, with the kernel's own limit of 65,530 mappings. Ubuntu 24.04 raises that limit to
+1,048,576, so set it back on a machine that runs customers' code:
+
+```bash
+sudo sysctl vm.max_map_count=65530
+```
+
 ## The new gateway
 
 `crates/gateway` makes the calls of the new kernel. Its tests play the providers on the machine itself and never
