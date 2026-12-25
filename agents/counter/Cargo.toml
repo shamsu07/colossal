@@ -7,3 +7,6 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+# A workspace of its own, so that it also builds in a worktree inside another checkout.
+[workspace]

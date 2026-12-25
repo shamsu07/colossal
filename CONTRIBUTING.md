@@ -46,6 +46,7 @@ record the same confirmation from the contributor in the review.
 | Crate | Owns |
 |---|---|
 | `colossal`, in `src` | A node, its agents and their processes, in the modules below, and the two programs. |
+| `colossal-core`, in `crates/core` | The rules of agents, turns, calls and money, as one state machine without I/O. |
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 

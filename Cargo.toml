@@ -1,7 +1,6 @@
 [workspace]
 members = ["crates/*"]
 default-members = [".", "crates/*"]
-exclude = ["agents"]
 
 [workspace.package]
 version = "0.1.0"
