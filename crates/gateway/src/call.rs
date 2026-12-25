@@ -1,8 +1,8 @@
 //! Making one call, and what it comes to.
 //!
 //! What is said here decides whether the call may be sent again. "Failed" is only for a request of
-//! which surely nothing left, or that the provider refused before it did anything. Whenever that
-//! isn't sure, the call is lost.
+//! which surely nothing left, or that the provider turned away and that may be sent twice. Whenever
+//! that isn't sure, the call is lost.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -51,7 +51,11 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// These say that the provider did nothing: too many requests, no service, overloaded.
+/// These ask to try again later: too many requests, no service, overloaded.
+///
+/// To a `once` call they are answers like any other. They don't prove that nothing was done: Envoy
+/// and Heroku's router, among others, say 503 also when the server behind them broke off or took
+/// too long. And as nobody tries such a call again, its code needs to know what the provider said.
 const TURNED_AWAY: [u16; 3] = [429, 503, 529];
 
 const KEY_AGAINST_DOUBLES: &str = "idempotency-key";
@@ -129,7 +133,7 @@ impl Caller {
         let until = Instant::now() + call.patience.silence;
         let (head, body) = response.into_parts();
         let status = head.status.as_u16();
-        if TURNED_AWAY.contains(&status) {
+        if call.terms.sending != Sending::Once && TURNED_AWAY.contains(&status) {
             return Err(Evidence::Failed {
                 cost: Money::ZERO,
                 pause: pause(&head.headers),

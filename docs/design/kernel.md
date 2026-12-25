@@ -360,8 +360,11 @@ says nothing.
   reader misses pieces and then gets the whole answer. If a call is sent again, the reader is told that it starts
   over.
 - **One keeper for each key.** The machine that leads its owner's log paces all calls under it. When the provider says
-  "too many", they all wait as long as it asked for. Faults on the provider's side are tried again, each time with new
-  money and after a longer pause, until the deadline: 10 s to connect, 5 minutes of silence, an hour in all.
+  "too many" (429), they all wait as long as it asked for. We send a `repeat` or `keyed` call again after a 429, 503 or
+  529, or if no whole answer came, each time with new money and after a longer pause, until the deadline: 10 s to
+  connect, 5 minutes of silence, an hour in all. Every other answer goes to the code. We never send a `once` call
+  again, so its code gets these three as well. They don't prove that nothing was done, since proxies also say 503 when
+  the server behind them broke off after doing the work. "Failed" means for a `once` call that it surely never left.
 - **The gateway changes nothing but the key.** The start of each request stays the same to the byte, so the provider's
   own cache of the prompt keeps working. That is worth more than our whole bill.
 - **Addresses.** Private, local and cloud-internal addresses are refused, also behind a public name. The connection

@@ -203,7 +203,16 @@ fn a_provider_that_turns_a_call_away_gets_the_pause_that_it_asks_for() {
             cost: Money::ZERO,
             pause: Millis(pause),
         };
-        assert_eq!(make(&call(provider.address)), failed);
+        let mut call = call(provider.address);
+        for sending in [Sending::Repeat, Sending::Keyed] {
+            call.terms.sending = sending;
+            assert_eq!(make(&call), failed);
+        }
+        // Nobody tries this one again, so its code gets to know why.
+        call.terms.sending = Sending::Once;
+        let response = read_response(make(&call));
+        assert_eq!((response.status, &*response.body), (status, &b"later"[..]));
+        assert_eq!(response.header("retry-after").is_some(), !header.is_empty());
     }
 }
 
