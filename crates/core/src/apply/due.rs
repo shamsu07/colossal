@@ -4,8 +4,9 @@ use std::io;
 
 use crate::changes::Changes;
 use crate::ids::CallName;
+use crate::key::Key;
 use crate::limits;
-use crate::rows::{Key, Rows};
+use crate::rows::Rows;
 use crate::state;
 use crate::task::{Due, Task, dues};
 
@@ -38,7 +39,7 @@ impl Changes<'_> {
         match due {
             Due::Forget(caller, request) => self.delete(&Key::Request(caller, request)),
             Due::Deadline(agent, effect) => self.time_out(CallName { agent, effect }),
-            Due::Retry(call) => self.attempt(call),
+            Due::Retry(call) => self.retry(call),
             Due::Deliver(from, to) => self.deliver(from, to),
             Due::Trim(agent, list) => self.trim(agent, list),
             Due::Discard(agent, turn) => self.discard(agent, turn),
@@ -46,6 +47,8 @@ impl Changes<'_> {
                 Some(_) => self.end(agent),
                 None => Ok(()),
             },
+            Due::GiveUp(agent, first) => self.give_up(agent, first),
+            Due::DropReply(agent, turn) => self.drop_reply(agent, turn),
             Due::Erase(agent) => self.erase(agent),
         }
     }

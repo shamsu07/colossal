@@ -6,8 +6,9 @@ use std::io;
 use crate::agent::Span;
 use crate::changes::Changes;
 use crate::ids::{AgentRef, Name, StepNumber};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Key, Part, Rows, read};
+use crate::rows::{Rows, read};
 use crate::state;
 use crate::task::{Due, Task};
 

@@ -5,75 +5,65 @@
 
 mod budget;
 mod call;
+mod command;
 mod due;
 mod effect;
 mod end;
 mod mail;
 mod make;
 mod named;
+pub(crate) mod program;
+mod reply;
 mod step;
+mod tool;
 mod turn;
 mod wait;
 
-use crate::boundary::Boundary;
 use crate::changes::Changes;
-use crate::error::{Refusal, Result};
-use crate::ids::BoundaryId;
+use crate::error::Result;
+use crate::ids::{Caller, RequestId};
 use crate::record::{Entry, Record};
-use crate::rows::{Key, Rows, read};
-use crate::state;
+use crate::rows::Rows;
 use crate::task::Task;
 
-/// Applies a saved record and returns the tasks that it made or renewed. A leader that gets the same
-/// [`Task::Step`] twice runs the step once.
-pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Vec<Task>> {
+/// What a leader has to know about a record that was applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The tasks that it made or renewed. A leader that gets the same [`Task::Step`] twice runs the
+    /// step once.
+    pub tasks: Vec<Task>,
+    /// The requests that it settled, whose callers may be waiting for the [`reply`](crate::reply()).
+    pub settled: Vec<(Caller, RequestId)>,
+}
+
+/// Applies a saved record.
+pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Applied> {
     let mut changes = Changes::new(rows, entry.number, entry.time)?;
     changes.apply(entry.record)?;
-    let (written, tasks) = changes.finish()?;
+    let (written, applied) = changes.finish()?;
     for (key, row) in written {
         match row {
             Some(row) => rows.put(key, row)?,
             None => rows.delete(&key)?,
         }
     }
-    Ok(tasks)
+    Ok(applied)
 }
 
 impl Changes<'_> {
     fn apply(&mut self, record: Record) -> Result<()> {
         match record {
-            Record::MakeBoundary { id, parent, limits } => {
-                self.make_boundary(id, Boundary::new(parent, limits))
-            }
-            Record::SetLimits { id, limits } => {
-                self.boundary(id)?;
-                self.update(Key::Boundary(id), |boundary: &mut Boundary| {
-                    boundary.limits = limits;
-                })?;
-                Ok(())
-            }
-            Record::MakeAgent { request, new } => self.make_agent(request, new),
-            Record::Message { request, to, text } => self.message(request, to, text),
-            Record::Upgrade { agent, code } => {
-                state::living(self, agent)?;
-                Ok(self.update_agent(agent, |agent| agent.code = code)?)
-            }
-            Record::End { agent } => {
-                state::living(self, agent)?;
-                Ok(self.end(agent)?)
-            }
+            Record::Outside { request, command } => self.outside(request, command),
             Record::Step(step) => self.step(step),
-            Record::Hold { agent, cause } => self.hold(agent, cause),
-            Record::Resume { agent } => self.resume(agent),
-            Record::EndTurn { agent, turn } => self.end_turn(agent, turn),
+            Record::Hold {
+                agent,
+                turn,
+                step,
+                cause,
+            } => self.stop_at(agent, (turn, step), cause),
             Record::Claim { attempt, gateway } => self.claim(attempt, gateway),
             Record::Settle { attempt, evidence } => self.settle(attempt, evidence),
-            Record::Answer { question, text } => self.answer(question, text),
             Record::Tick => Ok(self.tick()?),
         }
-    }
-
-    fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
-        Ok(read(self, &Key::Boundary(id))?.ok_or(Refusal::NoBoundary)?)
     }
 }

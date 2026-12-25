@@ -49,7 +49,7 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
     const PAIR: usize = size_of::<(Key, Option<Row>)>() * 3 / 2;
     let names = match key {
         Key::Agent(_, part) => usize::try_from(part.bytes()).unwrap_or(usize::MAX),
-        Key::Clock | Key::Boundary(_) | Key::Request(..) | Key::Address(_) | Key::Task(_) => 0,
+        Key::Clock | Key::Boundary(..) | Key::Request(..) | Key::Address(_) | Key::Task(_) => 0,
     };
     PAIR + names + row.map_or(0, texts)
 }
@@ -198,7 +198,7 @@ impl Rows for Layers {
 
 #[cfg(test)]
 mod tests {
-    use colossal_core::{BoundaryId, RecordNumber, Time};
+    use colossal_core::{BoundaryId, RecordNumber, Section, Time};
     use redb::backends::InMemoryBackend;
 
     use super::*;
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_row_that_went_before_a_checkpoint_never_gets_to_the_disk() {
         let mut layers = empty();
-        let key = Key::Boundary(BoundaryId(1));
+        let key = Key::Boundary(BoundaryId(1), Section::Head);
         layers.put(key.clone(), Time(1).into()).unwrap();
         layers.delete(&key).unwrap();
         assert!(layers.recent.rows.is_empty());
