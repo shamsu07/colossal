@@ -33,8 +33,8 @@ pub enum Refusal {
     NotCovered,
     #[error("a GET or HEAD request can't have a body")]
     Body,
-    #[error("the address belongs to a private network, or to the machine itself")]
-    Private,
+    #[error("the address belongs to a network that the tool may not reach")]
+    Network,
 }
 
 impl Answer {
@@ -71,7 +71,7 @@ mod tests {
         for answer in [
             Answer::Response(response),
             Answer::TooLong,
-            Answer::Refused(Refusal::Private),
+            Answer::Refused(Refusal::Network),
         ] {
             assert_eq!(Answer::decode(&answer.encode()), Ok(answer));
         }

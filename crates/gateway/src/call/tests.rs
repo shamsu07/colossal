@@ -18,6 +18,7 @@ use crate::request::Headers;
 use crate::testing::{KEY, Provider, Then, call_to, request_to, response};
 
 mod failures;
+mod tls;
 
 const PRICE: Money = Money(5);
 const WORST: Money = Money(1_000);
@@ -27,7 +28,7 @@ fn call(provider: SocketAddr) -> Call {
 }
 
 fn caller() -> Caller {
-    Caller::new(Arc::new(DefaultResolver::default()))
+    Caller::new(Arc::new(DefaultResolver::default()), TlsConfig::default())
 }
 
 fn make(call: &Call) -> Evidence {
@@ -72,9 +73,13 @@ impl Resolver for Names {
     }
 }
 
-fn caller_knowing(said: &[&[&'static str]]) -> Caller {
+fn names(said: &[&[&'static str]]) -> Arc<Names> {
     let said = said.iter().map(|addresses| addresses.to_vec());
-    Caller::new(Arc::new(Names(Mutex::new(said.collect()))))
+    Arc::new(Names(Mutex::new(said.collect())))
+}
+
+fn caller_knowing(said: &[&[&'static str]]) -> Caller {
+    Caller::new(names(said), TlsConfig::default())
 }
 
 /// The order of headers has no meaning.
@@ -260,19 +265,19 @@ fn a_name_is_refused_if_any_of_its_addresses_is_forbidden() {
     for said in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.1"] {
         let caller = caller_knowing(&[&[said]]);
         let evidence = caller.make(&call, &Stop::default(), |_| ()).0;
-        assert_eq!(refusal(evidence), Refusal::Private, "{said}");
+        assert_eq!(refusal(evidence), Refusal::Network, "{said}");
     }
     call.tool.network = Network::Private;
     let caller = caller_knowing(&[&["127.0.0.1", "169.254.169.254"]]);
     let evidence = caller.make(&call, &Stop::default(), |_| ()).0;
-    assert_eq!(refusal(evidence), Refusal::Private);
+    assert_eq!(refusal(evidence), Refusal::Network);
     assert!(provider.heard().is_empty());
 
     // A call asks once, so there is no other answer that it could go by.
     let caller = caller_knowing(&[&["127.0.0.1"], &["169.254.169.254"]]);
     let make = |call: &Call| caller.make(call, &Stop::default(), |_| ()).0;
     read_response(make(&call));
-    assert_eq!(refusal(make(&call)), Refusal::Private);
+    assert_eq!(refusal(make(&call)), Refusal::Network);
     assert_eq!(provider.heard().len(), 1);
 }
 
@@ -308,4 +313,22 @@ fn a_keyed_call_has_the_same_key_each_time_whatever_the_code_says() {
 
 fn say(mut stream: &TcpStream, answer: &str) {
     stream.write_all(answer.as_bytes()).unwrap();
+}
+
+/// Else many calls with long answers would take all of the machine's memory.
+#[test]
+fn long_answers_share_the_memory() {
+    let long = "x".repeat(SHORT + 1);
+    let provider = Provider::saying(response(200, "", &long));
+    let caller = caller();
+    let mut call = call(provider.address);
+    call.terms.room = SHARED;
+    let (evidence, taken) = caller.make(&call, &Stop::default(), |_| ());
+    read_response(evidence);
+    // The first answer is still on its way to the node.
+    let (evidence, _) = caller.make(&call, &Stop::default(), |_| ());
+    assert_eq!(evidence, Evidence::Lost);
+    drop(taken);
+    let (evidence, _) = caller.make(&call, &Stop::default(), |_| ());
+    read_response(evidence);
 }

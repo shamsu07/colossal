@@ -12,6 +12,7 @@ use colossal_core::{Attempt, CallName, Evidence, Millis, Money, Sending, Terms, 
 use serde::{Deserialize, Serialize};
 use ureq::Body;
 use ureq::http::{self, HeaderMap};
+use ureq::tls::TlsConfig;
 use ureq::unversioned::resolver::Resolver;
 
 use crate::answer::{Answer, Refusal, Response};
@@ -67,9 +68,9 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn new(names: Arc<dyn Resolver>) -> Self {
+    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig) -> Self {
         Self {
-            lines: Lines::new(names),
+            lines: Lines::new(names, trust),
             room: Room::new(SHARED),
         }
     }
@@ -125,7 +126,7 @@ impl Caller {
         stop: &Stop,
         tell: impl Fn(Piece),
     ) -> Result<(Response, Option<Taken<'_>>), Evidence> {
-        let until = Instant::now() + call.patience.whole;
+        let until = Instant::now() + call.patience.silence;
         let (head, body) = response.into_parts();
         let status = head.status.as_u16();
         if TURNED_AWAY.contains(&status) {
@@ -236,7 +237,7 @@ fn key_against_doubles(name: CallName) -> String {
 
 fn unanswered(error: &ureq::Error, line: &Line) -> Evidence {
     if is_forbidden(error) {
-        refused(Refusal::Private)
+        refused(Refusal::Network)
     } else if line.has_left() {
         Evidence::Lost
     } else {

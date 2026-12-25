@@ -50,3 +50,32 @@ impl Drop for Taken<'_> {
         self.room.freed.notify_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn a_call_waits_for_room_until_it_is_free_or_the_call_ends() {
+        let room = Room::new(10);
+        let stop = Stop::default();
+        let late = Instant::now() + Duration::from_secs(20);
+        let taken = room.take(6, late, &stop).unwrap();
+        assert!(room.take(5, Instant::now(), &stop).is_none());
+        assert!(room.take(4, Instant::now(), &stop).is_some());
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| room.take(5, late, &stop).is_some());
+            drop(taken);
+            assert!(waiting.join().unwrap());
+        });
+        let _taken = room.take(10, late, &stop).unwrap();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| room.take(5, late, &stop).is_none());
+            stop.stop();
+            assert!(waiting.join().unwrap());
+        });
+        assert!(Instant::now() < late);
+    }
+}

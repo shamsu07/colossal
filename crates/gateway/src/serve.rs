@@ -14,6 +14,7 @@ use colossal_core::{Attempt, Evidence};
 use colossal_lock::{Sandbox, lock_down};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::stdio;
+use ureq::tls::TlsConfig;
 use ureq::unversioned::resolver::DefaultResolver;
 
 use crate::call::{Call, Caller, never_left};
@@ -36,7 +37,7 @@ pub fn serve() -> io::Result<()> {
     lock_down(Sandbox::Gateway)?;
     let mut orders = UnixStream::from(stdio::stdin().try_clone_to_owned()?);
     let gateway = Arc::new(Gateway {
-        caller: Caller::new(Arc::new(DefaultResolver::default())),
+        caller: Caller::new(Arc::new(DefaultResolver::default()), TlsConfig::default()),
         calls: Mutex::default(),
         node: Mutex::new(orders.try_clone()?),
     });

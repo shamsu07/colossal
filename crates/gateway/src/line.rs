@@ -13,6 +13,7 @@ use colossal_core::Time;
 use serde::{Deserialize, Serialize};
 use ureq::config::Config;
 use ureq::http::{Request, Response, Uri};
+use ureq::tls::TlsConfig;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, NextTimeout, RustlsConnector, Transport,
@@ -71,6 +72,7 @@ pub(crate) struct Line {
 /// The lines of a gateway, of which the idle ones are kept.
 pub(crate) struct Lines {
     names: Arc<dyn Resolver>,
+    trust: TlsConfig,
     tls: Arc<RustlsConnector>,
     idle: Mutex<Vec<Line>>,
 }
@@ -103,9 +105,11 @@ enum Stage {
 struct Forbidden;
 
 impl Lines {
-    pub(crate) fn new(names: Arc<dyn Resolver>) -> Self {
+    /// `trust` says whose certificates count.
+    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig) -> Self {
         Self {
             names,
+            trust,
             tls: Arc::default(),
             idle: Mutex::default(),
         }
@@ -131,7 +135,7 @@ impl Lines {
             names: self.names.clone(),
             network: route.network,
         };
-        let agent = Agent::with_parts(config(route.patience), dial, checked);
+        let agent = Agent::with_parts(config(route.patience, self.trust.clone()), dial, checked);
         Line { route, agent, exit }
     }
 
@@ -144,8 +148,9 @@ impl Lines {
     }
 }
 
-fn config(patience: Patience) -> Config {
+fn config(patience: Patience, trust: TlsConfig) -> Config {
     Agent::config_builder()
+        .tls_config(trust)
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)
