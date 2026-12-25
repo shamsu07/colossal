@@ -50,9 +50,11 @@ COLOSSAL_ROUNDS=1000 cargo test --release -p colossal-worker
 ```
 
 Once [the engine is built](../engine/README.md), they also run harmful JavaScript and measure
-[what a worker costs](measurements.md#cost-of-a-worker):
+[what a worker costs](measurements.md#cost-of-a-worker). The pool keeps a connection to each worker open, so
+2,000 of them need more open files than most systems allow at first. Without that, the test ends with `NotRun`.
 
 ```bash
+ulimit -n 65536
 export COLOSSAL_WORKERS=2000
 cargo test --release -p colossal-worker --test pool -- --ignored --nocapture --test-threads 1
 ```
