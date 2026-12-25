@@ -48,6 +48,50 @@ jobs:
             )
           done
 
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            engine/rig
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sources
+        with:
+          path: |
+            engine/target/sources
+            engine/rig/strangers/*/source
+          key: engine-${{ hashFiles('engine/quickjs/build.sh', 'engine/rig/strangers/fetch.js', 'engine/rig/strangers/sources.json', 'engine/rig/strangers/*/changes.patch') }}
+      - name: Build the engine, the adapter and the rig's agents
+        working-directory: engine
+        run: |
+          quickjs/build.sh
+          npm ci --ignore-scripts
+          [ "$FETCHED" = true ] || node rig/strangers/fetch.js
+          node build.js
+        env:
+          FETCHED: ${{ steps.sources.outputs.cache-hit }}
+      - name: Test the adapter and the rig
+        working-directory: engine/rig
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --release --locked
+      - name: Run JavaScript in locked workers
+        run: |
+          cargo test --release --locked --package colossal-worker --test pool javascript:: -- --ignored
+
   simulation:
     runs-on: ubuntu-latest
     timeout-minutes: 30

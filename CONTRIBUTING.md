@@ -236,6 +236,16 @@ cargo clippy --package colossal-worker --bins -- -D warnings
 cargo test
 ```
 
+If you change `engine/`, `crates/worker` or `crates/loader`, also build the engine and run the agents in it.
+The build needs Node.js 24. [Its README](engine/README.md) says what each step makes.
+
+```sh
+cd engine
+quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js
+(cd rig && cargo clippy --all-targets -- -D warnings && cargo test --release)
+cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
+```
+
 CI runs these on pull requests and pushes to `main`, along with checks of the counter agent and
 longer recovery and simulation tests.
 
