@@ -1,0 +1,45 @@
+[package]
+name = "colossal-worker"
+description = "Runs customers' code in locked processes, each for one boundary and one start"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# `colossal-worker` is the old worker's program, until that goes.
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+
+# Its program also plays the workers that it tests against.
+[[test]]
+name = "taken"
+harness = false
+
+[features]
+# Compiles the engine. A worker is built without it, so that it is small and starts fast.
+compiler = ["wasmtime-48/cranelift", "dep:wasm-encoder", "dep:wasmparser"]
+
+[dependencies]
+colossal-core = { path = "../core" }
+colossal-loader = { path = "../loader" }
+colossal-lock = { path = "../lock" }
+rand_chacha.workspace = true
+rustix = { workspace = true, features = ["event", "process", "stdio"] }
+serde.workspace = true
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2.workspace = true
+thiserror.workspace = true
+wasm-encoder = { version = "0.254.2", default-features = false, optional = true }
+wasmparser = { version = "0.254.2", default-features = false, features = ["std"], optional = true }
+wasmtime-48.workspace = true
+
+[dev-dependencies]
+colossal-worker = { path = ".", features = ["compiler"] }
+tempfile.workspace = true
+wat = "1.264.0"
+
+[lints]
+workspace = true
