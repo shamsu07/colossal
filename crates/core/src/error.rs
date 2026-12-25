@@ -26,9 +26,10 @@ pub enum Refusal {
     NoBoundary,
     #[error("there is an outermost boundary")]
     HasBegun,
-    /// Agents' ids begin with the client and customer of their boundary, which one inside keeps.
-    #[error("the numbers of client and customer aren't those of the boundary")]
-    WrongPrefix,
+    #[error("a name has 1 to 256 bytes")]
+    BadName,
+    #[error("the boundary has another with this name")]
+    BoundaryExists,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
     /// A boundary around it is paused or being deleted.
@@ -62,6 +63,9 @@ pub enum Refusal {
     NoAgent,
     #[error("the agent exists")]
     AgentExists,
+    /// The names have the same hash. Only another name helps.
+    #[error("the name meets that of another agent, and can't be used")]
+    NameMeets,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
     #[error("the message or program is too large")]
@@ -93,8 +97,8 @@ pub enum Refusal {
 pub enum Breach {
     #[error("over 1,000 effects or 8 MB of them in a step")]
     TooManyEffects,
-    #[error("a name over 256 bytes")]
-    NameTooLong,
+    #[error("a name of no or over 256 bytes")]
+    BadName,
     #[error("a value, item or message over 1 MB")]
     TooLarge,
     #[error("an answer of over 8 MB asked for")]
@@ -121,10 +125,8 @@ pub enum Breach {
     ReplacesTooMuch,
     #[error("over 1,000 messages in a chain")]
     ChainTooLong,
-    #[error("the helper's id is taken")]
-    AgentExists,
-    #[error("the helper's id is of another client, customer or family")]
-    OtherFamily,
+    #[error("the agent has another helper with this name")]
+    HelperExists,
     #[error("the agent made no boundary with this name")]
     NoBoundary,
     #[error("the door is for something that isn't directly inside")]
@@ -137,8 +139,6 @@ pub enum Breach {
     NoProgram,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
-    #[error("not a helper of this agent")]
-    NotAHelper,
 }
 
 /// Whose limit it is.

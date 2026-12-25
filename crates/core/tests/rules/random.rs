@@ -1,12 +1,12 @@
 //! Long runs in larger worlds, with faults at random.
 
-use colossal_core::testing::{ADDRESSES, Dice, stranger};
+use colossal_core::testing::{Dice, NAMES, about, stranger};
 use colossal_core::{
-    AgentChange, AgentId, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Key,
+    AgentChange, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, HashKey, Key,
     Limits, Lock, Money, NewAgent, Place, Price, Section, Sending, Tool,
 };
 
-use crate::scripts::{HOME, PROVIDER, TOP, new_boundary, provider, world};
+use crate::scripts::{HOME, KEY, PROVIDER, TOP, name, provider, world_with_key};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -21,7 +21,9 @@ const TIGHT: Limits = Limits {
 /// Runs the world with this seed for a while, then without faults to its end.
 fn run(seed: u64, moves: u32) {
     let mut dice = Dice(seed);
-    let mut world = world(stranger, TIGHT);
+    // In every second run, names meet.
+    let key = dice.pick(&[KEY, HashKey::WEAK]);
+    let mut world = world_with_key(stranger, TIGHT, key);
     for turn in 0..moves {
         if dice.roll(8) == 0 {
             from_outside(&mut world, u64::from(turn), &mut dice);
@@ -54,22 +56,22 @@ fn run(seed: u64, moves: u32) {
 
 /// Someone outside wants something done, which may be refused.
 pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
-    let living: Vec<_> = world.living().iter().map(|agent| agent.id).collect();
-    let id = match dice.roll(4) {
-        0 => AgentId(dice.roll(ADDRESSES).into()),
-        _ if living.is_empty() => AgentId(0),
-        _ => dice.pick(&living),
-    };
-    let text = format!("from outside {nonce}").into_bytes();
+    let living = world.living();
+    let mut text = format!("from outside {nonce}");
+    if !living.is_empty() {
+        text = format!("{text} about {}", about(dice.pick(&living).id));
+    }
+    let text = text.into_bytes();
     let code = dice.pick(&world.programs());
     let boundary = dice.pick(&world.boundaries());
+    let named = dice.pick(&[HOME, boundary]);
     // Boundaries that are deleted take their agents along.
     let new_ones = if living.len() < 4 { 10 } else { 1 };
     let command = match dice.roll(27 + new_ones) {
         27.. => Command::MakeAgent {
-            boundary: dice.pick(&[HOME, boundary]),
+            boundary: named,
             new: NewAgent {
-                id: AgentId(dice.roll(ADDRESSES).into()),
+                name: name(dice.roll(NAMES)),
                 code,
                 text,
             },
@@ -81,10 +83,10 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
         },
         4 => Command::RemoveProgram { boundary, code },
         5 => {
-            let living = world.living();
-            let Some(agent) = living.into_iter().find(|agent| agent.id == id) else {
+            if living.is_empty() {
                 return;
-            };
+            }
+            let agent = dice.pick(&living);
             let change = AgentChange::Upgrade(code);
             Command::Agent { agent, change }
         }
@@ -99,13 +101,19 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
         },
         8 => Command::MakeBoundary {
             parent: boundary,
-            new: new_boundary(Limits::NONE),
+            name: name(dice.roll(NAMES)),
+            limits: Limits::NONE,
         },
         9..=13 => Command::Boundary {
             id: boundary,
             change: any_change(world, boundary, dice),
         },
-        _ => Command::Message { to: id, text },
+        _ => Command::Message {
+            boundary: named,
+            name: name(dice.roll(NAMES)),
+            text,
+            otherwise_make: dice.pick(&[None, None, None, Some(code)]),
+        },
     };
     let _ = world.command(command);
 }

@@ -3,12 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::{Limits, NewBoundary};
+use crate::boundary::Limits;
 use crate::call::Evidence;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
+    AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
     TurnNumber,
 };
+use crate::names::HashKey;
 use crate::record::NewAgent;
 use crate::tool::Tool;
 use crate::walls::{Door, Lock};
@@ -25,11 +26,16 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
     /// Makes the outermost boundary. Only the first record can.
-    Begin(NewBoundary),
+    Begin {
+        key: HashKey,
+        limits: Limits,
+    },
     /// The boundary's id follows from the record: [`BoundaryId::made_by`].
     MakeBoundary {
         parent: BoundaryId,
-        new: NewBoundary,
+        /// No other in `parent` has it.
+        name: Name,
+        limits: Limits,
     },
     Boundary {
         id: BoundaryId,
@@ -69,10 +75,14 @@ pub enum Command {
         agent: AgentRef,
         change: AgentChange,
     },
+    /// A message to the agent that people gave this name in a boundary.
     Message {
-        to: AgentId,
+        boundary: BoundaryId,
+        name: Name,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
+        /// If there is no such agent, one is made that runs this.
+        otherwise_make: Option<CodeVersion>,
     },
     /// A person's answer to an agent's question.
     Answer {

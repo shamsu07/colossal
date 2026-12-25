@@ -1,12 +1,12 @@
 //! Who may write to whom: walls with two locks each, all shut at first.
 
 use colossal_core::{
-    AgentId, BoundaryChange, BoundaryId, Breach, Command, Door, Effect, Event, Limits, Lock,
-    Member, Millis, OwnDoor, Part, Place, Reason, Refusal, Wall, Within, limits, wall_between,
+    BoundaryChange, BoundaryId, Breach, Command, Door, Effect, Event, Limits, Lock, Member, Millis,
+    OwnDoor, Part, Place, Reason, Refusal, Wall, Within, limits, wall_between,
 };
 
 use crate::by_hand::one_agent;
-use crate::scripts::{HOME, ROOM, TOP, helper, make, unlock};
+use crate::scripts::{HOME, ROOM, TOP, helper, id, make, name, unlock};
 use crate::world::World;
 
 fn lock(at: BoundaryId, door: Door) -> Command {
@@ -22,24 +22,24 @@ fn unlock_own(within: Within, door: OwnDoor) -> Effect {
     Effect::Lock { within, door, lock }
 }
 
-fn send(to: u128, text: &str) -> Effect {
+fn send(to: u64, text: &str) -> Effect {
     Effect::Send {
-        to: AgentId(to),
+        to: id(to),
         text: text.into(),
     }
 }
 
 impl World {
-    fn wall(&self, from: u128, to: u128) -> Option<Wall> {
+    fn wall(&self, from: u64, to: u64) -> Option<Wall> {
         wall_between(&self.state, self.agent(from), self.agent(to)).unwrap()
     }
 
-    fn place(&self, id: u128) -> Place {
+    fn place(&self, id: u64) -> Place {
         Place::Agent(self.agent(id))
     }
 
     /// The events that agent `id` is given next.
-    fn events(&self, id: u128) -> Vec<Event> {
+    fn events(&self, id: u64) -> Vec<Event> {
         self.input(id).events
     }
 }
@@ -49,8 +49,8 @@ fn shut_at(at: BoundaryId, door: Door) -> Wall {
     Wall { at, door }
 }
 
-fn returned(to: u128) -> Event {
-    Event::Returned { to: AgentId(to) }
+fn returned(to: u64) -> Event {
+    Event::Returned { to: id(to) }
 }
 
 /// Agent 1 in `HOME`, whose agents may not write to each other.
@@ -115,7 +115,7 @@ fn an_agent_and_those_it_made_always_hear_each_other() {
 #[test]
 fn agents_of_two_clients_need_seven_yeses() {
     let mut world = shut();
-    let mut client = |id: u128| {
+    let mut client = |id: u64| {
         let client = world.make_boundary(TOP);
         let customer = world.make_boundary(client);
         let project = world.make_boundary(customer);
@@ -198,7 +198,7 @@ fn a_helper_gets_out_only_through_its_agent() {
     let [agent, one, two] = [1, 3, 4].map(|id| world.place(id));
     let door = Door::Out(one);
     assert_eq!(world.wall(3, 2), Some(Wall { at: agent, door }));
-    let member = |id| Member::Agent(AgentId(id));
+    let member = |id| Member::Helper(name(id));
     let mut world = world.with_message(1, "open");
     let doors = vec![
         unlock_own(Within::Itself, OwnDoor::Out(member(3))),
@@ -235,7 +235,7 @@ fn an_agent_opens_doors_only_for_what_is_directly_inside() {
     let mut world = world.with_message(1, "open");
     for id in [1, 2, 4, 99] {
         let mut world = world.clone();
-        let door = OwnDoor::Out(Member::Agent(AgentId(id)));
+        let door = OwnDoor::Out(Member::Helper(name(id)));
         world.finishes(1, vec![unlock_own(Within::Itself, door)]);
         let reason = &world.failure(1, 2).unwrap().reason;
         assert_eq!(*reason, Reason::Broke(Breach::NotInside), "{id}");
@@ -264,7 +264,7 @@ fn a_door_goes_with_what_it_is_for() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     world.finishes(1, vec![helper(3), helper(4)]);
     let mut world = world.with_message(1, "open");
-    let member = |id| Member::Agent(AgentId(id));
+    let member = |id| Member::Helper(name(id));
     let between = |from, to| OwnDoor::Between {
         from: member(from),
         to: member(to),
@@ -280,7 +280,7 @@ fn a_door_goes_with_what_it_is_for() {
     let is_door = |part: &Part| matches!(part, Part::Door(..));
     assert_eq!(world.count(is_door), 6);
     let mut world = world.with_message(1, "enough");
-    world.finishes(1, vec![Effect::End { id: AgentId(3) }]);
+    world.finishes(1, vec![Effect::EndHelper { name: name(3) }]);
     world.passes(Millis(0));
     world.passes(limits::HISTORY);
     assert_eq!(world.count(is_door), 0);

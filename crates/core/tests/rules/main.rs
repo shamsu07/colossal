@@ -12,6 +12,7 @@ mod explore;
 mod limits;
 mod mail;
 mod moves;
+mod names;
 mod programs;
 mod random;
 mod reads;

@@ -134,19 +134,21 @@ impl Ordered for Reverse<StepNumber> {
 enums! {
     Key {
         0 Clock,
-        1 Boundary(id, section),
-        2 Request(caller, id),
-        3 Address(id),
-        4 Agent(agent, part),
-        5 Task(task),
+        1 HashKey,
+        2 Boundary(id, section),
+        3 Request(caller, id),
+        4 Address(id),
+        5 Agent(agent, part),
+        6 Task(task),
     }
     Section {
         0 Head,
         1 Program(code),
         2 Text(code),
         3 Tool(name),
-        4 Member(member),
-        5 Door(member, door),
+        4 Boundary(name),
+        5 Member(member),
+        6 Door(member, door),
     }
     Part {
         0 Head,
@@ -160,7 +162,7 @@ enums! {
         8 Event(turn, number),
         9 Share(sender),
         10 Outgoing(to, number),
-        11 Helper(helper),
+        11 Helper(name),
         12 Boundary(name),
         13 Door(member, door),
         14 Step(turn, step),
@@ -251,7 +253,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 19, 22, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 6, 9, 13, 19, 22, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {
@@ -265,7 +267,7 @@ mod tests {
     fn keys_sort_as_their_bytes_do() {
         let keys = keys(3_000);
         let kinds: std::collections::HashSet<_> = keys.iter().map(std::mem::discriminant).collect();
-        assert_eq!(kinds.len(), 6);
+        assert_eq!(kinds.len(), 7);
         let bytes = |key: &Key| {
             let mut bytes = Vec::new();
             key.put(&mut bytes);

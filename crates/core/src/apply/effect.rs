@@ -8,6 +8,7 @@ use crate::event::{Body, Event, Outgoing, Queued};
 use crate::ids::{AgentId, AgentRef, CallName, Name, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::limits;
+use crate::names::find_helper;
 use crate::record::Effect;
 use crate::rows::read;
 use crate::state;
@@ -52,10 +53,7 @@ impl Changes<'_> {
                 self.send(name, to, text)?;
                 return Ok(Some(Deed::Sent { to }));
             }
-            Effect::Make { within, new } => {
-                let helper = self.make_helper(agent, &within, new)?;
-                return Ok(Some(Deed::Made { helper }));
-            }
+            Effect::Make { within, new } => return self.make_helper(agent, &within, new).map(Some),
             Effect::MakeBoundary {
                 name: own,
                 within,
@@ -73,7 +71,11 @@ impl Changes<'_> {
                 self.turn_own_lock(agent, &within, &door, lock)?;
                 return Ok(Some(Deed::TurnedLock));
             }
-            Effect::End { id } => return self.end_helper(agent, id),
+            Effect::End => return self.end_soon(agent).map(Some),
+            Effect::EndHelper { name } => {
+                let helper = find_helper(self, agent, &name)?;
+                return helper.map(|it| self.end_soon(it)).transpose();
+            }
         }
         Ok(None)
     }
@@ -128,20 +130,10 @@ impl Changes<'_> {
         Ok(self.post(name.agent, AgentRef { id: to, birth }, mail)?)
     }
 
-    /// Ends a helper or the agent itself, after this record. For any other agent nothing happens, so
-    /// that nobody can find out this way who else exists.
-    fn end_helper(&mut self, agent: AgentRef, id: AgentId) -> Result<Option<Deed>, Halt> {
-        let birth: Option<RecordNumber> = read(self, &Key::Address(id))?;
-        let Some(birth) = birth else {
-            return Ok(None);
-        };
-        let helper = AgentRef { id, birth };
-        let is_helper = read(self, &Key::Agent(agent, Part::Helper(helper)))? == Some(());
-        if helper != agent && !is_helper {
-            return Ok(None);
-        }
-        self.write(Key::Task(Task::Wake(self.now, Due::End(helper))), ())?;
-        Ok(Some(Deed::Ended { helper }))
+    /// Ends an agent after this record.
+    fn end_soon(&mut self, agent: AgentRef) -> Result<Deed, Halt> {
+        self.write(Key::Task(Task::Wake(self.now, Due::End(agent))), ())?;
+        Ok(Deed::Ended { agent })
     }
 
     /// The chain of the open turn, which what it waits for goes on with.

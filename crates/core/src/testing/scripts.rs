@@ -2,7 +2,7 @@
 
 use crate::{
     AgentId, Body, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Effect, Event,
-    Input, Less, Limits, Lock, Millis, Money, Name, NewBoundary, NewCall, Outcome, Prefix, Price,
+    HashKey, Input, Less, Limits, Lock, Millis, Money, Name, NewCall, Outcome, Prefix, Price,
     Sending, StepResult, Time, Tool, ToolKey, limits,
 };
 
@@ -16,6 +16,9 @@ pub const PRICE: Money = Money(5);
 pub const TOP: BoundaryId = BoundaryId::OUTERMOST;
 pub const HOME: BoundaryId = BoundaryId(2 << 10);
 pub const ROOM: BoundaryId = BoundaryId(3 << 10);
+
+/// Makes the ids of tests.
+pub const KEY: HashKey = HashKey([7; 32]);
 
 /// What agents run in tests, and nothing looks into. The fourth record adds it.
 pub const CODE: CodeVersion = CodeVersion(4);
@@ -32,9 +35,10 @@ pub fn groundwork(limits: Limits) -> Vec<Command> {
 /// The same in a log with other records too, so that the boundaries get other ids. The second and the
 /// third command make them.
 pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<Command> {
-    let inside = |parent, limits| Command::MakeBoundary {
+    let inside = |parent, name: &str, limits| Command::MakeBoundary {
         parent,
-        new: new_boundary(limits),
+        name: name.into(),
+        limits,
     };
     let tool = |boundary| Command::PutTool {
         boundary,
@@ -42,9 +46,9 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
         tool: provider(),
     };
     vec![
-        Command::Begin(new_boundary(Limits::NONE)),
-        inside(TOP, limits),
-        inside(home, Limits::NONE),
+        begin(),
+        inside(TOP, "home", limits),
+        inside(home, "room", Limits::NONE),
         Command::AddProgram {
             boundary: TOP,
             start: Digest([0; 32]),
@@ -63,9 +67,32 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
     ]
 }
 
-pub fn new_boundary(limits: Limits) -> NewBoundary {
-    let prefix = Prefix::NONE;
-    NewBoundary { prefix, limits }
+pub fn begin() -> Command {
+    Command::Begin {
+        key: KEY,
+        limits: Limits::NONE,
+    }
+}
+
+/// Agents that tests make outside have numbers for names.
+pub fn name(agent: u64) -> Name {
+    Name(agent.to_string())
+}
+
+/// A message to an agent that is there.
+pub fn to(boundary: BoundaryId, agent: u64, text: Vec<u8>) -> Command {
+    Command::Message {
+        boundary,
+        name: name(agent),
+        text,
+        otherwise_make: None,
+    }
+}
+
+/// The id of an agent that was made from outside in `HOME`.
+pub fn id(agent: u64) -> AgentId {
+    let prefix = Prefix::NONE.inside(KEY.number(HOME));
+    KEY.agent(HOME, prefix, &name(agent))
 }
 
 /// The name of the tool that [`call`] uses.
@@ -196,10 +223,10 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     let received = inputs.iter().flat_map(|input| &input.events).any(|event| {
         matches!(event, Event::Resolved { outcome, .. } if matches!(outcome, Outcome::Received(_)))
     });
-    let is_first = input.agent.id == AgentId(1);
+    let is_first = input.agent.id == id(1);
     if !is_first {
         effects.push(Effect::Send {
-            to: AgentId(1),
+            to: id(1),
             text: format!("reply {}", input.turn.0).into_bytes(),
         });
         return done(effects);
@@ -210,7 +237,7 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     });
     if inputs.len() == 1 && from_outside {
         effects.push(Effect::Send {
-            to: AgentId(2),
+            to: id(2),
             text: format!("ask {}", input.turn.0).into_bytes(),
         });
         effects.push(Effect::Receive {

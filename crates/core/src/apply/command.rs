@@ -22,8 +22,12 @@ impl Changes<'_> {
         let origin = Origin::Outside(request.caller, request.id);
         let mut fate = Fate::Done;
         match command {
-            Command::Begin(new) => self.begin(new)?,
-            Command::MakeBoundary { parent, new } => self.make_boundary(parent, new)?,
+            Command::Begin { key, limits } => self.begin(key, limits)?,
+            Command::MakeBoundary {
+                parent,
+                name,
+                limits,
+            } => self.make_boundary(parent, name, limits)?,
             Command::Boundary { id, change } => self.change_boundary(id, change)?,
             Command::AddProgram {
                 boundary,
@@ -42,8 +46,13 @@ impl Changes<'_> {
                 fate = Fate::Waiting;
             }
             Command::Agent { agent, change } => self.change_agent(agent, change)?,
-            Command::Message { to, text } => {
-                self.message(origin, to, text)?;
+            Command::Message {
+                boundary,
+                name,
+                text,
+                otherwise_make,
+            } => {
+                self.message(origin, (boundary, &name), text, otherwise_make)?;
                 fate = Fate::Waiting;
             }
             Command::Answer { question, text } => self.answer(question, text)?,

@@ -56,8 +56,8 @@ pub enum Record {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NewAgent {
-    /// Must be free.
-    pub id: AgentId,
+    /// No other living agent has it from the same maker, or from outside in the same boundary.
+    pub name: Name,
     pub code: CodeVersion,
     /// Its first message.
     #[serde(with = "serde_bytes")]
@@ -137,7 +137,7 @@ pub enum OwnDoor {
 /// Something directly inside an agent or a boundary that it made.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Member {
-    Agent(AgentId),
+    Helper(Name),
     Boundary(Name),
 }
 
@@ -212,9 +212,11 @@ pub enum Effect {
         door: OwnDoor,
         lock: Lock,
     },
-    /// Ends a helper, or the agent itself.
-    End {
-        id: AgentId,
+    /// Ends the agent itself, after this step.
+    End,
+    /// Ends a helper. Nothing happens if there is none with this name, since it may just have ended.
+    EndHelper {
+        name: Name,
     },
 }
 
@@ -233,7 +235,8 @@ impl Effect {
             | Self::Cancel { .. }
             | Self::Send { .. }
             | Self::Make { .. }
-            | Self::End { .. }
+            | Self::End
+            | Self::EndHelper { .. }
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
             | Self::Lock { .. } => 0,
@@ -259,7 +262,8 @@ impl Effect {
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
             | Self::Lock { .. }
-            | Self::End { .. } => 0,
+            | Self::End
+            | Self::EndHelper { .. } => 0,
         }
     }
 
@@ -275,9 +279,14 @@ impl Effect {
             | Self::Timer { tag: name, .. }
             | Self::Receive { tag: name, .. }
             | Self::Cancel { tag: name }
+            | Self::Make {
+                new: NewAgent { name, .. },
+                ..
+            }
+            | Self::EndHelper { name }
             | Self::MakeBoundary { name, .. }
             | Self::DeleteBoundary { name } => Some(name),
-            Self::Send { .. } | Self::Make { .. } | Self::Lock { .. } | Self::End { .. } => None,
+            Self::Send { .. } | Self::Lock { .. } | Self::End => None,
         }
     }
 }

@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use colossal_core::testing::scripts::{done, groundwork_in};
+use colossal_core::testing::scripts::{done, groundwork_in, name, to};
 use colossal_core::{
-    AgentId, BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent,
+    BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent,
     RecordNumber, Request, RequestId, Time,
 };
 use colossal_node::{Action, Answer, Asker, Config, Message, Node, NodeId, Ran, Submission};
@@ -165,7 +165,7 @@ fn cost_of_records_through_three_nodes() {
         cluster.submit(Command::MakeAgent {
             boundary: HOME,
             new: NewAgent {
-                id: AgentId(u128::from(id) << 110),
+                name: name(id),
                 code: CODE,
                 text: Vec::new(),
             },
@@ -181,9 +181,8 @@ fn cost_of_records_through_three_nodes() {
         let (start, answers) = (Instant::now(), cluster.answers);
         for _ in 0..rounds {
             for _ in 0..batch {
-                let to = AgentId(u128::from(cluster.asked % AGENTS) << 110);
-                let text = vec![b't'; 100];
-                cluster.submit(Command::Message { to, text });
+                let agent = cluster.asked % AGENTS;
+                cluster.submit(to(HOME, agent, vec![b't'; 100]));
             }
             cluster.settle();
             let (ran, took) = cluster.run_steps();

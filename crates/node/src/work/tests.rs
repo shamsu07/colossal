@@ -1,10 +1,12 @@
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
-use colossal_core::testing::scripts::{CODE, HOME, Script, booker, groundwork, picky, thinker};
+use colossal_core::testing::scripts::{
+    CODE, HOME, Script, booker, groundwork, name, picky, thinker, to,
+};
 use colossal_core::testing::{self, State};
 use colossal_core::{
-    Agent, AgentChange, AgentId, BoundaryChange, CallState, Caller, Command, Digest, Entry,
-    Evidence, Key, Limits, Micros, Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId,
-    Row, Seed, apply,
+    Agent, AgentChange, BoundaryChange, CallState, Caller, Command, Digest, Entry, Evidence, Key,
+    Limits, Micros, Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId, Row, Seed,
+    apply,
 };
 
 use super::*;
@@ -49,7 +51,7 @@ impl Desk {
         self.ask(Command::MakeAgent {
             boundary: HOME,
             new: NewAgent {
-                id: AgentId(id.into()),
+                name: name(id),
                 code: CODE,
                 text: text.into(),
             },
@@ -57,8 +59,7 @@ impl Desk {
     }
 
     fn send(&mut self, text: &str) {
-        let (to, text) = (AgentId(1), text.into());
-        self.ask(Command::Message { to, text });
+        self.ask(to(HOME, 1, text.into()));
     }
 
     fn change(&mut self, agent: AgentRef, change: AgentChange) {

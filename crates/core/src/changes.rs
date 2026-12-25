@@ -94,6 +94,7 @@ impl<'a> Changes<'a> {
                 (Key::Task(_), None)
                 | (
                     Key::Clock
+                    | Key::HashKey
                     | Key::Boundary(..)
                     | Key::Request(..)
                     | Key::Address(_)

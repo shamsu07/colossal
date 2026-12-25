@@ -11,11 +11,13 @@ use std::path::Path;
 use std::process;
 use std::time::Instant;
 
-use colossal_core::testing::scripts::{CODE, ROOM, groundwork};
-use colossal_core::{AgentRef, Command, Effect, Key, Limits, NewAgent, Record, RecordNumber};
+use colossal_core::testing::scripts::{CODE, ROOM, groundwork, name, to};
+use colossal_core::{
+    AgentRef, Command, Effect, Limits, NewAgent, Record, RecordNumber, find_agent,
+};
 use colossal_store::{Log, Received, Store};
 
-use crate::node::{MEMORY, Node, Spent, id, request, step};
+use crate::node::{MEMORY, Node, Spent, request, step};
 
 /// Makes boundaries three deep, and agents that have done their first turn and sleep.
 pub(crate) fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
@@ -26,7 +28,7 @@ pub(crate) fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
     let mut all = Vec::new();
     for agent in 0..agents {
         let new = NewAgent {
-            id: id(agent),
+            name: name(agent),
             code: CODE,
             text: b"wake up".to_vec(),
         };
@@ -36,20 +38,18 @@ pub(crate) fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
             new,
         };
         node.accept(&Record::Outside { request, command });
-        let agent = AgentRef {
-            id: id(agent),
-            birth: RecordNumber(node.number),
-        };
+        let agent = find_agent(node.store.rows(), ROOM, &name(agent)).unwrap();
+        let agent = agent.expect("it was just made");
         step(node, agent, vec![]);
         all.push(agent);
     }
     all
 }
 
-pub(crate) fn message(node: &mut Node, agent: AgentRef, nonce: u64) {
+/// A message to the agent that was made as the `agent`th, from 0.
+pub(crate) fn message(node: &mut Node, agent: u64, nonce: u64) {
     let request = request(node.time, nonce);
-    let (to, text) = (agent.id, vec![b'm'; 100]);
-    let command = Command::Message { to, text };
+    let command = to(ROOM, agent, vec![b'm'; 100]);
     node.accept(&Record::Outside { request, command });
 }
 
@@ -64,10 +64,11 @@ fn messages_and_steps() {
     node.report("agents made, with a step each", agents, start.elapsed());
 
     let count = 1_000_000;
-    let picked = |number| all[usize::try_from(number * 7_919 % agents).unwrap()];
+    let pick = |number| number * 7_919 % agents;
+    let picked = |number| all[usize::try_from(pick(number)).unwrap()];
     let start = Instant::now();
     for number in 0..count {
-        message(&mut node, picked(number), agents + number);
+        message(&mut node, pick(number), agents + number);
         // A step takes a while, and other agents get messages meanwhile.
         if let Some(number) = number.checked_sub(1_000) {
             step(&mut node, picked(number), vec![]);
@@ -81,7 +82,7 @@ fn messages_and_steps() {
 
     let start = Instant::now();
     for number in 0..count {
-        message(&mut node, picked(number), agents + count + number);
+        message(&mut node, pick(number), agents + count + number);
     }
     node.report("messages alone", count, start.elapsed());
 
@@ -184,7 +185,7 @@ fn opened() {
     let start = Instant::now();
     let node = Node::open(Path::new(&directory), last);
     let took = start.elapsed();
-    let agent = node.store.rows().get(&Key::Address(id(5)));
+    let agent = find_agent(node.store.rows(), ROOM, &name(5));
     assert!(agent.unwrap().is_some());
     println!("{took:?}, {} KB of memory more", resident() - before);
     std::process::exit(0);

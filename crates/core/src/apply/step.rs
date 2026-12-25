@@ -235,11 +235,8 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
         return Err(Breach::TooManyEffects);
     }
     for effect in effects {
-        if effect
-            .name()
-            .is_some_and(|name| name.0.len() > limits::NAME)
-        {
-            return Err(Breach::NameTooLong);
+        if effect.name().is_some_and(|name| !name.is_proper()) {
+            return Err(Breach::BadName);
         }
         let (most, room) = match effect {
             Effect::Call(_) => (limits::EFFECT_BYTES_IN_STEP, 0),
@@ -256,7 +253,8 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             | Effect::MakeBoundary { .. }
             | Effect::DeleteBoundary { .. }
             | Effect::Lock { .. }
-            | Effect::End { .. } => (limits::VALUE, 0),
+            | Effect::End
+            | Effect::EndHelper { .. } => (limits::VALUE, 0),
         };
         if effect.bytes() > most {
             return Err(Breach::TooLarge);

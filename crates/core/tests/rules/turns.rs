@@ -1,13 +1,13 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
 use colossal_core::{
-    AgentChange, AgentId, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
-    Name, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, Time,
-    items, limits, value,
+    AgentChange, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis, Name,
+    Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, Time, items,
+    limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer};
-use crate::scripts::{CODE, HOME, call, done, helper};
+use crate::scripts::{CODE, HOME, call, done, helper, name};
 use crate::world::World;
 
 /// An open turn whose first step wrote and called.
@@ -336,13 +336,13 @@ fn a_turn_that_takes_too_long_to_run_again_fails() {
 #[test]
 fn an_agent_ends_itself_and_its_helpers_but_nobody_else() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
-    let end = |id| Effect::End { id: AgentId(id) };
-    let (first, second) = (world.agent(1), world.agent(2));
+    let end = |id| Effect::EndHelper { name: name(id) };
+    let second = world.agent(2);
     world.finishes(1, vec![end(2), end(3)]);
     world.passes(Millis(0));
-    assert_eq!(world.living(), [first, second]);
+    assert_eq!(world.living().len(), 2);
     let mut world = world.with_message(1, "go");
-    world.finishes(1, vec![end(1)]);
+    world.finishes(1, vec![Effect::End]);
     world.passes(Millis(0));
     assert_eq!(world.living(), [second]);
 }

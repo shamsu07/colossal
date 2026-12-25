@@ -2,16 +2,17 @@
 
 use std::io;
 
-use crate::agent::Agent;
-use crate::boundary::{Boundary, Life, Limits, NewBoundary, Prefix};
+use crate::agent::{Agent, Deed};
+use crate::boundary::{Boundary, Life, Limits, Prefix};
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Body, Message, Origin, length};
-use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, Name, Place, RecordNumber};
+use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, CodeVersion, Name, Place};
 use crate::key::{Key, Part, Section};
 use crate::limits;
+use crate::names::{HashKey, Resident, find_helper, resident};
 use crate::record::{NewAgent, Within};
-use crate::rows::read;
+use crate::rows::{Row, Rows, damaged, read};
 use crate::state;
 use crate::tree;
 
@@ -19,26 +20,41 @@ use super::step::Halt;
 
 impl Changes<'_> {
     /// Makes the outermost boundary, which there is once.
-    pub(super) fn begin(&mut self, new: NewBoundary) -> Result<()> {
+    pub(super) fn begin(&mut self, hash_key: HashKey, limits: Limits) -> Result<()> {
         let key = Key::Boundary(BoundaryId::OUTERMOST, Section::Head);
         if read::<Boundary>(self, &key)?.is_some() {
             return Err(Refusal::HasBegun.into());
         }
-        if !new.prefix.refines(Prefix::NONE) {
-            return Err(Refusal::WrongPrefix.into());
-        }
-        Ok(self.write(key, Boundary::new(None, new))?)
+        self.write(Key::HashKey, hash_key)?;
+        let boundary = Boundary::new(None, Name::default(), Prefix::NONE, limits);
+        Ok(self.write(key, boundary)?)
     }
 
-    pub(super) fn make_boundary(&mut self, parent: BoundaryId, new: NewBoundary) -> Result<()> {
-        if !new.prefix.refines(self.boundary(parent)?.prefix) {
-            return Err(Refusal::WrongPrefix.into());
+    pub(super) fn make_boundary(
+        &mut self,
+        parent: BoundaryId,
+        name: Name,
+        limits: Limits,
+    ) -> Result<()> {
+        let around = self.boundary(parent)?;
+        if !name.is_proper() {
+            return Err(Refusal::BadName.into());
+        }
+        let key = Key::Boundary(parent, Section::Boundary(name.clone()));
+        if self.get(&key)?.is_some() {
+            return Err(Refusal::BoundaryExists.into());
         }
         if self.is_too_deep(Place::Boundary(parent))? {
             return Err(Refusal::TooDeep.into());
         }
+        let more = key.bytes(&Row::Made(parent));
+        if let Some(level) = self.crowded(Place::Boundary(parent), more)? {
+            return Err(Refusal::NoRoom(level).into());
+        }
         let id = BoundaryId::made_by(self.number, 0);
-        Ok(self.place_boundary(id, Boundary::new(Some(parent), new))?)
+        let prefix = around.prefix.inside(HashKey::of(self)?.number(id));
+        self.write(key, id)?;
+        Ok(self.place_boundary(id, Boundary::new(Some(parent), name, prefix, limits))?)
     }
 
     /// Makes a boundary inside an agent, which knows it by this name.
@@ -51,7 +67,7 @@ impl Changes<'_> {
     ) -> Result<BoundaryId, Halt> {
         let maker = effect.agent;
         let (parent, place) = self.within(maker, within)?;
-        let key = Key::Agent(maker, Part::Boundary(name));
+        let key = Key::Agent(maker, Part::Boundary(name.clone()));
         if read::<BoundaryId>(self, &key)?.is_some() {
             return Err(Breach::BoundaryExists.into());
         }
@@ -61,8 +77,10 @@ impl Changes<'_> {
         self.count_inside(maker)?;
         let id = BoundaryId::made_by(self.number, effect.effect.place);
         let prefix = tree::boundary(self, parent)?.prefix;
-        let mut boundary = Boundary::new(Some(parent), NewBoundary { prefix, limits });
-        boundary.maker = Some(maker);
+        let boundary = Boundary {
+            maker: Some(maker),
+            ..Boundary::new(Some(parent), name, prefix, limits)
+        };
         self.place_boundary(id, boundary)?;
         self.write(key, id)?;
         Ok(id)
@@ -75,18 +93,31 @@ impl Changes<'_> {
         self.write(Key::Boundary(id, Section::Head), boundary)
     }
 
+    /// Makes an agent that people name, with a first message from them.
     pub(super) fn make_agent(
         &mut self,
         from: Origin,
         boundary: BoundaryId,
         new: NewAgent,
     ) -> Result<()> {
-        if !self.boundary(boundary)?.prefix.covers(new.id) {
-            return Err(Refusal::WrongPrefix.into());
+        let prefix = self.boundary(boundary)?.prefix;
+        if !new.name.is_proper() {
+            return Err(Refusal::BadName.into());
         }
-        if self.is_taken(new.id)? {
-            return Err(Refusal::AgentExists.into());
+        match resident(self, boundary, prefix, &new.name)? {
+            Resident::Nobody(id) => self.make_agent_at(id, from, boundary, new),
+            Resident::TheAgent(_) => Err(Refusal::AgentExists.into()),
+            Resident::Another => Err(Refusal::NameMeets.into()),
         }
+    }
+
+    fn make_agent_at(
+        &mut self,
+        id: AgentId,
+        from: Origin,
+        boundary: BoundaryId,
+        new: NewAgent,
+    ) -> Result<()> {
         if !self.has_program(boundary, new.code)? {
             return Err(Refusal::NoProgram.into());
         }
@@ -96,7 +127,7 @@ impl Changes<'_> {
         if let Some(level) = self.full_of_agents(boundary)? {
             return Err(Refusal::TooManyAgents(level).into());
         }
-        let agent = self.settle_in(boundary, &new, None)?;
+        let agent = self.settle_in(id, Agent::new(new.name, boundary, None, new.code))?;
         self.arrive_from_outside(agent, from, new.text)
     }
 
@@ -106,16 +137,11 @@ impl Changes<'_> {
         maker: AgentRef,
         within: &Within,
         new: NewAgent,
-    ) -> Result<AgentRef, Halt> {
-        /// The client, the customer and the family, which are the same for an agent and its helpers.
-        const FAMILY: u32 = 40;
+    ) -> Result<Deed, Halt> {
         let chain = self.next_chain(maker)?;
         let (boundary, place) = self.within(maker, within)?;
-        if new.id.0 >> FAMILY != maker.id.0 >> FAMILY {
-            return Err(Breach::OtherFamily.into());
-        }
-        if self.is_taken(new.id)? {
-            return Err(Breach::AgentExists.into());
+        if find_helper(self, maker, &new.name)?.is_some() {
+            return Err(Breach::HelperExists.into());
         }
         if !self.has_program(boundary, new.code)? {
             return Err(Breach::NoProgram.into());
@@ -127,16 +153,29 @@ impl Changes<'_> {
             return Err(Breach::TooManyAgents(level).into());
         }
         self.count_inside(maker)?;
-        let helper = self.settle_in(boundary, &new, Some(maker))?;
-        self.write(Key::Agent(maker, Part::Helper(helper)), ())?;
+        let id = self.free_id(maker, &new.name)?;
+        let name = new.name;
+        let helper = Agent::new(name.clone(), boundary, Some(maker), new.code);
+        let helper = self.settle_in(id, helper)?;
+        self.write(Key::Agent(maker, Part::Helper(name.clone())), helper)?;
         let message = Message {
             from: Origin::Agent(maker),
             body: Body::Text(new.text),
         };
         match self.arrive(helper, chain, message)? {
             Some(level) => Err(Breach::NoRoom(level).into()),
-            None => Ok(helper),
+            None => Ok(Deed::Made { name, helper }),
         }
+    }
+
+    /// An id for a helper with this name. Its maker can't do anything about ids that are taken.
+    fn free_id(&self, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
+        for id in HashKey::of(self)?.helper(maker, name) {
+            if self.get(&Key::Address(id))?.is_none() {
+                return Ok(id);
+            }
+        }
+        Err(damaged("a family without a free id"))
     }
 
     /// Where in itself an agent makes something: the nearest boundary, and what is directly around.
@@ -170,9 +209,24 @@ impl Changes<'_> {
         Ok(self.update_agent(agent, |agent| agent.inside += 1)?)
     }
 
-    pub(super) fn message(&mut self, from: Origin, to: AgentId, text: Vec<u8>) -> Result<()> {
-        let birth: RecordNumber = read(self, &Key::Address(to))?.ok_or(Refusal::NoAgent)?;
-        self.arrive_from_outside(AgentRef { id: to, birth }, from, text)
+    /// A message to an agent that people named, or to a new one if it may be made.
+    pub(super) fn message(
+        &mut self,
+        from: Origin,
+        (boundary, name): (BoundaryId, &Name),
+        text: Vec<u8>,
+        otherwise_make: Option<CodeVersion>,
+    ) -> Result<()> {
+        let prefix = self.boundary(boundary)?.prefix;
+        match (resident(self, boundary, prefix, name)?, otherwise_make) {
+            (Resident::TheAgent(agent), _) => self.arrive_from_outside(agent, from, text),
+            (Resident::Nobody(_), Some(code)) => {
+                let name = name.clone();
+                self.make_agent(from, boundary, NewAgent { name, code, text })
+            }
+            (Resident::Nobody(_), None) => Err(Refusal::NoAgent.into()),
+            (Resident::Another, _) => Err(Refusal::NameMeets.into()),
+        }
     }
 
     fn arrive_from_outside(&mut self, agent: AgentRef, from: Origin, text: Vec<u8>) -> Result<()> {
@@ -205,10 +259,6 @@ impl Changes<'_> {
         Ok(tree::path(self, inside)?.len() >= limits::DEPTH)
     }
 
-    pub(super) fn is_taken(&self, id: AgentId) -> io::Result<bool> {
-        Ok(read::<RecordNumber>(self, &Key::Address(id))?.is_some())
-    }
-
     /// The innermost level that can't take another agent.
     pub(super) fn full_of_agents(&self, boundary: BoundaryId) -> io::Result<Option<BoundaryId>> {
         let levels = state::levels(self, boundary)?;
@@ -219,20 +269,12 @@ impl Changes<'_> {
             .map(|(level, _)| level))
     }
 
-    /// Gives a new agent its address and its place in the boundary, all of which must be free.
-    fn settle_in(
-        &mut self,
-        boundary: BoundaryId,
-        new: &NewAgent,
-        maker: Option<AgentRef>,
-    ) -> io::Result<AgentRef> {
-        let agent = AgentRef {
-            id: new.id,
-            birth: self.number,
-        };
-        self.write(Key::Address(agent.id), agent.birth)?;
+    /// Gives a new agent its address, which must be free, and its place in its boundary.
+    fn settle_in(&mut self, id: AgentId, head: Agent) -> io::Result<AgentRef> {
+        let (birth, boundary) = (self.number, head.boundary);
+        let agent = AgentRef { id, birth };
+        self.write(Key::Address(id), birth)?;
         self.write(member(boundary, Place::Agent(agent)), ())?;
-        let head = Agent::new(boundary, maker, new.code);
         self.count_users(boundary, [None; 2], head.programs())?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         for (level, _) in state::levels(self, boundary)? {

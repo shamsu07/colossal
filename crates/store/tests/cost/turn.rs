@@ -113,7 +113,7 @@ fn long_answers(node: &mut Node, agent: AgentRef) {
 fn long_values(node: &mut Node, agent: AgentRef) {
     set_all(node, agent);
     step(node, agent, vec![]);
-    message(node, agent, 2);
+    message(node, 0, 2);
     set_all(node, agent);
 }
 
@@ -143,7 +143,7 @@ fn many_values(node: &mut Node, agent: AgentRef) {
         }
         if turn == 0 {
             step(node, agent, vec![]);
-            message(node, agent, 2);
+            message(node, 0, 2);
         }
     }
 }
@@ -165,7 +165,7 @@ fn many_lists(node: &mut Node, agent: AgentRef) {
         }
         if turn == 0 {
             step(node, agent, vec![]);
-            message(node, agent, 2);
+            message(node, 0, 2);
         }
     }
 }
@@ -176,7 +176,7 @@ fn many_requests(node: &mut Node, agent: AgentRef) {
     open(node, agent, timers);
     for batch in 0..9 {
         for nonce in 0..1_000 {
-            message(node, agent, 10 + batch * 1_000 + nonce);
+            message(node, 0, 10 + batch * 1_000 + nonce);
         }
         let receive = (0..1_000).map(|_| Effect::Receive {
             tag: "more".into(),
@@ -202,7 +202,7 @@ fn many_answers(node: &mut Node, agent: AgentRef) {
 fn last_record(directory: &Path, before: fn(&mut Node, AgentRef), result: StepResult) -> Duration {
     let mut node = Node::open(directory, 0);
     let agent = make_agents(&mut node, 1)[0];
-    message(&mut node, agent, 1);
+    message(&mut node, 0, 1);
     before(&mut node, agent);
     node.settle();
     let (last, time) = (node.number, node.time);

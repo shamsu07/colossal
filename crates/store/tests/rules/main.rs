@@ -26,6 +26,8 @@ mod limits;
 mod mail;
 #[path = "../../../core/tests/rules/moves.rs"]
 mod moves;
+#[path = "../../../core/tests/rules/names.rs"]
+mod names;
 #[path = "../../../core/tests/rules/programs.rs"]
 mod programs;
 #[path = "../../../core/tests/rules/random.rs"]

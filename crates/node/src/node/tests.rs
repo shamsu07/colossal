@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{Script, TOP, booker, done, groundwork_in, new_boundary};
+use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, name, to};
 use colossal_core::{
-    AgentChange, AgentId, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Key, Limits,
-    Micros, Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
+    AgentChange, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
+    Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
 use tempfile::TempDir;
@@ -210,7 +210,7 @@ fn agent(id: u64) -> Command {
     Command::MakeAgent {
         boundary: HOME,
         new: NewAgent {
-            id: AgentId(id.into()),
+            name: name(id),
             code: CODE,
             text: b"book it".to_vec(),
         },
@@ -220,7 +220,7 @@ fn agent(id: u64) -> Command {
 #[test]
 fn a_machine_alone_is_its_own_majority() {
     let mut machines = Machines::new(1);
-    let command = Command::Begin(new_boundary(Limits::NONE));
+    let command = begin();
     assert!(matches!(machines.ask(1, command), Answer::Done(_)));
     machines.node(1).read(Asker(0));
     machines.settle();
@@ -230,7 +230,7 @@ fn a_machine_alone_is_its_own_majority() {
 #[test]
 fn any_machine_takes_questions_and_the_leaders_answer_comes_back() {
     let mut machines = Machines::new(3);
-    let command = Command::Begin(new_boundary(Limits::NONE));
+    let command = begin();
     let Answer::Done(number) = machines.ask(2, command.clone()) else {
         panic!("it was refused");
     };
@@ -353,10 +353,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    let large = Command::Message {
-        to: agent.id,
-        text: vec![0; 1 << 20],
-    };
+    let large = to(HOME, 1, vec![0; 1 << 20]);
     for _ in 0..32 {
         machines.submit(1, large.clone());
     }
@@ -413,7 +410,7 @@ fn a_node_whose_disk_fails_has_to_be_opened_again() {
 #[test]
 fn what_is_no_record_and_no_piece_harms_nobody() {
     let mut machines = Machines::new(3);
-    machines.submit(1, Command::Begin(new_boundary(Limits::NONE)));
+    machines.submit(1, begin());
     let actions = machines.node(1).take_actions().unwrap();
     let append = actions.into_iter().find_map(|action| match action {
         Action::Tell(NodeId(2), Message(Word::Raft(message))) if !message.entries.is_empty() => {

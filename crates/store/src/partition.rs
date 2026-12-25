@@ -44,7 +44,7 @@ impl Partition {
 
     pub(crate) fn of_key(key: &Key) -> Self {
         match key {
-            Key::Clock | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
+            Key::Clock | Key::HashKey | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
             Key::Address(id) => Self::of(*id),
             Key::Agent(agent, _) => Self::of(agent.id),
             Key::Task(task) => Self::of_task(task),
@@ -84,16 +84,17 @@ impl Partition {
 
     fn of_command(command: &Command) -> Self {
         let agent = match command {
-            Command::Begin(_)
+            Command::Begin { .. }
             | Command::MakeBoundary { .. }
             | Command::Boundary { .. }
             | Command::AddProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
-            | Command::RemoveTool { .. } => return Self::SHARED,
-            Command::MakeAgent { new, .. } => new.id,
+            | Command::RemoveTool { .. }
+            // These go by a name, and the key that makes it an id is among the shared rows.
+            | Command::MakeAgent { .. }
+            | Command::Message { .. } => return Self::SHARED,
             Command::Agent { agent, .. } => agent.id,
-            Command::Message { to, .. } => *to,
             Command::Answer { question, .. } => question.agent.id,
             Command::Settle { attempt, .. } => attempt.call.agent.id,
         };

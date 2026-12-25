@@ -24,7 +24,7 @@ mod tree;
 pub use history::{History, check_named_state};
 pub use invariants::{check, levels};
 pub use provider::{Deed, Entry, Provider};
-pub use stranger::{ADDRESSES, Dice, stranger};
+pub use stranger::{Dice, NAMES, about, stranger};
 
 /// All rows, in memory.
 pub type State = BTreeMap<Key, Row>;

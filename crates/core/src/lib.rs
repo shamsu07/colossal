@@ -46,6 +46,7 @@ mod event;
 mod ids;
 mod key;
 pub mod limits;
+mod names;
 mod program;
 mod receipt;
 mod record;
@@ -65,7 +66,7 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use boundary::{Boundary, Life, Limits, NewBoundary, Period, Prefix, Short, Tally};
+pub use boundary::{Boundary, Life, Limits, Period, Prefix, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
 pub use error::{Breach, Error, Level, Refusal, Result};
@@ -76,6 +77,7 @@ pub use ids::{
     TurnNumber,
 };
 pub use key::{Key, Part, Section};
+pub use names::{HashKey, find_agent, find_boundary};
 pub use program::{Program, program, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{

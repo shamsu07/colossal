@@ -1,14 +1,14 @@
 //! Programs: who may run them, and when they can go.
 
 use colossal_core::{
-    AgentChange, AgentId, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Level, Limits,
-    NewAgent, Reason, Record, Refusal, Reply, Sending, StepResult, Within, limits, program,
-    program_text, reply,
+    AgentChange, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Level, Limits, NewAgent,
+    Reason, Record, Refusal, Reply, Sending, StepResult, Within, limits, program, program_text,
+    reply,
 };
 
 use crate::by_hand::one_agent;
 use crate::mail::from;
-use crate::scripts::{CODE, HOME, ROOM, TOP, call};
+use crate::scripts::{CODE, HOME, ROOM, TOP, call, name};
 use crate::world::World;
 
 impl World {
@@ -32,14 +32,14 @@ fn add(boundary: BoundaryId, text: &[u8]) -> Command {
     }
 }
 
-fn agent(id: u128, boundary: BoundaryId, code: CodeVersion) -> Command {
+fn agent(id: u64, boundary: BoundaryId, code: CodeVersion) -> Command {
     let new = new(id, code);
     Command::MakeAgent { boundary, new }
 }
 
-fn new(id: u128, code: CodeVersion) -> NewAgent {
+fn new(id: u64, code: CodeVersion) -> NewAgent {
     NewAgent {
-        id: AgentId(id),
+        name: name(id),
         code,
         text: b"hello".to_vec(),
     }
@@ -117,7 +117,7 @@ fn a_program_stays_while_an_agent_runs_it() {
 #[test]
 fn a_program_counts_against_the_bytes_of_its_boundary() {
     let limits = Limits {
-        bytes: 1_000,
+        bytes: 1_600,
         ..Limits::NONE
     };
     let mut world = one_agent(limits);

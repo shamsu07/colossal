@@ -1,21 +1,21 @@
 //! The tree of boundaries and agents: what is inside what, and how it stops and goes.
 
 use colossal_core::{
-    AgentChange, AgentId, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due,
-    Effect, Evidence, GatewayId, Key, Life, Limits, Millis, Money, Prefix, Reason, Record,
-    RecordNumber, Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply,
+    AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
+    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Reason, Record, RecordNumber, Refusal,
+    Reply, Section, Sending, StepResult, Task, Within, limits, reply,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
-use crate::scripts::{HOME, ROOM, TOP, call, helper, make, new_boundary, request};
+use crate::scripts::{HOME, ROOM, TOP, begin, call, helper, make, request, to};
 use crate::state::State;
 use crate::world::World;
 
 impl World {
     /// Someone makes a boundary inside another.
     pub(crate) fn make_boundary(&mut self, parent: BoundaryId) -> BoundaryId {
-        let new = new_boundary(Limits::NONE);
-        self.command(Command::MakeBoundary { parent, new }).unwrap();
+        let name = format!("made in {}", self.records);
+        self.command(boundary(parent, &name)).unwrap();
         self.made_last()
     }
 
@@ -41,8 +41,16 @@ impl World {
         BoundaryId::made_by(RecordNumber(self.records), place)
     }
 
-    fn why_failed(&self, id: u128) -> &Reason {
+    fn why_failed(&self, id: u64) -> &Reason {
         &self.failure(id, self.by_id(id).turn.0).unwrap().reason
+    }
+}
+
+pub(crate) fn boundary(parent: BoundaryId, name: &str) -> Command {
+    Command::MakeBoundary {
+        parent,
+        name: name.into(),
+        limits: Limits::NONE,
     }
 }
 
@@ -72,8 +80,7 @@ fn inside(name: &str, effect: Effect) -> Effect {
 #[test]
 fn there_is_one_outermost_boundary_for_good() {
     let mut world = one_agent(Limits::NONE);
-    let begin = Command::Begin(new_boundary(Limits::NONE));
-    assert_eq!(world.command(begin), Err(Refusal::HasBegun));
+    assert_eq!(world.command(begin()), Err(Refusal::HasBegun));
     let delete = world.change_boundary(TOP, BoundaryChange::Delete);
     assert_eq!(delete, Err(Refusal::WrongState));
     assert_eq!(world.boundary(TOP).parent, None);
@@ -104,20 +111,14 @@ fn the_id_of_a_boundary_comes_from_its_record_and_never_again() {
 #[test]
 fn people_nest_boundaries_only_so_deep() {
     let mut world = one_agent(Limits::NONE);
-    let missing = Command::MakeBoundary {
-        parent: BoundaryId(99),
-        new: new_boundary(Limits::NONE),
-    };
+    let missing = boundary(BoundaryId(99), "deeper");
     assert_eq!(world.command(missing), Err(Refusal::NoBoundary));
     // `ROOM` is the third.
     let mut deepest = ROOM;
     for _ in 3..limits::DEPTH {
         deepest = world.make_boundary(deepest);
     }
-    let deeper = Command::MakeBoundary {
-        parent: deepest,
-        new: new_boundary(Limits::NONE),
-    };
+    let deeper = boundary(deepest, "deeper");
     assert_eq!(world.command(deeper), Err(Refusal::TooDeep));
     assert_eq!(world.command(make(2, deepest, "hi")), Err(Refusal::TooDeep));
 }
@@ -127,7 +128,7 @@ fn agents_nest_what_they_make_only_as_deep() {
     let mut world = one_agent(Limits::NONE);
     // Agent 1 is the third, its boundary the fourth, and the helper in it the fifth.
     world.finishes(1, vec![own_boundary("a"), inside("a", helper(2))]);
-    let deepest = u128::try_from(limits::DEPTH).unwrap() - 3;
+    let deepest = u64::try_from(limits::DEPTH).unwrap() - 3;
     for id in 2..deepest {
         world.finishes(id, vec![helper(id + 1)]);
     }
@@ -154,39 +155,6 @@ fn an_agent_makes_things_only_inside_itself() {
     world = world.with_message(1, "again");
     world.finishes(1, vec![own_boundary("mine")]);
     assert_eq!(world.why_failed(1), &Reason::Broke(Breach::BoundaryExists));
-}
-
-#[test]
-fn a_helper_has_the_client_customer_and_family_of_its_maker() {
-    let mut world = one_agent(Limits::NONE);
-    world.finishes(1, vec![helper(1 << 40 | 2)]);
-    assert_eq!(world.why_failed(1), &Reason::Broke(Breach::OtherFamily));
-}
-
-#[test]
-fn the_ids_of_a_boundary_s_agents_begin_with_its_client_and_customer() {
-    let mut world = one_agent(Limits::NONE);
-    let mut numbered = |parent, client, customer| {
-        let mut new = new_boundary(Limits::NONE);
-        new.prefix = Prefix { client, customer };
-        let made = world.command(Command::MakeBoundary { parent, new });
-        made.map(|()| world.made_last())
-    };
-    assert_eq!(numbered(HOME, 0, 7), Err(Refusal::WrongPrefix));
-    let client = numbered(HOME, 5, 0).unwrap();
-    assert_eq!(numbered(client, 6, 0), Err(Refusal::WrongPrefix));
-    assert_eq!(numbered(client, 0, 0), Err(Refusal::WrongPrefix));
-    let customer = numbered(client, 5, 7).unwrap();
-    assert_eq!(numbered(customer, 5, 8), Err(Refusal::WrongPrefix));
-
-    let id = |client: u128, customer: u128| client << 96 | customer << 64 | 1;
-    for wrong in [id(0, 0), id(5, 0), id(5, 8), id(6, 7)] {
-        let made = world.command(make(wrong, customer, "hello"));
-        assert_eq!(made, Err(Refusal::WrongPrefix));
-    }
-    world.command(make(id(5, 7), customer, "hello")).unwrap();
-    let mixed = world.command(make(id(5, 7) + 1, HOME, "hello"));
-    assert_eq!(mixed, Err(Refusal::WrongPrefix));
 }
 
 #[test]
@@ -245,7 +213,7 @@ fn what_an_agent_made_goes_when_it_ends() {
     let deep = world.made_last();
     assert_eq!(world.by_id(1).inside, 3);
     let mut world = world.with_message(1, "enough");
-    world.finishes(1, vec![Effect::End { id: AgentId(1) }]);
+    world.finishes(1, vec![Effect::End]);
     world.passes(Millis(0));
     assert_eq!(world.living(), []);
     // The history of its agents is kept as long as its own.
@@ -316,9 +284,7 @@ fn a_full_inbox_is_answered_before_a_deleted_boundary_goes() {
         .collect();
     let agent = world.agent(2);
     for request in &requests {
-        let to = agent.id;
-        let text = request.id.nonce.to_string().into_bytes();
-        let command = Command::Message { to, text };
+        let command = to(room, 2, request.id.nonce.to_string().into_bytes());
         let request = *request;
         world.apply_unchecked(Record::Outside { request, command });
     }

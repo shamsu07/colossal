@@ -271,10 +271,12 @@ that step 10 has something to move to new logs (3.10).
 
 **Names.** An agent's id has 128 bits: client 32, customer 32, and 64 for the agent, a keyed hash of its name. The
 first 24 of those 64 are its family. A helper copies them from its maker, so a family lies side by side in one
-partition. The name is kept next to the id: with 64 bits two of a million names clash one time in 37 million, and then
-the newer one gets another number. An id is an address and gives no right to anything. Each agent also carries its
-birth, the number of the record that made it, which is never used again. So a late answer for a deleted agent can't
-reach a new one with the same name.
+partition. The key of the hash is drawn when a cluster begins, and nobody outside sees it. The kernel works out every
+id: people name a boundary and an agent in it, and an agent names its helpers. The name is kept next to the id and
+compared, since with 64 bits two of a million names clash one time in 37 million. The second of two such names is
+refused, and a helper, whose own part has only 40 bits, gets the next free id. An id is an address and gives no right to
+anything. Each agent also carries its birth, the number of the record that made it, which is never used again. So a
+late answer for a deleted agent can't reach a new one with the same name.
 
 **The record.** Later parts need fields that can't be added afterwards, so they are there from the first day: about
 160 bytes around what a record holds.

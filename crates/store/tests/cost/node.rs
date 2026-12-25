@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use colossal_core::testing::scripts::done;
 use colossal_core::{
-    AgentId, AgentRef, Caller, Digest, Effect, Entry, Micros, Record, RecordNumber, Request,
-    RequestId, Seed, Step, StepResult, Task, Time, next_input,
+    AgentRef, Caller, Digest, Effect, Entry, Micros, Record, RecordNumber, Request, RequestId,
+    Seed, Step, StepResult, Task, Time, next_input,
 };
 use colossal_store::{
     Checkpoint, Log, Memory, OwnerCount, Room, Store, Written, decode_record, encode_record,
@@ -172,11 +172,6 @@ impl Node {
             spent.checkpoints
         );
     }
-}
-
-/// Of an agent without a client or a customer.
-pub(crate) fn id(agent: u64) -> AgentId {
-    AgentId(u128::from((agent + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
 }
 
 pub(crate) fn request(time: Time, nonce: u64) -> Request {

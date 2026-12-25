@@ -5,11 +5,12 @@ use std::io;
 use crate::boundary::Boundary;
 use crate::changes::{Changes, Rest};
 use crate::error::Breach;
-use crate::ids::{AgentRef, Place, RecordNumber};
+use crate::ids::{AgentRef, Place};
 use crate::key::{Key, Part, Section};
 use crate::limits;
+use crate::names::find_helper;
 use crate::record::{Member, OwnDoor, Within};
-use crate::rows::{Rows, read, walk};
+use crate::rows::{Rows, walk};
 use crate::tree;
 use crate::walls::{Door, Lock};
 
@@ -81,10 +82,9 @@ impl Changes<'_> {
     fn own_member(&self, agent: AgentRef, member: &Member) -> Result<Place, Halt> {
         match member {
             Member::Boundary(name) => Ok(Place::Boundary(self.own_boundary(agent, name)?)),
-            Member::Agent(id) => {
-                let birth: Option<RecordNumber> = read(self, &Key::Address(*id))?;
-                let birth = birth.ok_or(Breach::NotInside)?;
-                Ok(Place::Agent(AgentRef { id: *id, birth }))
+            Member::Helper(name) => {
+                let helper = find_helper(self, agent, name)?;
+                Ok(Place::Agent(helper.ok_or(Breach::NotInside)?))
             }
         }
     }

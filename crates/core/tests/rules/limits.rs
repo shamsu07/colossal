@@ -61,7 +61,8 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
             (0..9).map(|_| set("a", &fits)).collect(),
             Breach::TooManyEffects,
         ),
-        (vec![set(&"n".repeat(257), "")], Breach::NameTooLong),
+        (vec![set(&"n".repeat(257), "")], Breach::BadName),
+        (vec![set("", "")], Breach::BadName),
         (vec![set("a", &large)], Breach::TooLarge),
         (vec![append("a", &large)], Breach::TooLarge),
         (
@@ -98,7 +99,7 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
 
 #[test]
 fn an_agent_over_its_boundary_s_bytes_can_still_delete() {
-    let bytes = 2_000;
+    let bytes = 2_600;
     let limits = Limits {
         bytes,
         ..Limits::NONE
@@ -114,7 +115,7 @@ fn an_agent_over_its_boundary_s_bytes_can_still_delete() {
     let mut world = world.with_message(1, "less");
     world.finishes(1, vec![Effect::Delete { name: "a".into() }]);
     assert_eq!(world.failure(1, 3), None);
-    assert!(world.boundary(HOME).bytes < 500);
+    assert!(world.boundary(HOME).bytes < 1_000);
 }
 
 #[test]
@@ -137,7 +138,7 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
     let step = world.step(1, done(vec![delete]));
     world.apply_unchecked(Record::Step(step));
     assert_eq!(world.failure(1, 2), None);
-    assert!((1_000..2_000).contains(&world.boundary(HOME).bytes));
+    assert!((1_500..2_500).contains(&world.boundary(HOME).bytes));
 }
 
 #[test]
@@ -195,7 +196,7 @@ fn a_call_without_room_waits_until_there_is_some() {
 #[test]
 fn a_call_waits_for_room_in_its_boundary() {
     let small = Limits {
-        bytes: 3_000,
+        bytes: 3_500,
         ..Limits::NONE
     };
     let mut world = one_agent(small);
@@ -205,7 +206,7 @@ fn a_call_waits_for_room_in_its_boundary() {
     world.opens(1, vec![large]);
     let large = attempt(&world, 1, 2, 1, 0);
     assert!(!world.has_task(&Task::Send(large)));
-    let bytes = 5_000;
+    let bytes = 5_500;
     let limits = Limits { bytes, ..small };
     world.command(limit(HOME, limits)).unwrap();
     world.passes(limits::NO_ROOM);
@@ -246,7 +247,7 @@ fn a_step_is_given_so_much_at_once() {
 #[test]
 fn an_agent_has_so_many_helpers() {
     let mut world = one_agent(Limits::NONE);
-    let helpers = (0..limits::INSIDE).map(|id| helper(u128::from(id) + 2));
+    let helpers = (0..limits::INSIDE).map(|id| helper(u64::from(id) + 2));
     let helpers = helpers.collect();
     let step = world.step(1, done(helpers));
     world.apply_unchecked(Record::Step(step));

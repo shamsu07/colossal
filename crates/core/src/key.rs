@@ -17,6 +17,7 @@ use crate::walls::Door;
 pub enum Key {
     /// The time of the last record.
     Clock,
+    HashKey,
     Boundary(BoundaryId, Section),
     /// The receipt of a request.
     Request(Caller, RequestId),
@@ -34,6 +35,8 @@ pub enum Section {
     /// What a program was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// What people call a boundary that they made in this one.
+    Boundary(Name),
     /// An agent or boundary that has this one as the nearest around it.
     Member(Place),
     /// A door that is open for this one, which is directly inside.
@@ -63,7 +66,8 @@ pub enum Part {
     Share(Sender),
     /// By receiver and number, the messages that wait with this agent.
     Outgoing(AgentRef, u64),
-    Helper(AgentRef),
+    /// What the agent calls a helper that it made.
+    Helper(Name),
     /// What the agent calls a boundary that it made.
     Boundary(Name),
     /// A door that is open for this one, which is directly inside.
@@ -90,13 +94,18 @@ impl Key {
     pub fn owner(&self) -> Option<Place> {
         match self {
             Self::Clock
+            | Self::HashKey
             | Self::Boundary(_, Section::Head | Section::Member(_))
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
             Self::Boundary(
                 boundary,
-                Section::Program(_) | Section::Text(_) | Section::Tool(_) | Section::Door(..),
+                Section::Program(_)
+                | Section::Text(_)
+                | Section::Tool(_)
+                | Section::Boundary(_)
+                | Section::Door(..),
             ) => Some(Place::Boundary(*boundary)),
             Self::Agent(agent, _) => Some(Place::Agent(*agent)),
         }
@@ -106,6 +115,7 @@ impl Key {
     pub fn bytes(&self, row: &Row) -> u64 {
         let name = match self {
             Self::Clock
+            | Self::HashKey
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_)
@@ -117,7 +127,9 @@ impl Key {
                 | Section::Member(_)
                 | Section::Door(..),
             ) => 0,
-            Self::Boundary(_, Section::Tool(name)) => length(name.0.as_bytes()),
+            Self::Boundary(_, Section::Tool(name) | Section::Boundary(name)) => {
+                length(name.0.as_bytes())
+            }
             Self::Agent(_, part) => part.bytes(),
         };
         match row.bytes() {
@@ -159,7 +171,8 @@ impl Part {
     /// What the names in it count.
     pub fn bytes(&self) -> u64 {
         match self {
-            Self::Boundary(name)
+            Self::Helper(name)
+            | Self::Boundary(name)
             | Self::Value(name)
             | Self::List(name)
             | Self::Item(name, _)
@@ -176,7 +189,6 @@ impl Part {
             | Self::Event(..)
             | Self::Share(_)
             | Self::Outgoing(..)
-            | Self::Helper(_)
             | Self::Door(..)
             | Self::Step(..)
             | Self::Failure(_)

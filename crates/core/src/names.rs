@@ -1,0 +1,153 @@
+//! Names, and the ids that are made of them. People and agents name what they make, and the core works
+//! out its id.
+//!
+//! The hash has a key that nobody outside knows, so nobody can look for a name whose id is that of
+//! another's agent. Two names can still meet by chance. So each agent keeps its name, and whoever asks
+//! for it by name compares.
+
+use std::io;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::boundary::{Boundary, Prefix};
+use crate::ids::{AgentId, AgentRef, BoundaryId, Name, Place, RecordNumber};
+use crate::key::{Key, Part, Section};
+use crate::limits;
+use crate::rows::{Rows, read, read_known};
+use crate::state;
+
+/// Drawn at random by whoever begins, and never changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HashKey(pub [u8; 32]);
+
+/// The low bits of an id in which a helper differs from its maker. Those above are the client, the
+/// customer and the family.
+const HELPER: u128 = (1 << 40) - 1;
+
+impl HashKey {
+    /// With this one there are only eight hashes, so that tests see names meet.
+    #[cfg(feature = "testing")]
+    pub const WEAK: Self = Self([0; 32]);
+
+    pub(crate) fn of(rows: &dyn Rows) -> io::Result<Self> {
+        read_known(rows, &Key::HashKey)
+    }
+
+    /// The id of the agent with this name in a boundary.
+    pub(crate) fn agent(self, boundary: BoundaryId, prefix: Prefix, name: &Name) -> AgentId {
+        let first = u128::from(prefix.client) << 32 | u128::from(prefix.customer);
+        let hash = self.hash(Place::Boundary(boundary), name);
+        AgentId(first << 64 | u128::from(hash))
+    }
+
+    /// The ids that a helper with this name may have, the best one first.
+    pub(crate) fn helper(self, maker: AgentRef, name: &Name) -> impl Iterator<Item = AgentId> {
+        let family = maker.id.0 & !HELPER;
+        let hash = u128::from(self.hash(Place::Agent(maker), name));
+        (0..=HELPER).map(move |next| AgentId(family | (hash + next) & HELPER))
+    }
+
+    /// The number of the client or customer that a boundary is for. It is spread evenly, since the
+    /// first bits of an id choose the partition.
+    pub(crate) fn number(self, boundary: BoundaryId) -> u32 {
+        // Nothing else has an empty name.
+        let hash = self.hash(Place::Boundary(boundary), &Name::default());
+        u32::try_from(hash >> 32).expect("32 bits are left").max(1)
+    }
+
+    fn hash(self, namer: Place, name: &Name) -> u64 {
+        let mut hasher = Sha256::new_with_prefix(self.0);
+        match namer {
+            Place::Boundary(id) => {
+                hasher.update([0]);
+                hasher.update(id.0.to_be_bytes());
+            }
+            Place::Agent(agent) => {
+                hasher.update([1]);
+                hasher.update(agent.id.0.to_be_bytes());
+                hasher.update(agent.birth.0.to_be_bytes());
+            }
+        }
+        hasher.update(name.0.as_bytes());
+        let hash: [u8; 32] = hasher.finalize().into();
+        let (first, _) = hash.split_first_chunk().expect("8 of 32 bytes");
+        let hash = u64::from_be_bytes(*first);
+        #[cfg(feature = "testing")]
+        if self == Self::WEAK {
+            return hash % 8;
+        }
+        hash
+    }
+}
+
+impl Name {
+    /// Whether an agent, a boundary or a program can have it.
+    pub(crate) fn is_proper(&self) -> bool {
+        (1..=limits::NAME).contains(&self.0.len())
+    }
+}
+
+/// Who lives where the agent with some name does or would.
+pub(crate) enum Resident {
+    Nobody(AgentId),
+    TheAgent(AgentRef),
+    /// Its name has the same hash.
+    Another,
+}
+
+/// Looks for the agent that someone outside gave this name in a boundary.
+pub(crate) fn resident(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    prefix: Prefix,
+    name: &Name,
+) -> io::Result<Resident> {
+    let id = HashKey::of(rows)?.agent(boundary, prefix, name);
+    let birth: Option<RecordNumber> = read(rows, &Key::Address(id))?;
+    let Some(birth) = birth else {
+        return Ok(Resident::Nobody(id));
+    };
+    let agent = AgentRef { id, birth };
+    let head = state::agent(rows, agent)?;
+    if head.maker.is_none() && head.boundary == boundary && head.name == *name {
+        return Ok(Resident::TheAgent(agent));
+    }
+    Ok(Resident::Another)
+}
+
+/// The living agent that someone outside gave this name in a boundary.
+pub fn find_agent(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    name: &Name,
+) -> io::Result<Option<AgentRef>> {
+    let Some(head) = read::<Boundary>(rows, &Key::Boundary(boundary, Section::Head))? else {
+        return Ok(None);
+    };
+    match resident(rows, boundary, head.prefix, name)? {
+        Resident::TheAgent(agent) => Ok(Some(agent)),
+        Resident::Nobody(_) | Resident::Another => Ok(None),
+    }
+}
+
+/// The boundary that someone outside made with this name in another.
+pub fn find_boundary(
+    rows: &dyn Rows,
+    parent: BoundaryId,
+    name: &Name,
+) -> io::Result<Option<BoundaryId>> {
+    read(
+        rows,
+        &Key::Boundary(parent, Section::Boundary(name.clone())),
+    )
+}
+
+/// What an agent made with this name and hasn't ended.
+pub(crate) fn find_helper(
+    rows: &dyn Rows,
+    maker: AgentRef,
+    name: &Name,
+) -> io::Result<Option<AgentRef>> {
+    read(rows, &Key::Agent(maker, Part::Helper(name.clone())))
+}

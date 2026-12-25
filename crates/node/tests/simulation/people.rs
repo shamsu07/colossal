@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, provider};
-use colossal_core::testing::{ADDRESSES, Dice, Provider, State};
+use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
+use colossal_core::testing::{Dice, NAMES, Provider, State, about};
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState,
-    Caller, CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, NewAgent, Part,
-    Record, RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
+    AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
+    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, NewAgent, Part, Record,
+    RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -176,8 +176,13 @@ impl People {
 
     /// Something new that someone wants.
     pub(crate) fn wish(&self, truth: &Truth, dice: &mut Dice) -> Option<Command> {
-        let text = format!("from outside {}", self.requests).into_bytes();
-        let id = AgentId(dice.roll(ADDRESSES).into());
+        let mut text = format!("from outside {}", self.requests);
+        let agents = agents(&truth.state());
+        if !agents.is_empty() {
+            text = format!("{text} about {}", about(dice.pick(&agents).id));
+        }
+        let text = text.into_bytes();
+        let agent = name(dice.roll(NAMES));
         let code = dice.pick(&programs(&truth.state()));
         let boundary = self.boundary(dice.pick(&[0, 0, 1]));
         let name = dice.pick(&[PROVIDER, "other"]).into();
@@ -185,7 +190,11 @@ impl People {
             0..8 => return meddle(truth, code, dice),
             8..14 => Command::MakeAgent {
                 boundary,
-                new: NewAgent { id, code, text },
+                new: NewAgent {
+                    name: agent,
+                    code,
+                    text,
+                },
             },
             14 => Command::AddProgram {
                 boundary,
@@ -206,7 +215,12 @@ impl People {
                 id: boundary,
                 change: change_boundary(dice),
             },
-            _ => Command::Message { to: id, text },
+            _ => Command::Message {
+                boundary,
+                name: agent,
+                text,
+                otherwise_make: dice.pick(&[None, None, Some(code)]),
+            },
         })
     }
 }
@@ -231,6 +245,15 @@ fn programs(state: &State) -> Vec<CodeVersion> {
         _ => None,
     });
     programs.chain([CodeVersion(0)]).collect()
+}
+
+/// Those that live, and those that ended lately.
+fn agents(state: &State) -> Vec<AgentRef> {
+    let agents = state.keys().filter_map(|key| match key {
+        Key::Agent(agent, Part::Head) => Some(*agent),
+        _ => None,
+    });
+    agents.collect()
 }
 
 /// What a person may do to an agent at any time.

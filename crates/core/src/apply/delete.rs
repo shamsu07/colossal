@@ -9,13 +9,13 @@ use std::io;
 use crate::boundary::{Boundary, Life};
 use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
-use crate::ids::{AgentRef, BoundaryId, CodeVersion, Name, Place, Time};
+use crate::ids::{BoundaryId, CodeVersion, Place, Time};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::rows::{Rows, read};
 use crate::state;
 use crate::task::{Due, Task};
-use crate::tree::{self, made_by, members};
+use crate::tree::{self, members};
 
 use super::make::member;
 
@@ -49,26 +49,26 @@ impl Changes<'_> {
             Life::Running | Life::Paused => keep,
         };
         self.set_life(id, Life::Ending { keep })?;
-        if let Some(maker) = head.maker {
-            self.leave_agent(maker, id)?;
-        }
+        self.free_name(id, &head)?;
         self.clear_later(id, Place::FIRST)
     }
 
-    /// The name that its maker has for it is free again.
-    fn leave_agent(&mut self, maker: AgentRef, id: BoundaryId) -> io::Result<()> {
-        if state::find_living(self, maker)?.is_none() {
+    /// The name that a boundary has where it was made can go to another one.
+    fn free_name(&mut self, id: BoundaryId, head: &Boundary) -> io::Result<()> {
+        let name = head.name.clone();
+        let key = match (head.maker, head.parent) {
+            (Some(maker), _) => Key::Agent(maker, Part::Boundary(name)),
+            (None, Some(parent)) => Key::Boundary(parent, Section::Boundary(name)),
+            (None, None) => return Ok(()),
+        };
+        if read(self, &key)? != Some(id) {
             return Ok(());
         }
-        let mut own = made_by(self, maker);
-        let name = own.find(|row| !matches!(row, Ok((_, other)) if *other != id));
-        let name: Option<(Name, BoundaryId)> = name.transpose()?;
-        drop(own);
-        if let Some((name, _)) = name {
-            self.delete(&Key::Agent(maker, Part::Boundary(name)))?;
-            self.update_agent(maker, |agent| agent.inside -= 1)?;
+        self.delete(&key)?;
+        match head.maker {
+            Some(maker) => self.update_agent(maker, |maker| maker.inside -= 1),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn clear_later(&mut self, id: BoundaryId, first: Place) -> io::Result<()> {

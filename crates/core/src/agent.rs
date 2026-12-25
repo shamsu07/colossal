@@ -13,6 +13,8 @@ use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Agent {
+    /// What its maker calls it, or the people outside who made it.
+    pub name: Name,
     pub boundary: BoundaryId,
     /// The agent that made it as its helper.
     pub maker: Option<AgentRef>,
@@ -93,8 +95,14 @@ pub enum Held {
 }
 
 impl Agent {
-    pub(crate) fn new(boundary: BoundaryId, maker: Option<AgentRef>, code: CodeVersion) -> Self {
+    pub(crate) fn new(
+        name: Name,
+        boundary: BoundaryId,
+        maker: Option<AgentRef>,
+        code: CodeVersion,
+    ) -> Self {
         Self {
+            name,
             boundary,
             maker,
             code,
@@ -210,10 +218,11 @@ pub enum Deed {
         to: AgentId,
     },
     Made {
+        name: Name,
         helper: AgentRef,
     },
     Ended {
-        helper: AgentRef,
+        agent: AgentRef,
     },
     MadeBoundary {
         boundary: BoundaryId,
