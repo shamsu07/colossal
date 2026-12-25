@@ -11,12 +11,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Limits, Micros,
+    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits, Micros,
     NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, StepResult, Task, Time,
     next_run,
 };
 use colossal_store::{
-    Checkpoint, Log, Memory, OwnerCount, Room, Store, Written, decode_record, encode_record,
+    Checkpoint, Log, Memory, OwnerCount, Received, Room, Store, Written, decode_record,
+    encode_record,
 };
 
 /// What a node with 8 GB could give.
@@ -304,33 +305,98 @@ fn a_million_sleeping_agents() {
     let directory = tempfile::tempdir().unwrap();
     let mut node = Node::open(directory.path(), 0);
     make_agents(&mut node, agents);
+    node.spent = Spent::default();
     // The requests are forgotten after an hour.
     node.time.0 += 2 * 3_600_000;
+    let start = Instant::now();
     while node.accept(&Record::Tick).is_empty() {
         if colossal_core::tasks(node.store.rows()).next().is_none() {
             break;
         }
     }
+    node.report("requests forgotten", agents, start.elapsed());
     node.settle();
-    let last = node.number;
-    drop(node);
-    let file = directory.path().join("state.redb");
-    let bytes = std::fs::metadata(&file).unwrap().len();
-    println!("{agents} agents: {} bytes on disk for each", bytes / agents);
+    let log = Log {
+        id: 1,
+        trimmed: RecordNumber(0),
+        last: RecordNumber(node.number),
+    };
+    let on_disk = |directory: &Path| {
+        let bytes = std::fs::metadata(directory.join("state.redb"))
+            .unwrap()
+            .len();
+        bytes / agents
+    };
+    println!(
+        "{agents} agents: {} bytes of file each",
+        on_disk(directory.path())
+    );
+
+    let copied = tempfile::tempdir().unwrap();
+    let mut to = Store::open(copied.path(), log, MEMORY).unwrap();
     let start = Instant::now();
-    let node = Node::open(directory.path(), last);
-    println!("opened in {:?}", start.elapsed());
-    let agent = node.store.rows().get(&colossal_core::Key::Address(id(5)));
-    assert!(agent.unwrap().is_some());
-    println!("{} in a process of its own is to be looked at", resident());
+    let mut incoming = to.receive().unwrap();
+    let mut sent = 0;
+    for piece in node.store.copy().unwrap() {
+        let piece = piece.unwrap();
+        sent += piece.len();
+        match incoming.take(&piece).unwrap() {
+            Received::Part(rest) => incoming = *rest,
+            Received::Whole(whole) => {
+                to.replace(whole).unwrap();
+                break;
+            }
+        }
+    }
+    let took = start.elapsed();
+    println!(
+        "copied in {took:?}, {} bytes sent and {} of file each",
+        sent / 1_000_000,
+        on_disk(copied.path())
+    );
+    drop((node, to));
+    for how in ["after it was closed", "after a crash"] {
+        println!(
+            "opened {how}: {}",
+            open_elsewhere(directory.path(), log.last)
+        );
+    }
 }
 
-/// The memory of this process.
-fn resident() -> String {
+/// Opens the state in a process of its own, which ends without closing it.
+fn open_elsewhere(directory: &Path, last: RecordNumber) -> String {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "opened", "--nocapture"])
+        .env("COLOSSAL_STATE", directory)
+        .env("COLOSSAL_LAST", last.0.to_string())
+        .output()
+        .unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    let line = output.lines().find(|line| line.contains("KB"));
+    line.unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "a part of a_million_sleeping_agents"]
+fn opened() {
+    let Ok(directory) = std::env::var("COLOSSAL_STATE") else {
+        return;
+    };
+    let last = std::env::var("COLOSSAL_LAST").unwrap().parse().unwrap();
+    let before = resident();
+    let start = Instant::now();
+    let node = Node::open(Path::new(&directory), last);
+    let took = start.elapsed();
+    let agent = node.store.rows().get(&Key::Address(id(5)));
+    assert!(agent.unwrap().is_some());
+    println!("{took:?}, {} KB of memory more", resident() - before);
+    std::process::exit(0);
+}
+
+/// The kilobytes of memory that this process has.
+fn resident() -> u64 {
     let id = std::process::id().to_string();
     let output = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
-    String::from_utf8(output.unwrap().stdout)
-        .unwrap()
-        .trim()
-        .to_owned()
+    let output = String::from_utf8(output.unwrap().stdout).unwrap();
+    output.trim().parse().unwrap()
 }
