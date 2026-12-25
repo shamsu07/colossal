@@ -20,7 +20,9 @@ function terms({ sending, room, deadline } = {}) {
 
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
-  const { url, method, signal } = request;
+  const { method, signal } = request;
+  // What comes after a # is for the program, and never leaves.
+  const [url] = request.url.split("#");
   signal.throwIfAborted();
   const headers = [...request.headers];
   const content = method === "GET" || method === "HEAD" ? {} : await request.content();

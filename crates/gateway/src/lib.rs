@@ -27,6 +27,6 @@ pub use line::Patience;
 pub use network::Network;
 pub use pool::{News, Pool, Setup};
 pub use price::{Beyond, Meter, Model, PriceList, Prices, Quote, Rates, Unknown};
-pub use request::{BadHeaders, Headers, Method, Request};
+pub use request::{BadHeaders, Headers, Method, Request, is_for_code};
 pub use serve::serve;
-pub use tool::{BadKey, Key, Secret, Tool};
+pub use tool::{BadKey, Key, Secret, Tool, tool_of_key};

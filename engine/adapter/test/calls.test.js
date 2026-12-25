@@ -12,6 +12,11 @@ test("a request reaches the host whole", async () => {
   equal([headers, body], [[["accept", "*/*"], ["x-two", "2"]], '{"text":"é"}']);
 });
 
+test("an address below a tool goes to the host as it is, and what is after a # doesn't", async () => {
+  const response = await fetch("tool:echo/customers/42?full=1#top");
+  equal([response.url, (await response.json()).url], Array(2).fill("tool:echo/customers/42?full=1"));
+});
+
 test("a call that brings no answer rejects as in Node", async () => {
   const error = await rejects(fetch("https://echo.example/lost"), "TypeError");
   equal([error.message, error.cause.message, error.cause.code], ["fetch failed", "nobody is there", "failed"]);

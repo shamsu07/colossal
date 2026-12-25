@@ -55,10 +55,10 @@ impl Services {
         number: usize,
         random: &mut ChaCha20Rng,
     ) -> Result<Answer> {
-        let (_, path) = call
+        let path = call
             .url
             .split_once("://")
-            .ok_or("an address has a scheme")?;
+            .map_or(&*call.url, |(_, path)| path);
         let provider = match path {
             "api.anthropic.com/v1/messages" | "api.anthropic.com/v1/messages?beta=true" => {
                 Provider::Anthropic
@@ -68,7 +68,9 @@ impl Services {
             "api.firecrawl.dev/v1/search" => return web::search(true, random),
             "api.firecrawl.dev/v2/search" => return web::search(false, random),
             _ if path.starts_with("api.duffel.com/") => return web::flights(path, random),
-            _ if path.starts_with("echo.example/") => return echo(call),
+            _ if path.starts_with("echo.example/") || path.starts_with("tool:echo/") => {
+                return echo(call);
+            }
             _ => return Ok(text(brain::words(200 + random.next_u32() % 4_000, random))),
         };
         if !self.refused && random.next_u32().is_multiple_of(16) {
