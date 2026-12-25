@@ -8,8 +8,9 @@ use std::path::Path;
 
 use super::frame::push_frame;
 use super::groups::parse;
+use super::sync::{sync_all, sync_dir};
 use super::zeros::uncache_after;
-use super::{FORMAT, Journal, MIN_REWRITE, Saved, sync_dir};
+use super::{FORMAT, Journal, MIN_REWRITE, Saved};
 use crate::{Error, Result};
 
 /// Keep the lock through validation, repair and replacement, even on early errors.
@@ -199,7 +200,7 @@ impl Journal {
         }
         // A process kill can leave a complete append or a rewrite rename only in
         // the OS cache. Make the recovered log durable before promoting any store.
-        file.sync_all()?;
+        sync_all(&file)?;
         sync_dir(path)?;
         uncache_after(&file, found.len);
         let (saved, groups) = found

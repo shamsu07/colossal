@@ -11,7 +11,7 @@ const MEMBERS: [u64; 3] = [1, 2, 3];
 
 /// A node's journal, and the log it holds as of the last sync: the last entry its snapshot
 /// covers, and the entries after it.
-struct Disk {
+pub(super) struct Disk {
     journal: Journal,
     log: (usize, Vec<Entry>),
 }
@@ -388,11 +388,11 @@ fn elections_have_reproducible_independent_streams_per_partition() {
     assert_ne!(draws(0), draws(1));
 }
 
-type Nodes = BTreeMap<u64, Replica>;
-type Disks = BTreeMap<u64, Disk>;
+pub(super) type Nodes = BTreeMap<u64, Replica>;
+pub(super) type Disks = BTreeMap<u64, Disk>;
 
 /// Three nodes, of which node 1 leads.
-fn elected(dir: &Path) -> (Nodes, Disks) {
+pub(super) fn elected(dir: &Path) -> (Nodes, Disks) {
     let (mut nodes, mut disks) = (Nodes::new(), Disks::new());
     for id in MEMBERS {
         let (replica, disk) = open(dir, id, &[]);
@@ -429,7 +429,7 @@ fn catch_up(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
 }
 
 /// Delivers what the nodes send each other, except snapshots, which it returns.
-fn exchange(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
+pub(super) fn exchange(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
     let (mut network, mut snapshots) = (Vec::new(), Vec::new());
     loop {
         advance(nodes, disks, &mut network, None);

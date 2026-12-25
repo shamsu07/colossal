@@ -1,10 +1,10 @@
 //! What can happen next in a world, and what can go wrong.
 
+use colossal_core::testing::Deed;
 use colossal_core::{
     AgentRef, Attempt, CallName, CallState, Key, Part, Row, Sending, Stage, Task, WaitOn, tasks,
 };
 
-use crate::provider::Deed;
 use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -36,6 +36,8 @@ mod rows;
 mod run;
 mod state;
 mod task;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use agent::{
     Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
@@ -55,4 +57,4 @@ pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Request, Step, Step
 pub use rows::{Key, Part, Receipt, Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};
-pub use task::{Due, Task, tasks};
+pub use task::{Due, Task, next_wake, tasks};

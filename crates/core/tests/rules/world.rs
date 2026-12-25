@@ -1,23 +1,18 @@
 //! A leader, its gateways, a provider and time, all of which can fail between any two records.
 
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
 
+use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error, Evidence,
     GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber, Refusal,
     Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, next_run, tasks,
 };
 
-use crate::history::{self, History};
-use crate::invariants;
 use crate::moves::Move;
-use crate::provider::{Deed, Provider};
+use crate::scripts::Script;
 use crate::state::{State, apply};
-
-/// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
-/// when its turn runs again shows whether the inputs were the same.
-pub(crate) type Script = fn(&[Input]) -> StepResult;
 
 #[derive(Clone, Debug, Hash)]
 pub(crate) struct World {
@@ -88,8 +83,8 @@ impl World {
             Err(Error::Rows(error)) => panic!("{record:?}: {error}"),
         };
         self.records += 1;
-        invariants::check(&self.state);
-        history::check_named_state(&before, &self.state, &record);
+        check(&self.state);
+        check_named_state(&before, &self.state, &record);
         self.history.note(&before, &self.state);
         self.check_ledger();
         for task in tasks {
@@ -310,7 +305,7 @@ impl World {
     fn check_ledger(&self) {
         let mut charged: BTreeMap<_, Money> = BTreeMap::new();
         for entry in self.provider.ledger.values() {
-            for level in invariants::levels(&self.state, entry.boundary) {
+            for level in levels(&self.state, entry.boundary) {
                 let sum = charged.entry(level).or_insert(Money::ZERO);
                 *sum = sum.plus(entry.charged);
             }
@@ -354,10 +349,4 @@ pub(crate) fn digest(inputs: &[Input], result: &StepResult) -> Digest {
     let mut digest = [0; 32];
     digest[..8].copy_from_slice(&hash(&(inputs, result)).to_be_bytes());
     Digest(digest)
-}
-
-pub(crate) fn hash(it: &impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    it.hash(&mut hasher);
-    hasher.finish()
 }

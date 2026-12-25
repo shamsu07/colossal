@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::{
+use crate::{
     AgentRef, Body, EffectId, Event, Key, Message, Outcome, Part, Record, Row, Stage, StepResult,
 };
 
-use crate::state::State;
+use super::State;
 
 /// How each event was used up.
 #[derive(Clone, Debug, Default, Hash)]
-pub(crate) struct History {
+pub struct History {
     used: BTreeMap<(AgentRef, EventId), Used>,
 }
 
@@ -28,7 +28,7 @@ enum Used {
 
 impl History {
     /// Notes which events were used up by the record that changed `before`.
-    pub(crate) fn note(&mut self, before: &State, after: &State) {
+    pub fn note(&mut self, before: &State, after: &State) {
         let was = events(before);
         let is = events(after);
         for ((agent, event), place) in &is {
@@ -56,7 +56,7 @@ impl History {
 }
 
 /// Only a turn that is done, or a cleaning up after it, changes named state.
-pub(crate) fn check_named_state(before: &State, after: &State, record: &Record) {
+pub fn check_named_state(before: &State, after: &State, record: &Record) {
     let may_change = match record {
         Record::Step(step) => matches!(step.result, StepResult::Done(_)),
         Record::Tick => true,

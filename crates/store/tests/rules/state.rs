@@ -10,10 +10,10 @@ use std::io;
 use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
 
+use colossal_core::testing::hash;
 use colossal_core::{Entry, Error, Key, Row, Rows, Task};
 
 use crate::node::Node;
-use crate::world::hash;
 
 #[derive(Default)]
 pub(crate) struct State {

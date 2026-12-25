@@ -6,6 +6,8 @@
 //! the caller.
 
 mod error;
+#[cfg(feature = "faults")]
+pub mod faults;
 mod journal;
 mod replica;
 

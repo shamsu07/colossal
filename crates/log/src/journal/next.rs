@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use super::frame::{PAGE, mark, next_frame, push_frame};
 use super::groups::{Span, read_span};
+use super::sync::{sync_all, sync_dir};
 use super::zeros::add_zeros;
-use super::{BASE, COMPACT, Journal, Locked, MIN_REWRITE, RESERVE, sync_dir};
+use super::{BASE, COMPACT, Journal, Locked, MIN_REWRITE, RESERVE};
 use crate::{Error, Result};
 
 /// How many zeros go to the disk at once. More would hold up the commits beside them for longer.
@@ -90,7 +91,7 @@ impl Journal {
             (new, file, reserved)
         };
         file.write_all_at(&bytes, 0)?;
-        file.sync_all()?;
+        sync_all(&file)?;
         fs::rename(&new, &self.path)?;
         // A renamed file survives a machine crash only once its directory entry is on disk too.
         sync_dir(&self.path)?;

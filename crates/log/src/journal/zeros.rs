@@ -8,6 +8,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt as _;
 
 use super::frame::PAGE;
+use super::sync::sync_data;
 use crate::Result;
 
 /// Writes `count` zeros from the first page after `end` on, and returns where they end. Everything
@@ -15,7 +16,7 @@ use crate::Result;
 pub(super) fn add_zeros(file: &File, end: u64, count: usize) -> Result<u64> {
     let start = end.next_multiple_of(PAGE as u64);
     file.write_all_at(&vec![0; count], start)?;
-    file.sync_data()?;
+    sync_data(file)?;
     // Only what is on disk can leave the cache.
     uncache_after(file, end);
     Ok(start + count as u64)

@@ -1,17 +1,18 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
-use colossal_core::{
+use crate::{
     AgentId, CodeVersion, Effect, Input, Money, Name, NewAgent, Sending, StepResult, Terms, Time,
 };
 
-use crate::scripts::{HOME, ROOM, TOP, seen};
-use crate::world::hash;
+use super::hash;
+use super::scripts::{HOME, ROOM, TOP, seen};
 
 /// `SplitMix64`.
-pub(crate) struct Dice(pub(crate) u64);
+#[derive(Clone, Debug)]
+pub struct Dice(pub u64);
 
 impl Dice {
-    pub(crate) fn roll(&mut self, sides: u64) -> u64 {
+    pub fn roll(&mut self, sides: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -19,17 +20,17 @@ impl Dice {
         (mixed ^ (mixed >> 31)) % sides
     }
 
-    pub(crate) fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         let sides = u64::try_from(from.len()).unwrap();
         from[usize::try_from(self.roll(sides)).unwrap()]
     }
 }
 
 /// How many addresses there are for the agents of these worlds.
-pub(crate) const ADDRESSES: u64 = 12;
+pub const ADDRESSES: u64 = 12;
 
 /// Its dice fall by all that it was given, so the slightest difference changes what it does.
-pub(crate) fn stranger(inputs: &[Input]) -> StepResult {
+pub fn stranger(inputs: &[Input]) -> StepResult {
     let input = &inputs[inputs.len() - 1];
     let mut dice = Dice(hash(&input));
     if dice.roll(20) == 0 {

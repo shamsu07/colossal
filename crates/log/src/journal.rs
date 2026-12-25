@@ -41,6 +41,7 @@ mod groups;
 mod next;
 mod offline;
 mod open;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod zeros;
@@ -52,12 +53,12 @@ use groups::{Group, Span};
 pub use next::Next;
 pub use offline::{History, Inspection, history};
 use open::Locked;
+use sync::sync_data;
 use zeros::add_zeros;
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use prost::Message;
@@ -299,7 +300,7 @@ impl Journal {
     pub fn fail_next_write(&mut self) {
         // A write to a file open only for reading fails.
         self.file
-            .reopen(File::open(&self.path).expect("the journal's file is there"));
+            .reopen(std::fs::File::open(&self.path).expect("the journal's file is there"));
     }
 
     /// The next file, for the caller to extend until it is ready and give back, once the journal
@@ -349,7 +350,7 @@ impl Journal {
             self.reserved = add_zeros(&self.file, self.len, RESERVE)?;
             return Ok(());
         }
-        Ok(self.file.sync_data()?)
+        sync_data(&self.file)
     }
 
     /// Fail-stop: if a change fails, memory may no longer match the file, so the journal refuses
@@ -363,10 +364,4 @@ impl Journal {
         self.stopped = false;
         Ok(value)
     }
-}
-
-fn sync_dir(path: &Path) -> Result<()> {
-    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-    File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
-    Ok(())
 }

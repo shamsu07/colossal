@@ -1,9 +1,9 @@
 //! Long runs in larger worlds, with faults at random.
 
+use colossal_core::testing::{ADDRESSES, Dice, stranger};
 use colossal_core::{AgentId, CodeVersion, Limits, Money, NewAgent, Record};
 
 use crate::scripts::{HOME, request, world};
-use crate::stranger::{ADDRESSES, Dice, stranger};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.

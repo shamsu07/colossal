@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::{Attempt, BoundaryId, Evidence, Millis, Money, Sending, Terms};
+use crate::{Attempt, BoundaryId, Evidence, Millis, Money, Sending, Terms};
 
 /// What the provider does with an attempt that reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Deed {
+pub enum Deed {
     /// Acts, charges and answers.
     Answers,
     /// Says that it did nothing.
@@ -16,7 +16,7 @@ pub(crate) enum Deed {
 }
 
 impl Deed {
-    pub(crate) const FAULTS: [Self; 6] = [
+    pub const FAULTS: [Self; 6] = [
         Self::Declines { charges: false },
         Self::Declines { charges: true },
         Self::Vanishes {
@@ -39,22 +39,22 @@ impl Deed {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Provider {
-    pub(crate) ledger: BTreeMap<Attempt, Entry>,
+pub struct Provider {
+    pub ledger: BTreeMap<Attempt, Entry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Entry {
-    pub(crate) boundary: BoundaryId,
-    pub(crate) acted: bool,
-    pub(crate) charged: Money,
+pub struct Entry {
+    pub boundary: BoundaryId,
+    pub acted: bool,
+    pub charged: Money,
 }
 
-pub(crate) const ANSWER: &[u8] = b"done";
+const ANSWER: &[u8] = b"done";
 
 impl Provider {
     /// Takes in an attempt and returns what its gateway learns.
-    pub(crate) fn submit(
+    pub fn submit(
         &mut self,
         attempt: Attempt,
         boundary: BoundaryId,
@@ -97,7 +97,7 @@ impl Provider {
     }
 
     /// What a look-up finds about a `once` call that nobody can send any more.
-    pub(crate) fn look_up(&self, attempt: Attempt) -> Evidence {
+    pub fn look_up(&self, attempt: Attempt) -> Evidence {
         match self.ledger.get(&attempt) {
             Some(entry) if entry.acted => Evidence::Answered {
                 answer: ANSWER.to_vec(),

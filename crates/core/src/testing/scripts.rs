@@ -1,0 +1,158 @@
+//! Agents' code, as functions of what the turn was given so far.
+
+use crate::{
+    AgentId, Body, BoundaryId, Effect, Event, Input, Money, Name, Outcome, Sending, StepResult,
+    Terms, Time,
+};
+
+/// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
+/// when its turn runs again shows whether the inputs were the same.
+pub type Script = fn(&[Input]) -> StepResult;
+
+/// What every call in these scripts may cost, and does.
+pub const PRICE: Money = Money(5);
+/// The outermost boundary, the one in which the agents live, and one inside that.
+pub const TOP: BoundaryId = BoundaryId(1);
+pub const HOME: BoundaryId = BoundaryId(2);
+pub const ROOM: BoundaryId = BoundaryId(3);
+
+const MINUTE: u64 = 60_000;
+
+pub fn call(tag: &str, sending: Sending, now: Time) -> Effect {
+    Effect::Call {
+        tag: tag.into(),
+        deadline: Time(now.0 + 10 * MINUTE),
+        request: format!("please {tag}").into_bytes(),
+        terms: Terms {
+            sending,
+            worst: PRICE,
+            room: 100,
+        },
+    }
+}
+
+/// Adds the messages of a step to the list `seen`, so that named state tells which turns were done.
+pub fn seen(input: &Input) -> Vec<Effect> {
+    let append = |text: &Vec<u8>| Effect::Append {
+        list: "seen".into(),
+        item: text.clone(),
+    };
+    let texts = input.events.iter().filter_map(|event| match event {
+        Event::Message(message) => match &message.body {
+            Body::Text(text) => Some(text),
+            Body::HelperFailed(_) => None,
+        },
+        Event::Resolved { .. } | Event::Returned { .. } => None,
+    });
+    texts.map(append).collect()
+}
+
+/// Notes how each wait ended, in values that name them.
+fn note_ends(input: &Input, effects: &mut Vec<Effect>) {
+    for event in &input.events {
+        if let Event::Resolved { tag, outcome, .. } = event {
+            effects.push(Effect::Set {
+                name: Name(format!("end of {}", tag.0)),
+                value: format!("{outcome:?}").into_bytes(),
+            });
+        }
+    }
+}
+
+/// Whether the turn began with something new, and not with the late end of an old wait.
+fn is_asked(input: &Input) -> bool {
+    let is_message = |event| matches!(event, &Event::Message(_));
+    input.events.iter().any(is_message)
+}
+
+/// Books once, remembers how it went, and is done.
+pub fn booker(inputs: &[Input]) -> StepResult {
+    one_call(inputs, Sending::Once)
+}
+
+/// The same with a model, which may be asked again.
+pub fn thinker(inputs: &[Input]) -> StepResult {
+    one_call(inputs, Sending::Repeat)
+}
+
+fn one_call(inputs: &[Input], sending: Sending) -> StepResult {
+    let input = &inputs[inputs.len() - 1];
+    let mut effects = seen(input);
+    note_ends(input, &mut effects);
+    if inputs.len() == 1 && is_asked(input) {
+        effects.push(call("it", sending, input.given.time));
+        return StepResult::Open(effects);
+    }
+    StepResult::Done(effects)
+}
+
+/// Asks two at once, takes the first answer and cancels the other. Then it leaves a timer behind,
+/// which begins a turn of its own.
+pub fn racer(inputs: &[Input]) -> StepResult {
+    let input = &inputs[inputs.len() - 1];
+    let mut effects = seen(input);
+    note_ends(input, &mut effects);
+    if !is_asked(&inputs[0]) {
+        return StepResult::Done(effects);
+    }
+    if inputs.len() == 1 {
+        effects.push(call("quick", Sending::Repeat, input.given.time));
+        effects.push(call("sure", Sending::Once, input.given.time));
+        return StepResult::Open(effects);
+    }
+    effects.extend(["quick", "sure"].map(|tag| Effect::Cancel { tag: tag.into() }));
+    effects.push(Effect::Timer {
+        tag: "later".into(),
+        at: Time(input.given.time.0 + MINUTE),
+    });
+    StepResult::Done(effects)
+}
+
+/// Agent 1 asks agent 2 and waits for its reply inside the turn. Agent 2 replies.
+pub fn talker(inputs: &[Input]) -> StepResult {
+    let input = &inputs[inputs.len() - 1];
+    let mut effects = seen(input);
+    let received = inputs.iter().flat_map(|input| &input.events).any(|event| {
+        matches!(event, Event::Resolved { outcome, .. } if matches!(outcome, Outcome::Received(_)))
+    });
+    let is_first = input.agent.id == AgentId(1);
+    if !is_first {
+        effects.push(Effect::Send {
+            to: AgentId(1),
+            text: format!("reply {}", input.turn.0).into_bytes(),
+        });
+        return StepResult::Done(effects);
+    }
+    let from_outside = inputs[0].events.iter().any(|event| {
+        matches!(event, Event::Message(message)
+            if matches!(message.from, crate::Sender::Outside(_)))
+    });
+    if inputs.len() == 1 && from_outside {
+        effects.push(Effect::Send {
+            to: AgentId(2),
+            text: format!("ask {}", input.turn.0).into_bytes(),
+        });
+        effects.push(Effect::Receive {
+            tag: "reply".into(),
+            deadline: Time(input.given.time.0 + MINUTE),
+        });
+        return StepResult::Open(effects);
+    }
+    effects.push(Effect::Set {
+        name: "answered".into(),
+        value: received.to_string().into_bytes(),
+    });
+    StepResult::Done(effects)
+}
+
+/// Fails on any message that says so.
+pub fn picky(inputs: &[Input]) -> StepResult {
+    let input = &inputs[inputs.len() - 1];
+    let effects = seen(input);
+    let is_bad =
+        |effect: &Effect| matches!(effect, Effect::Append { item, .. } if item.starts_with(b"bad"));
+    if effects.iter().any(is_bad) {
+        return StepResult::Failed("a bad message".to_owned());
+    }
+    StepResult::Done(effects)
+}
