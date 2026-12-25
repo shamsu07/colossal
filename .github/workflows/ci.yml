@@ -30,6 +30,8 @@ jobs:
       - run: scripts/check-lengths.sh
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The tests put a compiler into the worker, which the real one is without.
+      - run: cargo clippy --package colossal-worker --bins --locked -- -D warnings
       - run: cargo test --locked
       - name: Check authenticated recovery across a full process restart
         env:

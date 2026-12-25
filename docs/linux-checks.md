@@ -38,6 +38,37 @@ reach a Unix socket of the host and signal the node. A gateway tries the same, b
 which it may use. Landlock has had what the sandbox needs (ABI 3) since Linux 6.2, but we haven't
 tested 6.2 to 6.7. Run the preflight below on a kernel that isn't listed before you rely on it.
 
+## The new worker
+
+`crates/worker` runs customers' code in the new kernel. Its tests need nothing but a supported kernel. They
+try to break the lock from inside, play workers that somebody has taken over, and run harmful agents next
+to good ones.
+
+```bash
+cargo test --release -p colossal-lock -p colossal-loader
+COLOSSAL_ROUNDS=1000 cargo test --release -p colossal-worker
+```
+
+With the engine that `engine/` builds, they also run harmful JavaScript and measure
+[what a worker costs](measurements.md#cost-of-a-worker):
+
+```bash
+export COLOSSAL_ENGINE=$PWD/engine/target COLOSSAL_WORKERS=2000
+cargo test --release -p colossal-worker --test pool -- --ignored --nocapture --test-threads 1
+```
+
+The system ends a worker at any system call that isn't on [the list](../crates/lock/src/linux/filter.rs), which
+its node reports as `signal: 31 (SIGSYS)`. A new wasmtime, C library or Rust may call something else. To see
+what workers call after they have locked themselves down, and so what the list has too much or too little of:
+
+```bash
+mkdir -p target/calls
+cargo test --release -p colossal-worker --test pool --no-run
+strace --follow-forks --output-separately --output target/calls/of \
+    cargo test --release -p colossal-worker --test pool
+sed --quiet --separate '/SECCOMP_SET_MODE_FILTER/,$ s/(.*//p' target/calls/of.* | sort | uniq --count
+```
+
 ## One trial
 
 Choose a **fresh RUN on every trial**, including repeats and depth changes.
