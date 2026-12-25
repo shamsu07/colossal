@@ -192,11 +192,12 @@ impl Node {
             Next::Nothing => {}
             Next::Read(rest) => self.act(crate::chore::Kind::Read(number, rest)),
             Next::Tell(message) => self.tell(to, message.0),
-            Next::Arrived => lead.sending = None,
-            Next::GiveUp => {
+            // Raft sends nothing else to the machine until it hears how it went.
+            Next::Arrived | Next::GiveUp => {
                 lead.sending = None;
-                let term = lead.term;
-                self.log.replica.snapshot_sent(to.raft(), term, false);
+                let (term, has_arrived) = (lead.term, matches!(next, Next::Arrived));
+                let replica = &mut self.log.replica;
+                replica.snapshot_sent(to.raft(), term, has_arrived);
             }
         }
     }

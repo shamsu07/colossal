@@ -80,3 +80,38 @@ fn a_checkpoint_waits_for_the_copy_that_the_log_starts_after() {
     }
     check_that_all_agree(machines);
 }
+
+/// A machine turned down entries before its copy came, and the leader hears of that afterwards. It
+/// then sends the copy again, of which the machine has no use.
+#[test]
+fn a_copy_that_a_machine_has_already_keeps_nothing_from_it() {
+    let (mut machines, snapshot) = before_the_snapshot();
+    let Word::Raft(raft) = &snapshot.0 else {
+        panic!("not a snapshot");
+    };
+    let mut refusal = eraftpb::Message::default();
+    refusal.set_msg_type(MessageType::MsgAppendResponse);
+    (refusal.from, refusal.to, refusal.term) = (2, 1, raft.term);
+    refusal.index = raft.get_snapshot().get_metadata().index;
+    (refusal.reject, refusal.reject_hint) = (true, 1);
+    machines.node(2).receive(NodeId(1), snapshot);
+    while let Some(told) = machines.go_on() {
+        for (from, to, message) in told {
+            let is_arrival = matches!(&message.0, Word::Raft(it)
+                if it.msg_type() == MessageType::MsgAppendResponse && it.index == refusal.index);
+            machines.node(to.0).receive(from, message);
+            if is_arrival && from == NodeId(2) {
+                // Now it no longer counts as on its way.
+                machines.node(1).tick();
+                let late = Word::Raft(Box::new(refusal.clone()));
+                machines.node(1).receive(from, Message(late));
+            }
+        }
+    }
+    machines.ask(1, agent(1_000));
+    for _ in 0..200 {
+        machines.node(1).tick();
+        machines.settle();
+    }
+    check_that_all_agree(machines);
+}
