@@ -79,8 +79,8 @@ impl Node {
 
     fn hear_raft(&mut self, from: NodeId, message: eraftpb::Message) -> Result<()> {
         let is_whole = |index| self.coming.is_whole(index);
-        let has_state = message.msg_type() != MessageType::MsgSnapshot
-            || is_whole(message.get_snapshot().get_metadata().index);
+        let is_snapshot = message.msg_type() == MessageType::MsgSnapshot;
+        let has_state = !is_snapshot || is_whole(message.get_snapshot().get_metadata().index);
         // What isn't a record here would stop every machine that applies it.
         let is_record = |entry: &eraftpb::Entry| {
             let mut bytes = entry.data.as_slice();
@@ -88,6 +88,10 @@ impl Node {
         };
         if message.from == from.raft() && has_state && message.entries.iter().all(is_record) {
             self.log.replica.receive(message)?;
+            if is_snapshot {
+                // Now the log knows that it starts there, so no piece takes the copy's place.
+                self.advance()?;
+            }
         }
         Ok(())
     }

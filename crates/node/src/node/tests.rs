@@ -36,7 +36,7 @@ impl Machines {
         let members: BTreeSet<_> = (1..=count).map(NodeId).collect();
         let open = |&id: &NodeId| {
             let directory = TempDir::new().unwrap();
-            let config = config(id, &members, 1 << 20);
+            let config = config(id, &members);
             let mut node = Node::open(directory.path(), config).unwrap();
             node.set_time(NOW);
             (id, (node, directory))
@@ -61,35 +61,38 @@ impl Machines {
 
     /// Goes on until nobody has anything more to say or to write.
     fn settle(&mut self) {
-        loop {
-            let mut told = Vec::new();
-            let mut is_done = true;
-            for (&id, (node, _)) in &mut self.nodes {
-                let mut chores = Vec::from_iter(node.take_batch().unwrap());
-                for action in node.take_actions().unwrap() {
-                    match action {
-                        Action::Tell(to, message) => told.push((id, to, message)),
-                        Action::Answer(asker, answer) => self.answers.push((asker, answer)),
-                        Action::Do(chore) => chores.push(chore),
-                        Action::Forget(_)
-                        | Action::Claim(_)
-                        | Action::Call(_)
-                        | Action::Stop(_) => self.wanted.push((id, action)),
-                    }
-                }
-                chores.extend(node.take_batch().unwrap());
-                is_done &= chores.is_empty();
-                for chore in chores {
-                    node.did(chore.run());
-                }
-            }
-            if is_done && told.is_empty() {
-                return;
-            }
+        while let Some(told) = self.go_on() {
             for (from, to, message) in told {
-                self.node(to.0).receive(from, message);
+                if let Some((node, _)) = self.nodes.get_mut(&to) {
+                    node.receive(from, message);
+                }
             }
         }
+    }
+
+    /// Does what each machine wants done. Returns what they say, or None if all are done.
+    fn go_on(&mut self) -> Option<Vec<(NodeId, NodeId, Message)>> {
+        let mut told = Vec::new();
+        let mut is_done = true;
+        for (&id, (node, _)) in &mut self.nodes {
+            let mut chores = Vec::from_iter(node.take_batch().unwrap());
+            for action in node.take_actions().unwrap() {
+                match action {
+                    Action::Tell(to, message) => told.push((id, to, message)),
+                    Action::Answer(asker, answer) => self.answers.push((asker, answer)),
+                    Action::Do(chore) => chores.push(chore),
+                    Action::Forget(_) | Action::Claim(_) | Action::Call(_) | Action::Stop(_) => {
+                        self.wanted.push((id, action))
+                    }
+                }
+            }
+            chores.extend(node.take_batch().unwrap());
+            is_done &= chores.is_empty();
+            for chore in chores {
+                node.did(chore.run());
+            }
+        }
+        (!is_done || !told.is_empty()).then_some(told)
     }
 
     fn submit(&mut self, to: u16, record: Record) -> Asker {
@@ -167,7 +170,8 @@ impl Machines {
     }
 }
 
-fn config(id: NodeId, members: &BTreeSet<NodeId>, log: usize) -> Config {
+/// Takes a checkpoint whenever it can.
+fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
     Config {
         id,
         members: members.clone(),
@@ -175,7 +179,7 @@ fn config(id: NodeId, members: &BTreeSet<NodeId>, log: usize) -> Config {
             changes: 10 << 20,
             cache: 1 << 20,
         },
-        log,
+        log: 0,
         history: None,
         seed: [7; 32],
     }
@@ -363,9 +367,43 @@ fn a_snapshot_whose_state_is_not_here_is_not_taken() {
 }
 
 #[test]
+fn no_piece_takes_the_place_of_a_copy_that_the_log_will_start_after() {
+    let mut machines = Machines::new(3);
+    let away = machines.nodes.remove(&NodeId(2)).unwrap();
+    for id in 1..100 {
+        machines.ask(1, agent(id));
+    }
+    machines.nodes.insert(NodeId(2), away);
+    let is_snapshot = |message: &Message| matches!(&message.0, Word::Raft(it) if it.msg_type() == MessageType::MsgSnapshot);
+    let snapshot = (0..1_000).find_map(|_| {
+        machines.node(1).tick();
+        let mut found = None;
+        for (from, to, message) in machines.go_on()? {
+            if is_snapshot(&message) {
+                found = Some(message);
+            } else {
+                machines.node(to.0).receive(from, message);
+            }
+        }
+        found
+    });
+    let piece = Word::Piece {
+        record: RecordNumber(1_000),
+        place: 0,
+        bytes: vec![1],
+    };
+    let node = machines.node(2);
+    node.receive(NodeId(1), snapshot.unwrap());
+    node.receive(NodeId(1), Message(piece));
+    machines.settle();
+    let applied = machines.node(1).applied();
+    assert_eq!(machines.node(2).applied(), applied);
+}
+
+#[test]
 fn a_node_whose_disk_fails_has_to_be_opened_again() {
     let (directory, disk) = (TempDir::new().unwrap(), SimulatedDisk::default());
-    let config = || config(NodeId(1), &[NodeId(1)].into(), 0);
+    let config = || config(NodeId(1), &[NodeId(1)].into());
     let mut node = Node::open_simulated(directory.path(), &disk, config()).unwrap();
     let mut go_on = || -> Result<()> {
         node.tick();
