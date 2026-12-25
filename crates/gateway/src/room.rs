@@ -1,53 +1,97 @@
 //! Memory that all calls of a gateway share for longer answers.
+//!
+//! A call takes more as its answer grows, and gives all of it back at its end. Calls that each hold
+//! some could wait for each other for ever, so one at a time goes on without taking any. What all
+//! hold together is then at most the whole room and one longest answer.
 
-use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crate::line::Stop;
 
-/// How often a call that waits looks whether it was stopped.
-const LOOK: Duration = Duration::from_millis(500);
-
-/// Each call takes all that it may need at once, so that none waits for more while it holds some.
 pub(crate) struct Room {
-    left: Mutex<u64>,
-    freed: Condvar,
+    state: Mutex<State>,
+    changed: Condvar,
 }
 
-pub(crate) struct Taken<'a> {
+struct State {
+    left: u64,
+    /// Whether a call goes on beyond the room.
+    is_passed: bool,
+}
+
+/// What one call holds, until this is dropped.
+pub(crate) struct Share<'a> {
     room: &'a Room,
     bytes: u64,
+    is_beyond: bool,
 }
 
 impl Room {
     pub(crate) fn new(bytes: u64) -> Self {
         Self {
-            left: Mutex::new(bytes),
-            freed: Condvar::new(),
+            state: Mutex::new(State {
+                left: bytes,
+                is_passed: false,
+            }),
+            changed: Condvar::new(),
         }
     }
 
-    /// None if there is none until then, or if the call is stopped.
-    pub(crate) fn take(&self, bytes: u64, until: Instant, stop: &Stop) -> Option<Taken<'_>> {
-        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        while *left < bytes {
-            let time = until.saturating_duration_since(Instant::now());
-            if time.is_zero() || stop.is_stopped() {
-                return None;
-            }
-            let woken = self.freed.wait_timeout(left, time.min(LOOK));
-            left = woken.unwrap_or_else(PoisonError::into_inner).0;
+    pub(crate) fn share(&self) -> Share<'_> {
+        Share {
+            room: self,
+            bytes: 0,
+            is_beyond: false,
         }
-        *left -= bytes;
-        Some(Taken { room: self, bytes })
+    }
+
+    /// Has the calls that wait look again whether they are stopped.
+    pub(crate) fn wake(&self) {
+        // With the lock, this can't fall between a call's look and its wait.
+        let _state = self.state();
+        self.changed.notify_all();
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl Drop for Taken<'_> {
+impl Share<'_> {
+    /// Waits for up to `patience` if there is no room. False if there still is none then, or if
+    /// the call is stopped.
+    pub(crate) fn grow(&mut self, bytes: u64, patience: Duration, stop: &Stop) -> bool {
+        if self.is_beyond {
+            return true;
+        }
+        let has_to_wait =
+            |state: &mut State| state.left < bytes && state.is_passed && !stop.is_stopped();
+        let state = self.room.state();
+        let waited = self
+            .room
+            .changed
+            .wait_timeout_while(state, patience, has_to_wait);
+        let (mut state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        if state.left >= bytes {
+            state.left -= bytes;
+            self.bytes += bytes;
+        } else if state.is_passed {
+            return false;
+        } else {
+            state.is_passed = true;
+            self.is_beyond = true;
+        }
+        true
+    }
+}
+
+impl Drop for Share<'_> {
     fn drop(&mut self) {
-        let left = self.room.left.lock();
-        *left.unwrap_or_else(PoisonError::into_inner) += self.bytes;
-        self.room.freed.notify_all();
+        let mut state = self.room.state();
+        state.left += self.bytes;
+        state.is_passed &= !self.is_beyond;
+        self.room.changed.notify_all();
     }
 }
 
@@ -58,24 +102,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_waits_for_room_until_it_is_free_or_the_call_ends() {
+    fn one_call_at_a_time_goes_on_when_the_room_is_used_up() {
         let room = Room::new(10);
         let stop = Stop::default();
-        let late = Instant::now() + Duration::from_secs(20);
-        let taken = room.take(6, late, &stop).unwrap();
-        assert!(room.take(5, Instant::now(), &stop).is_none());
-        assert!(room.take(4, Instant::now(), &stop).is_some());
+        let long = Duration::from_secs(20);
+        let [mut first, mut second, mut third] = [(); 3].map(|()| room.share());
+        assert!(first.grow(5, Duration::ZERO, &stop));
+        assert!(second.grow(4, Duration::ZERO, &stop));
+        // The first needs more than is left, and then as much as it likes.
+        assert!(first.grow(2, Duration::ZERO, &stop));
+        assert!(first.grow(100, Duration::ZERO, &stop));
+        assert!(!second.grow(2, Duration::from_millis(1), &stop));
+        assert!(second.grow(1, Duration::ZERO, &stop));
         thread::scope(|scope| {
-            let waiting = scope.spawn(|| room.take(5, late, &stop).is_some());
-            drop(taken);
+            let waiting = scope.spawn(|| second.grow(6, long, &stop));
+            assert!(!waiting.is_finished());
+            drop(first);
             assert!(waiting.join().unwrap());
         });
-        let _taken = room.take(10, late, &stop).unwrap();
-        thread::scope(|scope| {
-            let waiting = scope.spawn(|| room.take(5, late, &stop).is_none());
-            stop.stop();
-            assert!(waiting.join().unwrap());
-        });
-        assert!(Instant::now() < late);
+        // Five are free again, and the second goes on beyond the room.
+        assert!(!third.grow(6, Duration::ZERO, &stop));
+        assert!(third.grow(5, Duration::ZERO, &stop));
+        drop((second, third));
+        let state = room.state();
+        assert_eq!((state.left, state.is_passed), (10, false));
     }
 }

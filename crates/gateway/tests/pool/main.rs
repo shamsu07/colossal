@@ -5,14 +5,15 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::process::{self, Command};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Barrier, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId};
 use colossal_gateway::testing::{KEY, Provider, Then, call_to, response};
-use colossal_gateway::{Answer, News, Pool, Setup};
+use colossal_gateway::{Answer, News, Patience, Pool, Setup};
 use rustix::event::{Timespec, poll};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 mod cost;
 
@@ -26,6 +27,16 @@ fn pool(idle: Duration) -> Pool {
     });
     assert_eq!(pool.gateway(OWNER, || NAME).unwrap(), NAME);
     pool
+}
+
+/// Lets this process have a connection for each call as well.
+fn open_more_files() {
+    let files = getrlimit(Resource::Nofile);
+    let more = Rlimit {
+        current: Some(files.maximum.map_or(4_096, |most| most.min(4_096))),
+        ..files
+    };
+    setrlimit(Resource::Nofile, more).unwrap();
 }
 
 /// A pool whose gateway is there, so that what comes next for it is its end after a minute.
@@ -195,4 +206,38 @@ fn a_locked_gateway_resolves_names() {
         matches!(evidence, Some(Evidence::Answered { .. })),
         "{evidence:?}"
     );
+}
+
+/// Together they need more than twice the memory that the gateway has for long answers.
+#[test]
+fn many_long_answers_at_once_all_arrive() {
+    const CALLS: u16 = 200;
+    open_more_files();
+    let body = "x".repeat(1_000_000);
+    let answer = response(200, "", &body);
+    let all_open = Barrier::new(usize::from(CALLS));
+    let provider = Provider::new(move |_, stream| {
+        all_open.wait();
+        stream.write_all(answer.as_bytes()).unwrap();
+        Then::Close
+    });
+    let mut pool = pool(Duration::from_mins(1));
+    for place in 0..CALLS {
+        let mut call = call_to(&format!("http://{}", provider.address), place);
+        call.patience = Patience::default();
+        pool.send(NAME, call);
+    }
+    let mut answers = 0;
+    while answers < CALLS {
+        for news in wait(&mut pool) {
+            match news {
+                News::Piece(_) => {}
+                News::Settled(_, Evidence::Answered { answer, .. }) => {
+                    assert!(answer.len() > body.len());
+                    answers += 1;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 }

@@ -1,9 +1,6 @@
 //! What many open calls take.
 
-use std::sync::{Arc, Barrier};
-
-use colossal_gateway::Patience;
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use std::sync::Arc;
 
 use super::*;
 
@@ -22,16 +19,6 @@ fn gateway() -> (u64, usize) {
         ps(&["-M", "-p", id]).lines().count() - 1
     };
     (memory.trim().parse().unwrap(), threads)
-}
-
-/// Lets this process have a connection for each call as well.
-fn open_more_files() {
-    let files = getrlimit(Resource::Nofile);
-    let more = Rlimit {
-        current: Some(files.maximum.map_or(4_096, |most| most.min(4_096))),
-        ..files
-    };
-    setrlimit(Resource::Nofile, more).unwrap();
 }
 
 #[test]

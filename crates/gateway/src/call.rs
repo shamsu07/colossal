@@ -6,7 +6,6 @@
 
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Instant;
 
 use colossal_core::{Attempt, CallName, Evidence, Millis, Money, Sending, Terms, Time};
 use serde::{Deserialize, Serialize};
@@ -19,7 +18,7 @@ use crate::answer::{Answer, Refusal, Response};
 use crate::line::{Line, Lines, Patience, Route, Stop, is_forbidden};
 use crate::price::Meter;
 use crate::request::{Method, Request};
-use crate::room::{Room, Taken};
+use crate::room::{Room, Share};
 use crate::tool::Tool;
 
 #[cfg(test)]
@@ -60,7 +59,7 @@ const TURNED_AWAY: [u16; 3] = [429, 503, 529];
 
 const KEY_AGAINST_DOUBLES: &str = "idempotency-key";
 
-/// Answers up to this many bytes don't count towards the memory that calls share.
+/// The first bytes of an answer, which don't count towards the memory that calls share.
 const SHORT: usize = 256 << 10;
 /// Enough for eight of the longest answers.
 const SHARED: u64 = 64 << 20;
@@ -79,14 +78,14 @@ impl Caller {
         }
     }
 
-    /// `tell` gets the pieces of a good answer's body as they come. A long answer holds its share of
-    /// the memory until what is returned with it is dropped.
+    /// `tell` gets the pieces of a good answer's body as they come. An answer holds its share of the
+    /// memory until what is returned with it is dropped.
     pub(crate) fn make(
         &self,
         call: &Call,
         stop: &Stop,
         tell: impl Fn(Piece),
-    ) -> (Evidence, Option<Taken<'_>>) {
+    ) -> (Evidence, Option<Share<'_>>) {
         let request = match check(call) {
             Ok(request) => request,
             Err(refusal) => return (refused(refusal), None),
@@ -113,14 +112,20 @@ impl Caller {
         };
         let goes_on = stop.let_go();
         match heard {
-            Ok((response, taken)) if goes_on => {
+            Ok((response, share)) if goes_on => {
                 self.lines.keep(line);
-                (answered(call, response), taken)
+                (answered(call, response), Some(share))
             }
             // The end of an answer may be only that of the connection.
             Ok(_) => (Evidence::Lost, None),
             Err(evidence) => (evidence, None),
         }
+    }
+
+    /// Ends a call that another thread makes.
+    pub(crate) fn stop(&self, stop: &Stop) {
+        stop.stop();
+        self.room.wake();
     }
 
     fn hear(
@@ -129,8 +134,7 @@ impl Caller {
         response: http::Response<Body>,
         stop: &Stop,
         tell: impl Fn(Piece),
-    ) -> Result<(Response, Option<Taken<'_>>), Evidence> {
-        let until = Instant::now() + call.patience.silence;
+    ) -> Result<(Response, Share<'_>), Evidence> {
         let (head, body) = response.into_parts();
         let status = head.status.as_u16();
         if call.terms.sending != Sending::Once && TURNED_AWAY.contains(&status) {
@@ -143,7 +147,7 @@ impl Caller {
         let mut buffer = [0; 16 << 10];
         let mut scrubber = call.tool.scrubber();
         let mut whole = Vec::new();
-        let mut taken = None;
+        let mut share = self.room.share();
         loop {
             let read = reader.read(&mut buffer).map_err(|_| Evidence::Lost)?;
             let bytes = match read {
@@ -154,10 +158,9 @@ impl Caller {
             if length(len) > call.terms.room {
                 return Err(too_long(call));
             }
-            if len > SHORT && taken.is_none() {
-                let most = call.terms.room.min(SHARED);
-                let share = self.room.take(most, until, stop);
-                taken = Some(share.ok_or(Evidence::Lost)?);
+            let more = length(len.saturating_sub(whole.len().max(SHORT)));
+            if !share.grow(more, call.patience.silence, stop) {
+                return Err(Evidence::Lost);
             }
             if head.status.is_success() && !bytes.is_empty() {
                 tell(Piece {
@@ -176,7 +179,7 @@ impl Caller {
             headers: headers(&call.tool, &head.headers),
             body: whole,
         };
-        Ok((response, taken))
+        Ok((response, share))
     }
 }
 

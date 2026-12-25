@@ -104,7 +104,7 @@ impl Gateway {
         // It may just have ended.
         let stop = self.calls().get(&attempt).cloned();
         if let Some(stop) = stop {
-            stop.stop();
+            self.caller.stop(&stop);
         }
     }
 
@@ -114,8 +114,9 @@ impl Gateway {
 
     /// Waits while the node is behind, and with it the call.
     fn report(&self, report: &Report) {
-        let frame = wire::encode(report);
         let mut node = self.node.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another copy of the answer, so only one at a time.
+        let frame = wire::encode(report);
         // If the node is gone, `serve` finds out.
         let _ = node.write_all(&frame);
     }
