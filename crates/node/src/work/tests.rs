@@ -1,9 +1,9 @@
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
-use colossal_core::testing::scripts::{HOME, Script, TOP, booker, picky, thinker};
+use colossal_core::testing::scripts::{CODE, HOME, Script, booker, groundwork, picky, thinker};
 use colossal_core::testing::{self, State};
 use colossal_core::{
-    Agent, AgentId, CallState, Caller, CodeVersion, Digest, Entry, Evidence, Key, Limits, Micros,
-    Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId, Row, Seed, apply,
+    Agent, AgentChange, AgentId, CallState, Caller, Command, Digest, Entry, Evidence, Key, Limits,
+    Micros, Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId, Row, Seed, apply,
 };
 
 use super::*;
@@ -33,22 +33,10 @@ impl Desk {
             tick: 0,
             script,
         };
-        for (id, parent) in [(TOP, None), (HOME, Some(TOP))] {
-            let limits = Limits::NONE;
-            desk.apply(Record::MakeBoundary { id, parent, limits });
+        for command in groundwork(Limits::NONE) {
+            desk.ask(command);
         }
         desk
-    }
-
-    fn request(&self, nonce: u64) -> Request {
-        Request {
-            caller: Caller(1),
-            id: RequestId {
-                made: self.time,
-                nonce,
-            },
-            digest: Digest([0; 32]),
-        }
     }
 
     fn with_agent(mut self, text: &str) -> Self {
@@ -57,20 +45,33 @@ impl Desk {
     }
 
     fn make(&mut self, id: u64, text: &str) {
-        let request = self.request(id);
-        let new = NewAgent {
+        self.ask(Command::MakeAgent(NewAgent {
             id: AgentId(id.into()),
             boundary: HOME,
-            code: CodeVersion(1),
+            code: CODE,
             text: text.into(),
-        };
-        self.apply(Record::MakeAgent { request, new });
+        }));
     }
 
     fn send(&mut self, text: &str) {
-        let request = self.request(1_000 + self.records);
         let (to, text) = (AgentId(1), text.into());
-        self.apply(Record::Message { request, to, text });
+        self.ask(Command::Message { to, text });
+    }
+
+    fn change(&mut self, agent: AgentRef, change: AgentChange) {
+        self.ask(Command::Agent { agent, change });
+    }
+
+    fn ask(&mut self, command: Command) {
+        let request = Request {
+            caller: Caller(1),
+            id: RequestId {
+                made: self.time,
+                nonce: self.records,
+            },
+            digest: Digest([0; 32]),
+        };
+        self.apply(Record::Outside { request, command });
     }
 
     fn apply(&mut self, record: Record) {
@@ -81,7 +82,7 @@ impl Desk {
             time: self.time,
             record,
         };
-        let tasks = apply(&mut self.rows, entry).unwrap_or_default();
+        let tasks = apply(&mut self.rows, entry).unwrap_or_default().tasks;
         self.work.applied(&self.rows, news, &tasks).unwrap();
         self.check();
     }
@@ -203,10 +204,7 @@ fn a_job_whose_turn_a_person_ends_is_forgotten_and_what_it_did_ignored() {
     desk.send("b");
     let job = desk.take_job().unwrap();
     let (agent, _) = desk.agent();
-    desk.apply(Record::EndTurn {
-        agent,
-        turn: job.run.next.turn,
-    });
+    desk.change(agent, AgentChange::EndTurn(job.run.next.turn));
     assert_eq!(desk.work.take_actions().len(), 1);
     desk.ran(job.id, desk.step(&job));
     assert_eq!(desk.work.take_records(), []);
@@ -222,10 +220,7 @@ fn a_step_that_comes_too_late_is_followed_by_the_one_that_is_next() {
     desk.ran(job.id, desk.step(&job));
     let late = desk.work.take_records();
     let (agent, _) = desk.agent();
-    desk.apply(Record::EndTurn {
-        agent,
-        turn: job.run.next.turn,
-    });
+    desk.change(agent, AgentChange::EndTurn(job.run.next.turn));
     assert_eq!(desk.take_job(), None, "the late record is still under way");
     for record in late {
         desk.apply(record);
@@ -244,7 +239,7 @@ fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
         assert!(head.held.is_some());
         desk.send("b");
         assert_eq!(desk.take_job(), None);
-        desk.apply(Record::Resume { agent });
+        desk.change(agent, AgentChange::Resume);
         assert!(desk.take_job().is_some());
     }
 }
@@ -362,10 +357,14 @@ fn a_call_that_is_over_is_not_claimed() {
 #[test]
 fn ticks_come_one_at_a_time_as_long_as_something_is_due() {
     let mut desk = Desk::new(picky);
-    let agents = 2 * u64::try_from(DUE_IN_TICK).unwrap() + 1;
-    for id in 0..agents {
+    let limits = Command::SetLimits {
+        id: HOME,
+        limits: Limits::NONE,
+    };
+    // Each request is forgotten after a while.
+    for _ in 0..=2 * DUE_IN_TICK {
         desk.time = desk.time.after(Millis(1));
-        desk.make(id, "a");
+        desk.ask(limits.clone());
     }
     let first = desk.work.next_wake();
     assert_eq!(first, next_wake(&desk.rows).unwrap());

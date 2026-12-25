@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use colossal_core::testing::{History, State, assert_same, check, check_named_state};
 use colossal_core::{
-    Agent, AgentRef, Attempt, BoundaryId, Caller, Entry, Error, Evidence, Key, Part, Record,
-    RecordNumber, Refusal, Request, RequestId, Row, Rows, Sending, Task, apply,
+    Agent, AgentRef, Attempt, BoundaryId, Caller, Command, Entry, Error, Evidence, Key, NewAgent,
+    Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending, Task, apply,
 };
+use colossal_node::Submission;
 
 /// The rows are kept for so many records back, for machines that lag behind.
 const KEPT: usize = 200;
@@ -62,13 +63,15 @@ impl Truth {
 
     /// Someone heard that this record was refused. If a copy of it was accepted all the same, that
     /// was later.
-    pub(crate) fn check_refused(&self, record: &Record, refusal: Refusal) {
+    pub(crate) fn check_refused(&self, submission: Submission, refusal: Refusal) {
+        let Submission { request, command } = submission;
+        let record = Record::Outside { request, command };
         let is_this = |(_, (entry, result)): &(&RecordNumber, &(Entry, _))| {
-            entry.record == *record && *result == Err(refusal)
+            entry.record == record && *result == Err(refusal)
         };
         let refused = self.entries.iter().find(is_this);
         let (refused, _) = refused.expect("a record says so");
-        let accepted = request(record).and_then(|(it, _)| self.accepted.get(&(it.caller, it.id)));
+        let accepted = self.accepted.get(&(request.caller, request.id));
         let is_forgotten = refusal == Refusal::RequestExpired;
         assert!(
             is_forgotten || accepted.is_none_or(|accepted| accepted > refused),
@@ -100,26 +103,25 @@ impl Truth {
         let mut after = State::clone(&before);
         let result = apply(&mut after, entry.clone());
         let result = match result {
-            Ok(tasks) => {
-                self.note(&after, &tasks);
+            Ok(applied) => {
+                self.note(&after, &applied.tasks);
                 Ok(())
             }
             Err(Error::Refused(refusal)) => Err(refusal),
             Err(Error::Rows(error)) => panic!("{entry:?}: {error}"),
         };
-        if result.is_ok()
-            && let Some((request, text)) = request(&entry.record)
-        {
-            let twice = self.accepted.insert((request.caller, request.id), number);
-            assert_eq!(twice, None, "{request:?} was accepted twice");
-            self.texts.insert(text.to_vec(), number);
-        }
-        if let (Record::Settle { attempt, evidence }, Ok(())) = (&entry.record, &result) {
-            match evidence {
-                Evidence::Lost if is_once(&before, *attempt) => self.lost.push(*attempt),
-                Evidence::NotDone { .. } => drop(self.denied.insert(*attempt)),
-                Evidence::Lost | Evidence::Answered { .. } | Evidence::Failed { .. } => {}
+        match (&entry.record, &result) {
+            (Record::Outside { request, command }, Ok(())) => {
+                let twice = self.accepted.insert((request.caller, request.id), number);
+                assert_eq!(twice, None, "{request:?} was accepted twice");
+                self.note_command(command, number);
             }
+            (Record::Settle { attempt, evidence }, Ok(()))
+                if *evidence == Evidence::Lost && is_once(&before, *attempt) =>
+            {
+                self.lost.push(*attempt);
+            }
+            _ => {}
         }
         check(&after);
         self.history.note(&before, &after);
@@ -128,6 +130,20 @@ impl Truth {
         self.states.insert(number, Rc::new(after));
         if self.states.len() > KEPT {
             self.states.pop_first();
+        }
+    }
+
+    fn note_command(&mut self, command: &Command, number: RecordNumber) {
+        match command {
+            Command::MakeAgent(NewAgent { text, .. }) | Command::Message { text, .. } => {
+                self.texts.insert(text.clone(), number);
+            }
+            Command::Settle { attempt, evidence } => {
+                if matches!(evidence, Evidence::NotDone { .. }) {
+                    self.denied.insert(*attempt);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -155,7 +171,14 @@ impl Truth {
             let what = match (&entry.record, result) {
                 (_, Err(_)) => "refused",
                 (Record::Step(_), _) => "steps",
-                (Record::Settle { evidence, .. }, _) => match evidence {
+                (
+                    Record::Settle { evidence, .. }
+                    | Record::Outside {
+                        command: Command::Settle { evidence, .. },
+                        ..
+                    },
+                    _,
+                ) => match evidence {
                     Evidence::Answered { .. } => "answered",
                     Evidence::Failed { .. } => "failed",
                     Evidence::Lost => "lost",
@@ -181,7 +204,7 @@ impl Truth {
                     assert_eq!(open, (0, 0, 0), "{agent} waits");
                     self.check_order(&state, *agent);
                 }
-                (Key::Boundary(id), Row::Boundary(boundary)) => {
+                (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) => {
                     for tally in boundary.spending {
                         assert_eq!(tally.held.0, 0, "{id} never got it back");
                     }
@@ -219,15 +242,6 @@ impl Truth {
                 );
             }
         }
-    }
-}
-
-/// What a record that begins something new asks for.
-pub(crate) fn request(record: &Record) -> Option<(&Request, &[u8])> {
-    match record {
-        Record::MakeAgent { request, new } => Some((request, &new.text)),
-        Record::Message { request, text, .. } => Some((request, text)),
-        _ => None,
     }
 }
 

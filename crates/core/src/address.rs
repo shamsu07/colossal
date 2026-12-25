@@ -24,7 +24,8 @@ pub struct Address {
 }
 
 /// Where a request goes: an address in full, and what follows its `?`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RequestAddress {
     address: Address,
     query: Option<String>,
@@ -44,7 +45,7 @@ enum Host {
 }
 
 /// What is wrong with an address, in words for the author of the code that wrote it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 pub enum BadAddress {
     #[error("the address is over 8 KB long")]
     TooLong,
@@ -75,6 +76,22 @@ impl Address {
             rest.is_empty() || rest.starts_with('/') || self.path.ends_with('/')
         });
         is_same_server && is_below
+    }
+}
+
+impl RequestAddress {
+    /// The scheme, host and port, as in `https://api.example.com`.
+    pub fn server(&self) -> String {
+        let server = Address {
+            path: String::new(),
+            ..self.address.clone()
+        };
+        server.to_string()
+    }
+
+    /// From the first `/` on, without the query.
+    pub fn path(&self) -> &str {
+        &self.address.path
     }
 }
 
@@ -242,8 +259,22 @@ impl TryFrom<String> for Address {
     }
 }
 
+impl TryFrom<String> for RequestAddress {
+    type Error = BadAddress;
+
+    fn try_from(text: String) -> Result<Self, BadAddress> {
+        text.parse()
+    }
+}
+
 impl From<Address> for String {
     fn from(address: Address) -> Self {
+        address.to_string()
+    }
+}
+
+impl From<RequestAddress> for String {
+    fn from(address: RequestAddress) -> Self {
         address.to_string()
     }
 }

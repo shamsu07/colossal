@@ -10,9 +10,10 @@ use crate::call::{Call, CallState, Wait, WaitOn};
 use crate::changes::Changes;
 use crate::error::{Breach, Level, Refusal, Result};
 use crate::event::{Event, Message, Outcome, Queued, length};
-use crate::ids::{AgentRef, CallName, EffectId, Name};
+use crate::ids::{AgentRef, CallName, EffectId, Name, Place};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Key, Part, Rows, read, read_known};
+use crate::rows::{Rows, read, read_known};
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -138,7 +139,7 @@ impl Changes<'_> {
         let wait: Wait = read_known(self, &row(name))?;
         let more = room - wait.room;
         if state::agent(self, name.agent)?.owed + more > limits::OWED
-            || self.crowded(name.agent, more)?.is_some()
+            || self.crowded(Place::Agent(name.agent), more)?.is_some()
         {
             return Ok(false);
         }

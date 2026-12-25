@@ -13,8 +13,9 @@ use crate::boundary::Boundary;
 use crate::error::{Refusal, Result};
 use crate::event::{Queued, length};
 use crate::ids::{AgentRef, BoundaryId, Micros, Money, Name, StepNumber, Time};
+use crate::key::{Key, Part, Section};
 use crate::limits;
-use crate::rows::{Key, Part, Rows, merge, read, read_known, walk_agent};
+use crate::rows::{Rows, merge, read, read_known, walk_agent};
 
 /// An agent that others say is there. It may have ended.
 pub(crate) fn agent(rows: &dyn Rows, agent: AgentRef) -> io::Result<Agent> {
@@ -38,7 +39,7 @@ pub(crate) fn levels(
     let mut levels = Vec::new();
     let mut next = Some(boundary);
     while let Some(id) = next {
-        let boundary: Boundary = read_known(rows, &Key::Boundary(id))?;
+        let boundary: Boundary = read_known(rows, &Key::Boundary(id, Section::Head))?;
         next = boundary.parent;
         levels.push((id, boundary));
     }

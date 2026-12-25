@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{HOME, ROOM, TOP};
-use colossal_core::testing::{ADDRESSES, Dice, Provider};
+use colossal_core::testing::scripts::{HOME, PROVIDER, ROOM, groundwork, provider};
+use colossal_core::testing::{ADDRESSES, Dice, Provider, State};
 use colossal_core::{
-    AgentId, AgentRef, Attempt, CallName, CallState, Caller, CodeVersion, Digest, HoldCause, Key,
-    Limits, Money, NewAgent, Part, Record, RecordNumber, Request, RequestId, Row, Stage, Time,
-    WaitOn,
+    AgentChange, AgentId, AgentRef, Attempt, CallName, CallState, Caller, CodeVersion, Command,
+    Digest, Key, Limits, Money, NewAgent, Part, Record, RecordNumber, Request, RequestId, Row,
+    Section, Sending, Stage, Time, Tool, WaitOn,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -29,29 +29,23 @@ pub(crate) struct People {
     /// The questions that wait for an answer, with the machine that has them.
     open: BTreeMap<Asker, (NodeId, Question)>,
     /// What has to be asked again.
-    again: Vec<Record>,
+    again: Vec<Submission>,
     /// What has to be there before anything else, the last first.
-    first: Vec<Record>,
+    first: Vec<Command>,
 }
 
 enum Question {
-    Submit(Box<Record>),
+    Submit(Box<Submission>),
     /// It has to show at least the records through this one.
     Read(RecordNumber),
 }
 
 impl People {
-    /// The boundaries come first. Without them there are no agents.
+    /// Agents need boundaries, tools and programs.
     pub(crate) fn begin(&mut self, dice: &mut Dice) {
-        let tight = dice.roll(2) == 0;
-        let boundaries = [
-            (TOP, None, Limits::NONE),
-            (HOME, Some(TOP), if tight { TIGHT } else { Limits::NONE }),
-            (ROOM, Some(HOME), Limits::NONE),
-        ];
-        for (id, parent, limits) in boundaries.into_iter().rev() {
-            self.first.push(Record::MakeBoundary { id, parent, limits });
-        }
+        let is_tight = dice.roll(2) == 0;
+        self.first = groundwork(if is_tight { TIGHT } else { Limits::NONE });
+        self.first.reverse();
     }
 
     pub(crate) fn have_begun(&self) -> bool {
@@ -59,14 +53,15 @@ impl People {
     }
 
     /// The next of the first things, once the one before is there.
-    pub(crate) fn begin_next(&mut self) -> Option<Record> {
+    pub(crate) fn begin_next(&mut self) -> Option<Command> {
         self.are_done().then(|| self.first.pop())?
     }
 
     /// Asks for room for whatever still waits for some.
-    pub(crate) fn raise_limits(&mut self) {
+    pub(crate) fn raise_limits(&mut self, now: Time) {
         let (id, limits) = (HOME, Limits::NONE);
-        self.again.push(Record::SetLimits { id, limits });
+        let submission = self.word(Command::SetLimits { id, limits }, now);
+        self.again.push(submission);
     }
 
     /// Whether nobody waits for anything.
@@ -76,14 +71,35 @@ impl People {
 
     /// Asks this machine for whatever has to be asked again, in the order in which it came up.
     pub(crate) fn ask_again(&mut self, machine: NodeId, node: &mut Node) {
-        for record in std::mem::take(&mut self.again) {
-            self.submit(machine, node, record);
+        for submission in std::mem::take(&mut self.again) {
+            self.submit(machine, node, submission);
         }
     }
 
-    pub(crate) fn submit(&mut self, machine: NodeId, node: &mut Node, record: Record) {
-        let asker = self.open(machine, Question::Submit(Box::new(record.clone())));
-        node.submit(asker, Submission::try_from(record).unwrap());
+    /// Asks this machine for something new.
+    pub(crate) fn ask(&mut self, machine: NodeId, node: &mut Node, command: Command, now: Time) {
+        let submission = self.word(command, now);
+        self.submit(machine, node, submission);
+    }
+
+    fn word(&mut self, command: Command, now: Time) -> Submission {
+        self.requests += 1;
+        let mut digest = [0; 32];
+        digest[..8].copy_from_slice(&self.requests.to_be_bytes());
+        let request = Request {
+            caller: Caller(1),
+            id: RequestId {
+                made: now,
+                nonce: self.requests,
+            },
+            digest: Digest(digest),
+        };
+        Submission { request, command }
+    }
+
+    fn submit(&mut self, machine: NodeId, node: &mut Node, submission: Submission) {
+        let asker = self.open(machine, Question::Submit(Box::new(submission.clone())));
+        node.submit(asker, submission);
     }
 
     pub(crate) fn read(&mut self, machine: NodeId, node: &mut Node, truth: &Truth) {
@@ -102,15 +118,15 @@ impl People {
     pub(crate) fn hang_up(&mut self, machine: NodeId) {
         let is_its = |_: &Asker, (at, _): &mut (NodeId, Question)| *at == machine;
         for (_, (_, question)) in self.open.extract_if(.., is_its) {
-            if let Question::Submit(record) = question {
-                self.again.push(*record);
+            if let Question::Submit(submission) = question {
+                self.again.push(*submission);
             }
         }
     }
 
     pub(crate) fn hear(&mut self, asker: Asker, answer: Answer, node: &Node, truth: &Truth) {
         let (_, question) = self.open.remove(&asker).expect("one answer to a question");
-        let record = match question {
+        let submission = match question {
             Question::Read(floor) => {
                 assert!(matches!(answer, Answer::Current | Answer::AskAgain));
                 let is_new = node.applied() >= floor;
@@ -120,54 +136,67 @@ impl People {
                 );
                 return;
             }
-            Question::Submit(record) => *record,
+            Question::Submit(submission) => *submission,
         };
         match answer {
             Answer::Done(number) => {
                 let (entry, result) = truth.entry(number);
+                let Submission { request, command } = submission;
+                let record = Record::Outside { request, command };
                 assert_eq!((&entry.record, result), (&record, &Ok(())));
             }
-            Answer::Refused(refusal) => truth.check_refused(&record, refusal),
-            Answer::Busy | Answer::AskAgain => self.again.push(record),
+            Answer::Refused(refusal) => truth.check_refused(submission, refusal),
+            Answer::Busy | Answer::AskAgain => self.again.push(submission),
             Answer::Current => panic!("nobody asked to read"),
         }
     }
 
     /// Something new that someone wants.
-    pub(crate) fn wish(&mut self, now: Time, truth: &Truth, dice: &mut Dice) -> Option<Record> {
-        if dice.roll(4) == 0 {
-            return meddle(truth, dice);
-        }
-        self.requests += 1;
-        let mut digest = [0; 32];
-        digest[..8].copy_from_slice(&self.requests.to_be_bytes());
-        let request = Request {
-            caller: Caller(1),
-            id: RequestId {
-                made: now,
-                nonce: self.requests,
-            },
-            digest: Digest(digest),
-        };
+    pub(crate) fn wish(&self, truth: &Truth, dice: &mut Dice) -> Option<Command> {
         let text = format!("from outside {}", self.requests).into_bytes();
         let id = AgentId(dice.roll(ADDRESSES).into());
-        Some(if dice.roll(3) == 0 {
-            let new = NewAgent {
+        let code = dice.pick(&programs(&truth.state()));
+        let boundary = dice.pick(&[HOME, HOME, ROOM]);
+        let name = dice.pick(&[PROVIDER, "other"]).into();
+        Some(match dice.roll(32) {
+            0..8 => return meddle(truth, code, dice),
+            8..14 => Command::MakeAgent(NewAgent {
                 id,
-                boundary: HOME,
-                code: CodeVersion(1),
+                boundary,
+                code,
                 text,
-            };
-            Record::MakeAgent { request, new }
-        } else {
-            let to = id;
-            Record::Message { request, to, text }
+            }),
+            14 => Command::AddProgram {
+                boundary,
+                start: Digest([0; 32]),
+                text,
+            },
+            15 => Command::RemoveProgram { boundary, code },
+            16 => Command::PutTool {
+                boundary,
+                name,
+                tool: Tool {
+                    sending: dice.pick(&[Sending::Repeat, Sending::Repeat, Sending::Once]),
+                    ..provider()
+                },
+            },
+            17 => Command::RemoveTool { boundary, name },
+            _ => Command::Message { to: id, text },
         })
     }
 }
 
+/// All that there are, and one that never was.
+fn programs(state: &State) -> Vec<CodeVersion> {
+    let programs = state.keys().filter_map(|key| match key {
+        Key::Boundary(_, Section::Program(code)) => Some(*code),
+        _ => None,
+    });
+    programs.chain([CodeVersion(0)]).collect()
+}
+
 /// What a person may do to an agent at any time.
-fn meddle(truth: &Truth, dice: &mut Dice) -> Option<Record> {
+fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> {
     let state = truth.state();
     let agents: Vec<_> = state
         .iter()
@@ -182,23 +211,18 @@ fn meddle(truth: &Truth, dice: &mut Dice) -> Option<Record> {
         return None;
     }
     let (agent, turn, stage) = agents[usize::try_from(dice.roll(agents.len() as u64)).unwrap()];
-    Some(match dice.roll(24) {
-        0 => Record::End { agent },
-        1..6 => {
-            let cause = HoldCause::ByPerson;
-            Record::Hold { agent, cause }
-        }
-        6..12 => Record::Upgrade {
-            agent,
-            code: CodeVersion(1 + dice.roll(3)),
-        },
+    let change = match dice.roll(24) {
+        0 => AgentChange::End,
+        1..6 => AgentChange::Hold,
+        6..12 => AgentChange::Upgrade(code),
         _ if matches!(stage, Stage::Ended) => return None,
-        _ => Record::EndTurn { agent, turn },
-    })
+        _ => AgentChange::EndTurn(turn),
+    };
+    Some(Command::Agent { agent, change })
 }
 
 /// What agents and calls wait for a person to do.
-pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Record> {
+pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Command> {
     let state = truth.state();
     let chores = state.iter().filter_map(|(key, row)| {
         let Key::Agent(agent, part) = key else {
@@ -209,14 +233,17 @@ pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Record> {
     chores.collect()
 }
 
-fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option<Record> {
+fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option<Command> {
     match (part, row) {
-        (Part::Head, Row::Agent(head)) if head.held.is_some() => Some(Record::Resume { agent }),
+        (Part::Head, Row::Agent(head)) if head.held.is_some() => {
+            let change = AgentChange::Resume;
+            Some(Command::Agent { agent, change })
+        }
         (Part::Wait(effect), Row::Wait(wait)) if matches!(wait.on, WaitOn::Person(_)) => {
             let effect = *effect;
             let question = CallName { agent, effect };
             let text = b"yes".to_vec();
-            Some(Record::Answer { question, text })
+            Some(Command::Answer { question, text })
         }
         (Part::Call(effect), Row::Call(call))
             if matches!(call.state, CallState::Unknown { .. }) =>
@@ -229,7 +256,7 @@ fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option
                 number: call.attempt,
             };
             let evidence = provider.look_up(attempt);
-            Some(Record::Settle { attempt, evidence })
+            Some(Command::Settle { attempt, evidence })
         }
         _ => None,
     }

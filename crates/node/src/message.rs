@@ -17,7 +17,7 @@ pub(crate) enum Word {
     /// For the leader. The number is the sender's name for its question.
     Submit {
         number: u64,
-        submission: Submission,
+        submission: Box<Submission>,
     },
     Read {
         number: u64,
@@ -103,7 +103,6 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
-    use colossal_core::Record;
 
     use super::*;
 
@@ -129,26 +128,5 @@ mod tests {
         }
         assert_eq!(Message::decode(&[]), Err(Unreadable));
         assert_eq!(Message::decode(&[7]), Err(Unreadable));
-    }
-
-    #[test]
-    fn a_machine_cannot_pass_on_what_nobody_outside_may_say() {
-        #[derive(Serialize)]
-        enum Forged {
-            Submit { number: u64, submission: Record },
-        }
-        let forge = |submission| {
-            let forged = Forged::Submit {
-                number: 1,
-                submission,
-            };
-            postcard::to_extend(&forged, vec![OTHER]).unwrap()
-        };
-        assert_eq!(Message::decode(&forge(Record::Tick)), Err(Unreadable));
-        let agent = colossal_core::AgentRef {
-            id: colossal_core::AgentId(1),
-            birth: RecordNumber(1),
-        };
-        assert!(Message::decode(&forge(Record::End { agent })).is_ok());
     }
 }

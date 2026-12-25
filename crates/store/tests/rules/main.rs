@@ -24,10 +24,16 @@ mod limits;
 mod mail;
 #[path = "../../../core/tests/rules/moves.rs"]
 mod moves;
+#[path = "../../../core/tests/rules/programs.rs"]
+mod programs;
 #[path = "../../../core/tests/rules/random.rs"]
 mod random;
+#[path = "../../../core/tests/rules/replies.rs"]
+mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
+#[path = "../../../core/tests/rules/tools.rs"]
+mod tools;
 #[path = "../../../core/tests/rules/turns.rs"]
 mod turns;
 #[path = "../../../core/tests/rules/world.rs"]

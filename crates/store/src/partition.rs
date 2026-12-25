@@ -1,4 +1,4 @@
-use colossal_core::{AgentId, Due, Key, Record, Task};
+use colossal_core::{AgentId, Command, Due, Key, Record, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -14,7 +14,7 @@ pub struct OwnerCount(pub u32);
 impl Partition {
     pub(crate) const COUNT: usize = 65;
 
-    /// Boundaries, receipts and the clock.
+    /// Boundaries with all that is theirs, receipts and the clock.
     pub const SHARED: Self = Self(0);
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -44,7 +44,7 @@ impl Partition {
 
     pub(crate) fn of_key(key: &Key) -> Self {
         match key {
-            Key::Clock | Key::Boundary(_) | Key::Request(..) => Self::SHARED,
+            Key::Clock | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
             Key::Address(id) => Self::of(*id),
             Key::Agent(agent, _) => Self::of(agent.id),
             Key::Task(task) => Self::of_task(task),
@@ -62,6 +62,8 @@ impl Partition {
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)
                 | Due::End(agent)
+                | Due::GiveUp(agent, _)
+                | Due::DropReply(agent, _)
                 | Due::Erase(agent) => agent,
                 Due::Retry(call) => &call.agent,
             },
@@ -71,19 +73,28 @@ impl Partition {
 
     pub(crate) fn of_record(record: &Record) -> Self {
         let agent = match record {
-            Record::MakeBoundary { .. } | Record::SetLimits { .. } | Record::Tick => {
-                return Self::SHARED;
-            }
-            Record::MakeAgent { new, .. } => new.id,
-            Record::Message { to, .. } => *to,
-            Record::Upgrade { agent, .. }
-            | Record::End { agent }
-            | Record::Hold { agent, .. }
-            | Record::Resume { agent }
-            | Record::EndTurn { agent, .. } => agent.id,
+            Record::Outside { command, .. } => return Self::of_command(command),
+            Record::Tick => return Self::SHARED,
+            Record::Hold { agent, .. } => agent.id,
             Record::Step(step) => step.agent.id,
             Record::Claim { attempt, .. } | Record::Settle { attempt, .. } => attempt.call.agent.id,
-            Record::Answer { question, .. } => question.agent.id,
+        };
+        Self::of(agent)
+    }
+
+    fn of_command(command: &Command) -> Self {
+        let agent = match command {
+            Command::MakeBoundary { .. }
+            | Command::SetLimits { .. }
+            | Command::AddProgram { .. }
+            | Command::RemoveProgram { .. }
+            | Command::PutTool { .. }
+            | Command::RemoveTool { .. } => return Self::SHARED,
+            Command::MakeAgent(new) => new.id,
+            Command::Agent { agent, .. } => agent.id,
+            Command::Message { to, .. } => *to,
+            Command::Answer { question, .. } => question.agent.id,
+            Command::Settle { attempt, .. } => attempt.call.agent.id,
         };
         Self::of(agent)
     }

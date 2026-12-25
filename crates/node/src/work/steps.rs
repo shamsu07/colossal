@@ -110,6 +110,12 @@ impl Work {
             return;
         }
         let (turn, step) = (running.turn, running.step);
+        let hold = |cause| Record::Hold {
+            agent,
+            turn,
+            step,
+            cause,
+        };
         let record = match ran {
             Ran::Step {
                 events,
@@ -126,14 +132,8 @@ impl Work {
                 digest,
                 result,
             }),
-            Ran::Crashed => Record::Hold {
-                agent,
-                cause: HoldCause::Crashed { turn, step },
-            },
-            Ran::Diverged => Record::Hold {
-                agent,
-                cause: HoldCause::Diverged { turn, step },
-            },
+            Ran::Crashed => hold(HoldCause::Crashed),
+            Ran::Diverged => hold(HoldCause::Diverged),
             Ran::NotRun => {
                 *stepping = Stepping::Paused;
                 self.paused.push_back((tick + PAUSE, agent));

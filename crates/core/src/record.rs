@@ -1,14 +1,15 @@
 //! What the log says: everything that ever changes the state.
 
+use crate::tool::Less;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
-use crate::boundary::Limits;
-use crate::call::{Evidence, Terms};
+use crate::call::Evidence;
+use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, GatewayId,
-    Micros, Name, RecordNumber, RequestId, StepNumber, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CodeVersion, Digest, GatewayId, Micros, Name,
+    RecordNumber, StepNumber, Time, TurnNumber,
 };
 
 /// A record with its place in the log.
@@ -22,50 +23,19 @@ pub struct Entry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Record {
-    MakeBoundary {
-        id: BoundaryId,
-        /// None for the outermost.
-        parent: Option<BoundaryId>,
-        limits: Limits,
-    },
-    /// Limits below what is used up refuse whatever is new and take nothing back.
-    SetLimits {
-        id: BoundaryId,
-        limits: Limits,
-    },
-
-    MakeAgent {
+    /// What someone outside wants done.
+    Outside {
         request: Request,
-        new: NewAgent,
-    },
-    Message {
-        request: Request,
-        to: AgentId,
-        #[serde(with = "serde_bytes")]
-        text: Vec<u8>,
-    },
-    /// The code that the agent's next turn runs.
-    Upgrade {
-        agent: AgentRef,
-        code: CodeVersion,
-    },
-    /// The agent's helpers end with it.
-    End {
-        agent: AgentRef,
+        command: Command,
     },
 
     Step(Step),
+    /// The agent can't get past this step, which comes next.
     Hold {
         agent: AgentRef,
-        cause: HoldCause,
-    },
-    Resume {
-        agent: AgentRef,
-    },
-    /// Ends the turn that is open, or puts aside the event that would begin it.
-    EndTurn {
-        agent: AgentRef,
         turn: TurnNumber,
+        step: StepNumber,
+        cause: HoldCause,
     },
 
     /// `gateway` is going to send this attempt of a `once` call now.
@@ -76,12 +46,6 @@ pub enum Record {
     Settle {
         attempt: Attempt,
         evidence: Evidence,
-    },
-    /// A person's answer to an agent's question.
-    Answer {
-        question: CallName,
-        #[serde(with = "serde_bytes")]
-        text: Vec<u8>,
     },
     /// Does what is due. If more is due than one record may do, the rest stays due.
     Tick,
@@ -96,15 +60,6 @@ pub struct NewAgent {
     /// Its first message.
     #[serde(with = "serde_bytes")]
     pub text: Vec<u8>,
-}
-
-/// Lets a caller ask again until it has an answer, and be heard once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Request {
-    pub caller: Caller,
-    pub id: RequestId,
-    /// Of all that was asked for, so that one id can't stand for two requests.
-    pub digest: Digest,
 }
 
 /// What came of running a step.
@@ -126,25 +81,35 @@ pub enum StepResult {
     /// The turn goes on when something it waits for ends.
     Open(Vec<Effect>),
     /// The turn's writes count from now on. What it still waits for goes on, and comes to a later
-    /// turn.
-    Done(Vec<Effect>),
+    /// turn. The reply is for those outside whose messages the turn took in.
+    Done {
+        effects: Vec<Effect>,
+        #[serde(with = "serde_bytes")]
+        reply: Vec<u8>,
+    },
     /// The code threw this error.
     Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HoldCause {
-    ByPerson,
-    /// The step ended its worker, and a second one when it ran alone.
-    Crashed {
-        turn: TurnNumber,
-        step: StepNumber,
-    },
-    /// Running the open turn again before this step gave something else.
-    Diverged {
-        turn: TurnNumber,
-        step: StepNumber,
-    },
+    /// It ended its worker, and a second one when it ran alone.
+    Crashed,
+    /// Running the open turn again before it gave something else.
+    Diverged,
+}
+
+/// A request to one of the agent's tools. If it can't go out, the reason is its outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NewCall {
+    pub tag: Name,
+    /// Which tool, if the code names one. Else the address decides.
+    pub tool: Option<Name>,
+    pub address: String,
+    /// The method, headers and body, as the runtime encodes them.
+    #[serde(with = "serde_bytes")]
+    pub content: Vec<u8>,
+    pub less: Less,
 }
 
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
@@ -169,13 +134,7 @@ pub enum Effect {
         items: u64,
     },
 
-    Call {
-        tag: Name,
-        deadline: Time,
-        #[serde(with = "serde_bytes")]
-        request: Vec<u8>,
-        terms: Terms,
-    },
+    Call(NewCall),
     /// A question to a person, whose answer may have `room` bytes.
     Ask {
         tag: Name,
@@ -214,9 +173,9 @@ pub enum Effect {
 impl Effect {
     pub(crate) fn bytes(&self) -> u64 {
         match self {
+            Self::Call(call) => length(call.address.as_bytes()) + length(&call.content),
             Self::Set { value: text, .. }
             | Self::Append { item: text, .. }
-            | Self::Call { request: text, .. }
             | Self::Ask { question: text, .. }
             | Self::Send { text, .. }
             | Self::Make(NewAgent { text, .. }) => length(text),
@@ -236,7 +195,7 @@ impl Effect {
             | Self::Delete { name }
             | Self::Append { list: name, .. }
             | Self::Cut { list: name, .. }
-            | Self::Call { tag: name, .. }
+            | Self::Call(NewCall { tag: name, .. })
             | Self::Ask { tag: name, .. }
             | Self::Timer { tag: name, .. }
             | Self::Receive { tag: name, .. }

@@ -70,7 +70,14 @@ impl Node {
     /// Tells everyone here what came of a record.
     fn pass_on(&mut self, applied: &Applied) -> Result<()> {
         let rows = self.state.rows();
-        let tasks = applied.result.as_deref().unwrap_or_default();
+        let (tasks, settled) = match &applied.result {
+            Ok(it) => (it.tasks.as_slice(), it.settled.as_slice()),
+            Err(_) => (&[][..], &[][..]),
+        };
+        let settled = settled
+            .iter()
+            .map(|&(caller, id)| Action::Settled(caller, id));
+        self.actions.extend(settled);
         let calls = self
             .claimed
             .applied(rows, (applied.news, tasks), self.now)?;

@@ -156,6 +156,7 @@ impl Node {
             if node.lead.is_some() {
                 node.take_submission(Who::Here(asker), submission);
             } else {
+                let submission = Box::new(submission);
                 node.ask(asker, |number| Word::Submit { number, submission });
             }
             Ok(())

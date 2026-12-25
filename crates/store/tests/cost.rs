@@ -5,15 +5,15 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 use std::path::Path;
-use std::process::Command;
+use std::process;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use colossal_core::testing::scripts::{CODE, ROOM, done, groundwork};
 use colossal_core::{
-    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits, Micros,
-    NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, StepResult, Task, Time,
-    next_run,
+    AgentId, AgentRef, Caller, Command, Digest, Effect, Entry, Key, Limits, Micros, NewAgent,
+    Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time, next_run,
 };
 use colossal_store::{
     Checkpoint, Log, Memory, OwnerCount, Received, Room, Store, Written, decode_record,
@@ -104,11 +104,11 @@ impl Node {
             record,
         };
         let decoded = Instant::now();
-        let tasks = self.store.apply(entry).unwrap();
+        let applied = self.store.apply(entry).unwrap();
         self.spent.encode += encoded - start;
         self.spent.decode += decoded - encoded;
         self.spent.apply += decoded.elapsed();
-        tasks
+        applied.tasks
     }
 
     fn make_room(&mut self) {
@@ -197,23 +197,21 @@ fn request(time: Time, nonce: u64) -> Request {
 
 /// Makes boundaries three deep, and agents that have done their first turn and sleep.
 fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
-    for (id, parent) in [(0, None), (1, Some(0)), (2, Some(1))] {
-        node.accept(&Record::MakeBoundary {
-            id: BoundaryId(id),
-            parent: parent.map(BoundaryId),
-            limits: Limits::NONE,
-        });
+    for (nonce, command) in (u64::MAX - 4..).zip(groundwork(Limits::NONE)) {
+        let request = request(node.time, nonce);
+        node.accept(&Record::Outside { request, command });
     }
     let mut all = Vec::new();
     for agent in 0..agents {
         let new = NewAgent {
             id: id(agent),
-            boundary: BoundaryId(2),
-            code: CodeVersion(1),
+            boundary: ROOM,
+            code: CODE,
             text: b"wake up".to_vec(),
         };
         let request = request(node.time, agent);
-        node.accept(&Record::MakeAgent { request, new });
+        let command = Command::MakeAgent(new);
+        node.accept(&Record::Outside { request, command });
         let agent = AgentRef {
             id: id(agent),
             birth: RecordNumber(node.number),
@@ -238,17 +236,15 @@ fn step(node: &mut Node, agent: AgentRef, effects: Vec<Effect>) {
         events: u32::try_from(input.events.len()).unwrap(),
         ran: Micros(100),
         digest: Digest([7; 32]),
-        result: StepResult::Done(effects),
+        result: done(effects),
     }));
 }
 
 fn message(node: &mut Node, agent: AgentRef, nonce: u64) {
-    let record = Record::Message {
-        request: request(node.time, nonce),
-        to: agent.id,
-        text: vec![b'm'; 100],
-    };
-    node.accept(&record);
+    let request = request(node.time, nonce);
+    let (to, text) = (agent.id, vec![b'm'; 100]);
+    let command = Command::Message { to, text };
+    node.accept(&Record::Outside { request, command });
 }
 
 #[test]
@@ -360,7 +356,7 @@ fn a_million_sleeping_agents() {
 
 /// Opens the state in a process of its own, which ends without closing it.
 fn open_elsewhere(directory: &Path, last: RecordNumber) -> String {
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "opened", "--nocapture"])
         .env("COLOSSAL_STATE", directory)
         .env("COLOSSAL_LAST", last.0.to_string())
@@ -391,7 +387,9 @@ fn opened() {
 /// The kilobytes of memory that this process has.
 fn resident() -> u64 {
     let id = std::process::id().to_string();
-    let output = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
+    let output = process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &id])
+        .output();
     let output = String::from_utf8(output.unwrap().stdout).unwrap();
     output.trim().parse().unwrap()
 }

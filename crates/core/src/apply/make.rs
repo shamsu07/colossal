@@ -1,4 +1,4 @@
-//! Boundaries, agents and messages from outside, each request accepted once.
+//! Making boundaries and agents, and messages from outside.
 
 use std::io;
 
@@ -6,17 +6,17 @@ use crate::agent::Agent;
 use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
-use crate::event::{Body, Message, Sender, length};
+use crate::event::{Body, Message, Origin, length};
 use crate::ids::{AgentId, AgentRef, BoundaryId, RecordNumber};
+use crate::key::{Key, Part, Section};
 use crate::limits;
-use crate::record::{NewAgent, Request};
-use crate::rows::{Key, Part, Receipt, read};
+use crate::record::NewAgent;
+use crate::rows::read;
 use crate::state;
-use crate::task::{Due, Task};
 
 impl Changes<'_> {
     pub(super) fn make_boundary(&mut self, id: BoundaryId, boundary: Boundary) -> Result<()> {
-        if read::<Boundary>(self, &Key::Boundary(id))?.is_some() {
+        if read::<Boundary>(self, &Key::Boundary(id, Section::Head))?.is_some() {
             return Err(Refusal::BoundaryExists.into());
         }
         if let Some(parent) = boundary.parent {
@@ -25,39 +25,35 @@ impl Changes<'_> {
                 return Err(Refusal::TooDeep.into());
             }
         }
-        Ok(self.write(Key::Boundary(id), boundary)?)
+        Ok(self.write(Key::Boundary(id, Section::Head), boundary)?)
     }
 
-    pub(super) fn make_agent(&mut self, request: Request, new: NewAgent) -> Result<()> {
-        self.accept(request)?;
+    pub(super) fn make_agent(&mut self, from: Origin, new: NewAgent) -> Result<()> {
         self.boundary(new.boundary)?;
         if self.is_taken(new.id)? {
             return Err(Refusal::AgentExists.into());
+        }
+        if !self.has_program(new.boundary, new.code)? {
+            return Err(Refusal::NoProgram.into());
         }
         if let Some(level) = self.full_of_agents(new.boundary)? {
             return Err(Refusal::TooManyAgents(level).into());
         }
         let agent = self.settle_in(&new, None)?;
-        self.arrive_from_outside(agent, request, new.text)
+        self.arrive_from_outside(agent, from, new.text)
     }
 
-    pub(super) fn message(&mut self, request: Request, to: AgentId, text: Vec<u8>) -> Result<()> {
-        self.accept(request)?;
+    pub(super) fn message(&mut self, from: Origin, to: AgentId, text: Vec<u8>) -> Result<()> {
         let birth: RecordNumber = read(self, &Key::Address(to))?.ok_or(Refusal::NoAgent)?;
-        self.arrive_from_outside(AgentRef { id: to, birth }, request, text)
+        self.arrive_from_outside(AgentRef { id: to, birth }, from, text)
     }
 
-    fn arrive_from_outside(
-        &mut self,
-        agent: AgentRef,
-        request: Request,
-        text: Vec<u8>,
-    ) -> Result<()> {
+    fn arrive_from_outside(&mut self, agent: AgentRef, from: Origin, text: Vec<u8>) -> Result<()> {
         if length(&text) > limits::VALUE {
             return Err(Refusal::TooLarge.into());
         }
         let message = Message {
-            from: Sender::Outside(request.caller),
+            from,
             body: Body::Text(text),
         };
         match self.arrive(agent, 0, message)? {
@@ -66,27 +62,8 @@ impl Changes<'_> {
         }
     }
 
-    /// Remembers the request until it is too old to be accepted.
-    fn accept(&mut self, request: Request) -> Result<()> {
-        let expires = request.id.made.after(limits::REQUEST);
-        if expires <= self.now || request.id.made > self.now.after(limits::REQUEST) {
-            return Err(Refusal::RequestExpired.into());
-        }
-        let key = Key::Request(request.caller, request.id);
-        if let Some(receipt) = read::<Receipt>(self, &key)? {
-            return Err(if receipt.digest == request.digest {
-                Refusal::Repeated(receipt.record).into()
-            } else {
-                Refusal::RequestReused.into()
-            });
-        }
-        let receipt = Receipt {
-            record: self.number,
-            digest: request.digest,
-        };
-        self.write(key, receipt)?;
-        let forget = Due::Forget(request.caller, request.id);
-        Ok(self.write(Key::Task(Task::Wake(expires, forget)), ())?)
+    pub(super) fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
+        Ok(read(self, &Key::Boundary(id, Section::Head))?.ok_or(Refusal::NoBoundary)?)
     }
 
     pub(super) fn is_taken(&self, id: AgentId) -> io::Result<bool> {
@@ -115,11 +92,15 @@ impl Changes<'_> {
         };
         self.write(Key::Address(agent.id), agent.birth)?;
         let head = Agent::new(new.boundary, maker, new.code);
+        self.count_users(new.boundary, [None; 2], head.programs())?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         for (level, _) in state::levels(self, new.boundary)? {
-            self.update(Key::Boundary(level), |boundary: &mut Boundary| {
-                boundary.agents += 1;
-            })?;
+            self.update(
+                Key::Boundary(level, Section::Head),
+                |boundary: &mut Boundary| {
+                    boundary.agents += 1;
+                },
+            )?;
         }
         Ok(agent)
     }

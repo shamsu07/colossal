@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::{io, mem};
 
 use colossal_core::{
-    AgentRef, Attempt, GatewayId, HoldCause, Record, Rows, Task, Time, next_wake, tasks,
+    AgentChange, AgentRef, Attempt, Command, GatewayId, Record, Rows, Task, Time, next_wake, tasks,
 };
 
 use crate::action::Action;
@@ -72,21 +72,35 @@ impl From<&Record> for News {
     fn from(record: &Record) -> Self {
         match record {
             Record::Step(step) => Self::Report(step.agent),
-            Record::Hold { agent, cause } => match cause {
-                HoldCause::Crashed { .. } | HoldCause::Diverged { .. } => Self::Report(*agent),
-                HoldCause::ByPerson => Self::Interrupt(*agent),
-            },
-            Record::EndTurn { agent, .. } | Record::End { agent } => Self::Interrupt(*agent),
+            Record::Hold { agent, .. } => Self::Report(*agent),
             Record::Settle { attempt, .. } => Self::Settled(*attempt),
             Record::Tick => Self::Tick,
-            Record::MakeBoundary { .. }
-            | Record::SetLimits { .. }
-            | Record::MakeAgent { .. }
-            | Record::Message { .. }
-            | Record::Upgrade { .. }
-            | Record::Resume { .. }
-            | Record::Claim { .. }
-            | Record::Answer { .. } => Self::Other,
+            Record::Claim { .. } => Self::Other,
+            Record::Outside { command, .. } => command.into(),
+        }
+    }
+}
+
+impl From<&Command> for News {
+    fn from(command: &Command) -> Self {
+        match command {
+            Command::Agent { agent, change } => match change {
+                AgentChange::End | AgentChange::Hold | AgentChange::EndTurn(_) => {
+                    Self::Interrupt(*agent)
+                }
+                AgentChange::Upgrade(_) | AgentChange::Resume => Self::Other,
+            },
+            // Nobody works on a call any more that a person has to look into.
+            Command::Settle { .. }
+            | Command::MakeBoundary { .. }
+            | Command::SetLimits { .. }
+            | Command::AddProgram { .. }
+            | Command::RemoveProgram { .. }
+            | Command::PutTool { .. }
+            | Command::RemoveTool { .. }
+            | Command::MakeAgent(_)
+            | Command::Message { .. }
+            | Command::Answer { .. } => Self::Other,
         }
     }
 }

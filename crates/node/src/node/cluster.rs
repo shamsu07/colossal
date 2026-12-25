@@ -30,7 +30,7 @@ impl Node {
         match word {
             Word::Raft(message) => return self.hear_raft(from, *message),
             Word::Submit { number, submission } => {
-                self.take_submission(Who::There(from, number), submission);
+                self.take_submission(Who::There(from, number), *submission);
             }
             Word::Read { number } => {
                 let who = Who::There(from, number);

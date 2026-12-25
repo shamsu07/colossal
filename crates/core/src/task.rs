@@ -9,7 +9,8 @@ use crate::ids::{
     AgentId, AgentRef, Attempt, CallName, Caller, EffectId, Name, RecordNumber, RequestId, Time,
     TurnNumber,
 };
-use crate::rows::{Key, Rows, walk};
+use crate::key::Key;
+use crate::rows::{Rows, walk};
 
 /// In the order in which [`tasks`] returns them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,7 +33,7 @@ pub enum Task {
 /// What happens at a time.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Due {
-    /// A request is too old to be accepted, so its receipt can go.
+    /// A request is too old to be accepted again and was settled long ago, so its receipt can go.
     Forget(Caller, RequestId),
     /// A wait's deadline.
     Deadline(AgentRef, EffectId),
@@ -46,6 +47,10 @@ pub enum Due {
     Discard(AgentRef, TurnNumber),
     /// The end of a helper, by its maker's wish or because its maker ended.
     End(AgentRef),
+    /// The messages from this number on that an ended agent never took in.
+    GiveUp(AgentRef, u64),
+    /// The reply of a turn, when the last request that it answered is forgotten.
+    DropReply(AgentRef, TurnNumber),
     /// The rows of an ended agent.
     Erase(AgentRef),
 }

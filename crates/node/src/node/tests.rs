@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{HOME, TOP, booker};
+use colossal_core::testing::scripts::{HOME, Script, TOP, booker, done, groundwork};
 use colossal_core::{
-    AgentId, Attempt, Caller, CodeVersion, Digest, Key, Limits, Micros, Money, NewAgent, Record,
-    RecordNumber, Refusal, Request, RequestId, Row, Task, tasks,
+    AgentChange, AgentId, Attempt, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
+    Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
 use tempfile::TempDir;
@@ -12,6 +12,9 @@ use super::*;
 use crate::action::Errand;
 
 mod copies;
+
+/// The program of the groundwork. The first entry of the log is the leader's own.
+const CODE: CodeVersion = CodeVersion(5);
 
 const NOW: Time = Time(1_798_329_540_000);
 const DAY: u64 = 24 * 60 * 60 * 1_000;
@@ -25,6 +28,7 @@ const ANSWERED: Evidence = Evidence::Answered {
 struct Machines {
     nodes: BTreeMap<NodeId, (Node, TempDir)>,
     answers: Vec<(Asker, Answer)>,
+    settled: Vec<(NodeId, RequestId)>,
     /// What isn't done for them.
     wanted: Vec<(NodeId, Action)>,
     askers: u64,
@@ -45,6 +49,7 @@ impl Machines {
         let mut machines = Self {
             nodes: members.iter().map(open).collect(),
             answers: Vec::new(),
+            settled: Vec::new(),
             wanted: Vec::new(),
             askers: 0,
         };
@@ -81,6 +86,7 @@ impl Machines {
                 match action {
                     Action::Tell(to, message) => told.push((id, to, message)),
                     Action::Answer(asker, answer) => self.answers.push((asker, answer)),
+                    Action::Settled(_, request) => self.settled.push((id, request)),
                     Action::Do(chore) => chores.push(chore),
                     Action::Forget(_) | Action::Claim(_) | Action::Call(_) | Action::Stop(_) => {
                         self.wanted.push((id, action));
@@ -96,24 +102,24 @@ impl Machines {
         (!is_done || !told.is_empty()).then_some(told)
     }
 
-    fn submit(&mut self, to: u16, record: Record) -> Asker {
+    fn submit(&mut self, to: u16, command: Command) -> Asker {
         self.askers += 1;
         let asker = Asker(self.askers);
-        let submission = Submission::try_from(record).unwrap();
+        let submission = submission(self.askers, command);
         self.node(to).submit(asker, submission);
         asker
     }
 
-    /// Asks this machine for a record, and waits for the answer.
-    fn ask(&mut self, to: u16, record: Record) -> Answer {
-        let asker = self.submit(to, record);
+    /// Asks this machine for something, and waits for the answer.
+    fn ask(&mut self, to: u16, command: Command) -> Answer {
+        let asker = self.submit(to, command);
         self.settle();
         let (heard, answer) = self.answers.pop().unwrap();
         assert_eq!((heard, self.answers.len()), (asker, 0));
         answer
     }
 
-    /// Makes the boundaries and an agent that books something, up to the call for that.
+    /// Lets an agent book something, up to the call for that.
     fn begin(&mut self) -> Errand {
         let attempt = self.begin_claim();
         let gateway = self.node(1).name_gateway();
@@ -127,10 +133,17 @@ impl Machines {
 
     /// The same, up to the choice of a gateway.
     fn begin_claim(&mut self) -> Attempt {
-        for (id, parent) in [(TOP, None), (HOME, Some(TOP))] {
-            let limits = Limits::NONE;
-            let record = Record::MakeBoundary { id, parent, limits };
-            assert!(matches!(self.ask(1, record), Answer::Done(_)));
+        self.run_agent(booker);
+        let Some((NodeId(1), Action::Claim(attempt))) = self.wanted.pop() else {
+            panic!("no call to claim");
+        };
+        attempt
+    }
+
+    /// Makes the groundwork and an agent with this code, and runs its first step.
+    fn run_agent(&mut self, script: Script) {
+        for command in groundwork(Limits::NONE) {
+            assert!(matches!(self.ask(1, command), Answer::Done(_)));
         }
         assert!(matches!(self.ask(1, agent(1)), Answer::Done(_)));
         let job = self.node(1).take_job().unwrap().unwrap();
@@ -138,14 +151,10 @@ impl Machines {
             events: 1,
             ran: Micros(1),
             digest: Digest([0; 32]),
-            result: booker(&[job.run.next]),
+            result: script(&[job.run.next]),
         };
         self.node(1).ran(job.id, ran);
         self.settle();
-        let Some((NodeId(1), Action::Claim(attempt))) = self.wanted.pop() else {
-            panic!("no call to claim");
-        };
-        attempt
     }
 
     /// Gives the lead to this machine.
@@ -186,23 +195,22 @@ fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
     }
 }
 
-fn request(nonce: u64) -> Request {
-    Request {
+fn submission(nonce: u64, command: Command) -> Submission {
+    let request = Request {
         caller: Caller(1),
         id: RequestId { made: NOW, nonce },
         digest: Digest([0; 32]),
-    }
+    };
+    Submission { request, command }
 }
 
-fn agent(id: u64) -> Record {
-    let new = NewAgent {
+fn agent(id: u64) -> Command {
+    Command::MakeAgent(NewAgent {
         id: AgentId(id.into()),
         boundary: HOME,
-        code: CodeVersion(1),
+        code: CODE,
         text: b"book it".to_vec(),
-    };
-    let request = request(id);
-    Record::MakeAgent { request, new }
+    })
 }
 
 #[test]
@@ -210,8 +218,8 @@ fn a_machine_alone_is_its_own_majority() {
     let mut machines = Machines::new(1);
     let limits = Limits::NONE;
     let (id, parent) = (TOP, None);
-    let record = Record::MakeBoundary { id, parent, limits };
-    assert!(matches!(machines.ask(1, record), Answer::Done(_)));
+    let command = Command::MakeBoundary { id, parent, limits };
+    assert!(matches!(machines.ask(1, command), Answer::Done(_)));
     machines.node(1).read(Asker(0));
     machines.settle();
     assert_eq!(machines.answers, [(Asker(0), Answer::Current)]);
@@ -221,21 +229,37 @@ fn a_machine_alone_is_its_own_majority() {
 fn any_machine_takes_questions_and_the_leaders_answer_comes_back() {
     let mut machines = Machines::new(3);
     let (id, parent, limits) = (TOP, None, Limits::NONE);
-    let record = Record::MakeBoundary { id, parent, limits };
-    let Answer::Done(number) = machines.ask(2, record.clone()) else {
+    let command = Command::MakeBoundary { id, parent, limits };
+    let Answer::Done(number) = machines.ask(2, command.clone()) else {
         panic!("it was refused");
     };
     let refusal = Answer::Refused(Refusal::BoundaryExists);
-    assert_eq!(machines.ask(3, record), refusal);
+    assert_eq!(machines.ask(3, command), refusal);
     machines.node(2).read(Asker(0));
     machines.settle();
     assert_eq!(machines.answers.pop(), Some((Asker(0), Answer::Current)));
     let rows = machines.node(2).rows();
     assert!(matches!(
-        rows.get(&Key::Boundary(TOP)).unwrap(),
+        rows.get(&Key::Boundary(TOP, Section::Head)).unwrap(),
         Some(Row::Boundary(_))
     ));
     assert!(number > RecordNumber(0));
+}
+
+#[test]
+fn whoever_waits_for_a_reply_hears_on_any_machine_that_it_is_there() {
+    let mut machines = Machines::new(3);
+    machines.run_agent(|_| done(Vec::new()));
+    let id = RequestId {
+        made: NOW,
+        nonce: machines.askers,
+    };
+    for machine in 1..=3 {
+        assert!(machines.settled.contains(&(NodeId(machine), id)));
+        let reply = colossal_core::reply(machines.node(machine).rows(), Caller(1), id);
+        let (_, reply) = reply.unwrap().unwrap();
+        assert!(matches!(reply, colossal_core::Reply::Answered(_)));
+    }
 }
 
 #[test]
@@ -328,16 +352,21 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    let large = |nonce| Record::Message {
-        request: request(nonce),
+    let large = Command::Message {
         to: agent.id,
         text: vec![0; 1 << 20],
     };
-    for nonce in 100..132 {
-        machines.submit(1, large(nonce));
+    for _ in 0..32 {
+        machines.submit(1, large.clone());
     }
-    let late = machines.submit(1, large(200));
-    let end = machines.submit(1, Record::End { agent });
+    let late = machines.submit(1, large.clone());
+    let end = machines.submit(
+        1,
+        Command::Agent {
+            agent,
+            change: AgentChange::End,
+        },
+    );
     let actions = machines.node(1).take_actions().unwrap();
     let is_busy = |action: &Action| matches!(action, Action::Answer(_, Answer::Busy));
     assert_eq!(actions.iter().filter(|it| is_busy(it)).count(), 1);
@@ -347,7 +376,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let ended = machines.answers.iter().find(|(asker, _)| *asker == end);
     assert!(matches!(ended, Some((_, Answer::Done(_)))));
     machines.answers.clear();
-    assert_ne!(machines.ask(1, large(201)), Answer::Busy);
+    assert_ne!(machines.ask(1, large.clone()), Answer::Busy);
 }
 
 #[test]
@@ -357,7 +386,7 @@ fn a_node_whose_disk_fails_has_to_be_opened_again() {
     let mut node = Node::open_simulated(directory.path(), &disk, config()).unwrap();
     let mut go_on = || -> Result<()> {
         node.tick();
-        node.submit(Asker(1), Submission::try_from(agent(1)).unwrap());
+        node.submit(Asker(1), submission(1, agent(1)));
         let actions = node.take_actions()?;
         let chores = actions.into_iter().filter_map(|action| match action {
             Action::Do(chore) => Some(chore),
@@ -385,7 +414,7 @@ fn what_is_no_record_and_no_piece_harms_nobody() {
     let mut machines = Machines::new(3);
     let limits = Limits::NONE;
     let (id, parent) = (TOP, None);
-    machines.submit(1, Record::MakeBoundary { id, parent, limits });
+    machines.submit(1, Command::MakeBoundary { id, parent, limits });
     let actions = machines.node(1).take_actions().unwrap();
     let append = actions.into_iter().find_map(|action| match action {
         Action::Tell(NodeId(2), Message(Word::Raft(message))) if !message.entries.is_empty() => {

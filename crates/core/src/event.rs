@@ -1,9 +1,10 @@
 //! What reaches an agent: messages, and the ends of what it waited for.
 
+use crate::tool::NoCall;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::Short;
-use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, TurnNumber};
+use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, TurnNumber};
 
 /// What a step works on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -23,8 +24,15 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Message {
-    pub from: Sender,
+    pub from: Origin,
     pub body: Body,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Origin {
+    /// Whoever asked finds the turn's reply under the request's id.
+    Outside(Caller, RequestId),
+    Agent(AgentRef),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -40,10 +48,20 @@ pub enum Body {
     HelperFailed(TurnNumber),
 }
 
+impl Origin {
+    pub(crate) fn sender(self) -> Sender {
+        match self {
+            Self::Outside(caller, _) => Sender::Outside(caller),
+            Self::Agent(agent) => Sender::Agent(agent),
+        }
+    }
+}
+
 /// How a wait ended.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Outcome {
-    /// The provider's or the person's answer, whatever it says.
+    /// A person's words, or the provider's answer whatever it says: its status, headers and body, as
+    /// the runtime encodes them.
     Answered(#[serde(with = "serde_bytes")] Vec<u8>),
     /// There was an answer, but longer than the call allowed.
     TooLarge,
@@ -51,6 +69,8 @@ pub enum Outcome {
     Failed,
     /// The call did not go out, or not again, because this level has too little money left.
     NoMoney(Short),
+    /// The call did not go out, or not again, because the agent may not make it.
+    Refused(NoCall),
     /// The deadline passed first.
     TimedOut,
     /// The deadline passed, and nobody knows whether the call happened.
@@ -86,6 +106,22 @@ pub struct Outgoing {
 }
 
 impl Event {
+    /// The request that brought it, if it is a message from outside.
+    pub(crate) fn request(&self) -> Option<(Caller, RequestId)> {
+        let (Self::Message(message)
+        | Self::Resolved {
+            outcome: Outcome::Received(message),
+            ..
+        }) = self
+        else {
+            return None;
+        };
+        match message.from {
+            Origin::Outside(caller, request) => Some((caller, request)),
+            Origin::Agent(_) => None,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         match self {
             Self::Message(message) => message.body.bytes(),
@@ -113,6 +149,7 @@ impl Outcome {
             Self::TooLarge
             | Self::Failed
             | Self::NoMoney(_)
+            | Self::Refused(_)
             | Self::TimedOut
             | Self::Unknown
             | Self::Fired => 0,

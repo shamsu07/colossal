@@ -1,6 +1,6 @@
 //! The agents' code, and the workers that run it.
 
-use colossal_core::testing::scripts::seen;
+use colossal_core::testing::scripts::{done, seen};
 use colossal_core::testing::{hash, stranger};
 use colossal_core::{Digest, Input, Micros, Run, StepResult, Time};
 use colossal_node::Ran;
@@ -13,7 +13,7 @@ pub(crate) const CALM: u64 = START + 3 * 3_600_000;
 
 fn code(inputs: &[Input]) -> StepResult {
     if inputs[0].given.time >= Time(CALM) {
-        return StepResult::Done(seen(&inputs[inputs.len() - 1]));
+        return done(seen(&inputs[inputs.len() - 1]));
     }
     stranger(inputs)
 }

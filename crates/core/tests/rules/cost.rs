@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, CodeVersion, Effect, EffectId, Entry,
-    Evidence, Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending,
-    StepNumber, StepResult, Terms, Time, TurnNumber, next_run,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence,
+    Input, Less, Limits, Millis, Money, NewAgent, NewCall, Record, RecordNumber, Seed, StepNumber,
+    StepResult, Time, TurnNumber, next_run,
 };
 
 use crate::by_hand::step_of;
-use crate::scripts::{HOME, ROOM, TOP, request};
+use crate::scripts::{CODE, ROOM, done, groundwork, request};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -58,29 +58,31 @@ fn append() -> Effect {
 }
 
 fn call(now: Time) -> Effect {
-    Effect::Call {
+    Effect::Call(NewCall {
         tag: "model".into(),
-        deadline: now.after(Millis(600_000)),
-        request: vec![b'r'; 10 * KB],
-        terms: Terms {
-            sending: Sending::Repeat,
-            worst: Money(5),
-            room: 8 * 1_024,
+        tool: None,
+        address: "https://provider.test/v1/messages".to_owned(),
+        content: vec![b'r'; 10 * KB],
+        less: Less {
+            worst: Some(Money(5)),
+            room: Some(8 * 1_024),
+            deadline: Some(now.after(Millis(600_000))),
+            ..Less::default()
         },
-    }
+    })
 }
 
 /// Every agent has a turn of two steps with a model call between them, and 20 values.
 fn measure(agents: u64) {
-    let world = World::new(|_| StepResult::Done(vec![]));
+    let world = World::new(|_| done(vec![]));
     let mut bare = Bare {
         state: State::new(),
         number: 0,
         time: world.time,
     };
-    for (id, parent) in [(TOP, None), (HOME, Some(TOP)), (ROOM, Some(HOME))] {
-        let limits = Limits::NONE;
-        bare.apply(Record::MakeBoundary { id, parent, limits });
+    for (nonce, command) in (1_000_000..).zip(groundwork(Limits::NONE)) {
+        let request = request(&world, nonce);
+        bare.apply(Record::Outside { request, command });
     }
     let names = [
         "make",
@@ -118,7 +120,7 @@ fn measure(agents: u64) {
             .push(bare.apply(Record::Settle { attempt, evidence }));
         let (input, took) = bare.input(agent);
         times[4].1.push(took);
-        let step = step_of(input, StepResult::Done(vec![set(0), append()]));
+        let step = step_of(input, done(vec![set(0), append()]));
         times[5].1.push(bare.apply(Record::Step(step)));
     }
     println!("{agents} agents, {} rows", bare.state.len());
@@ -139,12 +141,13 @@ fn make(
     let new = NewAgent {
         id: AgentId(id.into()),
         boundary,
-        code: CodeVersion(1),
+        code: CODE,
         text: vec![b't'; KB],
     };
     let birth = RecordNumber(bare.number + 1);
     let request = request(world, id);
-    times.push(bare.apply(Record::MakeAgent { request, new }));
+    let command = Command::MakeAgent(new);
+    times.push(bare.apply(Record::Outside { request, command }));
     AgentRef {
         id: AgentId(id.into()),
         birth,

@@ -1,13 +1,13 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
 use colossal_core::{
-    AgentId, Body, Breach, CodeVersion, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
+    AgentChange, AgentId, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
     Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult,
     Time, items, limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, call};
+use crate::scripts::{CODE, HOME, call, done};
 use crate::world::World;
 
 fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
@@ -222,7 +222,7 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
     assert_eq!(world.by_id(1).held, Some(Held::FailedTurns));
     assert!(!world.by_id(1).is_ready());
     let agent = world.agent(1);
-    world.apply(Record::Resume { agent }).unwrap();
+    world.change(agent, AgentChange::Resume).unwrap();
     assert_eq!(world.input(1).events.len(), 1);
     // It starts to count anew.
     world.does(1, StepResult::Failed("no".to_owned()));
@@ -232,16 +232,22 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
 #[test]
 fn a_step_that_ends_its_worker_is_held_with_its_event() {
     let mut world = one_agent(Limits::NONE);
-    let step = world.step(1, StepResult::Done(vec![]));
+    let step = world.step(1, done(vec![]));
     let agent = step.agent;
     let crash = |turn, step| Record::Hold {
         agent,
-        cause: HoldCause::Crashed { turn, step },
+        turn,
+        step,
+        cause: HoldCause::Crashed,
     };
     let (turn, later) = (step.turn, StepNumber(2));
     assert_eq!(world.apply(crash(turn, later)), Err(Refusal::Stale));
-    let cause = HoldCause::Diverged { turn, step: later };
-    let diverged = Record::Hold { agent, cause };
+    let diverged = Record::Hold {
+        agent,
+        turn,
+        step: later,
+        cause: HoldCause::Diverged,
+    };
     assert_eq!(world.apply(diverged), Err(Refusal::Stale));
     world.apply(crash(step.turn, step.step)).unwrap();
     assert_eq!(world.apply(Record::Step(step)), Err(Refusal::Held));
@@ -251,7 +257,7 @@ fn a_step_that_ends_its_worker_is_held_with_its_event() {
 #[test]
 fn a_step_uses_up_only_events_that_it_was_given() {
     let mut world = one_agent(Limits::NONE).with_message(1, "second");
-    let step = world.step(1, StepResult::Done(vec![]));
+    let step = world.step(1, done(vec![]));
     for events in [0, 3] {
         let step = Step {
             events,
@@ -269,12 +275,12 @@ fn a_step_uses_up_only_events_that_it_was_given() {
 #[test]
 fn a_turn_ends_on_the_code_that_it_began_with() {
     let mut world = open_turn();
-    let (agent, code) = (world.agent(1), CodeVersion(2));
-    world.apply(Record::Upgrade { agent, code }).unwrap();
+    let (agent, code) = (world.agent(1), world.add_program(HOME));
+    world.change(agent, AgentChange::Upgrade(code)).unwrap();
     let ask = attempt(&world, 1, 1, 1, 2);
     world.settle(ask, answered(5)).unwrap();
-    let mut wrong = world.step(1, StepResult::Done(vec![]));
-    assert_eq!(wrong.given.code, CodeVersion(1));
+    let mut wrong = world.step(1, done(vec![]));
+    assert_eq!(wrong.given.code, CODE);
     wrong.given.code = code;
     assert_eq!(world.apply(Record::Step(wrong)), Err(Refusal::Stale));
     world.finishes(1, vec![]);
@@ -286,9 +292,9 @@ fn a_person_can_end_a_turn_and_its_answers_go_to_the_next() {
     let mut world = open_turn();
     let (agent, turn) = (world.agent(1), world.by_id(1).turn);
     let old = world.step_after_answer(attempt(&world, 1, 1, 1, 2));
-    world.apply(Record::EndTurn { agent, turn }).unwrap();
+    world.change(agent, AgentChange::EndTurn(turn)).unwrap();
     assert_eq!(
-        world.apply(Record::EndTurn { agent, turn }),
+        world.change(agent, AgentChange::EndTurn(turn)),
         Err(Refusal::Stale)
     );
     assert_eq!(world.apply(old), Err(Refusal::Stale));
@@ -302,7 +308,7 @@ impl World {
     /// Saves the answer and returns the record of a step that worked on it.
     fn step_after_answer(&mut self, attempt: colossal_core::Attempt) -> Record {
         self.settle(attempt, answered(5)).unwrap();
-        Record::Step(self.step(1, StepResult::Done(vec![])))
+        Record::Step(self.step(1, done(vec![])))
     }
 }
 
@@ -350,7 +356,7 @@ fn helper() -> NewAgent {
     NewAgent {
         id: AgentId(2),
         boundary: HOME,
-        code: CodeVersion(1),
+        code: CODE,
         text: b"help".to_vec(),
     }
 }
@@ -362,7 +368,7 @@ fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
     let soon = timer(&world, "soon", 1);
     world.opens(2, vec![soon]);
     let agent = world.agent(1);
-    world.apply(Record::End { agent }).unwrap();
+    world.change(agent, AgentChange::End).unwrap();
     world.passes(Millis(60_000));
     assert!(world.living().is_empty());
 }
@@ -378,11 +384,10 @@ fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     );
 
     let agent = world.agent(1);
-    world.apply(Record::End { agent }).unwrap();
+    world.change(agent, AgentChange::End).unwrap();
     world.passes(Millis(0));
     assert!(world.living().is_empty());
     assert_eq!(world.boundary(HOME).agents, 0);
     world.passes(limits::HISTORY);
     assert_eq!(world.count(|_| true), 0);
-    assert_eq!(world.boundary(HOME).bytes, 0);
 }

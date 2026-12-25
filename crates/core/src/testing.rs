@@ -14,7 +14,9 @@ use crate::{AgentRef, Key, Part, RecordNumber, Row, Rows, Task, tasks};
 
 mod history;
 mod invariants;
+mod programs;
 mod provider;
+mod requests;
 pub mod scripts;
 mod stranger;
 

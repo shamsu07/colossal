@@ -94,7 +94,7 @@ impl Claimed {
         Ok(actions)
     }
 
-    /// Forgets a call once the log has what became of it, which a person may have said.
+    /// Forgets a call once the log has what became of it.
     fn drop_if_closed(&mut self, rows: &dyn Rows, attempt: Attempt) -> io::Result<Option<Action>> {
         if rows::claimed_by(rows, attempt)?.is_some() {
             return Ok(None);

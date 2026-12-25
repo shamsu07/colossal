@@ -4,8 +4,8 @@
 //! sorts before anything a longer name could go on with. The core's scans rely on this order.
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, Due, EffectId, Key, Name, Part,
-    RecordNumber, RequestId, Sender, StepNumber, Task, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Due, EffectId, Key,
+    Name, Part, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time, TurnNumber,
 };
 
 use crate::partition::Partition;
@@ -100,6 +100,7 @@ structs! {
     AgentId { 0 }
     RecordNumber { 0 }
     BoundaryId { 0 }
+    CodeVersion { 0 }
     TurnNumber { 0 }
     StepNumber { 0 }
     Caller { 0 }
@@ -114,11 +115,17 @@ structs! {
 enums! {
     Key {
         0 Clock,
-        1 Boundary(id),
+        1 Boundary(id, section),
         2 Request(caller, id),
         3 Address(id),
         4 Agent(agent, part),
         5 Task(task),
+    }
+    Section {
+        0 Head,
+        1 Program(code),
+        2 Text(code),
+        3 Tool(name),
     }
     Part {
         0 Head,
@@ -133,11 +140,12 @@ enums! {
         9 Helper(helper),
         10 Step(turn, step),
         11 Failure(turn),
-        12 Value(name),
-        13 List(name),
-        14 Item(name, number),
-        15 ValueDraft(name, step),
-        16 ListDraft(name, step),
+        12 Reply(turn),
+        13 Value(name),
+        14 List(name),
+        15 Item(name, number),
+        16 ValueDraft(name, step),
+        17 ListDraft(name, step),
     }
     Sender {
         0 Outside(caller),
@@ -158,7 +166,9 @@ enums! {
         4 Trim(agent, list),
         5 Discard(agent, turn),
         6 End(agent),
-        7 Erase(agent),
+        7 GiveUp(agent, number),
+        8 DropReply(agent, turn),
+        9 Erase(agent),
     }
 }
 
@@ -203,7 +213,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 12, 14, 16, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 12, 15, 17, 97, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {

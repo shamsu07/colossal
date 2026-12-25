@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use colossal_core::{Entry, RecordNumber, Refusal, Rows, Task};
+use colossal_core::{Entry, RecordNumber, Refusal, Rows};
 use colossal_log::{Archive, Covered, Replica};
 use colossal_store::{Room, Store, Whole, Written, decode_record};
 use raft::eraftpb;
@@ -31,11 +31,11 @@ pub(crate) struct State {
     pub(crate) history: Vec<Entry>,
 }
 
-/// What came of a record: its tasks, or why it was refused.
+/// What came of a record, or why it was refused.
 pub(crate) struct Applied {
     pub(crate) number: RecordNumber,
     pub(crate) news: News,
-    pub(crate) result: Result<Vec<Task>, Refusal>,
+    pub(crate) result: Result<colossal_core::Applied, Refusal>,
 }
 
 impl State {
@@ -94,7 +94,7 @@ impl State {
         #[cfg(feature = "faults")]
         self.history.push(entry.clone());
         let result = match self.store.apply(entry) {
-            Ok(tasks) => Ok(tasks),
+            Ok(applied) => Ok(applied),
             Err(colossal_core::Error::Refused(refusal)) => Err(refusal),
             Err(colossal_core::Error::Rows(error)) => return Err(error.into()),
         };

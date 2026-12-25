@@ -8,10 +8,11 @@ use std::io;
 use crate::agent::Stage;
 use crate::changes::Changes;
 use crate::error::Level;
-use crate::event::{Body, Event, Message, Outgoing, Queued, Sender, Share};
-use crate::ids::{AgentRef, CallName, TurnNumber};
+use crate::event::{Body, Event, Message, Origin, Outgoing, Queued, Share};
+use crate::ids::{AgentRef, CallName, Place, TurnNumber};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Key, Part, ROW, Rows, read, read_known, walk_agent};
+use crate::rows::{ROW, Rows, read, read_known, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -69,7 +70,7 @@ impl Changes<'_> {
     ) -> io::Result<Option<Level>> {
         let head = state::agent(self, to)?;
         let bytes = message.body.bytes();
-        let key = Key::Agent(to, Part::Share(message.from));
+        let key = Key::Agent(to, Part::Share(message.from.sender()));
         let mut share: Share = read(self, &key)?.unwrap_or_default();
         share.messages += 1;
         share.bytes += bytes;
@@ -80,7 +81,7 @@ impl Changes<'_> {
         {
             return Ok(Some(Level::Agent));
         }
-        if let Some(level) = self.crowded(to, ROW + bytes)? {
+        if let Some(level) = self.crowded(Place::Agent(to), ROW + bytes)? {
             return Ok(Some(level));
         }
         if let Stage::Open(turn) = head.stage
@@ -112,7 +113,7 @@ impl Changes<'_> {
             return Ok(());
         };
         let bytes = message.body.bytes();
-        let key = Key::Agent(agent, Part::Share(message.from));
+        let key = Key::Agent(agent, Part::Share(message.from.sender()));
         let mut share: Share = read_known(self, &key)?;
         share.messages -= 1;
         share.bytes -= bytes;
@@ -196,7 +197,7 @@ impl Changes<'_> {
     fn hand_over(&mut self, from: AgentRef, to: AgentRef, mail: Outgoing) -> io::Result<bool> {
         if state::find_living(self, to)?.is_some() {
             let message = Message {
-                from: Sender::Agent(from),
+                from: Origin::Agent(from),
                 body: mail.body,
             };
             return Ok(self.arrive(to, mail.chain, message)?.is_none());

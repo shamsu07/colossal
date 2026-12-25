@@ -1,8 +1,8 @@
 //! What a node wants done, and the words in which it hears what came of it.
 
 use colossal_core::{
-    AgentRef, Attempt, Digest, GatewayId, Micros, RecordNumber, Refusal, Run, StepResult, Terms,
-    Time,
+    AgentRef, Attempt, Caller, Digest, GatewayId, Micros, RecordNumber, Refusal, RequestId, Run,
+    StepResult, Terms, Time, ToolRequest,
 };
 
 use crate::chore::Chore;
@@ -16,6 +16,10 @@ pub enum Action {
     Tell(NodeId, Message),
     /// Give this to who asked.
     Answer(Asker, Answer),
+    /// The [`reply`](colossal_core::reply()) to this request is there, for whoever waits for it on
+    /// this machine. Nobody hears it of a request that was settled while this machine was behind and
+    /// got a copy, so look again now and then.
+    Settled(Caller, RequestId),
     /// Nobody wants to know any more what comes of this job.
     Forget(JobId),
     /// Choose a gateway for this `once` call, start one if need be, and name it with
@@ -38,7 +42,7 @@ pub struct Errand {
     pub terms: Terms,
     /// Nobody waits for longer. An attempt that hasn't left by then must not leave any more.
     pub deadline: Time,
-    pub request: Vec<u8>,
+    pub request: ToolRequest,
 }
 
 /// A step for a worker.

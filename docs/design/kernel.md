@@ -147,7 +147,8 @@ order matters. We ran 300 turns in plain JavaScript with up to eight calls open 
 limits, and answered their 37,232 events in random order (m, Mac). Handed back in the saved order, every request and
 every byte of memory came out the same. Handed back by call number, all 300 turns came out different. Then we ran four
 frameworks and five agents that strangers wrote, 16,300 turns with up to 34 calls open, and nothing differed either
-(m, Mac; [the rig](../../engine/README.md#what-the-rig-found) has the numbers). Linux isn't measured yet.
+(m, Mac; [the rig](../../engine/README.md#what-the-rig-found) has the numbers). On Linux with an Intel processor, 40
+turns of each agent came to the same outcomes as on the Mac (m), so machines can be mixed.
 
 **What is kept.** For good: the named state, until the agent or its boundary is deleted. While a turn is open: its
 events, answers, times, seeds, what the code was shown of its limits, its unfinished writes, and what it waits for.
@@ -360,8 +361,11 @@ says nothing.
   reader misses pieces and then gets the whole answer. If a call is sent again, the reader is told that it starts
   over.
 - **One keeper for each key.** The machine that leads its owner's log paces all calls under it. When the provider says
-  "too many", they all wait as long as it asked for. Faults on the provider's side are tried again, each time with new
-  money and after a longer pause, until the deadline: 10 s to connect, 5 minutes of silence, an hour in all.
+  "too many" (429), they all wait as long as it asked for. We send a `repeat` or `keyed` call again after a 429, 503 or
+  529, or if no whole answer came, each time with new money and after a longer pause, until the deadline: 10 s to
+  connect, 5 minutes of silence, an hour in all. Every other answer goes to the code. We never send a `once` call
+  again, so its code gets these three as well. They don't prove that nothing was done, since proxies also say 503 when
+  the server behind them broke off after doing the work. "Failed" means for a `once` call that it surely never left.
 - **The gateway changes nothing but the key.** The start of each request stays the same to the byte, so the provider's
   own cache of the prompt keeps working. That is worth more than our whole bill.
 - **Addresses.** Private, local and cloud-internal addresses are refused, also behind a public name. The connection
@@ -771,7 +775,6 @@ upgrades that happen by themselves, a chart for Kubernetes, a second region.
 
 **Not known yet**
 
-- Whether turns run again exactly on Linux and on Intel's processors too. On a Mac they do (3.1).
 - How long customers' own code takes. Our loads assume 1 ms a step, a guess; section 5 uses measured frameworks.
 - How we do on more than two processors, on fast local disks, and with real providers' limits on open connections.
 - Our two factors: 1.5 for a full machine and 0.3 ms for ourselves. Both could be off by half.

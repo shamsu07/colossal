@@ -6,16 +6,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use colossal_core::testing::scripts::{HOME, TOP};
+use colossal_core::testing::scripts::{HOME, done, groundwork};
 use colossal_core::{
-    AgentId, Caller, CodeVersion, Digest, Effect, Limits, Micros, NewAgent, Record, Request,
-    RequestId, StepResult, Time,
+    AgentId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent, Request,
+    RequestId, Time,
 };
 use colossal_node::{Action, Answer, Asker, Config, Message, Node, NodeId, Ran, Submission};
 use colossal_store::Memory;
 use tempfile::TempDir;
 
 const AGENTS: u64 = 10_000;
+/// The program of the groundwork. The first entry of the log is the leader's own.
+const CODE: CodeVersion = CodeVersion(5);
 const NOW: Time = Time(1_798_329_540_000);
 
 struct Cluster {
@@ -60,9 +62,8 @@ impl Cluster {
             cluster.leader().tick();
             cluster.settle();
         }
-        for (id, parent) in [(TOP, None), (HOME, Some(TOP))] {
-            let limits = Limits::NONE;
-            cluster.submit(Record::MakeBoundary { id, parent, limits });
+        for command in groundwork(Limits::NONE) {
+            cluster.submit(command);
             cluster.settle();
         }
         cluster
@@ -72,10 +73,18 @@ impl Cluster {
         self.nodes.get_mut(&NodeId(1)).unwrap()
     }
 
-    fn submit(&mut self, record: Record) {
+    fn submit(&mut self, command: Command) {
         self.asked += 1;
         let asker = Asker(self.asked);
-        let submission = Submission::try_from(record).unwrap();
+        let request = Request {
+            caller: Caller(1),
+            id: RequestId {
+                made: NOW,
+                nonce: self.asked,
+            },
+            digest: Digest([0; 32]),
+        };
+        let submission = Submission { request, command };
         self.leader().submit(asker, submission);
     }
 
@@ -132,7 +141,7 @@ impl Cluster {
                 events: u32::try_from(job.run.next.events.len()).unwrap(),
                 ran: Micros(100),
                 digest: Digest([0; 32]),
-                result: StepResult::Done(vec![Effect::Set {
+                result: done(vec![Effect::Set {
                     name: "last".into(),
                     value: vec![b'v'; 100],
                 }]),
@@ -142,29 +151,17 @@ impl Cluster {
     }
 }
 
-fn request(nonce: u64) -> Request {
-    Request {
-        caller: Caller(1),
-        id: RequestId { made: NOW, nonce },
-        digest: Digest([0; 32]),
-    }
-}
-
 #[test]
 #[ignore = "a measurement"]
 fn cost_of_records_through_three_nodes() {
     let mut cluster = Cluster::new();
-    let mut nonce = 0;
     for id in 0..AGENTS {
-        nonce += 1;
-        let new = NewAgent {
+        cluster.submit(Command::MakeAgent(NewAgent {
             id: AgentId(u128::from(id) << 110),
             boundary: HOME,
-            code: CodeVersion(1),
+            code: CODE,
             text: Vec::new(),
-        };
-        let request = request(nonce);
-        cluster.submit(Record::MakeAgent { request, new });
+        }));
     }
     cluster.settle();
     cluster.run_steps();
@@ -176,10 +173,9 @@ fn cost_of_records_through_three_nodes() {
         let (start, answers) = (Instant::now(), cluster.answers);
         for _ in 0..rounds {
             for _ in 0..batch {
-                nonce += 1;
-                let to = AgentId(u128::from(nonce % AGENTS) << 110);
-                let (request, text) = (request(nonce), vec![b't'; 100]);
-                cluster.submit(Record::Message { request, to, text });
+                let to = AgentId(u128::from(cluster.asked % AGENTS) << 110);
+                let text = vec![b't'; 100];
+                cluster.submit(Command::Message { to, text });
             }
             cluster.settle();
             let (ran, took) = cluster.run_steps();

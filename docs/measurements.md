@@ -376,6 +376,9 @@ ranges are three runs.
 | Steps that take ten messages | 31,000–32,000 | 0.5 µs | 7.2–7.6 µs | 23.1–24.3 µs | 14.1–15.0 µs |
 | Requests forgotten after an hour | 361,000, in one run | | | 2.3 µs | |
 
+On an AWS `m7i-flex.large` (2 vCPUs, x86-64, Linux 7.0) one run did 45,000 messages alone a second, 22,000 with the
+step that each sets off, and 12,000 steps that take ten messages.
+
 - **Applying is mostly looking up rows.** In a profile of messages with their steps, 28% of it read
   rows, half of that from redb. 14% put changed rows into the tree in memory, 12% deleted rows, and
   9% went through ranges of them. Comparing keys, spread over all of these, was 22%.
@@ -450,6 +453,25 @@ in `engine/`, and the step only takes a message in.
 - The program is 1.7 MB on macOS and 1.3 MB on Linux (arm64, static, stripped), without the compiler.
 
 [Linux checks](linux-checks.md#the-new-worker) has the commands.
+
+## Cost of a call
+
+A gateway of the new kernel (`crates/gateway`) with 1,000 open calls to a provider on the same machine, over plain
+HTTP, in three runs:
+
+| | |
+|---|---|
+| Until the provider had all requests | 97 to 126 ms |
+| Until the node had all answers, once they were sent | 22 to 25 ms |
+| Threads | 1,001 |
+| Memory for each open call | 89 KiB, on top of 1 MiB |
+
+A call with TLS has another 32 KiB of buffers, which is not measured. macOS counts memory in pages of 16 KiB,
+so Linux should need less.
+
+```bash
+cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
+```
 
 ## Faults and recovery
 

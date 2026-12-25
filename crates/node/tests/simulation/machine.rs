@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use colossal_core::testing::Dice;
-use colossal_core::{Attempt, Evidence, GatewayId, Time};
+use colossal_core::{Attempt, Evidence, GatewayId, Reply, Time, reply};
 use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
 use colossal_store::Memory;
 use colossal_store::faults::SimulatedDisk;
@@ -304,6 +304,13 @@ impl Machine {
             Action::Answer(asker, answer) => {
                 shared.people.hear(asker, answer, node, &shared.truth);
             }
+            Action::Settled(caller, request) => {
+                // A machine that was behind for long may have forgotten it since.
+                if let Some((_, reply)) = reply(node.rows(), caller, request).unwrap() {
+                    assert_ne!(reply, Reply::Waiting, "{request:?}");
+                    *shared.seen.entry("settled").or_default() += 1;
+                }
+            }
             Action::Forget(id) => self.jobs.retain(|(_, job)| job.id != id),
             Action::Claim(attempt) => {
                 let living = self.gateways.any(dice).filter(|_| dice.roll(3) > 0);
@@ -348,19 +355,19 @@ impl Machine {
         } = shared;
         people.ask_again(self.id, node);
         if !shared.has_begun {
-            if let Some(record) = people.begin_next() {
-                people.submit(self.id, node, record);
+            if let Some(command) = people.begin_next() {
+                people.ask(self.id, node, command, clock);
             }
             return;
         }
         if clock < Time(CALM)
-            && let Some(record) = people.wish(clock, truth, dice)
+            && let Some(command) = people.wish(truth, dice)
         {
-            people.submit(self.id, node, record);
+            people.ask(self.id, node, command, clock);
         }
-        for record in people::chores(truth, provider) {
+        for command in people::chores(truth, provider) {
             if shared.is_calm || dice.roll(3) == 0 {
-                people.submit(self.id, node, record);
+                people.ask(self.id, node, command, clock);
             }
         }
         people.read(self.id, node, truth);

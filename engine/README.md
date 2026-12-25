@@ -56,6 +56,9 @@ nothing it did could depend on it. These turns ran on wasmtime 51, before the ri
 that one, on wasmtime 48, 200 turns of each agent (40 of the two that take the most memory) came to the same
 outcomes.
 
+The machine makes no difference either. 40 turns of each agent, with 2 and with 20 calls open, gave the same hash of
+all their outcomes on a Mac (ARM) and on an AWS `m7i-flex.large` (x86-64, Linux 7.0).
+
 | Framework | Where it may run |
 |---|---|
 | AI SDK 4, 6 and 7 | Inside |

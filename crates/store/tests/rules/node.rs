@@ -132,7 +132,7 @@ pub(crate) fn history(records: usize) -> History {
     let mut dice = Dice(1);
     let mut world = world(stranger, Limits::NONE);
     while world.state.entries().len() < records {
-        crate::random::ask(&mut world, dice.roll(u64::MAX), &mut dice);
+        crate::random::from_outside(&mut world, dice.roll(u64::MAX), &mut dice);
         for _ in 0..4 {
             let moves = world.moves();
             if !moves.is_empty() {

@@ -1,5 +1,6 @@
 //! What goes wrong, and when.
 
+use colossal_core::Time;
 use colossal_core::testing::Dice;
 
 use crate::cluster::Cluster;
@@ -81,7 +82,7 @@ impl Cluster {
     pub(crate) fn mend(&mut self) {
         self.shared.is_calm = true;
         self.shared.network.heal();
-        self.shared.people.raise_limits();
+        self.shared.people.raise_limits(Time(self.shared.now));
         for machine in &mut self.machines {
             machine.thaw_gateways();
             machine.latency = 10;
