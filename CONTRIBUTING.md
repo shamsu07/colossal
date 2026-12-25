@@ -127,8 +127,12 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
 [RFC 430](https://rust-lang.github.io/rfcs/0430-finalizing-naming-conventions.html) naming.
 
 - **Formatting:** `cargo fmt` with its defaults.
-- **Lints:** `[lints]` in `Cargo.toml` sets Clippy's pedantic group and a few rustc lints, and CI
-  denies warnings. To silence a lint, use `#[expect(lint, reason = "...")]` on the smallest item.
+- **Lints:** the root `Cargo.toml` sets Clippy's pedantic group and a few more lints for every crate,
+  and CI denies warnings. To silence a lint, use `#[expect(lint, reason = "...")]` on the smallest
+  item.
+- **Limits:** a function has at most 60 lines, 5 arguments and a cognitive complexity of 20. Clippy
+  checks them, with the numbers in `clippy.toml`. Code that step 3 of the roadmap replaces is
+  marked as an exception. New code never is.
 - **Naming:**
   - Acronyms are words: `Http`, `Wasm`, `Id`.
   - Getters have no `get_`, conversions are `as_`/`to_`/`into_`, predicates are
@@ -145,13 +149,14 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
   - `wasmtime::Result` appears only in `worker::guest`, where wasmtime requires it.
   - Messages are lowercase, with no trailing period, and name the thing: `no agent 7`.
   - `unwrap`, `expect` and `assert!` are for broken invariants only, never for input, I/O or peer
-    messages. An `expect` states the invariant. Tests and `main` may unwrap.
+    messages. An `expect` states the invariant. Only tests may `unwrap`.
 - **Numbers:** no lossy `as` casts. Use `try_from`, or a type that fits.
 
 ### Files
 
-- A file covers one subject and can be read in one sitting, about 500 lines with its tests. Split a
-  longer one where its subject divides, not at a line count.
+- A file covers one subject and can be read in one sitting: at most 500 lines with its tests, which
+  `scripts/check-lengths.sh` checks. Split a longer one where its subject divides, not at a line
+  count.
 - A module's file holds its main type and what others call. Its parts go in a directory of the same
   name: `runtime.rs` and `runtime/steps.rs`.
 - When tests outgrow the code they test, move them to a `tests.rs` beside it.
@@ -165,8 +170,7 @@ Write for a reader who knows Rust and has the design open.
 - A `///` doc is for a contract the name and signature don't show: what an error means, ordering,
   what persists. Most private items need none.
 - A comment says why: an invariant, a reason, a trade-off, or a section of the design (`kernel.md`, 3.3).
-  It never says what the next line does, and never tells the history of
-  a change.
+  It never says what the next line does, and never tells the history of a change.
 - Rename or restructure before you explain. No comment beats a stale one.
 
 ## Tests
@@ -217,6 +221,7 @@ The authentication tests use the `openssl` command to generate disposable certif
 Run these checks before pushing.
 
 ```sh
+scripts/check-lengths.sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test

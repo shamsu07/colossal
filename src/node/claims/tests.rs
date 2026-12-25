@@ -275,6 +275,7 @@ fn an_operator_gets_only_their_tenants_calls_in_pages() {
 /// Nodes crash and lose each other while they make calls whose answers may be lost. Whatever
 /// happens, no call goes out twice, none is held while it is out, and each ends.
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn faults_neither_repeat_a_call_nor_leave_one_without_an_end() {
     const AGENTS: u64 = 6;
     const EVENTS: usize = 25;

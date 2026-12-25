@@ -292,6 +292,7 @@ impl Gateway {
     }
 
     /// Fails with [`Failure::Unknown`] whenever the provider may have acted.
+    #[expect(clippy::too_many_arguments, reason = "step 3 replaces this")]
     fn attempt(
         &self,
         uri: &ureq::http::Uri,

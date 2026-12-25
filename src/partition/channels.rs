@@ -451,6 +451,7 @@ impl Channels {
 
 impl Outbox {
     /// Gives `letter`, for `agent` in partition `to`, the next sequence number, and keeps it.
+    #[expect(clippy::too_many_arguments, reason = "step 3 replaces this")]
     fn push(
         &mut self,
         from: Partition,

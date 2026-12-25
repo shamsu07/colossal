@@ -136,6 +136,7 @@ impl Request {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
@@ -218,6 +219,7 @@ impl Request {
         out
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn decode(frame: &[u8]) -> Result<Self> {
         let mut frame = Reader(frame);
         Ok(match frame.byte()? {

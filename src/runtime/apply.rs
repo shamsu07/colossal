@@ -23,6 +23,7 @@ impl Runtime {
     /// A deposed leader first discards what it ran ahead of the log, and starts again from its
     /// snapshot. So does a replica whose leader sent a snapshot in place of entries it lacked. A
     /// new leader releases pending calls without responses or reconciliation markers.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn catch_up(&mut self) -> Result<()> {
         let mut committed = self.replica.advance();
         // A peer snapshot replaces the log. Never advance the store past a snapshot that
@@ -255,6 +256,7 @@ impl Runtime {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn apply(&mut self, record: Record) {
         match record {
             Record::Binding(id, tenant, revision) => {

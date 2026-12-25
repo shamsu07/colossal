@@ -254,6 +254,7 @@ fn acknowledgements_give_credit_as_messages_are_taken() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_sender_holds_messages_for_a_full_tenant_until_it_has_room() {
     let pair = Pair::new();
     let relay = relay();

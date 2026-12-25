@@ -26,6 +26,7 @@ fn cost() {
     journal_bytes();
 }
 
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn measure(name: &str, wasm: &[u8]) {
     let started = Instant::now();
     let compiled = Compiled::new(wasm, 1 + u32::try_from(RUNS).unwrap()).unwrap();

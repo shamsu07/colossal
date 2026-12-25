@@ -74,6 +74,7 @@ impl Node {
         result
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     fn run_server(
         &mut self,
         mut server: Server,
@@ -476,6 +477,7 @@ impl Server {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     fn receive(&mut self, node: &mut Node) -> Result<()> {
         if mem::take(&mut self.dialled) {
             self.accept();

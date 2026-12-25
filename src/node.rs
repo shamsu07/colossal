@@ -187,6 +187,7 @@ impl Node {
 
     /// Takes `request`, which arrived on `connection`, a number of the caller's that replies to it
     /// go back to.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub fn receive(&mut self, connection: u64, request: Request) -> Result<()> {
         self.check_running()?;
         match request {

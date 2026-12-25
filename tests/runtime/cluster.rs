@@ -214,6 +214,7 @@ fn a_node_cut_off_rejoins_without_deposing_the_leader() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_node_cut_off_catches_up_from_its_leaders_snapshot() {
     let mut cluster = Cluster::new();
     cluster.node(1).campaign().unwrap();

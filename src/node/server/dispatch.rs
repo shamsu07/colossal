@@ -99,6 +99,7 @@ impl Dispatch {
     /// none holds up another, and each tenant's oldest invocation before its others. Of those to
     /// once endpoints it only claims them, and hands them over once the log has the claims. Returns
     /// whether it claimed any, for the node to journal.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn start(&mut self, node: &mut Node, gateways: &mut Gateways) -> Result<bool> {
         let decided = node.claims.take_decided();
         // A retained result still owns one gateway slot and both bodies.

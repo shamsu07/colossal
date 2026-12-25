@@ -290,6 +290,7 @@ impl Batch {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "step 3 replaces this")]
     pub(crate) fn append_refused(
         &mut self,
         from: Partition,

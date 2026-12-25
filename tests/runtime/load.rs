@@ -492,6 +492,7 @@ fn verify(cluster: Cluster, expected: Counts) {
 }
 
 /// Measure input acknowledgements separately from the time through verifying execution.
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn load_with(
     cluster: &Cluster,
     expected: &mut Counts,

@@ -200,6 +200,7 @@ impl Runtime {
 
     /// A runtime that shares a node's journal, which holds `saved` of its log. Its changes leave
     /// what they journal for the node to take (see [`Runtime::take_writes`]).
+    #[expect(clippy::too_many_arguments, reason = "step 3 replaces this")]
     pub(crate) fn with_log(
         mut saved: Saved,
         store: &Path,

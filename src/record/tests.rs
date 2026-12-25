@@ -34,6 +34,7 @@ fn settled_sample() -> Vec<Record> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn sample() -> Vec<Record> {
     let waiting = Ran {
         time: 1_700_000_000_000_000_000,
@@ -119,6 +120,7 @@ fn sample() -> Vec<Record> {
 }
 
 /// Records found only in snapshots.
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn snapshot_sample(elsewhere: Partition) -> Vec<Record> {
     let step = Step {
         response: Some(Response::Answer(b"1".to_vec())),
