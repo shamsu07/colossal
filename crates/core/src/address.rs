@@ -24,7 +24,8 @@ pub struct Address {
 }
 
 /// Where a request goes: an address in full, and what follows its `?`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RequestAddress {
     address: Address,
     query: Option<String>,
@@ -75,6 +76,13 @@ impl Address {
             rest.is_empty() || rest.starts_with('/') || self.path.ends_with('/')
         });
         is_same_server && is_below
+    }
+}
+
+impl RequestAddress {
+    /// From the first `/` on, without the query.
+    pub fn path(&self) -> &str {
+        &self.address.path
     }
 }
 
@@ -242,8 +250,22 @@ impl TryFrom<String> for Address {
     }
 }
 
+impl TryFrom<String> for RequestAddress {
+    type Error = BadAddress;
+
+    fn try_from(text: String) -> Result<Self, BadAddress> {
+        text.parse()
+    }
+}
+
 impl From<Address> for String {
     fn from(address: Address) -> Self {
+        address.to_string()
+    }
+}
+
+impl From<RequestAddress> for String {
+    fn from(address: RequestAddress) -> Self {
         address.to_string()
     }
 }
