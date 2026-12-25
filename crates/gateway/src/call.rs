@@ -35,7 +35,7 @@ pub struct Call {
     pub terms: Terms,
     /// Without one, an answer costs the most that was set aside.
     pub meter: Option<Meter>,
-    /// The request doesn't leave after this.
+    /// The request doesn't begin to leave after this.
     pub deadline: Time,
     pub patience: Patience,
 }
