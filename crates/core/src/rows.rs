@@ -4,6 +4,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
 use crate::agent::{Agent, Deed, Failure, SavedStep, Span, Waiting};
 use crate::boundary::Boundary;
 use crate::call::{Call, Wait};
@@ -74,7 +76,7 @@ pub enum Part {
 }
 
 /// The proof that a request was accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Receipt {
     pub record: RecordNumber,
     pub digest: Digest,
@@ -85,10 +87,10 @@ pub(crate) const ROW: u64 = 64;
 
 /// Declares the kinds of rows, and turns each kind's content into a row and back.
 macro_rules! rows {
-    ($($(#[$doc:meta])* $kind:ident($content:ty),)*) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    ($($(#[$note:meta])* $kind:ident($content:ty),)*) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Row {
-            $($(#[$doc])* $kind($content),)*
+            $($(#[$note])* $kind($content),)*
         }
 
         $(
@@ -126,8 +128,10 @@ rows! {
     Outgoing(Outgoing),
     Step(SavedStep),
     Failure(Failure),
+    #[serde(with = "serde_bytes")]
     Bytes(Vec<u8>),
     /// None is a deletion.
+    #[serde(with = "serde_bytes")]
     Draft(Option<Vec<u8>>),
     Span(Span),
     /// The key says it all.

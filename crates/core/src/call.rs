@@ -3,12 +3,14 @@
 //! The two are apart because they end apart. A wait ends once, by the first thing that ends it. A
 //! call ends when its last attempt is settled, which may be long after nobody waits any more.
 
+use serde::{Deserialize, Serialize};
+
 use crate::event::length;
 use crate::ids::{Attempt, CallName, GatewayId, Millis, Money, Name, Time};
 use crate::task::{Due, Task};
 
 /// Exists for as long as the wait is open.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Wait {
     pub tag: Name,
     pub deadline: Time,
@@ -19,11 +21,11 @@ pub struct Wait {
     pub on: WaitOn,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WaitOn {
     Call,
     /// A person's answer to this question.
-    Person(Vec<u8>),
+    Person(#[serde(with = "serde_bytes")] Vec<u8>),
     /// The agent's next message, which else would wait for the next turn.
     Message,
     Timer,
@@ -40,7 +42,7 @@ impl Wait {
 }
 
 /// What a call may do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Terms {
     pub sending: Sending,
     /// The most that one attempt can cost.
@@ -50,7 +52,7 @@ pub struct Terms {
 }
 
 /// How often a call may go out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Sending {
     /// Again after a loss or a fault, with new money.
     Repeat,
@@ -61,7 +63,7 @@ pub enum Sending {
 }
 
 /// Exists until its last attempt is settled. Its request is a row of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Call {
     pub terms: Terms,
     /// The number of the last attempt that money was set aside for, 0 before the first.
@@ -75,7 +77,7 @@ pub struct Call {
 
 /// Where a call's last attempt is. `since` is when its money was set aside, which says whose day
 /// and month it counts in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CallState {
     /// Nothing is out and nothing set aside. It is tried at this time.
     Paused { until: Time },
@@ -136,10 +138,14 @@ impl Call {
 }
 
 /// What became of an attempt.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Evidence {
     /// The provider answered, whatever it said.
-    Answered { answer: Vec<u8>, cost: Money },
+    Answered {
+        #[serde(with = "serde_bytes")]
+        answer: Vec<u8>,
+        cost: Money,
+    },
     /// The call surely did not happen: it never left, or the provider said so. The provider asks
     /// for a pause of at least `pause`.
     Failed { cost: Money, pause: Millis },

@@ -1,5 +1,7 @@
 //! What the log says: everything that ever changes the state.
 
+use serde::{Deserialize, Serialize};
+
 use crate::agent::Given;
 use crate::boundary::Limits;
 use crate::call::{Evidence, Terms};
@@ -18,7 +20,7 @@ pub struct Entry {
     pub record: Record,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Record {
     MakeBoundary {
         id: BoundaryId,
@@ -39,6 +41,7 @@ pub enum Record {
     Message {
         request: Request,
         to: AgentId,
+        #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
     /// The code that the agent's next turn runs.
@@ -77,24 +80,26 @@ pub enum Record {
     /// A person's answer to an agent's question.
     Answer {
         question: CallName,
+        #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
     /// Does what is due. If more is due than one record may do, the rest stays due.
     Tick,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NewAgent {
     /// Must be free.
     pub id: AgentId,
     pub boundary: BoundaryId,
     pub code: CodeVersion,
     /// Its first message.
+    #[serde(with = "serde_bytes")]
     pub text: Vec<u8>,
 }
 
 /// Lets a caller ask again until it has an answer, and be heard once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Request {
     pub caller: Caller,
     pub id: RequestId,
@@ -103,7 +108,7 @@ pub struct Request {
 }
 
 /// What came of running a step.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Step {
     pub agent: AgentRef,
     pub turn: TurnNumber,
@@ -116,7 +121,7 @@ pub struct Step {
     pub result: StepResult,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StepResult {
     /// The turn goes on when something it waits for ends.
     Open(Vec<Effect>),
@@ -127,7 +132,7 @@ pub enum StepResult {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HoldCause {
     ByPerson,
     /// The step ended its worker, and a second one when it ran alone.
@@ -143,10 +148,11 @@ pub enum HoldCause {
 }
 
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Effect {
     Set {
         name: Name,
+        #[serde(with = "serde_bytes")]
         value: Vec<u8>,
     },
     Delete {
@@ -154,6 +160,7 @@ pub enum Effect {
     },
     Append {
         list: Name,
+        #[serde(with = "serde_bytes")]
         item: Vec<u8>,
     },
     /// Cuts so many items off the front of a list, or all if it has fewer.
@@ -165,6 +172,7 @@ pub enum Effect {
     Call {
         tag: Name,
         deadline: Time,
+        #[serde(with = "serde_bytes")]
         request: Vec<u8>,
         terms: Terms,
     },
@@ -172,6 +180,7 @@ pub enum Effect {
     Ask {
         tag: Name,
         deadline: Time,
+        #[serde(with = "serde_bytes")]
         question: Vec<u8>,
         room: u64,
     },
@@ -191,6 +200,7 @@ pub enum Effect {
 
     Send {
         to: AgentId,
+        #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
     /// Makes an agent that ends with this one. Its boundary is this one's or inside it.

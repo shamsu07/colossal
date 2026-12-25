@@ -2,6 +2,8 @@
 
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ids::{BoundaryId, RecordNumber};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -66,7 +68,7 @@ pub enum Refusal {
 }
 
 /// The rule that a step broke. Its turn fails, and the code's maker can read why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 pub enum Breach {
     #[error("over 1,000 effects or 8 MB of them in a step")]
     TooManyEffects,
@@ -101,7 +103,7 @@ pub enum Breach {
 }
 
 /// Whose limit it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Level {
     Agent,
     Boundary(BoundaryId),

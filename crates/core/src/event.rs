@@ -1,10 +1,12 @@
 //! What reaches an agent: messages, and the ends of what it waited for.
 
+use serde::{Deserialize, Serialize};
+
 use crate::boundary::Short;
 use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, TurnNumber};
 
 /// What a step works on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Event {
     Message(Message),
     /// The end of a wait. Each wait has exactly one, unless the code cancelled it.
@@ -19,30 +21,30 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Message {
     pub from: Sender,
     pub body: Body,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Sender {
     Outside(Caller),
     Agent(AgentRef),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Body {
-    Text(Vec<u8>),
+    Text(#[serde(with = "serde_bytes")] Vec<u8>),
     /// Word from the kernel that this turn of a helper failed.
     HelperFailed(TurnNumber),
 }
 
 /// How a wait ended.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Outcome {
     /// The provider's or the person's answer, whatever it says.
-    Answered(Vec<u8>),
+    Answered(#[serde(with = "serde_bytes")] Vec<u8>),
     /// There was an answer, but longer than the call allowed.
     TooLarge,
     /// The call did not happen.
@@ -60,7 +62,7 @@ pub enum Outcome {
 }
 
 /// An event that waits for its step.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Queued {
     /// How many messages in a row led to this event, each set off by the one before.
     pub chain: u16,
@@ -68,14 +70,14 @@ pub struct Queued {
 }
 
 /// What one sender takes up of an inbox.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Share {
     pub messages: u32,
     pub bytes: u64,
 }
 
 /// A message without room at its receiver, which waits with its sender.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Outgoing {
     /// The turn that sent it.
     pub turn: TurnNumber,
