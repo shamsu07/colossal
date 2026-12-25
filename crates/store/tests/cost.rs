@@ -1,6 +1,6 @@
 //! What the core and the store cost together, on this machine's disk and without a network.
 //!
-//! `cargo test --release -p colossal-store --test cost -- --ignored --nocapture`
+//! `cargo test --release -p colossal-store --test cost -- --ignored --nocapture --test-threads 1`
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
@@ -155,7 +155,10 @@ impl Node {
         self.finish();
     }
 
+    /// Writes what is left first, so that its cost counts too.
     fn report(&mut self, what: &str, count: u64, took: Duration) {
+        let wait = self.spent.wait;
+        self.settle();
         let spent = std::mem::take(&mut self.spent);
         let rate = f64::from(u32::try_from(count).unwrap()) / took.as_secs_f64();
         println!("{what}: {rate:.0} a second");
@@ -167,7 +170,7 @@ impl Node {
             each(spent.run),
             each(spent.apply),
             each(spent.finish),
-            each(spent.wait),
+            each(wait),
         );
         println!(
             "  on the other thread: {:?} each, {} checkpoints",
@@ -257,8 +260,6 @@ fn messages_and_steps() {
     let start = Instant::now();
     let all = make_agents(&mut node, agents);
     node.report("agents made, with a step each", agents, start.elapsed());
-    node.settle();
-    node.spent = Spent::default();
 
     let count = 1_000_000;
     let picked = |number| all[usize::try_from(number * 7_919 % agents).unwrap()];
@@ -271,7 +272,6 @@ fn messages_and_steps() {
         }
     }
     node.report("messages, with a step for each", count, start.elapsed());
-    node.settle();
     for number in count - 1_000..count {
         step(&mut node, picked(number), vec![]);
     }
@@ -282,10 +282,6 @@ fn messages_and_steps() {
         message(&mut node, picked(number), agents + count + number);
     }
     node.report("messages alone", count, start.elapsed());
-    let start = Instant::now();
-    node.settle();
-    println!("  and {:?} to write the rest", start.elapsed());
-    node.spent = Spent::default();
 
     let start = Instant::now();
     for agent in &all {
@@ -315,7 +311,6 @@ fn a_million_sleeping_agents() {
         }
     }
     node.report("requests forgotten", agents, start.elapsed());
-    node.settle();
     let log = Log {
         id: 1,
         trimmed: RecordNumber(0),
