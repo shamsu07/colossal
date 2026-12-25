@@ -9,7 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::Result;
-use crate::program::{Engine, Start, State};
+use crate::program::{self, Engine, Start, State};
 use crate::protocol::{Event, Outcome, Status};
 use crate::services::{Plan, Services};
 use crate::turn::{self, Saved, Turn, Waiting};
@@ -68,7 +68,12 @@ pub(crate) fn run(engine: &Engine, start: &Start, plan: Plan, turns: u64, thread
         }
     };
     thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let start = |_| {
+            program::thread()
+                .spawn_scoped(scope, work)
+                .expect("the system has room for a few threads")
+        };
+        let workers: Vec<_> = (0..threads).map(start).collect();
         let mut all = Tally::default();
         for worker in workers {
             all.add(worker.join().expect("a worker doesn't panic"));
@@ -79,7 +84,7 @@ pub(crate) fn run(engine: &Engine, start: &Start, plan: Plan, turns: u64, thread
 
 fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally) -> Result<()> {
     let message = || Event::Message {
-        body: json!({"question": format!("question {seed}"), "stream": seed % 2 == 1}),
+        body: json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open}),
         values: BTreeMap::new(),
         lists: BTreeMap::new(),
     };

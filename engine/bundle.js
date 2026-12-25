@@ -1,5 +1,6 @@
 // Bundles the adapter, or a program with the packages it imports, into one script for the engine.
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
+import { join } from "node:path";
 import { build } from "esbuild";
 
 const options = {
@@ -28,6 +29,17 @@ const useBuiltins = {
   },
 };
 
+/// Many SDKs call through axios, which offers its build on top of `fetch` only to browsers.
+const axiosOnFetch = {
+  name: "axios-on-fetch",
+  setup(bundler) {
+    bundler.onResolve({ filter: /^axios$/ }, ({ resolveDir }) => {
+      const manifest = createRequire(join(resolveDir, "/")).resolve("axios/package.json");
+      return { path: join(manifest, "../dist/esm/axios.js") };
+    });
+  },
+};
+
 export const bundleAdapter = (outfile) =>
   build({ ...options, entryPoints: [new URL("adapter/index.js", import.meta.url).pathname], outfile });
 
@@ -39,5 +51,5 @@ export const bundleProgram = (entry, outfile) =>
     outfile,
     conditions: ["workerd", "worker", "edge-light"],
     define: { "import.meta.url": '"file:///agent.js"', "process.env.NODE_ENV": '"production"' },
-    plugins: [useBuiltins],
+    plugins: [useBuiltins, axiosOnFetch],
   });

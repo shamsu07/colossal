@@ -1,10 +1,12 @@
 import { execSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs, { readdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import https from "node:https";
+import * as os from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { nextTick } from "node:process";
 import { setTimeout as nodeTimeout } from "node:timers";
+import { fileURLToPath } from "node:url";
 import { equal, test } from "./test.js";
 
 function thrownBy(use) {
@@ -46,8 +48,15 @@ test("what needs an operating system can be imported, and says so when used", ()
 
 test("there are no files", () => {
   equal([fs.existsSync("/etc"), thrownBy(() => fs.readFileSync("/etc/hosts")).code], [false, "ENOENT"]);
-  equal(join(homedir(), ".config", "../a", "./b"), "/a/b");
+  equal(join(os.homedir(), ".config", "../a", "./b"), "/a/b");
   equal([resolve("a/../../b"), resolve("/a", "/b", "c"), join("..", "a", ".."), join()], ["/b", "/b/c", "..", "."]);
+  equal([dirname(fileURLToPath("file:///a%20b/c.js")), dirname("a"), dirname("/")], ["/a b", ".", "/"]);
+});
+
+test("SDKs load that ask about the machine, or derive their own agent for connections", () => {
+  equal([os.platform(), os.arch(), os.hostname()], ["colossal", "wasm32", "agent"]);
+  class Proxied extends https.Agent {}
+  equal(typeof new Proxied(), "object");
 });
 
 test("Node's own names work", async () => {

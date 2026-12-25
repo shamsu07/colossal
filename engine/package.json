@@ -3,6 +3,9 @@
   "private": true,
   "description": "What the adapter is built with, and the frameworks that the rig runs",
   "type": "module",
+  "workspaces": [
+    "rig/strangers/*"
+  ],
   "devDependencies": {
     "@ai-sdk/anthropic": "4.0.128",
     "@anthropic-ai/sdk": "1.25.0",

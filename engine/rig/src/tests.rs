@@ -6,12 +6,12 @@ use std::fs;
 
 use serde_json::json;
 
-use crate::program::{Engine, Start, State};
+use crate::program::{self, Engine, Start, State};
 use crate::protocol::{Event, Status};
 use crate::services::{Plan, Services};
 use crate::turn::{self, Difference, Saved, Turn, Waiting};
 use crate::world::World;
-use crate::{built, load};
+use crate::{built, save};
 
 fn engine() -> Engine {
     Engine::new(&fs::read(built("engine.wasm")).unwrap()).unwrap()
@@ -19,8 +19,15 @@ fn engine() -> Engine {
 
 #[test]
 fn the_adapter_passes_its_own_tests_and_runs_again_exactly() {
+    let tests = program::thread().spawn(adapter_tests).unwrap();
+    tests.join().unwrap();
+}
+
+fn adapter_tests() {
     let engine = engine();
-    let start = load(&engine, "adapter-tests").unwrap();
+    let start = engine
+        .start(&save(&engine, "adapter-tests").unwrap())
+        .unwrap();
     let state = State {
         values: BTreeMap::from([("large".into(), r#"["é"]"#.into())]),
         lists: BTreeMap::from([("talk".into(), vec!["1".into(), "2".into(), "3".into()])]),
@@ -47,7 +54,7 @@ fn the_adapter_passes_its_own_tests_and_runs_again_exactly() {
 
 /// A turn of an agent with 20 calls open at once.
 fn turn(engine: &Engine) -> (Start, Turn) {
-    let start = load(engine, "ai-sdk").unwrap();
+    let start = engine.start(&save(engine, "ai-sdk").unwrap()).unwrap();
     let plan = Plan {
         open: 20,
         calls: 40,

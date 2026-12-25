@@ -1,12 +1,13 @@
 //! The rig: throws programs away at every wait, runs them again from their saved answers, and compares.
 //!
-//! `rig TURNS AGENT...` prints a line for each agent, with 2 and with 20 calls open at once.
+//! `rig TURNS CALLS AGENT...` prints a line for each agent, with 2 and with 20 calls open at once.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use std::{env, fs, thread};
 
-use crate::program::{Engine, Start};
+use crate::program::{Engine, Start, State};
 use crate::services::Plan;
 
 mod image;
@@ -22,20 +23,24 @@ mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-const CALLS: usize = 40;
-
 fn main() -> Result<()> {
+    let rig = program::thread().spawn(run)?;
+    rig.join().expect("the rig doesn't panic")
+}
+
+fn run() -> Result<()> {
     let mut arguments = env::args().skip(1);
     let turns = arguments.next().ok_or("how many turns?")?.parse()?;
+    let calls = arguments.next().ok_or("how many calls a turn?")?.parse()?;
     let threads = thread::available_parallelism()?.get().div_ceil(2);
     let engine = Engine::new(&fs::read(built("engine.wasm"))?)?;
     println!(
         "agent, calls open, turns, events, most open, failed, differences, limits noticed, hash"
     );
     for name in arguments {
-        let start = load(&engine, &name)?;
+        let start = timed_start(&engine, &name)?;
         for open in [2, 20] {
-            let plan = Plan { open, calls: CALLS };
+            let plan = Plan { open, calls };
             let tally = trial::run(&engine, &start, plan, turns, threads);
             println!(
                 "{name}, {open}, {}, {}, {}, {}, {}, {}, {}",
@@ -56,9 +61,29 @@ fn main() -> Result<()> {
 }
 
 /// Makes the start of a program that `build.js` has bundled.
-fn load(engine: &Engine, name: &str) -> Result<Start> {
+fn save(engine: &Engine, name: &str) -> Result<Vec<u8>> {
     let script = |name: &str| fs::read_to_string(built(&format!("{name}.js")));
-    engine.start(&engine.save(&[&script("adapter")?, &script(name)?])?)
+    engine.save(&[&script("adapter")?, &script(name)?])
+}
+
+/// Prints what it costs to make the start of a program, to load it, and to begin a program from it.
+fn timed_start(engine: &Engine, name: &str) -> Result<Start> {
+    let begun = Instant::now();
+    let saved = save(engine, name)?;
+    let made = begun.elapsed();
+    let begun = Instant::now();
+    let start = engine.start(&saved)?;
+    let loaded = begun.elapsed();
+    let begun = Instant::now();
+    for _ in 0..100 {
+        engine.run(&start, State::default())?;
+    }
+    println!(
+        "{name}: a start of {} KiB, made in {made:.1?}, loaded in {loaded:.2?}, begun in {:.0?}",
+        saved.len() / 1024,
+        begun.elapsed() / 100,
+    );
+    Ok(start)
 }
 
 fn built(name: &str) -> PathBuf {

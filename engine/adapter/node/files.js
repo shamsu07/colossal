@@ -1,5 +1,6 @@
 // Node's `fs`, `os`, `path` and `tty` as they are on a machine without files and terminals. Packages look
 // for their settings, find none, and go on.
+import { process } from "./process.js";
 
 function notFound(call) {
   return (path) => {
@@ -10,7 +11,12 @@ function notFound(call) {
 
 export const fs = { existsSync: () => false, readFileSync: notFound("open") };
 
-export const os = { homedir: () => "/" };
+export const os = {
+  homedir: () => "/",
+  hostname: () => "agent",
+  platform: () => process.platform,
+  arch: () => "wasm32",
+};
 
 function normalize(path) {
   const parts = [];
@@ -24,6 +30,7 @@ function normalize(path) {
 
 export const path = {
   sep: "/",
+  dirname: (path) => normalize(`${path}/..`),
   join: (...parts) => normalize(parts.filter(Boolean).join("/")),
   resolve: (...parts) => normalize(parts.reduce((from, part) => (part.startsWith("/") ? part : `${from}/${part}`), "/")),
 };

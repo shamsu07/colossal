@@ -1,0 +1,16 @@
+--- a/src/agent.ts
++++ b/src/agent.ts
+@@ -10,5 +10,6 @@
+  */
+ 
+ import { createAgent } from "langchain";
++import { ChatAnthropic } from "@langchain/anthropic";
+ import { TOOLS } from "./tools.js";
+ import { SYSTEM_PROMPT } from "./prompts.js";
+@@ -33,5 +34,5 @@
+   // The model to use - supports "provider:model" format
+   // Uses ANTHROPIC_API_KEY or OPENAI_API_KEY from environment
+-  model: "anthropic:claude-haiku-4-5",
++  model: new ChatAnthropic("claude-haiku-4-5"),
+ 
+   // Tools available to the agent

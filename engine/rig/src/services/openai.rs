@@ -9,7 +9,12 @@ use super::{json_answer, stream};
 use crate::Result;
 use crate::protocol::Answer;
 
-pub(crate) fn answer(request: &Value, tools: usize, random: &mut ChaCha20Rng) -> Result<Answer> {
+pub(crate) fn answer(
+    request: &Value,
+    tools: usize,
+    open: usize,
+    random: &mut ChaCha20Rng,
+) -> Result<Answer> {
     let offered: Vec<Tool<'_>> = request["tools"]
         .as_array()
         .into_iter()
@@ -24,7 +29,7 @@ pub(crate) fn answer(request: &Value, tools: usize, random: &mut ChaCha20Rng) ->
     let format = &request["text"]["format"]["schema"];
     let uses = ask_for(&offered, tools, random);
     let said = if format.is_object() && uses.is_empty() {
-        example(format, format, random).to_string()
+        example(format, format, open, random).to_string()
     } else {
         words(300, random).trim().to_owned()
     };

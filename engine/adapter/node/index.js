@@ -24,17 +24,23 @@ function withMissing(name, parts = {}) {
   return Object.assign(Object.create(new Proxy({}, { get })), parts);
 }
 
+/// SDKs derive their own from it while they load, and then call through `fetch`.
+class Agent {}
+
 const modules = {
   colossal: { agent },
   async_hooks: { AsyncLocalStorage, AsyncResource },
   crypto: { randomUUID, getRandomValues, webcrypto: crypto },
   events: EventEmitter,
   fs: withMissing("fs", fs),
+  http: withMissing("http", { Agent }),
+  https: withMissing("https", { Agent }),
   os: withMissing("os", os),
   path: withMissing("path", path),
   process,
   tty: withMissing("tty", tty),
   util: withMissing("util", { deprecate: (callback) => callback }),
+  url: withMissing("url", { URL, URLSearchParams, fileURLToPath: (url) => decodeURIComponent(new URL(url).pathname) }),
   timers: { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate },
 };
 

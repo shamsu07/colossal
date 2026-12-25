@@ -66,7 +66,8 @@ fn answer(request: &Value, id: &str, tools: usize, random: &mut ChaCha20Rng) -> 
         ask_for(&offered, tools, random)
     };
     if format.is_object() && uses.is_empty() {
-        content.push(json!({"type": "text", "text": example(format, format, random).to_string()}));
+        content
+            .push(json!({"type": "text", "text": example(format, format, 3, random).to_string()}));
     } else {
         content.push(json!({"type": "text", "text": words(300, random).trim()}));
     }

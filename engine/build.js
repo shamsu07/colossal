@@ -6,9 +6,11 @@ const here = (path) => new URL(path, import.meta.url).pathname;
 
 const outputs = { adapter: bundleAdapter(here("target/adapter.js")) };
 const agents = ["ai-sdk", "anthropic", "langgraph", "openai", "budget"];
+const strangers = ["deep-research", "react-agent", "research-bot", "book-flight", "researchpilot"];
 const programs = {
   "adapter-tests": "adapter/test/index.js",
   ...Object.fromEntries(agents.map((name) => [name, `rig/agents/${name}.js`])),
+  ...Object.fromEntries(strangers.map((name) => [name, `rig/strangers/${name}/agent.js`])),
 };
 for (const [name, entry] of Object.entries(programs)) {
   outputs[name] = bundleProgram(here(entry), here(`target/${name}.js`));

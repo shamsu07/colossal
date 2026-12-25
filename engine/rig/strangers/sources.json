@@ -1,0 +1,66 @@
+{
+  "deep-research": {
+    "repository": "dzhng/deep-research",
+    "commit": "97fbcdb638f993b12507087dc424116fa82fe024",
+    "license": "MIT",
+    "files": {
+      "src/deep-research.ts": "4232dffeba3c8e4449632da429fe3d99d6b90d66cc8200beda1e6cbda88fd204",
+      "src/prompt.ts": "abb5d49f826977df39519899617d6695df9d63c8dae9ff6d8156d89d53d8b65c",
+      "src/ai/providers.ts": "adcfa7f5885567889a822546b1c01ed1e0667e308ae0e24f3e330193dd544ccb",
+      "src/ai/text-splitter.ts": "4c9c5c85f6e6a93f833faa34042495798ae3c380ac21954dd67ca34dd533f394"
+    }
+  },
+  "react-agent": {
+    "repository": "langchain-ai/react-agent-js",
+    "commit": "59c618dfab12b1db0a5c8b65c6081b4ebdd769f7",
+    "license": "MIT",
+    "files": {
+      "src/agent.ts": "97bf5df63f8ac06203dbd8d4236dacecbcc2fc274fad886c44414e5bfe0ad830",
+      "src/prompts.ts": "daa439c24488b47e89663c45d072d3ccecb1ecef610a92fdf7953b61f2421f30",
+      "src/tools.ts": "1379b895dc0f082af831f25efb4b018708d61e65543c410b6e0714f05ed3de36"
+    }
+  },
+  "research-bot": {
+    "repository": "openai/openai-agents-js",
+    "commit": "7116f663d6f5a81aae11b233e759819483302488",
+    "license": "MIT",
+    "files": {
+      "examples/research-bot/agents.ts": "c1f26d3434c37d5f9355e1136a87ac3da075ab8b9865ed666d0a27d49b52e07b",
+      "examples/research-bot/manager.ts": "3706664f787e5414752605b26cd9aa51a50867117f7ee5ea6fa303ecca43bb2b"
+    }
+  },
+  "book-flight": {
+    "repository": "TelivityAI/otaip",
+    "commit": "cd7712a156bf5506b3a25659c74a3bc6403252e8",
+    "license": "Apache-2.0",
+    "files": {
+      "demo/book-flight.ts": "9ad8bcea6cf786c1010223516d93a9e3a4cdd38e51e2cc13569b2b43ce23771e",
+      "packages/adapters/duffel/src/cars-mapper.ts": "602d97dc94adaa3f9f28911f4aa564ad6a39f0ae2c2ba6412a201969f9f11c7d",
+      "packages/adapters/duffel/src/cars-types.ts": "6255dd902d35b724eb1d000d871b09950a0ee2df0a829256a8ed520cc546aa60",
+      "packages/adapters/duffel/src/duffel-adapter.ts": "82a11f4356cf4138c842ec13753c187beeb9bc36c7ea6469e5ff47e5159df5e3"
+    }
+  },
+  "researchpilot": {
+    "repository": "ajayerumeni/researchpilot",
+    "commit": "a233d174d41547db93c8ed8c45884d17d4a4b906",
+    "license": "MIT",
+    "files": {
+      "src/lib/research/credibility.ts": "8f1db975263fd481b4db09c3ae2223861268422c16a0d617ba633dfe927ec7b0",
+      "src/lib/research/engine.ts": "f6b9417f499316acc3c58ce50bf9912b474379f8f8b08c011472d35fe0d4da74",
+      "src/lib/research/feedback.ts": "6afbe356f716073a4d9fd5fc735d5503c1998b58650fb9250522c7367c01afda",
+      "src/lib/research/gain.ts": "1c6e687e4341f882d1ef0e5ec491171d33c9f4f8a9e92effa0f4de95d49c52a7",
+      "src/lib/research/index.ts": "9f01e45b0b49cca548e92c58750bf997e82c9af46be1e39bb21d5cae547ccdb7",
+      "src/lib/research/planner.ts": "090a6273741a9a1adb12c3c0aaf8b61c52e428c1b1b049f93ea4eccb0a50be89",
+      "src/lib/research/prompts.ts": "d49f6930d284563cb7ac0e6c2f93c68fce09e187002ddbd5ac9d8246dade2d60",
+      "src/lib/research/providers.ts": "75b42918d774848d9c813b0192fc26d1c76f36f01be858580318f0ee94cceb3b",
+      "src/lib/research/report-pipeline.ts": "b224eadf19c433fa003da5de2a96c7b7d4b387119ec83ec53f84ec9ccc6e2d9d",
+      "src/lib/research/request-context.ts": "c460bbb007866992b99c0c94080534626fb7deb25d6cd4c74c50e7711ebd9c1f",
+      "src/lib/research/search.ts": "856643b85b8f0f502c11eadc415ae58d7f2714b079da55a83589ff8e16d8b25f",
+      "src/lib/research/state.ts": "dc25a2748ac2cca070d9238e1ce0faf1fab98335fe32af7117461620284f11c5",
+      "src/lib/research/text-utils.ts": "75b14f1ec2d9bf62279e56defc123fbc6a87c6bf04ee6941486df53a96a1c81d",
+      "src/lib/research/throttle.ts": "8efa2bfcf6d4b0c7e5b072988bd375e25e2cfa1e5d6e6050db9036b4e64f747f",
+      "src/lib/research/types.ts": "638044e034957fea6c714d026820443d8d3d11711d288fe12d5dd15f93b05951",
+      "src/lib/research/workers.ts": "5eebecd383d21f7ad6493be088df4b981c98c5ddfd73f5b411564985ec9d316b"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "react-agent",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@langchain/anthropic": "^1.6.0",
+    "@langchain/core": "^1.4.1",
+    "langchain": "^1.6.6",
+    "zod": "^4.6.7"
+  }
+}

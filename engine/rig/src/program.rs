@@ -2,7 +2,7 @@
 //! `engine/README.md` describes.
 
 use std::collections::BTreeMap;
-use std::mem;
+use std::{mem, thread};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -188,6 +188,12 @@ impl Program {
     pub(crate) fn memory(&self) -> &[u8] {
         self.memory.data(&self.store)
     }
+}
+
+/// A thread that programs can run on. WebAssembly uses its thread's stack, and one that is smaller than what
+/// a program may take would let the program end the process.
+pub(crate) fn thread() -> thread::Builder {
+    thread::Builder::new().stack_size(2 * WASM_STACK)
 }
 
 /// What went wrong, without the engine's own functions that were running.

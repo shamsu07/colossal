@@ -1,4 +1,4 @@
-//! What answers the calls: two model providers, and tools that make up a text.
+//! What answers the calls: model providers, what strangers' agents use, and tools that make up a text.
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::Rng;
@@ -9,7 +9,9 @@ use crate::protocol::{Answer, Call};
 
 mod anthropic;
 mod brain;
+mod chat;
 mod openai;
+mod web;
 
 use anthropic::Threads;
 
@@ -25,6 +27,7 @@ pub(crate) struct Plan {
 enum Provider {
     Anthropic,
     OpenAi,
+    OpenAiChat,
 }
 
 #[derive(Debug)]
@@ -61,6 +64,10 @@ impl Services {
                 Provider::Anthropic
             }
             "api.openai.com/v1/responses" => Provider::OpenAi,
+            "api.openai.com/v1/chat/completions" => Provider::OpenAiChat,
+            "api.firecrawl.dev/v1/search" => return web::search(true, random),
+            "api.firecrawl.dev/v2/search" => return web::search(false, random),
+            _ if path.starts_with("api.duffel.com/") => return web::flights(path, random),
             _ if path.starts_with("echo.example/") => return echo(call),
             _ => return Ok(text(brain::words(200 + random.next_u32() % 4_000, random))),
         };
@@ -73,7 +80,8 @@ impl Services {
         let tools = self.plan.calls.saturating_sub(number).min(self.plan.open);
         match provider {
             Provider::Anthropic => self.threads.answer(request, tools, random),
-            Provider::OpenAi => openai::answer(&request, tools, random),
+            Provider::OpenAi => openai::answer(&request, tools, self.plan.open, random),
+            Provider::OpenAiChat => chat::answer(&request, self.plan.open, random),
         }
     }
 }

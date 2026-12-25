@@ -1,0 +1,16 @@
+{
+  "name": "researchpilot",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@ai-sdk/groq": "^3.0.29",
+    "@ai-sdk/openai": "^3.0.41",
+    "@mendable/firecrawl-js": "^4.16.0",
+    "@openrouter/ai-sdk-provider": "2.3.3",
+    "@tavily/core": "^0.7.2",
+    "ai": "^6.0.116",
+    "js-tiktoken": "^1.0.21",
+    "p-limit": "^7.3.0",
+    "zod": "^4.3.6"
+  }
+}

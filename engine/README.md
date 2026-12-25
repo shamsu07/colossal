@@ -8,10 +8,11 @@ wait, and run again from its saved answers.
 ```sh
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
 npm ci --ignore-scripts                 # what the adapter and the rig's agents are bundled from
+node rig/strangers/fetch.js             # agents that others wrote, for the rig
 node build.js                           # target/adapter.js and the rig's agents
 cd rig
 cargo test --release                    # the adapter's tests, and what the rig has to notice
-cargo run --release 1000 ai-sdk openai  # 1,000 turns of each agent, with 2 and with 20 calls open
+cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 and with 20 open
 ```
 
 | Part | From | License |
@@ -82,5 +83,15 @@ program asked for them.
 To run a turn again, hand the saved events to a fresh program one by one, each with its saved time, seed and
 `left`. Every outcome has to be the same text as before.
 
-A deep recursion ends in JavaScript's own `RangeError`, at the same depth everywhere, as long as the host
-leaves WebAssembly 4 MiB of stack. NaNs have to be canonical, and relaxed SIMD off.
+Nesting too deep ends in JavaScript's own `RangeError`, at the same depth everywhere, as long as the host
+leaves WebAssembly 8 MiB of stack: twice what the deepest nesting takes that we know of. The thread needs more
+than that, or a program can end the process. NaNs have to be canonical, and relaxed SIMD off.
+
+What a program draws at random while its start is made is the same in every agent that begins from it.
+
+## What programs don't get
+
+- Files, processes and sockets. Node's modules for them can be imported, and name themselves when used.
+- `Intl`. Dates and numbers come out in one format, whatever a program asks for.
+- `import()` of a name that is made up while running. The bundler has to see it.
+- Pieces of an answer as they arrive. A streamed answer comes whole.
