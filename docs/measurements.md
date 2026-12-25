@@ -406,21 +406,22 @@ wasmtime 48. "New" is from handing the pool a job to its answer when a process h
 "kept" when its worker is there already. Each is the median, of 50 and of 500 runs. The agents are those
 in `engine/`, and the step only takes a message in.
 
-| | Program | Start on disk | To make the start | New | Kept |
-|---|---|---|---|---|---|
-| The engine of the tests | none | 4 KiB | | 8.9 ms | 0.03 ms |
-| One line | 1 KB | 2.8 MiB | 35 ms | 9.7 ms | 0.3 ms |
-| Vercel AI SDK | 1.0 MB | 10.9 MiB | 95 ms | 10.4 ms | 0.9 ms |
-| Anthropic SDK | 1.1 MB | 12.9 MiB | 109 ms | 11.5 ms | 1.6 ms |
-| LangGraph.js | 2.3 MB | 26.0 MiB | 218 ms | 13.8 ms | 3.7 ms |
-| OpenAI Agents SDK | 2.4 MB | 29.1 MiB | 256 ms | 12.1 ms | 2.2 ms |
-| Deep research | 6.0 MB | 133 MiB | 955 ms | 22.9 ms | 10.7 ms |
+| | Its start | Made in | New | Kept |
+|---|---|---|---|---|
+| The engine of the tests | | | 8.8 ms | 0.03 ms |
+| One line | 2.8 MiB | 35 ms | 9.6 ms | 0.2 ms |
+| By hand, with zod | 5.5 MiB | 52 ms | 10.0 ms | 0.5 ms |
+| Vercel AI SDK | 10.9 MiB | 96 ms | 10.4 ms | 0.8 ms |
+| Anthropic SDK | 12.9 MiB | 107 ms | 11.3 ms | 1.6 ms |
+| LangGraph.js | 26.0 MiB | 221 ms | 14.8 ms | 4.1 ms |
+| OpenAI Agents SDK | 29.1 MiB | 288 ms | 14.4 ms | 2.5 ms |
+| Deep research | 133 MiB | 1.0 s | 26.4 ms | 13.2 ms |
 
 - **A new worker is slow here because of macOS:** `sandbox-exec` takes 5.5 ms to start even
   `/usr/bin/true`, and the program starts twice. Linux locks a worker down without either. We stop if a start
   takes over 2 ms there.
-- **A step copies its start**, which is most of its time with a large one. To map it instead, wasmtime
-  would have to compile what a customer made.
+- **A step copies its start:** half of its time with LangGraph.js, and nearly all with Deep research. To map
+  it instead, wasmtime would have to compile what a customer made.
 - 2,000 idle workers had 2.8 MiB each in memory, counting what they share in each of them. What is a worker's own
   was 1.5 MiB, in pages of 16 KiB. On Linux the limit is 1 MiB.
 - The program is 1.7 MB on macOS and 1.3 MB on Linux (arm64, static, stripped), without the compiler.

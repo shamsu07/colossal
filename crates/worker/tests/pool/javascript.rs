@@ -115,3 +115,15 @@ fn a_turn_in_javascript_goes_on_from_its_saved_answers() {
     let second = ran(js.world.run(job(1, &program, Task::Run(next))));
     assert_eq!(second.outcome.status, Status::Done(Some("204".to_owned())));
 }
+
+#[test]
+#[ignore = "needs the engine to be built"]
+fn an_agent_that_begins_with_much_memory_fits() {
+    let mut js = JavaScript::new(1);
+    let text = String::from_utf8(built("deep-research.js")).unwrap();
+    let program = js.load(text);
+    let mut step = job(1, &program, turn(&[], &[&message("why?")]));
+    step.limits.memory = 256 << 20;
+    let asked = ran(js.world.run(step)).outcome.asked;
+    assert!(!asked.is_empty());
+}
