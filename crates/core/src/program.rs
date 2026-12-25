@@ -18,6 +18,9 @@ pub struct Program {
     pub users: u64,
 }
 
+/// The programs that an agent keeps from being removed.
+pub(crate) type Used = [Option<CodeVersion>; 2];
+
 /// The program as an agent in `boundary` may run it, and whose it is.
 pub fn program(
     rows: &dyn Rows,

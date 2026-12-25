@@ -66,7 +66,9 @@ fn asked(state: &State) -> BTreeSet<Id> {
             continue;
         };
         let events: Vec<&Event> = match (part, row) {
-            (Part::Inbox(_) | Part::Event(_), Row::Queued(queued)) => vec![&queued.event],
+            (Part::Inbox(_) | Part::Late(_) | Part::Event(..), Row::Queued(queued)) => {
+                vec![&queued.event]
+            }
             (Part::Step(turn, _), Row::Step(step)) => {
                 let is_open = matches!(
                     state.get(&Key::Agent(*agent, Part::Head)),

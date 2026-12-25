@@ -50,10 +50,13 @@ pub enum Part {
     Wait(EffectId),
     /// The newest wait with this tag.
     Tag(Name),
-    /// By their numbers, the events for a turn that hasn't begun.
+    /// By their numbers, the messages for a turn that hasn't begun.
     Inbox(u64),
-    /// By their numbers, the events for the open turn.
-    Event(u64),
+    /// By their numbers, other events that came too late for the turn that asked for them.
+    Late(u64),
+    /// By their numbers, the ends of what the open turn waits for, and its messages that came back.
+    /// Those that a turn ended without are for the next one, like the inbox.
+    Event(TurnNumber, u64),
     Share(Sender),
     /// By receiver and number, the messages that wait with this agent.
     Outgoing(AgentRef, u64),
@@ -67,6 +70,10 @@ pub enum Part {
     Failure(TurnNumber),
     /// What a turn that is done said to those outside.
     Reply(TurnNumber),
+    /// A request whose message the open turn took in.
+    Taken(Caller, RequestId),
+    /// What the code of the open turn waits for after its last step.
+    Waits,
     Value(Name),
     List(Name),
     /// The items of a list by number. Those from its span's end on belong to the open turn.
@@ -163,14 +170,17 @@ impl Part {
             | Self::Wait(_)
             | Self::Tag(_)
             | Self::Inbox(_)
-            | Self::Event(_)
+            | Self::Late(_)
+            | Self::Event(..)
             | Self::Share(_)
             | Self::Outgoing(..)
             | Self::Helper(_)
             | Self::Door(..)
             | Self::Step(..)
             | Self::Failure(_)
-            | Self::Reply(_) => 0,
+            | Self::Reply(_)
+            | Self::Taken(..)
+            | Self::Waits => 0,
         }
     }
 }

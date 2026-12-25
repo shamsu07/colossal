@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::event::Event;
 use crate::ids::{AgentRef, Digest, EffectId, Name, Seed, StepNumber, Time, TurnNumber};
 use crate::key::{Key, Part};
-use crate::rows::{Rows, read, walk_agent};
+use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state::{self, Listing};
 use crate::tree;
 
@@ -37,45 +37,62 @@ pub struct Input {
     pub waits: Vec<Waiting>,
 }
 
-/// What it takes to run the agent's next step, or None if there is nothing to do, or it is held or in a
-/// boundary that is stopped.
-/// `time` is the leader's clock.
-pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Option<Run>> {
+/// What the agent's next step is given, or None if there is nothing to do, or the agent is held or in
+/// a boundary that is stopped. `time` is the leader's clock.
+///
+/// It takes as long for the last step of a long turn as for the first.
+pub fn next_input(
+    rows: &dyn Rows,
+    agent: AgentRef,
+    time: Time,
+    seed: Seed,
+) -> Result<Option<Input>> {
     let head = state::living(rows, agent)?;
     if !head.is_ready() || !tree::is_running(rows, head.boundary)? {
         return Ok(None);
     }
     let time = read(rows, &Key::Clock)?.map_or(time, |clock: Time| clock.max(time));
     let (turn, step) = head.next_step();
-    let mut given = Given {
-        code: head.code,
+    let waits = match head.stage {
+        Stage::Open(_) => Vec::new(),
+        Stage::Idle | Stage::Ended => open_waits(rows, agent)?,
+    };
+    let given = Given {
+        code: head.next_code(),
         time,
         seed,
         left: state::left(rows, &head, time)?,
-        waits: Vec::new(),
+        waits,
     };
-    let mut past = Vec::new();
-    let mut waits = Vec::new();
-    if let Stage::Open(open) = head.stage {
-        given.code = open.code;
-        for saved in saved_steps(rows, agent, turn) {
-            let (step, saved) = saved?;
-            let input = input(
-                rows,
-                agent,
-                (turn, step),
-                (saved.given, saved.events),
-                waits,
-            )?;
-            waits = after(&input.waits, saved.deeds);
-            past.push((input, saved.digest));
-        }
-    } else {
-        given.waits = open_waits(rows, agent)?;
-    }
+    let waits = waits_before(rows, agent, step, &given)?;
     let events = state::next_events(rows, agent, &head)?;
     let events = events.into_iter().map(|(_, queued)| queued.event).collect();
-    let next = input(rows, agent, (turn, step), (given, events), waits)?;
+    Ok(Some(input(
+        rows,
+        agent,
+        (turn, step),
+        (given, events),
+        waits,
+    )?))
+}
+
+/// The same with all steps of the open turn, for a worker that doesn't have the turn in its memory.
+pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Option<Run>> {
+    let Some(next) = next_input(rows, agent, time, seed)? else {
+        return Ok(None);
+    };
+    let mut past = Vec::new();
+    let mut waits = next.given.waits.clone();
+    for saved in saved_steps(rows, agent, next.turn) {
+        let (step, saved) = saved?;
+        if past.is_empty() {
+            waits.clone_from(&saved.given.waits);
+        }
+        let given = (saved.given, saved.events);
+        let input = input(rows, agent, (next.turn, step), given, waits)?;
+        waits = waits_after(input.waits.clone(), &saved.deeds);
+        past.push((input, saved.digest));
+    }
     Ok(Some(Run { past, next }))
 }
 
@@ -87,8 +104,7 @@ fn input(
     (given, events): (Given, Vec<Event>),
     mut waits: Vec<Waiting>,
 ) -> io::Result<Input> {
-    waits.extend(given.waits.iter().cloned());
-    waits.retain(|waiting| !events.iter().any(|event| ends(event, waiting)));
+    end_waits(&mut waits, &events);
     Ok(Input {
         agent,
         turn,
@@ -101,17 +117,31 @@ fn input(
     })
 }
 
-fn ends(event: &Event, waiting: &Waiting) -> bool {
-    matches!(event, Event::Resolved { wait, .. } if *wait == waiting.wait)
+/// What the code waits for when it begins this step.
+pub(crate) fn waits_before(
+    rows: &dyn Rows,
+    agent: AgentRef,
+    step: StepNumber,
+    given: &Given,
+) -> io::Result<Vec<Waiting>> {
+    if step == StepNumber(1) {
+        return Ok(given.waits.clone());
+    }
+    read_known(rows, &Key::Agent(agent, Part::Waits))
 }
 
-/// What is waited for after a step that did this.
-fn after(waits: &[Waiting], deeds: Vec<Deed>) -> Vec<Waiting> {
-    let mut waits = waits.to_vec();
+/// Takes away the waits that these events end.
+pub(crate) fn end_waits(waits: &mut Vec<Waiting>, events: &[Event]) {
+    let ends = |event: &Event, waiting: &Waiting| matches!(event, Event::Resolved { wait, .. } if *wait == waiting.wait);
+    waits.retain(|waiting| !events.iter().any(|event| ends(event, waiting)));
+}
+
+/// What the code waits for after a step that began with these waits and did this.
+pub(crate) fn waits_after(mut waits: Vec<Waiting>, deeds: &[Deed]) -> Vec<Waiting> {
     for deed in deeds {
         match deed {
-            Deed::Waited(waiting) => waits.push(waiting),
-            Deed::Cancelled { wait } => waits.retain(|waiting| waiting.wait != wait),
+            Deed::Waited(waiting) => waits.push(waiting.clone()),
+            Deed::Cancelled { wait } => waits.retain(|waiting| waiting.wait != *wait),
             Deed::Sent { .. }
             | Deed::Made { .. }
             | Deed::Ended { .. }

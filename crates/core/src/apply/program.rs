@@ -8,11 +8,8 @@ use crate::event::length;
 use crate::ids::{BoundaryId, CodeVersion, Digest, Place};
 use crate::key::{Key, Section};
 use crate::limits;
-use crate::program::{Program, program};
+use crate::program::{Program, Used, program};
 use crate::rows::{ROW, Rows, damaged, read};
-
-/// The programs that an agent keeps from being removed.
-pub(crate) type Used = [Option<CodeVersion>; 2];
 
 impl Changes<'_> {
     pub(super) fn add_program(

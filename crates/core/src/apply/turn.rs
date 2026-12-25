@@ -3,7 +3,7 @@
 use std::io;
 
 use crate::agent::{Agent, Failure, Held, Reason, Stage};
-use crate::changes::Changes;
+use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Outgoing, Queued};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
@@ -11,28 +11,32 @@ use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::Fate;
 use crate::record::HoldCause;
-use crate::rows::{Rows, walk_agent};
+use crate::rows::Rows;
 use crate::state;
 use crate::task::{Due, Task};
 
-use super::step::longest_chain;
+use super::step::{Halt, longest_chain};
 
 impl Changes<'_> {
     /// The turn is done with the step that had these events.
     pub(super) fn finish_turn(
         &mut self,
         agent: AgentRef,
-        events: &[(u64, Queued)],
+        events: &[(Part, Queued)],
         reply: Vec<u8>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Halt> {
         self.publish(agent)?;
-        let turn = state::agent(self, agent)?.turn;
-        let mut requests = self.requests_of(agent, turn)?;
+        let head = state::agent(self, agent)?;
+        let mut requests = self.take_requests(agent)?;
         requests.extend(events.iter().filter_map(|(_, it)| it.event.request()));
-        self.reply((agent, turn), &requests, reply)?;
-        self.delete_steps(agent, turn, usize::MAX)?;
+        self.reply((agent, head.turn), &requests, reply)?;
+        if let Stage::Open(open) = head.stage {
+            // Reading them all would keep every other agent waiting.
+            let steps = (1..open.step.0).map(|step| Part::Step(head.turn, StepNumber(step)));
+            self.delete_unread(steps.map(|part| Key::Agent(agent, part)), open.saved);
+        }
         self.close_turn(agent)?;
-        self.update_agent(agent, |agent| agent.failed = 0)
+        Ok(self.update_agent(agent, |agent| agent.failed = 0)?)
     }
 
     /// The step that had these events failed, and with it its turn.
@@ -43,7 +47,7 @@ impl Changes<'_> {
         &mut self,
         agent: AgentRef,
         turn: TurnNumber,
-        events: Vec<(u64, Queued)>,
+        events: Vec<(Part, Queued)>,
         reason: Reason,
     ) -> io::Result<()> {
         let is_first = state::agent(self, agent)?.stage == Stage::Idle;
@@ -70,7 +74,7 @@ impl Changes<'_> {
         &mut self,
         agent: AgentRef,
         turn: TurnNumber,
-        events: Vec<(u64, Queued)>,
+        events: Vec<(Part, Queued)>,
         reason: Reason,
     ) -> io::Result<()> {
         let head = state::agent(self, agent)?;
@@ -81,7 +85,7 @@ impl Changes<'_> {
             .filter_map(|(_, it)| it.event.request())
             .collect();
         if let Stage::Open(open) = head.stage {
-            requests.extend(self.requests_of(agent, turn)?);
+            requests.extend(self.take_requests(agent)?);
             chain = chain.max(open.chain);
             self.unwrite(agent)?;
             self.close_turn(agent)?;
@@ -109,7 +113,7 @@ impl Changes<'_> {
         self.post(agent, maker, word)
     }
 
-    /// Closes the open turn. Events that it hasn't seen go to the next one, and what it waits for
+    /// Closes the open turn. Events that it hasn't seen are now for the next one, and what it waits for
     /// goes on, but for its wait for a message.
     pub(super) fn close_turn(&mut self, agent: AgentRef) -> io::Result<()> {
         let Stage::Open(turn) = state::agent(self, agent)?.stage else {
@@ -118,19 +122,7 @@ impl Changes<'_> {
         if let Some(effect) = turn.receiving {
             self.close_wait(CallName { agent, effect })?;
         }
-        let parts = Part::Event(0)..Part::Event(u64::MAX);
-        let events = walk_agent(self, agent.rows(parts), |part| {
-            if let Part::Event(number) = part {
-                Some(number)
-            } else {
-                None
-            }
-        });
-        let events: Vec<(u64, Queued)> = events.collect::<io::Result<_>>()?;
-        for (number, queued) in events {
-            self.delete(&Key::Agent(agent, Part::Event(number)))?;
-            self.write(Key::Agent(agent, Part::Inbox(number)), queued)?;
-        }
+        self.delete(&Key::Agent(agent, Part::Waits))?;
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Idle;
             agent.inbox.events += turn.events;
@@ -139,20 +131,11 @@ impl Changes<'_> {
 
     /// Forgets a failed turn. A long one takes several goes.
     pub(super) fn discard(&mut self, agent: AgentRef, turn: TurnNumber) -> io::Result<()> {
-        if self.delete_steps(agent, turn, limits::ROWS_AT_ONCE)? == limits::ROWS_AT_ONCE {
+        if self.delete_some(&agent.rows(Part::steps(turn)))? == Rest::Something {
             let discard = Due::Discard(agent, turn);
             return self.write(Key::Task(Task::Wake(self.now, discard)), ());
         }
         self.delete(&Key::Agent(agent, Part::Failure(turn)))
-    }
-
-    fn delete_steps(
-        &mut self,
-        agent: AgentRef,
-        turn: TurnNumber,
-        most: usize,
-    ) -> io::Result<usize> {
-        self.delete_all(&agent.rows(Part::steps(turn)), most)
     }
 
     /// The step that comes next can't be run.

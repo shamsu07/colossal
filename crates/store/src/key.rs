@@ -141,20 +141,23 @@ enums! {
         3 Wait(effect),
         4 Tag(name),
         5 Inbox(number),
-        6 Event(number),
-        7 Share(sender),
-        8 Outgoing(to, number),
-        9 Helper(helper),
-        10 Boundary(name),
-        11 Door(member, door),
-        12 Step(turn, step),
-        13 Failure(turn),
-        14 Reply(turn),
-        15 Value(name),
-        16 List(name),
-        17 Item(name, number),
-        18 ValueDraft(name, step),
-        19 ListDraft(name, step),
+        6 Late(number),
+        7 Event(turn, number),
+        8 Share(sender),
+        9 Outgoing(to, number),
+        10 Helper(helper),
+        11 Boundary(name),
+        12 Door(member, door),
+        13 Step(turn, step),
+        14 Failure(turn),
+        15 Reply(turn),
+        16 Taken(caller, id),
+        17 Waits,
+        18 Value(name),
+        19 List(name),
+        20 Item(name, number),
+        21 ValueDraft(name, step),
+        22 ListDraft(name, step),
     }
     Place {
         0 Boundary(id),
@@ -234,7 +237,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 16, 19, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 19, 22, 97, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {

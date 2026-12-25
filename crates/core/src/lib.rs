@@ -80,7 +80,7 @@ pub use record::{
     Effect, Entry, HoldCause, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, Within,
 };
 pub use rows::{Row, Rows, merge};
-pub use run::{Input, Run, next_run};
+pub use run::{Input, Run, next_input, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

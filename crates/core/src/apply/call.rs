@@ -12,8 +12,6 @@
 //! soon as nothing is out. What a lost attempt may have cost counts as spent, since nobody can tell
 //! better.
 
-use crate::record::NewCall;
-use crate::tool::{NoCall, find_tool};
 use std::io;
 
 use crate::agent::{Agent, Deed};
@@ -24,8 +22,10 @@ use crate::event::{Outcome, length};
 use crate::ids::{AgentRef, Attempt, CallName, EffectId, GatewayId, Money, Time};
 use crate::key::{Key, Part};
 use crate::limits;
+use crate::record::NewCall;
 use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state;
+use crate::tool::{NoCall, find_tool};
 use crate::tree;
 
 use super::step::Halt;

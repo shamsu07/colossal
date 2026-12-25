@@ -30,6 +30,8 @@ mod moves;
 mod programs;
 #[path = "../../../core/tests/rules/random.rs"]
 mod random;
+#[path = "../../../core/tests/rules/reads.rs"]
+mod reads;
 #[path = "../../../core/tests/rules/replies.rs"]
 mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]

@@ -4,7 +4,7 @@ use colossal_core::{
     Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
     Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
     Part, Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task,
-    TurnNumber, next_run, tasks,
+    Time, TurnNumber, next_input, tasks,
 };
 
 use crate::scripts::{booker, done, world};
@@ -24,8 +24,8 @@ impl World {
 
     /// What the next step of an agent would be given.
     pub(crate) fn input(&self, id: u128) -> Input {
-        let run = next_run(&self.state, self.agent(id), self.time, Seed([0; 32]));
-        run.unwrap().expect("the agent has something to do").next
+        let input = next_input(&self.state, self.agent(id), self.time, Seed([0; 32]));
+        input.unwrap().expect("the agent has something to do")
     }
 
     /// What `result` would be saved as, if the agent's next step gave it.
@@ -166,6 +166,13 @@ pub(crate) fn outcomes(input: &Input) -> Vec<Outcome> {
         Event::Message(_) | Event::Returned { .. } => None,
     });
     ends.collect()
+}
+
+pub(crate) fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
+    Effect::Timer {
+        tag: tag.into(),
+        at: Time(world.time.0 + minutes * 60_000),
+    }
 }
 
 pub(crate) fn set(name: &str, value: &str) -> Effect {

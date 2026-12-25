@@ -1,7 +1,6 @@
 //! What a step asked for, one effect after the other.
 
 use crate::agent::{Deed, Stage, Waiting};
-
 use crate::call::{Wait, WaitOn};
 use crate::changes::Changes;
 use crate::error::Breach;

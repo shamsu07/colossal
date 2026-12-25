@@ -3,7 +3,7 @@
 use std::io;
 
 use crate::boundary::Boundary;
-use crate::changes::Changes;
+use crate::changes::{Changes, Rest};
 use crate::error::Breach;
 use crate::ids::{AgentRef, Place, RecordNumber};
 use crate::key::{Key, Part, Section};
@@ -97,11 +97,10 @@ impl Changes<'_> {
         Ok(self.get(&head)?.is_some() && tree::around(self, member)? == Some(at))
     }
 
-    /// Deletes the doors that a member which is going has in the place around it, and says whether
-    /// there may be more.
-    pub(super) fn take_doors(&mut self, member: Place) -> io::Result<bool> {
+    /// Deletes the first doors that a member which is going has in the place around it.
+    pub(super) fn take_doors(&mut self, member: Place) -> io::Result<Rest> {
         let Some(at) = tree::around(self, member)? else {
-            return Ok(false);
+            return Ok(Rest::Nothing);
         };
         let keys = match at {
             Place::Boundary(id) => id.rows_from(Section::Door(member, Door::Among)),
@@ -121,6 +120,10 @@ impl Changes<'_> {
         for (door, ()) in &doors {
             self.turn_lock(at, *door, Lock::Shut)?.unwrap_or(());
         }
-        Ok(doors.len() == limits::ROWS_AT_ONCE)
+        Ok(if doors.len() == limits::ROWS_AT_ONCE {
+            Rest::Something
+        } else {
+            Rest::Nothing
+        })
     }
 }

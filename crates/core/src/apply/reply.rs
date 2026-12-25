@@ -2,15 +2,15 @@
 
 use std::io;
 
-use crate::agent::SavedStep;
 use crate::changes::Changes;
 use crate::command::Request;
-use crate::event::{Event, Queued};
-use crate::ids::{AgentRef, Caller, RequestId, Time, TurnNumber};
+use crate::event::Queued;
+use crate::ids::{AgentRef, Caller, Name, RequestId, Time, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::{Fate, Receipt};
-use crate::rows::walk_agent;
+use crate::rows::{Rows, walk_agent};
+use crate::state;
 use crate::task::{Due, Task};
 
 impl Changes<'_> {
@@ -66,37 +66,47 @@ impl Changes<'_> {
         self.write(Key::Task(Task::Wake(time, Due::DropReply(agent, turn))), ())
     }
 
-    /// The requests whose messages the saved steps of a turn took in.
-    pub(super) fn requests_of(
-        &self,
+    /// The requests whose messages the open turn took in with the steps so far. They are about to be
+    /// settled, so this forgets them.
+    pub(super) fn take_requests(
+        &mut self,
         agent: AgentRef,
-        turn: TurnNumber,
     ) -> io::Result<Vec<(Caller, RequestId)>> {
-        let mut requests = Vec::new();
-        for step in walk_agent(self, agent.rows(Part::steps(turn)), |_| Some(())) {
-            let ((), step): ((), SavedStep) = step?;
-            requests.extend(step.events.iter().filter_map(Event::request));
+        let first = Part::Taken(
+            Caller(0),
+            RequestId {
+                made: Time(0),
+                nonce: 0,
+            },
+        );
+        let taken = walk_agent(
+            self,
+            agent.rows(first..Part::Value(Name::default())),
+            |part| {
+                if let Part::Taken(caller, id) = part {
+                    Some((caller, id))
+                } else {
+                    None
+                }
+            },
+        );
+        let taken: Vec<_> = taken
+            .map(|row| row.map(|(request, ())| request))
+            .collect::<io::Result<_>>()?;
+        for &(caller, id) in &taken {
+            self.delete(&Key::Agent(agent, Part::Taken(caller, id)))?;
         }
-        Ok(requests)
+        Ok(taken)
     }
 
     /// Empties the inbox of an agent that ended, and tells whoever wrote to it. A full one takes
     /// several goes.
     pub(super) fn give_up(&mut self, agent: AgentRef) -> io::Result<()> {
-        let inbox = Part::Inbox(0)..Part::Event(0);
-        let events = walk_agent(self, agent.rows(inbox), |part| {
-            if let Part::Inbox(number) = part {
-                Some(number)
-            } else {
-                None
-            }
-        });
-        let events: Vec<(u64, Queued)> = events
-            .take(limits::ROWS_AT_ONCE)
-            .collect::<io::Result<_>>()?;
-        for (number, queued) in &events {
+        let events = state::inbox(self, agent).take(limits::ROWS_AT_ONCE);
+        let events: Vec<(Part, Queued)> = events.collect::<io::Result<_>>()?;
+        for (part, queued) in &events {
             self.settle_requests(queued.event.request().as_slice(), Fate::PutAside)?;
-            self.leave_inbox(agent, *number, &queued.event)?;
+            self.leave_inbox(agent, part, &queued.event)?;
         }
         if events.len() < limits::ROWS_AT_ONCE {
             return Ok(());
@@ -106,7 +116,6 @@ impl Changes<'_> {
 
     /// The reply of a turn that everyone has forgotten.
     pub(super) fn drop_reply(&mut self, agent: AgentRef, turn: TurnNumber) -> io::Result<()> {
-        self.delete_all(&agent.rows(Part::Reply(turn)..Part::Reply(turn.next())), 1)?;
-        Ok(())
+        self.delete(&Key::Agent(agent, Part::Reply(turn)))
     }
 }

@@ -111,6 +111,12 @@ pub enum Breach {
     NeverWakes,
     #[error("the turn takes too long to run again")]
     TurnTooLong,
+    #[error("the steps of the turn hold over 48 MB")]
+    TurnTooLarge,
+    #[error("the turn sets and appends over 16 MB")]
+    WritesTooMuch,
+    #[error("the turn replaces or deletes values of over 16 MB")]
+    ReplacesTooMuch,
     #[error("over 1,000 messages in a chain")]
     ChainTooLong,
     #[error("the helper's id is taken")]

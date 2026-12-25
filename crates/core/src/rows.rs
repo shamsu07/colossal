@@ -1,6 +1,5 @@
 //! The state as rows, ordered by their keys, in a store that this crate knows nothing about.
 
-use crate::tool::Tool;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
@@ -16,6 +15,7 @@ use crate::ids::{BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::program::Program;
 use crate::receipt::Receipt;
+use crate::tool::Tool;
 
 /// Where the state is kept. A store that fails returns the error, and never an answer that it isn't
 /// sure of, since replicas would then differ.
@@ -84,6 +84,7 @@ rows! {
     Share(Share),
     Outgoing(Outgoing),
     Step(SavedStep),
+    Waits(Vec<Waiting>),
     Failure(Failure),
     #[serde(with = "serde_bytes")]
     Bytes(Vec<u8>),
@@ -109,6 +110,7 @@ impl Row {
             | Self::Call(_)
             | Self::Effect(_)
             | Self::Share(_)
+            | Self::Waits(_)
             | Self::Mark(())
             | Self::Outgoing(Outgoing {
                 body: Body::HelperFailed(_),

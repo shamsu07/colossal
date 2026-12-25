@@ -192,7 +192,8 @@ turn. The outermost boundary may raise the limit to 10 seconds.
 | State of an agent | 1 GB | 1 GB | | Messages set off by one message | 1,000 in a chain |
 | Answer to a call | 1 MB | 8 MB | | One sender's share of an inbox | a quarter; more waits with the sender |
 | Inbox | 10,000 or 16 MB | same | | A request's id is remembered for | an hour; an older one is refused |
-| Answers still owed to an agent | 64 MB | 256 MB | | | |
+| Answers still owed to an agent | 64 MB | 256 MB | | What the steps of an open turn hold | 48 MB |
+| | | | | What a turn sets and appends, and as much replaced | 16 MB |
 
 A program's start has a limit of its own because two of the five strangers' agents load a tokenizer that takes 127 MB
 by itself (m). All runs of a program in one worker share the pages of its start that they don't write to.

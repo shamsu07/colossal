@@ -1,15 +1,15 @@
 //! What is kept of an agent, but for its values, waits and calls.
 
-use crate::walls::Lock;
 use serde::{Deserialize, Serialize};
 
-use crate::apply::program::Used;
 use crate::error::Breach;
 use crate::event::Event;
 use crate::ids::{
     AgentId, AgentRef, BoundaryId, CodeVersion, Digest, EffectId, Micros, Money, Name, Seed,
     StepNumber, Time, TurnNumber,
 };
+use crate::program::Used;
+use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Agent {
@@ -69,6 +69,10 @@ pub struct OpenTurn {
     pub events: u32,
     /// The processor time of its steps, which is what running it again takes.
     pub ran: Micros,
+    /// The bytes of its saved steps.
+    pub saved: u64,
+    /// The bytes that they set and appended.
+    pub written: u64,
     /// The longest chain of messages that led to it.
     pub chain: u16,
     /// The wait for the next message, if the code asked for it.
@@ -175,6 +179,10 @@ pub struct Left {
     pub bytes: u64,
     /// Processor time, until the turn is too long to run again.
     pub time: Micros,
+    /// The bytes that the steps of the turn may still hold.
+    pub steps: u64,
+    /// The bytes that the turn may still set and append.
+    pub writes: u64,
 }
 
 /// A step of an open or a failed turn. With the state and the writes of the steps before, it gives a

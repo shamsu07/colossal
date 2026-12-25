@@ -210,6 +210,7 @@ fn nothing_moves_in_a_boundary_that_is_paused() {
     stopped
         .change_boundary(TOP, BoundaryChange::Resume)
         .unwrap();
+    assert!(stopped.look_again);
     assert!(stopped.run(stopped.agent(1)).is_some());
 
     // A call that is on its way comes back, and its next attempt waits.

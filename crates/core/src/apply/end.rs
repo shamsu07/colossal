@@ -6,10 +6,9 @@ use std::io;
 use crate::agent::{Agent, Stage};
 use crate::boundary::Boundary;
 use crate::call::Wait;
-use crate::changes::Changes;
+use crate::changes::{Changes, Rest};
 use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, Place, Time};
 use crate::key::{Key, Part, Section};
-use crate::limits;
 use crate::receipt::Fate;
 use crate::rows::{Rows, read, walk_agent};
 use crate::state;
@@ -36,7 +35,7 @@ impl Changes<'_> {
             self.drop_wait(CallName { agent, effect })?;
         }
         if let Stage::Open(_) = head.stage {
-            let requests = self.requests_of(agent, head.turn)?;
+            let requests = self.take_requests(agent)?;
             self.settle_requests(&requests, Fate::PutAside)?;
             self.close_turn(agent)?;
         }
@@ -104,11 +103,10 @@ impl Changes<'_> {
         }
         // Before these come the head and the calls.
         let rest = agent.rows_from(Part::Wait(EffectId::FIRST));
-        let deleted = self.delete_all(&rest, limits::ROWS_AT_ONCE)?;
-        if deleted == limits::ROWS_AT_ONCE {
+        if self.delete_some(&rest)? == Rest::Something {
             return self.erase_at(agent, self.now);
         }
-        if self.take_doors(Place::Agent(agent))? {
+        if self.take_doors(Place::Agent(agent))? == Rest::Something {
             return self.erase_at(agent, self.now);
         }
         if self.keep_until(head.boundary)? <= self.now {

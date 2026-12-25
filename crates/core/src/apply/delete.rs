@@ -7,7 +7,7 @@
 use std::io;
 
 use crate::boundary::{Boundary, Life};
-use crate::changes::Changes;
+use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
 use crate::ids::{AgentRef, BoundaryId, CodeVersion, Name, Place, Time};
 use crate::key::{Key, Part, Section};
@@ -110,12 +110,12 @@ impl Changes<'_> {
     }
 
     fn remove_boundary(&mut self, id: BoundaryId, head: &Boundary) -> io::Result<()> {
-        if self.take_doors(Place::Boundary(id))? {
+        if self.take_doors(Place::Boundary(id))? == Rest::Something {
             return self.clear_later(id, Place::FIRST);
         }
         // Before these comes the head.
         let rest = id.rows_from(Section::Program(CodeVersion(0)));
-        if self.delete_all(&rest, limits::ROWS_AT_ONCE)? == limits::ROWS_AT_ONCE {
+        if self.delete_some(&rest)? == Rest::Something {
             return self.clear_later(id, Place::FIRST);
         }
         self.count_bytes()?;

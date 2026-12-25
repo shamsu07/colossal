@@ -15,6 +15,11 @@ pub const EFFECT_BYTES_IN_STEP: u64 = 8 * MB;
 
 /// The processor time it may take to run a turn again.
 pub const TURN: Micros = Micros(1_000_000);
+/// What the steps of an open turn hold. A worker gets all of them to run them again.
+pub const STEPS_IN_TURN: u64 = 48 * MB;
+/// What a turn may set and append, and once more, what the values that it replaces or deletes may
+/// hold. All of that is read when it ends, and every other agent waits meanwhile.
+pub const WRITES_IN_TURN: u64 = 16 * MB;
 /// So many failed turns in a row hold an agent.
 pub const FAILED_TURNS: u8 = 3;
 
@@ -63,3 +68,5 @@ pub const PAUSED: Millis = Millis(60_000);
 pub const DUE_IN_TICK: usize = 100;
 /// The rows that one thing that is due may delete.
 pub const ROWS_AT_ONCE: usize = 100;
+/// The bytes after which it stops, and the tick with it.
+pub const BYTES_AT_ONCE: u64 = 8 * MB;

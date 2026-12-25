@@ -1,11 +1,9 @@
 //! What the log says: everything that ever changes the state.
 
-use crate::boundary::Limits;
-use crate::tool::Less;
-use crate::walls::Lock;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
+use crate::boundary::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
@@ -13,6 +11,8 @@ use crate::ids::{
     AgentId, AgentRef, Attempt, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
     StepNumber, Time, TurnNumber,
 };
+use crate::tool::Less;
+use crate::walls::Lock;
 
 /// A record with its place in the log.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -218,6 +218,26 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// The bytes that it sets or appends, which are kept apart until the turn is done.
+    pub(crate) fn written(&self) -> u64 {
+        match self {
+            Self::Set { value: text, .. } | Self::Append { item: text, .. } => length(text),
+            Self::Delete { .. }
+            | Self::Cut { .. }
+            | Self::Call(_)
+            | Self::Ask { .. }
+            | Self::Timer { .. }
+            | Self::Receive { .. }
+            | Self::Cancel { .. }
+            | Self::Send { .. }
+            | Self::Make { .. }
+            | Self::End { .. }
+            | Self::MakeBoundary { .. }
+            | Self::DeleteBoundary { .. }
+            | Self::Lock { .. } => 0,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         match self {
             Self::Call(call) => length(call.address.as_bytes()) + length(&call.content),

@@ -6,12 +6,13 @@ use crate::agent::{Deed, OpenTurn, Reason, SavedStep, Stage};
 use crate::call::Wait;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
-use crate::event::{Queued, length};
-use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place};
+use crate::event::{Event, Queued, length};
+use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
 use crate::record::{Effect, Step, StepResult};
-use crate::rows::{Rows, walk_agent};
+use crate::rows::{Row, Rows, walk_agent};
+use crate::run::{end_waits, waits_after, waits_before};
 use crate::state;
 use crate::tree;
 
@@ -66,7 +67,7 @@ impl Changes<'_> {
         }
     }
 
-    fn take_in(&mut self, step: Step, events: &[(u64, Queued)]) -> Result<(), Halt> {
+    fn take_in(&mut self, step: Step, events: &[(Part, Queued)]) -> Result<(), Halt> {
         let agent = step.agent;
         let before = self.usage(Place::Agent(agent))?;
         self.begin_step(&step, events)?;
@@ -77,13 +78,19 @@ impl Changes<'_> {
         };
         match step.result {
             StepResult::Open(effects) => {
+                let events: Vec<_> = events.iter().map(|(_, it)| it.event.clone()).collect();
+                let mut waits = waits_before(self, agent, step.step, &step.given)?;
+                end_waits(&mut waits, &events);
+                let deeds = self.carry_out(agent, first, effects)?;
+                let waits = waits_after(waits, &deeds);
+                self.write(Key::Agent(agent, Part::Waits), waits)?;
                 let saved = SavedStep {
                     given: step.given,
-                    events: events.iter().map(|(_, it)| it.event.clone()).collect(),
-                    deeds: self.carry_out(agent, first, effects)?,
+                    events,
+                    deeds,
                     digest: step.digest,
                 };
-                self.write(Key::Agent(agent, Part::Step(step.turn, step.step)), saved)?;
+                self.save(agent, (step.turn, step.step), saved)?;
                 self.check_open(agent)?;
             }
             StepResult::Done { effects, reply } => {
@@ -102,7 +109,7 @@ impl Changes<'_> {
     }
 
     /// Opens the turn, if this is its first step, and uses up the events.
-    fn begin_step(&mut self, step: &Step, events: &[(u64, Queued)]) -> io::Result<()> {
+    fn begin_step(&mut self, step: &Step, events: &[(Part, Queued)]) -> io::Result<()> {
         self.take(step.agent, events)?;
         self.update_agent(step.agent, |agent| {
             let mut turn = match agent.stage {
@@ -112,6 +119,8 @@ impl Changes<'_> {
                     step: step.step,
                     events: 0,
                     ran: Micros(0),
+                    saved: 0,
+                    written: 0,
                     chain: 0,
                     receiving: None,
                 },
@@ -124,6 +133,33 @@ impl Changes<'_> {
         })
     }
 
+    /// Saves a step of the open turn, and whose requests it took in.
+    fn save(
+        &mut self,
+        agent: AgentRef,
+        (turn, step): (TurnNumber, StepNumber),
+        saved: SavedStep,
+    ) -> io::Result<()> {
+        for (caller, id) in saved.events.iter().filter_map(Event::request) {
+            self.write(Key::Agent(agent, Part::Taken(caller, id)), ())?;
+        }
+        let (key, row) = (Key::Agent(agent, Part::Step(turn, step)), Row::from(saved));
+        self.update_turn(agent, |turn| turn.saved += key.bytes(&row))?;
+        self.write(key, row)
+    }
+
+    pub(super) fn update_turn(
+        &mut self,
+        agent: AgentRef,
+        change: impl FnOnce(&mut OpenTurn),
+    ) -> io::Result<()> {
+        self.update_agent(agent, |agent| {
+            if let Stage::Open(turn) = &mut agent.stage {
+                change(turn);
+            }
+        })
+    }
+
     fn carry_out(
         &mut self,
         agent: AgentRef,
@@ -131,6 +167,13 @@ impl Changes<'_> {
         effects: Vec<Effect>,
     ) -> Result<Vec<Deed>, Halt> {
         check(&effects)?;
+        let written = effects.iter().map(Effect::written).sum::<u64>();
+        self.update_turn(agent, |turn| turn.written += written)?;
+        if let Stage::Open(turn) = state::agent(self, agent)?.stage
+            && turn.written > limits::WRITES_IN_TURN
+        {
+            return Err(Breach::WritesTooMuch.into());
+        }
         let mut deeds = Vec::new();
         for (place, effect) in (0..).zip(effects) {
             let effect_id = EffectId { place, ..first };
@@ -143,7 +186,7 @@ impl Changes<'_> {
         Ok(deeds)
     }
 
-    /// An open turn must have something to go on with, and must not have run too long.
+    /// An open turn must have something to go on with, and must not be too long to run again.
     fn check_open(&self, agent: AgentRef) -> Result<(), Halt> {
         let head = state::agent(self, agent)?;
         let Stage::Open(turn) = head.stage else {
@@ -151,6 +194,9 @@ impl Changes<'_> {
         };
         if turn.ran > limits::TURN {
             return Err(Breach::TurnTooLong.into());
+        }
+        if turn.saved > limits::STEPS_IN_TURN {
+            return Err(Breach::TurnTooLarge.into());
         }
         let first = EffectId::first_of(head.turn);
         let parts = Part::Wait(first)..Part::Tag(Name::default());
@@ -162,13 +208,13 @@ impl Changes<'_> {
     }
 
     /// Takes these events, which are its next ones, away from an agent.
-    pub(super) fn take(&mut self, agent: AgentRef, events: &[(u64, Queued)]) -> io::Result<()> {
+    pub(super) fn take(&mut self, agent: AgentRef, events: &[(Part, Queued)]) -> io::Result<()> {
         let is_open = matches!(state::agent(self, agent)?.stage, Stage::Open(_));
-        for (number, queued) in events {
+        for (part, queued) in events {
             if is_open {
-                self.delete(&Key::Agent(agent, Part::Event(*number)))?;
+                self.delete(&Key::Agent(agent, part.clone()))?;
             } else {
-                self.leave_inbox(agent, *number, &queued.event)?;
+                self.leave_inbox(agent, part, &queued.event)?;
             }
         }
         let count = u32::try_from(events.len()).expect("a step has few events");
@@ -219,7 +265,7 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
     Ok(())
 }
 
-pub(super) fn longest_chain(events: &[(u64, Queued)]) -> u16 {
+pub(super) fn longest_chain(events: &[(Part, Queued)]) -> u16 {
     events.iter().map(|(_, it)| it.chain).max().unwrap_or(0)
 }
 

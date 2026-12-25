@@ -1,8 +1,6 @@
 //! What people and programs outside want done. All of it comes as one kind of record, so that it is
 //! heard once and its right is checked in one place.
 
-use crate::tool::Tool;
-use crate::walls::{Door, Lock};
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::{Limits, NewBoundary};
@@ -12,6 +10,8 @@ use crate::ids::{
     TurnNumber,
 };
 use crate::record::NewAgent;
+use crate::tool::Tool;
+use crate::walls::{Door, Lock};
 
 /// Lets a caller ask again until it has an answer, and be heard once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

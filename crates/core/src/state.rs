@@ -6,13 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::iter;
 use std::ops::Range;
 
-use crate::agent::{Agent, Left, OpenTurn, Span, Stage};
+use crate::agent::{Agent, Left, Span, Stage};
 use crate::boundary::Boundary;
 use crate::error::{Refusal, Result};
-use crate::event::{Queued, length};
-use crate::ids::{AgentRef, BoundaryId, Micros, Money, Name, StepNumber, Time};
+use crate::event::{Queued, Sender, length};
+use crate::ids::{AgentRef, BoundaryId, Caller, Micros, Money, Name, StepNumber, Time, TurnNumber};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::rows::{Rows, merge, read, read_known, walk_agent};
@@ -48,14 +49,16 @@ pub(crate) fn levels(
 
 /// What `head` has left of its limits.
 pub(crate) fn left(rows: &dyn Rows, head: &Agent, now: Time) -> io::Result<Left> {
-    let ran = match head.stage {
-        Stage::Open(OpenTurn { ran, .. }) => ran.0,
-        Stage::Idle | Stage::Ended => 0,
+    let (ran, saved, written) = match head.stage {
+        Stage::Open(turn) => (turn.ran.0, turn.saved, turn.written),
+        Stage::Idle | Stage::Ended => (0, 0, 0),
     };
     let mut left = Left {
         money: Money::MAX,
         bytes: limits::STATE.saturating_sub(head.bytes),
         time: Micros(limits::TURN.0.saturating_sub(ran)),
+        steps: limits::STEPS_IN_TURN.saturating_sub(saved),
+        writes: limits::WRITES_IN_TURN.saturating_sub(written),
     };
     for (_, boundary) in levels(rows, head.boundary)? {
         left.money = left.money.min(boundary.least_money(now).1);
@@ -66,38 +69,62 @@ pub(crate) fn left(rows: &dyn Rows, head: &Agent, now: Time) -> io::Result<Left>
     Ok(left)
 }
 
-/// The events that the next step can have, with their numbers. It may have had fewer, if some came
-/// after it began.
+/// The events for an agent's next turn while it has none open, in the order in which they came. A
+/// step that ran on the first ones finds them again, whatever came since.
+pub(crate) fn inbox(
+    rows: &dyn Rows,
+    agent: AgentRef,
+) -> impl Iterator<Item = io::Result<(Part, Queued)>> {
+    let left = Part::Event(TurnNumber(0), 0);
+    let end = Part::Share(Sender::Outside(Caller(0)));
+    let queues = [
+        Part::Inbox(0)..Part::Late(0),
+        Part::Late(0)..left.clone(),
+        left..end,
+    ];
+    let mut queues = queues.map(|parts| walk_agent(rows, agent.rows(parts), Some).peekable());
+    iter::from_fn(move || {
+        let queues = queues.iter_mut().filter_map(|queue| {
+            let number = match queue.peek()? {
+                Ok((Part::Inbox(number) | Part::Late(number) | Part::Event(_, number), _)) => {
+                    *number
+                }
+                Ok(_) | Err(_) => 0,
+            };
+            Some((number, queue))
+        });
+        queues.min_by_key(|(number, _)| *number)?.1.next()
+    })
+}
+
+/// The events that the next step can have. It may have had fewer, if some came after it began.
 pub(crate) fn next_events(
     rows: &dyn Rows,
     agent: AgentRef,
     head: &Agent,
-) -> io::Result<Vec<(u64, Queued)>> {
-    let inbox = Part::Inbox(0)..Part::Event(0);
-    let (parts, most) = match head.stage {
-        Stage::Open(_) => (
-            Part::Event(0)..Part::Event(u64::MAX),
-            limits::EVENTS_IN_STEP,
-        ),
-        Stage::Idle | Stage::Ended if head.alone > 0 => (inbox, 1),
-        Stage::Idle | Stage::Ended => (inbox, limits::EVENTS_IN_STEP),
-    };
-    let queue = walk_agent(rows, agent.rows(parts), |part| {
-        if let Part::Event(number) | Part::Inbox(number) = part {
-            Some(number)
-        } else {
-            None
+) -> io::Result<Vec<(Part, Queued)>> {
+    match head.stage {
+        Stage::Open(_) => {
+            let events = Part::Event(head.turn, 0)..Part::Event(head.turn.next(), 0);
+            let queue = walk_agent(rows, agent.rows(events), Some);
+            fit(queue.take(limits::EVENTS_IN_STEP))
         }
-    });
-    let mut events: Vec<(u64, Queued)> = Vec::new();
+        Stage::Idle | Stage::Ended if head.alone > 0 => fit(inbox(rows, agent).take(1)),
+        Stage::Idle | Stage::Ended => fit(inbox(rows, agent).take(limits::EVENTS_IN_STEP)),
+    }
+}
+
+/// So many of the first events as fit into one step.
+fn fit(queue: impl Iterator<Item = io::Result<(Part, Queued)>>) -> io::Result<Vec<(Part, Queued)>> {
+    let mut events = Vec::new();
     let mut bytes = 0;
-    for event in queue.take(most) {
-        let (number, queued): (u64, Queued) = event?;
+    for event in queue {
+        let (part, queued) = event?;
         bytes += queued.event.bytes();
         if bytes > limits::EVENT_BYTES_IN_STEP && !events.is_empty() {
             break;
         }
-        events.push((number, queued));
+        events.push((part, queued));
     }
     Ok(events)
 }

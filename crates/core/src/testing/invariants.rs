@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Key, Money, Name, Part, Period, Place, Row,
-    Section, Share, Span, Stage, Task, Wait, WaitOn,
+    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Event, Key, Money, Name, Part, Period, Place,
+    Row, Section, Share, Span, Stage, Task, Wait, WaitOn, limits,
 };
 
 use super::State;
@@ -21,6 +21,7 @@ pub fn check(state: &State) {
         let head = head(&rows);
         check_turn(head, &rows);
         check_counts(head, &rows);
+        check_saved(agent, head, &rows);
         check_lists(head, &rows);
         expect_tasks(agent, head, &rows, &mut tasks);
         for due in leftovers(agent, head, &rows) {
@@ -178,7 +179,7 @@ fn count(rows: &AgentRows<'_>, belongs: impl Fn(&Part) -> bool) -> u32 {
 }
 
 fn check_turn(head: &Agent, rows: &AgentRows<'_>) {
-    let events = count(rows, |part| matches!(part, Part::Event(_)));
+    let events = count(rows, |part| is_for_open(head, part));
     let drafts = count(rows, |part| {
         matches!(part, Part::ValueDraft(..) | Part::ListDraft(..))
     });
@@ -208,8 +209,45 @@ fn check_turn(head: &Agent, rows: &AgentRows<'_>) {
     }
 }
 
+/// Whether it is an event for the open turn.
+fn is_for_open(head: &Agent, part: &Part) -> bool {
+    let is_open = matches!(head.stage, Stage::Open(_));
+    is_open && matches!(part, Part::Event(turn, _) if *turn == head.turn)
+}
+
+/// The open turn knows without looking what its steps hold and whose messages they took in.
+fn check_saved(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>) {
+    let taken = rows.keys().filter_map(|part| match part {
+        Part::Taken(caller, id) => Some((*caller, *id)),
+        _ => None,
+    });
+    let taken: BTreeSet<_> = taken.collect();
+    let waits = rows.get(&Part::Waits);
+    let Stage::Open(turn) = head.stage else {
+        assert!(taken.is_empty(), "8: requests of a turn that is over");
+        assert_eq!(waits, None, "3: waits of a turn that is over");
+        return;
+    };
+    assert!(waits.is_some(), "3: what the open turn waits for");
+    let mut asked = BTreeSet::new();
+    let mut bytes = 0;
+    for (part, row) in rows {
+        if let (Part::Step(of, _), Row::Step(step)) = (part, row)
+            && *of == head.turn
+        {
+            asked.extend(step.events.iter().filter_map(Event::request));
+            bytes += Key::Agent(agent, (*part).clone()).bytes(row);
+        }
+    }
+    assert_eq!(taken, asked, "8: whose messages the open turn took in");
+    assert_eq!(turn.saved, bytes, "3: the bytes of the saved steps");
+    assert!(turn.saved <= limits::STEPS_IN_TURN && turn.written <= limits::WRITES_IN_TURN);
+}
+
 fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
-    let events = count(rows, |part| matches!(part, Part::Inbox(_)));
+    let events = count(rows, |part| {
+        matches!(part, Part::Inbox(_) | Part::Late(_) | Part::Event(..)) && !is_for_open(head, part)
+    });
     assert_eq!(head.inbox.events, events, "2: the events of the inbox");
     if head.inbox.events > 0 {
         let shares = rows.values().filter_map(|row| match row {

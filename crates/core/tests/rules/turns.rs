@@ -6,16 +6,9 @@ use colossal_core::{
     items, limits, value,
 };
 
-use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
+use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer};
 use crate::scripts::{CODE, HOME, call, done, helper};
 use crate::world::World;
-
-fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
-    Effect::Timer {
-        tag: tag.into(),
-        at: Time(world.time.0 + minutes * 60_000),
-    }
-}
 
 /// An open turn whose first step wrote and called.
 fn open_turn() -> World {
