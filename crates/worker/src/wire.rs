@@ -14,7 +14,8 @@ use crate::turn::{Input, Turn};
 pub(crate) const MAX_REQUEST: usize = 64 << 20;
 /// What a step came to: 8 MB of effects, as JSON.
 pub(crate) const MAX_OUTCOME: usize = 16 << 20;
-pub(crate) const MAX_START: usize = 64 << 20;
+/// The largest memory that the design gives a program, and where its parts go.
+pub(crate) const MAX_START: usize = 257 << 20;
 /// A name of 256 bytes, as JSON.
 const MAX_QUESTION: usize = 4 << 10;
 /// What a step may log. A worker leaves out the rest.
@@ -55,6 +56,15 @@ pub(crate) enum Reply {
     Loaded(Vec<u8>),
     /// The engine gave up, for this reason.
     Broke(String),
+}
+
+/// What a worker was asked for, which decides what it may send. A node could otherwise be made to
+/// hold a whole start for each worker that runs a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Awaited {
+    Ready,
+    Run,
+    Load,
 }
 
 const RUN: u8 = 0;
@@ -147,11 +157,11 @@ impl Reply {
 
     /// Reads the first frame of what a worker has sent, once all of it is there, and says how long
     /// it is.
-    pub(crate) fn first(received: &[u8]) -> io::Result<Option<(Self, usize)>> {
+    pub(crate) fn first(received: &[u8], awaited: Awaited) -> io::Result<Option<(Self, usize)>> {
         let Some((head, rest)) = received.split_first_chunk() else {
             return Ok(None);
         };
-        let (kind, len) = read_head(*head, Self::most)?;
+        let (kind, len) = read_head(*head, |kind| Self::most(kind, awaited))?;
         let Some(body) = rest.get(..len) else {
             return Ok(None);
         };
@@ -177,20 +187,20 @@ impl Reply {
         Ok(reply)
     }
 
-    fn most(kind: u8) -> usize {
-        match kind {
-            READ => MAX_QUESTION,
-            LOG => LOG_ROOM,
-            RAN | DIVERGED => MAX_OUTCOME,
-            LOADED => MAX_START,
-            BROKE => MAX_REASON,
+    fn most(kind: u8, awaited: Awaited) -> usize {
+        match (awaited, kind) {
+            (Awaited::Run | Awaited::Load, READ) => MAX_QUESTION,
+            (Awaited::Run | Awaited::Load, LOG) => LOG_ROOM,
+            (Awaited::Run | Awaited::Load, BROKE) => MAX_REASON,
+            (Awaited::Run, RAN | DIVERGED) => MAX_OUTCOME,
+            (Awaited::Load, LOADED) => MAX_START,
             _ => 0,
         }
     }
 }
 
 /// The kind and the length of a frame that begins like this.
-fn read_head(head: [u8; HEAD], most: fn(u8) -> usize) -> io::Result<(u8, usize)> {
+fn read_head(head: [u8; HEAD], most: impl Fn(u8) -> usize) -> io::Result<(u8, usize)> {
     let [a, b, c, d, kind] = head;
     let len = Reader(&[a, b, c, d]).length()?;
     if len > most(kind) {
@@ -361,36 +371,54 @@ mod tests {
     #[test]
     fn a_reply_arrives_whole_or_not_yet() {
         let replies = [
-            Reply::Ready,
-            Reply::Read("name".to_owned()),
-            Reply::Log(String::new()),
-            Reply::Ran(vec!["x".to_owned()]),
-            Reply::Diverged {
-                step: 2,
-                outcomes: vec!["y".to_owned()],
-            },
-            Reply::Loaded(vec![0xff]),
-            Reply::Broke("why".to_owned()),
+            (Awaited::Ready, Reply::Ready),
+            (Awaited::Run, Reply::Read("name".to_owned())),
+            (Awaited::Load, Reply::Log(String::new())),
+            (Awaited::Run, Reply::Ran(vec!["x".to_owned()])),
+            (
+                Awaited::Run,
+                Reply::Diverged {
+                    step: 2,
+                    outcomes: vec!["y".to_owned()],
+                },
+            ),
+            (Awaited::Load, Reply::Loaded(vec![0xff])),
+            (Awaited::Load, Reply::Broke("why".to_owned())),
         ];
         let mut received = Vec::new();
-        for reply in replies {
+        for (awaited, reply) in replies {
             let sent = reply.encode();
             received.extend(&sent[..sent.len() - 1]);
-            assert_eq!(Reply::first(&received).unwrap(), None);
+            assert_eq!(Reply::first(&received, awaited).unwrap(), None);
             received.extend(&sent[sent.len() - 1..]);
             // What comes behind it is left alone.
             received.push(0xff);
-            assert_eq!(Reply::first(&received).unwrap(), Some((reply, sent.len())));
+            let first = Reply::first(&received, awaited).unwrap();
+            assert_eq!(first, Some((reply, sent.len())));
             received.clear();
         }
     }
 
     #[test]
     fn a_reply_over_its_limit_is_refused_by_its_first_bytes() {
-        for kind in 0..=u8::MAX {
-            let len = length(Reply::most(kind) + 1).to_le_bytes();
-            assert!(Reply::first(&[&len[..], &[kind]].concat()).is_err());
+        for awaited in [Awaited::Ready, Awaited::Run, Awaited::Load] {
+            for kind in 0..=u8::MAX {
+                let len = length(Reply::most(kind, awaited) + 1).to_le_bytes();
+                let head = [&len[..], &[kind]].concat();
+                assert!(Reply::first(&head, awaited).is_err());
+            }
         }
+    }
+
+    #[test]
+    fn a_worker_may_send_much_only_if_it_was_asked_for_it() {
+        let start = Reply::Loaded(vec![0]).encode();
+        assert!(Reply::first(&start, Awaited::Load).is_ok());
+        assert!(Reply::first(&start, Awaited::Run).is_err());
+        let outcome = Reply::Ran(Vec::new()).encode();
+        assert!(Reply::first(&outcome, Awaited::Load).is_err());
+        let log = Reply::Log("x".to_owned()).encode();
+        assert!(Reply::first(&log, Awaited::Ready).is_err());
     }
 
     #[test]
@@ -405,7 +433,7 @@ mod tests {
         no_text[HEAD] = 0xff;
         let many_texts = Reply::Ran(vec![String::new(); limits::EVENTS_IN_STEP + 1]).encode();
         for reply in [more_texts, longer_text, fewer_texts, no_text, many_texts] {
-            assert!(Reply::first(&reply).is_err());
+            assert!(Reply::first(&reply, Awaited::Run).is_err());
         }
     }
 }

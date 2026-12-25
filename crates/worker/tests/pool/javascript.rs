@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use colossal_worker::{Asked, Compiled, Crash, End, Start, Status, Task, compile};
+use colossal_core::Micros;
+use colossal_worker::{Asked, Compiled, Crash, End, Limits, Start, Status, Task, compile};
 
 use crate::world::{PROGRAM, World, job, ran, start, turn};
 
@@ -44,7 +45,10 @@ impl JavaScript {
     pub(crate) fn load(&mut self, program: String) -> Start {
         let scripts = vec![self.text("adapter.js"), program];
         let mut load = job(1, &self.world.blank, Task::Load(scripts));
-        load.limits.memory = 256 << 20;
+        load.limits = Limits {
+            memory: 256 << 20,
+            time: Micros(10_000_000),
+        };
         match self.world.run(load).end {
             End::Loaded(memory) => start(&memory),
             other => panic!("{other:?}"),

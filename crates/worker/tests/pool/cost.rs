@@ -26,7 +26,8 @@ fn measure(name: &str, world: &mut World, start: &Start, event: &str) {
     let mut time = |is_new: bool, count| {
         let times = (0..count).map(|_| {
             boundary += u64::from(is_new);
-            let job = job(boundary, start, turn(&[], &[event]));
+            let mut job = job(boundary, start, turn(&[], &[event]));
+            job.limits.memory = 256 << 20;
             let began = Instant::now();
             let done = world.run(job);
             let took = began.elapsed();
@@ -52,7 +53,14 @@ fn a_start_and_a_step() {
 #[ignore = "a measurement, and needs the engine that COLOSSAL_ENGINE names"]
 fn a_start_and_a_step_in_javascript() {
     let mut js = JavaScript::new(2);
-    for name in ["hello", "ai-sdk", "anthropic", "langgraph", "openai"] {
+    for name in [
+        "hello",
+        "ai-sdk",
+        "anthropic",
+        "langgraph",
+        "openai",
+        "deep-research",
+    ] {
         let text = js.text(&format!("{name}.js"));
         let began = Instant::now();
         let start = js.load(text);

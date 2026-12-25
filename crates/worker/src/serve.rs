@@ -19,9 +19,10 @@ use crate::program::Machine;
 use crate::turn::{Turn, digest};
 use crate::wire::{self, MAX_REASON, MAX_REQUEST, MAX_START, Reply, Request, invalid};
 
-/// What a worker may need besides its program's memory: a request, a start or an outcome in two
-/// copies, and its own.
-const OVERHEAD: u64 = (MAX_REQUEST + 2 * MAX_START + (64 << 20)) as u64;
+/// What a worker may need besides its program's memory: a request, an outcome and its own.
+const OVERHEAD: u64 = (MAX_REQUEST + (64 << 20)) as u64;
+/// A program's memory, and two copies of it on their way to the node when it becomes a start.
+const COPIES: u64 = 3;
 
 /// Runs this process as a worker, until the node closes the connection. Its one argument is the
 /// memory that a program may have, in bytes.
@@ -34,7 +35,7 @@ pub fn serve() -> io::Result<()> {
     let code = Code::inherited(stdout().try_clone_to_owned()?)?;
     let machine = Machine::new(code).map_err(io::Error::other)?;
     lock_down(Sandbox::Engine {
-        memory: memory.saturating_add(OVERHEAD),
+        memory: memory.saturating_mul(COPIES).saturating_add(OVERHEAD),
     })?;
     send(&Reply::Ready)?;
     let memory = usize::try_from(memory).map_err(io::Error::other)?;
@@ -78,7 +79,7 @@ fn load(machine: &Machine, memory: usize, scripts: &[String]) -> wasmtime_48::Re
     program.load(scripts)?;
     let start = image::save(program.memory(), 0);
     if start.len() > MAX_START {
-        return Err(invalid("a start of over 64 MB").into());
+        return Err(invalid("a start of over 256 MB").into());
     }
     Ok(Reply::Loaded(start))
 }

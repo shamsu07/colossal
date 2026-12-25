@@ -14,7 +14,7 @@ use colossal_loader::Code;
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, Signal, kill_process};
 
-use crate::wire::{Reply, invalid};
+use crate::wire::{Awaited, Reply, invalid};
 
 /// What is read from one worker before the others get their turn.
 const READ_AT_ONCE: usize = 1 << 20;
@@ -111,8 +111,8 @@ impl Process {
         matches!(self.exchange(), Ok(Connection::Open)) && self.received.is_empty()
     }
 
-    pub(super) fn take_reply(&mut self) -> io::Result<Option<Reply>> {
-        let Some((reply, len)) = Reply::first(&self.received[self.taken..])? else {
+    pub(super) fn take_reply(&mut self, awaited: Awaited) -> io::Result<Option<Reply>> {
+        let Some((reply, len)) = Reply::first(&self.received[self.taken..], awaited)? else {
             return Ok(None);
         };
         // To move the rest up each time would let a worker hold up the node with many small frames.
@@ -240,14 +240,14 @@ mod tests {
         worker.write_all(&first.encode()).unwrap();
         worker.write_all(half).unwrap();
         process.exchange().unwrap();
-        assert_eq!(process.take_reply().unwrap(), Some(first));
-        assert_eq!(process.take_reply().unwrap(), None);
+        assert_eq!(process.take_reply(Awaited::Run).unwrap(), Some(first));
+        assert_eq!(process.take_reply(Awaited::Run).unwrap(), None);
         // It has to wait for this, and has said more.
         assert!(process.send(Vec::new()).is_err());
 
         worker.write_all(rest).unwrap();
         process.exchange().unwrap();
-        assert_eq!(process.take_reply().unwrap(), Some(last));
+        assert_eq!(process.take_reply(Awaited::Run).unwrap(), Some(last));
         assert_eq!(process.received.capacity(), 0);
         assert!(process.is_quiet());
         assert!(process.send(Vec::new()).is_ok());
@@ -259,7 +259,7 @@ mod tests {
         let frame = Reply::Read(String::new()).encode();
         process.received = frame.repeat(200_000);
         let began = std::time::Instant::now();
-        while process.take_reply().unwrap().is_some() {}
+        while process.take_reply(Awaited::Run).unwrap().is_some() {}
         // To move the rest each time would be 100 GB.
         assert!(began.elapsed() < Duration::from_secs(1));
     }

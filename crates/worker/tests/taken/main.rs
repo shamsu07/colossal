@@ -23,6 +23,7 @@ const READY: u8 = 0;
 const READ: u8 = 1;
 const LOG: u8 = 2;
 const RAN: u8 = 3;
+const LOADED: u8 = 5;
 
 /// Ends before it is ready.
 const NEVER_READY: u64 = 1;
@@ -37,6 +38,8 @@ const ASK_TWICE: u64 = 7;
 const WRONG_KIND: u64 = 8;
 const HANG_UP: u64 = 9;
 const ANSWER_BEFORE_THE_TASK: u64 = 10;
+/// Answers a step with the beginning of a start.
+const START: u64 = 11;
 
 fn main() {
     if let Some(trick) = env::args().nth(1).and_then(|trick| trick.parse().ok()) {
@@ -128,6 +131,7 @@ fn play(trick: u64) {
             HUGE_FRAME => [&u32::MAX.to_le_bytes()[..], &[RAN]].concat(),
             ASK_TWICE => [frame(READ, b"a"), frame(READ, b"b")].concat(),
             WRONG_KIND => frame(200, &[]),
+            START => [&(1_u32 << 20).to_le_bytes()[..], &[LOADED]].concat(),
             HANG_UP => {
                 node.shutdown(std::net::Shutdown::Both).unwrap();
                 thread::sleep(Duration::from_secs(60));
@@ -201,7 +205,7 @@ fn an_old_answer_is_not_the_next_one() {
 
 fn a_reply_out_of_turn_ends_the_worker() {
     let mut world = taken();
-    for trick in [LOG_WITHOUT_END, HUGE_FRAME, ASK_TWICE, WRONG_KIND] {
+    for trick in [LOG_WITHOUT_END, HUGE_FRAME, ASK_TWICE, WRONG_KIND, START] {
         let done = world.run(play_with(&world, 1, trick));
         assert!(
             matches!(done.end, End::Crashed(Crash::Garbage(_))),

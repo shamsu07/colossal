@@ -11,7 +11,7 @@ use rustix::event::PollFd;
 use super::process::{Connection, Process};
 use super::{Crash, End, Job, Purpose, Task};
 use crate::outcome::Ran;
-use crate::wire::{self, LOG_ROOM, MAX_REQUEST, Reply, log_cost};
+use crate::wire::{self, Awaited, LOG_ROOM, MAX_REQUEST, Reply, log_cost};
 
 /// How long a worker may take to lock itself down, and a task to end without using its time. Only
 /// one that has left the engine, or a stalled machine, takes longer.
@@ -102,6 +102,13 @@ impl Work {
         match &self.job.task {
             Task::Run(turn) => wire::encode_run(turn),
             Task::Load(scripts) => wire::encode_load(scripts),
+        }
+    }
+
+    fn awaited(&self) -> Awaited {
+        match &self.job.task {
+            Task::Run(_) => Awaited::Run,
+            Task::Load(_) => Awaited::Load,
         }
     }
 
@@ -246,7 +253,7 @@ impl Worker {
 
     fn await_start(&mut self, work: Box<Work>, now: Instant) -> Option<(Box<Work>, Finish)> {
         let connection = self.process.exchange();
-        match (self.process.take_reply(), connection) {
+        match (self.process.take_reply(Awaited::Ready), connection) {
             (Ok(Some(Reply::Ready)), _) => {
                 let work = self.begin(work, now).err()?;
                 Some((work, Finish::NotRun))
@@ -290,7 +297,12 @@ impl Worker {
         read: Read<'_>,
     ) -> Result<Option<(End, Duration)>, Crash> {
         let connection = self.process.exchange().unwrap_or(Connection::Closed);
-        while let Some(reply) = self.process.take_reply().map_err(|error| garbage(&error))? {
+        let awaited = work.awaited();
+        while let Some(reply) = self
+            .process
+            .take_reply(awaited)
+            .map_err(|error| garbage(&error))?
+        {
             match reply {
                 Reply::Log(line) => work.add_to_log(line)?,
                 Reply::Read(what) => {
