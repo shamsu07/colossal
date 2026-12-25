@@ -206,6 +206,7 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             | Effect::Make { .. }
             | Effect::MakeBoundary { .. }
             | Effect::DeleteBoundary { .. }
+            | Effect::Lock { .. }
             | Effect::End { .. } => (limits::VALUE, 0),
         };
         if effect.bytes() > most {

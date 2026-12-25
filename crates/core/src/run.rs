@@ -116,7 +116,8 @@ fn after(waits: &[Waiting], deeds: Vec<Deed>) -> Vec<Waiting> {
             | Deed::Made { .. }
             | Deed::Ended { .. }
             | Deed::MadeBoundary { .. }
-            | Deed::DeletedBoundary { .. } => {}
+            | Deed::DeletedBoundary { .. }
+            | Deed::TurnedLock => {}
         }
     }
     waits

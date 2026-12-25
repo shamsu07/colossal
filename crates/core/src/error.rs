@@ -29,6 +29,8 @@ pub enum Refusal {
     /// Agents' ids begin with the client and customer of their boundary, which one inside keeps.
     #[error("the numbers of client and customer aren't those of the boundary")]
     WrongPrefix,
+    #[error("the door is for something that isn't directly inside")]
+    NotInside,
     /// A boundary around it is paused or being deleted.
     #[error("the agent's boundary is stopped")]
     Stopped,
@@ -117,6 +119,8 @@ pub enum Breach {
     OtherFamily,
     #[error("the agent made no boundary with this name")]
     NoBoundary,
+    #[error("the door is for something that isn't directly inside")]
+    NotInside,
     #[error("the agent made another boundary with this name")]
     BoundaryExists,
     #[error("boundaries and agents nest too deep")]

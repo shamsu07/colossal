@@ -8,10 +8,10 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use colossal_core::{
-    AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Due, Effect,
-    Event, Evidence, Fate, Held, HoldCause, Key, Level, Life, NoCall, Origin, Outcome, Part,
-    Period, Place, Price, Reason, Record, Row, Section, Sender, Sending, Stage, StepResult, Task,
-    Term, Time, WaitOn, Within,
+    AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Door, Due,
+    Effect, Event, Evidence, Fate, Held, HoldCause, Key, Level, Life, Lock, Member, NoCall, Origin,
+    Outcome, OwnDoor, Part, Period, Place, Price, Reason, Record, Row, Section, Sender, Sending,
+    Stage, StepResult, Task, Term, Time, WaitOn, Within,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -152,6 +152,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         in_key::<Part>("Part"),
         in_key::<Task>("Task"),
         in_key::<Due>("Due"),
+        in_key::<Door>("DoorInKey"),
         in_key::<Place>("PlaceInKey"),
         in_key::<Sender>("SenderInKey"),
         inner::<Command>("Command"),
@@ -170,6 +171,9 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<HoldCause>("HoldCause"),
         inner::<Level>("Level"),
         inner::<Life>("Life"),
+        inner::<Lock>("Lock"),
+        inner::<Member>("Member"),
+        inner::<OwnDoor>("OwnDoor"),
         inner::<NoCall>("NoCall"),
         inner::<Origin>("Origin"),
         inner::<Outcome>("Outcome"),

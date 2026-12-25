@@ -32,6 +32,8 @@ pub(crate) struct World {
     last: Option<Record>,
     /// The requests that the last record settled.
     pub(crate) settled: Vec<(Caller, RequestId)>,
+    /// Whether the last record told the leader to look through all tasks.
+    pub(crate) look_again: bool,
     history: History,
 }
 
@@ -58,6 +60,7 @@ impl World {
             frozen: BTreeMap::new(),
             last: None,
             settled: Vec::new(),
+            look_again: false,
             history: History::default(),
         }
     }
@@ -67,6 +70,7 @@ impl World {
         hash(&Self {
             records: 0,
             settled: Vec::new(),
+            look_again: false,
             ..self.clone()
         })
     }
@@ -98,6 +102,7 @@ impl World {
         }
         self.last = Some(record);
         self.settled = applied.settled;
+        self.look_again = applied.look_again;
         Ok(())
     }
 

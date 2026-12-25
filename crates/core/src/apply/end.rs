@@ -108,6 +108,9 @@ impl Changes<'_> {
         if deleted == limits::ROWS_AT_ONCE {
             return self.erase_at(agent, self.now);
         }
+        if self.take_doors(Place::Agent(agent))? {
+            return self.erase_at(agent, self.now);
+        }
         if self.keep_until(head.boundary)? <= self.now {
             self.give_up_unknown(agent)?;
         }

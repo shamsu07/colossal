@@ -15,6 +15,7 @@ use crate::limits;
 use crate::rows::{ROW, Rows, read, read_known, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
+use crate::walls::wall_between;
 
 /// Where an event waits.
 #[derive(Clone, Copy)]
@@ -192,10 +193,10 @@ impl Changes<'_> {
         self.write(Key::Task(Task::Wake(time, Due::Deliver(from, to))), ())
     }
 
-    /// Whether the message is off its sender's hands: it arrived, or it came back because its
-    /// receiver ended.
+    /// Whether the message is off its sender's hands: it arrived, or it came back. That tells the same
+    /// whether nobody lives there or a wall is in the way.
     fn hand_over(&mut self, from: AgentRef, to: AgentRef, mail: Outgoing) -> io::Result<bool> {
-        if state::find_living(self, to)?.is_some() {
+        if state::find_living(self, to)?.is_some() && wall_between(self, from, to)?.is_none() {
             let message = Message {
                 from: Origin::Agent(from),
                 body: mail.body,

@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    AgentRef, Boundary, BoundaryId, Due, Key, Life, Name, Part, Place, Row, Section, Stage, Task,
-    limits,
+    AgentRef, Boundary, BoundaryId, Door, Due, Key, Life, Name, Part, Place, Row, Section, Stage,
+    Task, limits,
 };
 
 use super::State;
@@ -23,6 +23,12 @@ pub(super) fn check_tree(state: &State) {
                 members.extend(boundary.parent.map(|parent| (parent, Place::Boundary(*id))));
                 assert!(depth(state, Place::Boundary(*id)) <= limits::DEPTH);
                 check_ending(state, *id, boundary);
+            }
+            (Key::Boundary(id, Section::Door(member, door)), _) => {
+                check_door(state, Place::Boundary(*id), *member, *door);
+            }
+            (Key::Agent(agent, Part::Door(member, door)), _) => {
+                check_door(state, Place::Agent(*agent), *member, *door);
             }
             (Key::Agent(agent, Part::Boundary(name)), Row::Made(id)) => {
                 check_own(state, *agent, name, *id);
@@ -60,8 +66,32 @@ pub(super) fn is_deleted(state: &State, agent: AgentRef) -> bool {
     false
 }
 
-/// How many boundaries and agents are around a place, itself included.
-fn depth(state: &State, place: Place) -> usize {
+/// A door is for what is directly inside its place, and found by each that it is for.
+fn check_door(state: &State, at: Place, member: Place, door: Door) {
+    let mut members = 0;
+    for key in door.keys(at) {
+        assert!(state.contains_key(&key), "half of {door:?} at {at:?}");
+        members += 1;
+    }
+    let is_inside = around(state, member) == Some(at);
+    let is_going = match at {
+        Place::Agent(agent) => is_deleted(state, agent) || has_ended(state, agent),
+        Place::Boundary(_) => false,
+    };
+    assert!(
+        is_inside || is_going,
+        "{door:?} at {at:?}, not for {member:?}"
+    );
+    assert!(members > 0 && door != Door::Among);
+}
+
+fn has_ended(state: &State, agent: AgentRef) -> bool {
+    let head = state.get(&Key::Agent(agent, Part::Head));
+    !matches!(head, Some(Row::Agent(head)) if head.stage != Stage::Ended)
+}
+
+/// What is directly around a place that is there.
+fn around(state: &State, place: Place) -> Option<Place> {
     let (maker, nearest) = match place {
         Place::Boundary(id) => {
             let head = boundary(state, id);
@@ -69,18 +99,19 @@ fn depth(state: &State, place: Place) -> usize {
         }
         Place::Agent(agent) => match state.get(&Key::Agent(agent, Part::Head)) {
             Some(Row::Agent(head)) => (head.maker, Some(head.boundary)),
-            _ => return 0,
+            _ => return None,
         },
     };
-    let Some(nearest) = nearest else {
-        return 1;
-    };
+    let nearest = nearest?;
     match maker {
-        Some(maker) if boundary(state, nearest).maker != Some(maker) => {
-            1 + depth(state, Place::Agent(maker))
-        }
-        _ => 1 + depth(state, Place::Boundary(nearest)),
+        Some(maker) if boundary(state, nearest).maker != Some(maker) => Some(Place::Agent(maker)),
+        _ => Some(Place::Boundary(nearest)),
     }
+}
+
+/// How many boundaries and agents are around a place, itself included.
+fn depth(state: &State, place: Place) -> usize {
+    1 + around(state, place).map_or(0, |place| depth(state, place))
 }
 
 fn check_ending(state: &State, id: BoundaryId, boundary: &Boundary) {

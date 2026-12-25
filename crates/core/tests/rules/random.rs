@@ -2,8 +2,8 @@
 
 use colossal_core::testing::{ADDRESSES, Dice, stranger};
 use colossal_core::{
-    AgentChange, AgentId, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Key, Limits,
-    Money, NewAgent, Price, Section, Sending, Tool,
+    AgentChange, AgentId, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Key,
+    Limits, Lock, Money, NewAgent, Place, Price, Section, Sending, Tool,
 };
 
 use crate::scripts::{HOME, PROVIDER, TOP, new_boundary, provider, world};
@@ -65,8 +65,8 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
     let boundary = dice.pick(&world.boundaries());
     // Boundaries that are deleted take their agents along.
     let new_ones = if living.len() < 4 { 10 } else { 1 };
-    let command = match dice.roll(24 + new_ones) {
-        24.. => Command::MakeAgent {
+    let command = match dice.roll(27 + new_ones) {
+        27.. => Command::MakeAgent {
             boundary: dice.pick(&[HOME, boundary]),
             new: NewAgent {
                 id: AgentId(dice.roll(ADDRESSES).into()),
@@ -101,17 +101,46 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             parent: boundary,
             new: new_boundary(Limits::NONE),
         },
-        9 => Command::Boundary {
+        9..=13 => Command::Boundary {
             id: boundary,
-            change: BoundaryChange::Pause,
-        },
-        10 if boundary != HOME && dice.roll(2) == 0 => Command::Boundary {
-            id: boundary,
-            change: BoundaryChange::Delete,
+            change: any_change(world, boundary, dice),
         },
         _ => Command::Message { to: id, text },
     };
     let _ = world.command(command);
+}
+
+fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+    match dice.roll(10) {
+        0 | 1 => BoundaryChange::Pause,
+        2 if boundary != HOME => BoundaryChange::Delete,
+        _ => any_lock(world, boundary, dice),
+    }
+}
+
+/// Mostly a door for what is directly in the boundary.
+fn any_lock(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+    let members = world.state.keys().filter_map(|key| match key {
+        Key::Boundary(id, Section::Member(member)) if *id == boundary => Some(*member),
+        _ => None,
+    });
+    let members: Vec<_> = members.chain([Place::Boundary(HOME)]).collect();
+    let (one, other) = (dice.pick(&members), dice.pick(&members));
+    let door = match dice.roll(6) {
+        0 => Door::Among,
+        1 | 2 => Door::Between {
+            from: one,
+            to: other,
+        },
+        3 => Door::Out(one),
+        4 => Door::In(one),
+        _ => Door::InFrom {
+            from: Place::Boundary(HOME),
+            to: one,
+        },
+    };
+    let lock = dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]);
+    BoundaryChange::Lock { door, lock }
 }
 
 fn any_tool(dice: &mut Dice) -> Tool {

@@ -7,6 +7,7 @@ mod budget;
 mod call;
 mod command;
 mod delete;
+mod door;
 mod due;
 mod effect;
 mod end;

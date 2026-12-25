@@ -4,8 +4,8 @@
 //! sorts before anything a longer name could go on with. The core's scans rely on this order.
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Due, EffectId, Key,
-    Name, Part, Place, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Door, Due, EffectId,
+    Key, Name, Part, Place, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time,
     TurnNumber,
 };
 
@@ -71,13 +71,16 @@ macro_rules! structs {
 
 /// The numbers are those of the variants' places, and are on disk.
 macro_rules! enums {
-    ($($name:ident { $($number:literal $kind:ident $(($($field:ident),*))?,)* })*) => {
+    ($($name:ident {
+        $($number:literal $kind:ident $(($($field:ident),*))? $({ $($part:ident),* })?,)*
+    })*) => {
         $(impl Ordered for $name {
             fn put(&self, out: &mut Vec<u8>) {
                 match self {
-                    $(Self::$kind $(($($field),*))? => {
+                    $(Self::$kind $(($($field),*))? $({ $($part),* })? => {
                         out.push($number);
                         $($($field.put(out);)*)?
+                        $($($part.put(out);)*)?
                     })*
                 }
             }
@@ -86,7 +89,8 @@ macro_rules! enums {
                 match u8::take(bytes)? {
                     $($number => {
                         $($(let $field = Ordered::take(bytes)?;)*)?
-                        Some(Self::$kind $(($($field),*))?)
+                        $($(let $part = Ordered::take(bytes)?;)*)?
+                        Some(Self::$kind $(($($field),*))? $({ $($part),* })?)
                     })*
                     _ => None,
                 }
@@ -128,6 +132,7 @@ enums! {
         2 Text(code),
         3 Tool(name),
         4 Member(member),
+        5 Door(member, door),
     }
     Part {
         0 Head,
@@ -141,18 +146,26 @@ enums! {
         8 Outgoing(to, number),
         9 Helper(helper),
         10 Boundary(name),
-        11 Step(turn, step),
-        12 Failure(turn),
-        13 Reply(turn),
-        14 Value(name),
-        15 List(name),
-        16 Item(name, number),
-        17 ValueDraft(name, step),
-        18 ListDraft(name, step),
+        11 Door(member, door),
+        12 Step(turn, step),
+        13 Failure(turn),
+        14 Reply(turn),
+        15 Value(name),
+        16 List(name),
+        17 Item(name, number),
+        18 ValueDraft(name, step),
+        19 ListDraft(name, step),
     }
     Place {
         0 Boundary(id),
         1 Agent(agent),
+    }
+    Door {
+        0 Among,
+        1 Between { from, to },
+        2 Out(member),
+        3 In(member),
+        4 InFrom { from, to },
     }
     Sender {
         0 Outside(caller),
@@ -221,7 +234,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 16, 18, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 16, 19, 97, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {

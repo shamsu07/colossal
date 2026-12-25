@@ -140,7 +140,11 @@ impl Changes<'_> {
     }
 
     /// Where in itself an agent makes something: the nearest boundary, and what is directly around.
-    fn within(&self, agent: AgentRef, within: &Within) -> Result<(BoundaryId, Place), Halt> {
+    pub(super) fn within(
+        &self,
+        agent: AgentRef,
+        within: &Within,
+    ) -> Result<(BoundaryId, Place), Halt> {
         match within {
             Within::Itself => {
                 let boundary = state::agent(self, agent)?.boundary;

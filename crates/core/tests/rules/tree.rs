@@ -1,13 +1,13 @@
 //! The tree of boundaries and agents: what is inside what, and how it stops and goes.
 
 use colossal_core::{
-    AgentId, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
-    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Prefix, Reason, Record, RecordNumber,
-    Refusal, Section, Sending, StepResult, Task, Within, limits,
+    AgentChange, AgentId, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due,
+    Effect, Evidence, GatewayId, Key, Life, Limits, Millis, Money, Prefix, Reason, Record,
+    RecordNumber, Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
-use crate::scripts::{HOME, ROOM, TOP, call, helper, make, new_boundary};
+use crate::scripts::{HOME, ROOM, TOP, call, helper, make, new_boundary, request};
 use crate::state::State;
 use crate::world::World;
 
@@ -302,6 +302,41 @@ fn a_deleted_boundary_leaves_nothing_behind() {
         }
     }
     assert_eq!(without_requests(&world), before);
+}
+
+/// Whoever wrote hears of it, even if the rows go in the same tick.
+#[test]
+fn a_full_inbox_is_answered_before_a_deleted_boundary_goes() {
+    let mut world = one_agent(Limits::NONE);
+    let room = world.make_boundary(HOME);
+    world.command(make(2, room, "hello")).unwrap();
+    let requests: Vec<_> = (0..350)
+        .map(|nonce| request(&world, 5_000 + nonce))
+        .collect();
+    let agent = world.agent(2);
+    for request in &requests {
+        let to = agent.id;
+        let text = request.id.nonce.to_string().into_bytes();
+        let command = Command::Message { to, text };
+        let request = *request;
+        world.apply_unchecked(Record::Outside { request, command });
+    }
+    world.change(agent, AgentChange::End).unwrap();
+    world.change_boundary(room, BoundaryChange::Delete).unwrap();
+    for _ in 0..20 {
+        world.passes(Millis(0));
+    }
+    assert!(
+        !world
+            .state
+            .contains_key(&Key::Boundary(room, Section::Head))
+    );
+    for request in requests {
+        let (_, reply) = reply(&world.state, request.caller, request.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, Reply::PutAside);
+    }
 }
 
 /// Money that was spent stays spent, even if nobody can say any more what for.

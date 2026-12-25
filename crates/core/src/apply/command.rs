@@ -7,12 +7,14 @@ use crate::changes::Changes;
 use crate::command::{AgentChange, BoundaryChange, Command, Request};
 use crate::error::{Refusal, Result};
 use crate::event::Origin;
-use crate::ids::{AgentRef, Attempt, BoundaryId};
+use crate::ids::{AgentRef, Attempt, BoundaryId, Place};
 use crate::key::{Key, Section};
 use crate::limits;
 use crate::receipt::{Fate, Receipt};
 use crate::rows::read;
 use crate::state;
+
+use super::door::NotInside;
 
 impl Changes<'_> {
     pub(super) fn outside(&mut self, request: Request, command: Command) -> Result<()> {
@@ -79,6 +81,10 @@ impl Changes<'_> {
                 Err(Refusal::WrongState.into())
             }
             BoundaryChange::Delete => Ok(self.delete_boundary(id, self.now)?),
+            BoundaryChange::Lock { door, lock } => {
+                let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
+                turned.map_err(|NotInside| Refusal::NotInside.into())
+            }
         }
     }
 

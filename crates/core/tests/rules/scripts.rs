@@ -1,8 +1,8 @@
 //! Worlds with boundaries and agents in them, for the scripts that run there.
 
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Effect,
-    Key, Limits, Money, NewAgent, Record, Refusal, Request, RequestId, Within,
+    AgentChange, AgentId, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Door,
+    Effect, Key, Limits, Lock, Money, NewAgent, Record, Refusal, Request, RequestId, Within,
 };
 
 use crate::world::World;
@@ -67,6 +67,14 @@ pub(crate) fn make(id: u128, boundary: BoundaryId, text: &str) -> Command {
 pub(crate) fn limit(id: BoundaryId, limits: Limits) -> Command {
     let change = BoundaryChange::Limit(limits);
     Command::Boundary { id, change }
+}
+
+pub(crate) fn unlock(at: BoundaryId, door: Door) -> Command {
+    let lock = Lock::Open;
+    Command::Boundary {
+        id: at,
+        change: BoundaryChange::Lock { door, lock },
+    }
 }
 
 /// An effect that makes a helper right inside its maker.

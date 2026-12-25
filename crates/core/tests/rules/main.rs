@@ -7,6 +7,7 @@ mod boundaries;
 mod by_hand;
 mod calls;
 mod cost;
+mod doors;
 mod explore;
 mod limits;
 mod mail;

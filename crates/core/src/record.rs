@@ -2,6 +2,7 @@
 
 use crate::boundary::Limits;
 use crate::tool::Less;
+use crate::walls::Lock;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
@@ -120,6 +121,25 @@ pub enum Within {
     Boundary(Name),
 }
 
+/// A [`Door`], as an agent names it. It can't name anyone outside, so what may come in comes from
+/// anywhere.
+///
+/// [`Door`]: crate::Door
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OwnDoor {
+    Among,
+    Between { from: Member, to: Member },
+    Out(Member),
+    In(Member),
+}
+
+/// Something directly inside an agent or a boundary that it made.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Member {
+    Agent(AgentId),
+    Boundary(Name),
+}
+
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Effect {
@@ -185,6 +205,12 @@ pub enum Effect {
     DeleteBoundary {
         name: Name,
     },
+    /// Opens or shuts a door in this agent or in a boundary that it made.
+    Lock {
+        within: Within,
+        door: OwnDoor,
+        lock: Lock,
+    },
     /// Ends a helper, or the agent itself.
     End {
         id: AgentId,
@@ -210,6 +236,7 @@ impl Effect {
             | Self::Cancel { .. }
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
+            | Self::Lock { .. }
             | Self::End { .. } => 0,
         }
     }
@@ -228,7 +255,7 @@ impl Effect {
             | Self::Cancel { tag: name }
             | Self::MakeBoundary { name, .. }
             | Self::DeleteBoundary { name } => Some(name),
-            Self::Send { .. } | Self::Make { .. } | Self::End { .. } => None,
+            Self::Send { .. } | Self::Make { .. } | Self::Lock { .. } | Self::End { .. } => None,
         }
     }
 }

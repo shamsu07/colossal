@@ -1,11 +1,11 @@
 Row 8e196db6020100000001 Time(Time(1))
-Row 34c325a902010000010000020968747470733a2f2f61784704670300013f4e Boundary(Boundary { parent: None, maker: None, life: Ending { keep: Time(9) }, prefix: Prefix { client: 104, customer: 116 }, limits: Limits { day: Money(116), month: Money(112), all: Money(115), agents: 58, bytes: 47 }, agents: 47, bytes: 97, spending: [Tally { number: 120, spent: Money(71), held: Money(4) }, Tally { number: 103, spent: Money(3), held: Money(0) }, Tally { number: 1, spent: Money(63), held: Money(78) }] })
+Row dea5de310201000001000000016f0968747470733a2f2f613e022903016b38 Boundary(Boundary { parent: None, maker: None, life: Running, among: Open, prefix: Prefix { client: 111, customer: 9 }, limits: Limits { day: Money(104), month: Money(116), all: Money(116), agents: 112, bytes: 115 }, agents: 58, bytes: 47, spending: [Tally { number: 47, spent: Money(97), held: Money(62) }, Tally { number: 2, spent: Money(41), held: Money(3) }, Tally { number: 1, spent: Money(107), held: Money(56) }] })
 Row 0c7b5b84020100000201 Made(BoundaryId(1))
 Row d13e73ca0201000003013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f00 Program(Program { start: Digest([1, 63, 94, 99, 83, 2, 9, 104, 116, 116, 112, 115, 58, 47, 47, 97, 2, 45, 65, 55, 111, 90, 39, 2, 53, 1, 1, 2, 1, 33, 0, 95]), users: 0 })
 Row 58d65ed202010000040a68747470733a2f2f612f01020102300103520201000402675d2913030361000200196315012c6c0303023f1d035c0204002f03570166757a00050300010003020002032b Tool(Tool { address: Address { scheme: Https, host: Name("a"), port: 443, path: "/" }, key: Some(ToolKey { name: Name("\u{1}\u{2}"), header: Name("\u{1}\u{3}R\u{2}\u{1}\0\u{4}\u{2}g])\u{13}\u{3}\u{3}a\0\u{2}\0\u{19}c\u{15}\u{1},l\u{3}\u{3}\u{2}?\u{1d}\u{3}\\\u{2}\u{4}\0/\u{3}W\u{1}fuz\0\u{5}\u{3}\0\u{1}\0\u{3}") }), sending: Repeat, price: Fixed(Money(2)), room: 3, patience: Millis(43) })
 Row ee62cf4202010000050102300968747470733a2f2f6103426c7e3f032601030002490b0a0308016c6d500272024a Receipt(Receipt { record: RecordNumber(1), digest: Digest([2, 48, 9, 104, 116, 116, 112, 115, 58, 47, 47, 97, 3, 66, 108, 126, 63, 3, 38, 1, 3, 0, 2, 73, 11, 10, 3, 8, 1, 108, 109, 80]), fate: Answered(AgentRef { id: AgentId(114), birth: RecordNumber(2) }, TurnNumber(74)) })
 Row 08be37e0020100000601 Birth(RecordNumber(1))
-Row 6f048afe02010000076d011130020301243f0a73020101000100770245030002022a230103 Agent(Agent { boundary: BoundaryId(109), maker: Some(AgentRef { id: AgentId(17), birth: RecordNumber(48) }), code: CodeVersion(2), turn: TurnNumber(3), stage: Open(OpenTurn { code: CodeVersion(36), step: StepNumber(63), events: 10, ran: Micros(115), chain: 2, receiving: Some(EffectId { turn: TurnNumber(1), step: StepNumber(0), place: 1 }) }), held: None, failed: 119, alone: 2, next_number: 69, inbox: Inbox { events: 3, messages: 0, message_bytes: 2 }, waits: 2, calls: 42, inside: 35, owed: 1, bytes: 3 })
+Row d629f67802010000076d011130020301243f0a73020101000100770245030002022a23010301 Agent(Agent { boundary: BoundaryId(109), maker: Some(AgentRef { id: AgentId(17), birth: RecordNumber(48) }), code: CodeVersion(2), turn: TurnNumber(3), stage: Open(OpenTurn { code: CodeVersion(36), step: StepNumber(63), events: 10, ran: Micros(115), chain: 2, receiving: Some(EffectId { turn: TurnNumber(1), step: StepNumber(0), place: 1 }) }), held: None, failed: 119, alone: 2, next_number: 69, inbox: Inbox { events: 3, messages: 0, message_bytes: 2 }, waits: 2, calls: 42, inside: 35, among: Open, owed: 3, bytes: 1 })
 Row 9f48248f02010000080103377d010003011c Call(Call { terms: Terms { sending: Keyed, worst: Money(3), room: 55 }, attempt: 125, wanted: true, was_lost: false, state: Claimed { since: Time(1), gateway: GatewayId(28) } })
 Row 85372e7b02010000090968747470733a2f2f6117000149221d0057030103010301000300513f005e426801460301020e02007c5f010101026e27011201030c00020100380101000100013c030300027b0259030216027900030200720201286c0300180200747f03011a03010046023e025c Request(ToolRequest { tool: Name("https://a"), address: "\0\u{1}I\"\u{1d}\0W\u{3}\u{1}\u{3}\u{1}\u{3}\u{1}\0\u{3}\0Q?\0^Bh\u{1}", content: [3, 1, 2, 14, 2, 0, 124, 95, 1, 1, 1, 2, 110, 39, 1, 18, 1, 3, 12, 0, 2, 1, 0, 56, 1, 1, 0, 1, 0, 1, 60, 3, 3, 0, 2, 123, 2, 89, 3, 2, 22, 2, 121, 0, 3, 2, 0, 114, 2, 1, 40, 108, 3, 0, 24, 2, 0, 116, 127, 3, 1, 26, 3, 1, 0, 70, 2, 62, 2, 92] })
 Row 04e1843f020100000a6200010968747470733a2f2f610303030101030000010102032418024d02000013460274002601207d10000303005700017d2d027a020334015401051f1a13010e000103420301010100000002002d014947017d01703102037c2705001c01170302023e020002 Wait(Wait { tag: Name("\0\u{1}\thttps://a\u{3}\u{3}\u{3}\u{1}\u{1}\u{3}\0\0\u{1}\u{1}\u{2}\u{3}$\u{18}\u{2}M\u{2}\0\0\u{13}F\u{2}t\0&\u{1} }\u{10}\0\u{3}\u{3}\0W\0\u{1}}-\u{2}z\u{2}\u{3}4\u{1}T\u{1}\u{5}\u{1f}\u{1a}\u{13}\u{1}\u{e}\0\u{1}\u{3}B\u{3}\u{1}\u{1}\u{1}\0\0\0\u{2}\0-\u{1}IG\u{1}}\u{1}p1\u{2}\u{3}|'\u{5}\0\u{1c}\u{1}\u{17}\u{3}\u{2}\u{2}"), deadline: Time(62), room: 2, chain: 0, on: Message })
@@ -36,6 +36,7 @@ Section 010041022d0375385c Program(CodeVersion(18298265840990300))
 Section 02016d007012096874 Text(CodeVersion(102738847838333044))
 Section 0301037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 Tool(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
 Section 04013f5e6353020968747470733a2f2f61022d41376f5a270235 Member(Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }))
+Section 05013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f0000000202024b1f4c000003025f4f0213030000470201020004023f Door(Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }), Between { from: Agent(AgentRef { id: AgentId(2664317637346363011732597064736702464), birth: RecordNumber(216840525009060608) }), to: Boundary(BoundaryId(5116653234748129855)) })
 Part 00 Head
 Part 01001c03041a0b0968747470733a2f Call(EffectId { turn: TurnNumber(7884615499581800), step: StepNumber(1953788019), place: 14895 })
 Part 02001c03041a0b0968747470733a2f Request(EffectId { turn: TurnNumber(7884615499581800), step: StepNumber(1953788019), place: 14895 })
@@ -47,14 +48,15 @@ Part 07013f5e6353020968747470733a2f2f61022d41376f5a270235 Share(Agent(AgentRef {
 Part 08013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f Outgoing(AgentRef { id: AgentId(1658257113653160277652556232497508193), birth: RecordNumber(156853268375021314) }, 3819335067107393631)
 Part 090968747470733a2f2f610969012c1b76240441033d001e56 Helper(AgentRef { id: AgentId(12505412820134362514847102188166847350), birth: RecordNumber(2595270767436373590) })
 Part 0a01037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 Boundary(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
-Part 0b3800013b2366517403290233 Step(TurnNumber(4035226619632570740), StepNumber(53019187))
-Part 0c0041022d0375385c Failure(TurnNumber(18298265840990300))
-Part 0d0041022d0375385c Reply(TurnNumber(18298265840990300))
-Part 0e01037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 Value(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
-Part 0f01037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 List(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
-Part 1002420968747470733a2f2f610368010202144e6427060d01504106025816385a0001020001656a0d0103 Item(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), 144116723158417667)
-Part 1102420968747470733a2f2f610368010202144e6427060d01504106025816385a000102000165 ValueDraft(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), StepNumber(33554789))
-Part 1202420968747470733a2f2f610368010202144e6427060d01504106025816385a000102000165 ListDraft(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), StepNumber(33554789))
+Part 0b013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f0000000202024b1f4c000003025f4f0213030000470201020004023f Door(Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }), Between { from: Agent(AgentRef { id: AgentId(2664317637346363011732597064736702464), birth: RecordNumber(216840525009060608) }), to: Boundary(BoundaryId(5116653234748129855)) })
+Part 0c3800013b2366517403290233 Step(TurnNumber(4035226619632570740), StepNumber(53019187))
+Part 0d0041022d0375385c Failure(TurnNumber(18298265840990300))
+Part 0e0041022d0375385c Reply(TurnNumber(18298265840990300))
+Part 0f01037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 Value(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
+Part 1001037302440d0968747470733a2f2f610203014801370303030303536e010201016a3818031b5f01031f7e0001 List(Name("\u{1}\u{3}s\u{2}D\r\thttps://a\u{2}\u{3}\u{1}H\u{1}7\u{3}\u{3}\u{3}\u{3}\u{3}Sn\u{1}\u{2}\u{1}\u{1}j8\u{18}\u{3}\u{1b}_\u{1}\u{3}\u{1f}~"))
+Part 1102420968747470733a2f2f610368010202144e6427060d01504106025816385a0001020001656a0d0103 Item(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), 144116723158417667)
+Part 1202420968747470733a2f2f610368010202144e6427060d01504106025816385a000102000165 ValueDraft(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), StepNumber(33554789))
+Part 1302420968747470733a2f2f610368010202144e6427060d01504106025816385a000102000165 ListDraft(Name("\u{2}B\thttps://a\u{3}h\u{1}\u{2}\u{2}\u{14}Nd'\u{6}\r\u{1}PA\u{6}\u{2}X\u{16}8Z"), StepNumber(33554789))
 Task 00013f5e6353020968747470733a2f2f61022d41376f5a2702 Step(AgentRef { id: AgentId(1658257113653160277652556232497508193), birth: RecordNumber(156853268375021314) })
 Task 0101035d2c7603290968747470733a2f2f61010067550202027d001200255b00016977024d5e0218390000 Claim(Attempt { call: CallName { agent: AgentRef { id: AgentId(1346694673015862315720504979020721967), birth: RecordNumber(6989868540463546882) }, effect: EffectId { turn: TurnNumber(9007219046577012737), step: StepNumber(1769407053), place: 24066 } }, number: 406388736 })
 Task 0201035d2c7603290968747470733a2f2f61010067550202027d001200255b00016977024d5e0218390000 Send(Attempt { call: CallName { agent: AgentRef { id: AgentId(1346694673015862315720504979020721967), birth: RecordNumber(6989868540463546882) }, effect: EffectId { turn: TurnNumber(9007219046577012737), step: StepNumber(1769407053), place: 24066 } }, number: 406388736 })
@@ -71,6 +73,11 @@ Due 070968747470733a2f2f610969012c1b76240441033d001e56 GiveUp(AgentRef { id: Age
 Due 08013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f DropReply(AgentRef { id: AgentId(1658257113653160277652556232497508193), birth: RecordNumber(156853268375021314) }, TurnNumber(3819335067107393631))
 Due 096935660032413e0301730203010101005273020033692e390272236f0359010277 Clear(BoundaryId(7581077698777267715), Agent(AgentRef { id: AgentId(152871665035750063965031642587401697538), birth: RecordNumber(8224539404677481079) }))
 Due 0a0968747470733a2f2f610969012c1b76240441033d001e56 Erase(AgentRef { id: AgentId(12505412820134362514847102188166847350), birth: RecordNumber(2595270767436373590) })
+DoorInKey 00 Among
+DoorInKey 01010403030301030968747470733a2f2f614b0a020100005e020103014d1602010e120041066d2057024263037f001b750124 Between { from: Agent(AgentRef { id: AgentId(5332549958941722687736478447241736033), birth: RecordNumber(5407136505929948674) }), to: Agent(AgentRef { id: AgentId(3994439773392584329430783881165341250), birth: RecordNumber(7134685873122378020) }) }
+DoorInKey 02013f5e6353020968747470733a2f2f61022d41376f5a270235 Out(Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }))
+DoorInKey 03013f5e6353020968747470733a2f2f61022d41376f5a270235 In(Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }))
+DoorInKey 04013f5e6353020968747470733a2f2f61022d41376f5a2702350101020121005f0000000202024b1f4c000003025f4f021303 InFrom { from: Agent(AgentRef { id: AgentId(84231454174270567615679788087593885954), birth: RecordNumber(3260948556586353205) }), to: Agent(AgentRef { id: AgentId(1339635486555800103418387517564472320), birth: RecordNumber(847033300816643) }) }
 PlaceInKey 00102f6d010c030209 Boundary(BoundaryId(1166270679776166409))
 PlaceInKey 017a387d026e230968747470733a2f2f61001a021d030f0241 Agent(AgentRef { id: AgentId(162459119603580176240979492461475737441), birth: RecordNumber(7320673023099457) })
 SenderInKey 00102f6d010c030209 Outside(Caller(1166270679776166409))
@@ -100,6 +107,7 @@ BoundaryChange 00550b096874 Limit(Limits { day: Money(85), month: Money(11), all
 BoundaryChange 01 Pause
 BoundaryChange 02 Resume
 BoundaryChange 03 Delete
+BoundaryChange 040201034500 Lock { door: Out(Agent(AgentRef { id: AgentId(3), birth: RecordNumber(69) })), lock: Shut }
 Breach 00 TooManyEffects
 Breach 01 NameTooLong
 Breach 02 TooLarge
@@ -114,11 +122,12 @@ Breach 0a ChainTooLong
 Breach 0b AgentExists
 Breach 0c OtherFamily
 Breach 0d NoBoundary
-Breach 0e BoundaryExists
-Breach 0f TooDeep
-Breach 10 NoProgram
-Breach 1101 TooManyAgents(BoundaryId(1))
-Breach 12 NotAHelper
+Breach 0e NotInside
+Breach 0f BoundaryExists
+Breach 10 TooDeep
+Breach 11 NoProgram
+Breach 1201 TooManyAgents(BoundaryId(1))
+Breach 13 NotAHelper
 CallState 0001 Paused { until: Time(1) }
 CallState 0155 Ready { since: Time(85) }
 CallState 0201 Sent { since: Time(1) }
@@ -131,6 +140,7 @@ Deed 030106 Made { helper: AgentRef { id: AgentId(1), birth: RecordNumber(6) } }
 Deed 040106 Ended { helper: AgentRef { id: AgentId(1), birth: RecordNumber(6) } }
 Deed 0501 MadeBoundary { boundary: BoundaryId(1) }
 Deed 0601 DeletedBoundary { boundary: BoundaryId(1) }
+Deed 07 TurnedLock
 Effect 0002010968747470733a2f2f6101010d00440202030002000005652400002100016f02461d00010c03015f01026b01011e4d0002020249010200060f0154057c006d0103000302320303333800326f1575020001031d030132020101031801024e00020328037103306a025d00 Set { name: Name("\u{1}\t"), value: [116, 116, 112, 115, 58, 47, 47, 97, 1, 1, 13, 0, 68, 2, 2, 3, 0, 2, 0, 0, 5, 101, 36, 0, 0, 33, 0, 1, 111, 2, 70, 29, 0, 1, 12, 3, 1, 95, 1, 2, 107, 1, 1, 30, 77, 0, 2, 2, 2, 73, 1, 2, 0, 6, 15, 1, 84, 5, 124, 0, 109, 1, 3, 0, 3, 2, 50, 3, 3, 51, 56, 0, 50, 111, 21, 117, 2, 0, 1, 3, 29, 3, 1, 50, 2, 1, 1, 3, 24, 1, 2, 78, 0, 2, 3, 40, 3, 113, 3, 48, 106, 2, 93, 0] }
 Effect 01670003156e01010968747470733a2f2f6100002703021a000202003519000000010365167903020050016b0144020001026d01003103300400020118690202030302002d7b00074e010202020d5f02020b6b55020202020101003301035f017b0101030157030302 Delete { name: Name("\0\u{3}\u{15}n\u{1}\u{1}\thttps://a\0\0'\u{3}\u{2}\u{1a}\0\u{2}\u{2}\05\u{19}\0\0\0\u{1}\u{3}e\u{16}y\u{3}\u{2}\0P\u{1}k\u{1}D\u{2}\0\u{1}\u{2}m\u{1}\01\u{3}0\u{4}\0\u{2}\u{1}\u{18}i\u{2}\u{2}\u{3}\u{3}\u{2}\0-{\0\u{7}N\u{1}\u{2}\u{2}\u{2}\r_\u{2}\u{2}\u{b}kU\u{2}\u{2}\u{2}\u{2}\u{1}\u{1}\03\u{1}\u{3}_\u{1}{\u{1}\u{1}\u{3}\u{1}W\u{3}\u{3}\u{2}") }
 Effect 0202010968747470733a2f2f6101010d00440202030002000005652400002100016f02461d00010c03015f01026b01011e4d0002020249010200060f0154057c006d0103000302320303333800326f1575020001031d030132020101031801024e00020328037103306a025d00 Append { list: Name("\u{1}\t"), item: [116, 116, 112, 115, 58, 47, 47, 97, 1, 1, 13, 0, 68, 2, 2, 3, 0, 2, 0, 0, 5, 101, 36, 0, 0, 33, 0, 1, 111, 2, 70, 29, 0, 1, 12, 3, 1, 95, 1, 2, 107, 1, 1, 30, 77, 0, 2, 2, 2, 73, 1, 2, 0, 6, 15, 1, 84, 5, 124, 0, 109, 1, 3, 0, 3, 2, 50, 3, 3, 51, 56, 0, 50, 111, 21, 117, 2, 0, 1, 3, 29, 3, 1, 50, 2, 1, 1, 3, 24, 1, 2, 78, 0, 2, 3, 40, 3, 113, 3, 48, 106, 2, 93, 0] }
@@ -144,7 +154,8 @@ Effect 090968747470733a2f2f6117000149221d0057030103010301000300513f005e426801460
 Effect 0a006b0968747470733a2f2f6103000101001a002201000140034e00032b0115030200036d3d167202030302017102030149030200012f0200020026010c5d0301030202016f6c034700022f7f0202330100014a0602025e02020240021b0200160205030300004f0103017d45 Make { within: Itself, new: NewAgent { id: AgentId(107), code: CodeVersion(9), text: [116, 116, 112, 115, 58, 47, 47, 97, 3, 0, 1, 1, 0, 26, 0, 34, 1, 0, 1, 64, 3, 78, 0, 3, 43, 1, 21, 3, 2, 0, 3, 109, 61, 22, 114, 2, 3, 3, 2, 1, 113, 2, 3, 1, 73, 3, 2, 0, 1, 47, 2, 0, 2, 0, 38, 1, 12, 93, 3, 1, 3, 2, 2, 1, 111, 108, 3, 71, 0, 2, 47, 127, 2, 2, 51, 1, 0, 1, 74, 6, 2, 2, 94, 2, 2, 2, 64, 2, 27, 2, 0, 22, 2, 5, 3, 3, 0, 0, 79, 1, 3, 1, 125, 69] } }
 Effect 0b024c0201580968747470733a2f2f610201033b00500203030112010126003401025702000001010048030002010300016900010202010200017e7202020100037901015c255e0a0a211a795b1304002771030102540362290e5c7703160255003c01 MakeBoundary { name: Name("L\u{2}"), within: Boundary(Name("\thttps://a\u{2}\u{1}\u{3};\0P\u{2}\u{3}\u{3}\u{1}\u{12}\u{1}\u{1}&\04\u{1}\u{2}W\u{2}\0\0\u{1}\u{1}\0H\u{3}\0\u{2}\u{1}\u{3}\0\u{1}i\0\u{1}\u{2}\u{2}\u{1}\u{2}\0\u{1}~r\u{2}\u{2}\u{1}\0\u{3}y\u{1}\u{1}\\%^\n\n!\u{1a}y[\u{13}\u{4}\0'q\u{3}\u{1}\u{2}T\u{3}b)\u{e}\\w\u{3}\u{16}")), limits: Limits { day: Money(2), month: Money(85), all: Money(0), agents: 60, bytes: 1 } }
 Effect 0c670003156e01010968747470733a2f2f6100002703021a000202003519000000010365167903020050016b0144020001026d01003103300400020118690202030302002d7b00074e010202020d5f02020b6b55020202020101003301035f017b0101030157030302 DeleteBoundary { name: Name("\0\u{3}\u{15}n\u{1}\u{1}\thttps://a\0\0'\u{3}\u{2}\u{1a}\0\u{2}\u{2}\05\u{19}\0\0\0\u{1}\u{3}e\u{16}y\u{3}\u{2}\0P\u{1}k\u{1}D\u{2}\0\u{1}\u{2}m\u{1}\01\u{3}0\u{4}\0\u{2}\u{1}\u{18}i\u{2}\u{2}\u{3}\u{3}\u{2}\0-{\0\u{7}N\u{1}\u{2}\u{2}\u{2}\r_\u{2}\u{2}\u{b}kU\u{2}\u{2}\u{2}\u{2}\u{1}\u{1}\03\u{1}\u{3}_\u{1}{\u{1}\u{1}\u{3}\u{1}W\u{3}\u{3}\u{2}") }
-Effect 0d01 End { id: AgentId(1) }
+Effect 0d012460000337520968747470733a2f2f610300610a02017e02010000020274017d03520149030201270101540267013103020337010102003d35037801020001023d667a0100000100007d5d2203460301 Lock { within: Boundary(Name("`\0\u{3}7R\thttps://a\u{3}\0a\n\u{2}\u{1}~\u{2}\u{1}\0\0\u{2}\u{2}t\u{1}}\u{3}R\u{1}I\u{3}")), door: Out(Boundary(Name("\u{1}\u{1}T\u{2}g\u{1}1\u{3}\u{2}\u{3}7\u{1}\u{1}\u{2}\0=5\u{3}x\u{1}\u{2}\0\u{1}\u{2}=fz\u{1}\0\0\u{1}\0\0}]\"\u{3}F\u{3}"))), lock: Open }
+Effect 0e01 End { id: AgentId(1) }
 Event 0001020300670a210968747470733a2f2f61010a0101010135565b0203370000000003014e3103440f0103000303011b020c030003026e55020000005f01036200010002020342643b0301000134020200030303350074013e0201010327020001020103345d0100140303413c Message(Message { from: Agent(AgentRef { id: AgentId(2), birth: RecordNumber(3) }), body: Text([10, 33, 9, 104, 116, 116, 112, 115, 58, 47, 47, 97, 1, 10, 1, 1, 1, 1, 53, 86, 91, 2, 3, 55, 0, 0, 0, 0, 3, 1, 78, 49, 3, 68, 15, 1, 3, 0, 3, 3, 1, 27, 2, 12, 3, 0, 3, 2, 110, 85, 2, 0, 0, 0, 95, 1, 3, 98, 0, 1, 0, 2, 2, 3, 66, 100, 59, 3, 1, 0, 1, 52, 2, 2, 0, 3, 3, 3, 53, 0, 116, 1, 62, 2, 1, 1, 3, 39, 2, 0, 1, 2, 1, 3, 52, 93, 1, 0, 20, 3, 3, 65, 60]) })
 Event 010d3c026303010002002f2a00030146285f786c000103010003001d00024d392b02011f01000021035f3a03015d01522d5e0103535c01014a0300233b010b020302030203021a01030001020801310200130333023c59020161000000005236030a0201010202010003020023 Resolved { wait: EffectId { turn: TurnNumber(13), step: StepNumber(60), place: 2 }, tag: Name("\u{3}\u{1}\0\u{2}\0/*\0\u{3}\u{1}F(_xl\0\u{1}\u{3}\u{1}\0\u{3}\0\u{1d}\0\u{2}M9+\u{2}\u{1}\u{1f}\u{1}\0\0!\u{3}_:\u{3}\u{1}]\u{1}R-^\u{1}\u{3}S\\\u{1}\u{1}J\u{3}\0#;\u{1}\u{b}\u{2}\u{3}\u{2}\u{3}\u{2}\u{3}\u{2}\u{1a}\u{1}\u{3}\0\u{1}\u{2}\u{8}\u{1}1\u{2}\0\u{13}\u{3}3\u{2}<Y\u{2}\u{1}a\0\0\0\0R6\u{3}\n\u{2}\u{1}\u{1}\u{2}\u{2}\u{1}"), outcome: Answered([2, 0, 35]) }
 Event 0201 Returned { to: AgentId(1) }
@@ -168,6 +179,14 @@ Level 0155 Boundary(BoundaryId(85))
 Life 00 Running
 Life 01 Paused
 Life 0201 Ending { keep: Time(1) }
+Lock 00 Shut
+Lock 01 Open
+Member 0001 Agent(AgentId(1))
+Member 01670003156e01010968747470733a2f2f6100002703021a000202003519000000010365167903020050016b0144020001026d01003103300400020118690202030302002d7b00074e010202020d5f02020b6b55020202020101003301035f017b0101030157030302 Boundary(Name("\0\u{3}\u{15}n\u{1}\u{1}\thttps://a\0\0'\u{3}\u{2}\u{1a}\0\u{2}\u{2}\05\u{19}\0\0\0\u{1}\u{3}e\u{16}y\u{3}\u{2}\0P\u{1}k\u{1}D\u{2}\0\u{1}\u{2}m\u{1}\01\u{3}0\u{4}\0\u{2}\u{1}\u{18}i\u{2}\u{2}\u{3}\u{3}\u{2}\0-{\0\u{7}N\u{1}\u{2}\u{2}\u{2}\r_\u{2}\u{2}\u{b}kU\u{2}\u{2}\u{2}\u{2}\u{1}\u{1}\03\u{1}\u{3}_\u{1}{\u{1}\u{1}\u{3}\u{1}W\u{3}\u{3}\u{2}"))
+OwnDoor 00 Among
+OwnDoor 010158560001000968747470733a2f2f610102730c006f3002030302024501034008020277500302010001016e03720102020000513503422201025a010103010150015b19000e03190302002b034f000d7400031e010114000200010300021b Between { from: Boundary(Name("V\0\u{1}\0\thttps://a\u{1}\u{2}s\u{c}\0o0\u{2}\u{3}\u{3}\u{2}\u{2}E\u{1}\u{3}@\u{8}\u{2}\u{2}wP\u{3}\u{2}\u{1}\0\u{1}\u{1}n\u{3}r\u{1}\u{2}\u{2}\0\0Q5\u{3}B\"\u{1}\u{2}Z\u{1}\u{1}\u{3}\u{1}\u{1}P\u{1}[\u{19}\0\u{e}\u{3}\u{19}\u{3}\u{2}\0+\u{3}O\0\rt\0\u{3}\u{1e}\u{1}\u{1}\u{14}\0\u{2}\0")), to: Boundary(Name("\0\u{2}\u{1b}")) }
+OwnDoor 02016803000968747470733a2f2f610203000c006002000135010102016602000100030203010301161a022c0102103125120202180000026f03027c0006030302010002280058014e5f6d01000e795b0103030200015802000201025d02010100016b020341024c005903 Out(Boundary(Name("\u{3}\0\thttps://a\u{2}\u{3}\0\u{c}\0`\u{2}\0\u{1}5\u{1}\u{1}\u{2}\u{1}f\u{2}\0\u{1}\0\u{3}\u{2}\u{3}\u{1}\u{3}\u{1}\u{16}\u{1a}\u{2},\u{1}\u{2}\u{10}1%\u{12}\u{2}\u{2}\u{18}\0\0\u{2}o\u{3}\u{2}|\0\u{6}\u{3}\u{3}\u{2}\u{1}\0\u{2}(\0X\u{1}N_m\u{1}\0\u{e}y[\u{1}\u{3}\u{3}\u{2}\0\u{1}X\u{2}\0\u{2}\u{1}\u{2}]\u{2}\u{1}\u{1}\0\u{1}k\u{2}\u{3}A\u{2}L\0Y\u{3}")))
+OwnDoor 03016803000968747470733a2f2f610203000c006002000135010102016602000100030203010301161a022c0102103125120202180000026f03027c0006030302010002280058014e5f6d01000e795b0103030200015802000201025d02010100016b020341024c005903 In(Boundary(Name("\u{3}\0\thttps://a\u{2}\u{3}\0\u{c}\0`\u{2}\0\u{1}5\u{1}\u{1}\u{2}\u{1}f\u{2}\0\u{1}\0\u{3}\u{2}\u{3}\u{1}\u{3}\u{1}\u{16}\u{1a}\u{2},\u{1}\u{2}\u{10}1%\u{12}\u{2}\u{2}\u{18}\0\0\u{2}o\u{3}\u{2}|\0\u{6}\u{3}\u{3}\u{2}\u{1}\0\u{2}(\0X\u{1}N_m\u{1}\0\u{e}y[\u{1}\u{3}\u{3}\u{2}\0\u{1}X\u{2}\0\u{2}\u{1}\u{2}]\u{2}\u{1}\u{1}\0\u{1}k\u{2}\u{3}A\u{2}L\0Y\u{3}")))
 NoCall 0001 BadAddress(Scheme)
 NoCall 01 NoTool
 NoCall 02 SeveralTools
@@ -191,7 +210,7 @@ Period 02 All
 Price 0001 Fixed(Money(1))
 Price 01670003156e01010968747470733a2f2f6100002703021a000202003519000000010365167903020050016b0144020001026d01003103300400020118690202030302002d7b00074e010202020d5f02020b6b55020202020101003301035f017b010103015703030254 List { name: Name("\0\u{3}\u{15}n\u{1}\u{1}\thttps://a\0\0'\u{3}\u{2}\u{1a}\0\u{2}\u{2}\05\u{19}\0\0\0\u{1}\u{3}e\u{16}y\u{3}\u{2}\0P\u{1}k\u{1}D\u{2}\0\u{1}\u{2}m\u{1}\01\u{3}0\u{4}\0\u{2}\u{1}\u{18}i\u{2}\u{2}\u{3}\u{3}\u{2}\0-{\0\u{7}N\u{1}\u{2}\u{2}\u{2}\r_\u{2}\u{2}\u{b}kU\u{2}\u{2}\u{2}\u{2}\u{1}\u{1}\03\u{1}\u{3}_\u{1}{\u{1}\u{1}\u{3}\u{1}W\u{3}\u{3}\u{2}"), worst: Money(84) }
 Reason 00670003156e01010968747470733a2f2f6100002703021a000202003519000000010365167903020050016b0144020001026d01003103300400020118690202030302002d7b00074e010202020d5f02020b6b55020202020101003301035f017b0101030157030302 Threw("\0\u{3}\u{15}n\u{1}\u{1}\thttps://a\0\0'\u{3}\u{2}\u{1a}\0\u{2}\u{2}\05\u{19}\0\0\0\u{1}\u{3}e\u{16}y\u{3}\u{2}\0P\u{1}k\u{1}D\u{2}\0\u{1}\u{2}m\u{1}\01\u{3}0\u{4}\0\u{2}\u{1}\u{18}i\u{2}\u{2}\u{3}\u{3}\u{2}\0-{\0\u{7}N\u{1}\u{2}\u{2}\u{2}\r_\u{2}\u{2}\u{b}kU\u{2}\u{2}\u{2}\u{2}\u{1}\u{1}\03\u{1}\u{3}_\u{1}{\u{1}\u{1}\u{3}\u{1}W\u{3}\u{3}\u{2}")
-Reason 011100 Broke(TooManyAgents(BoundaryId(0)))
+Reason 011202 Broke(TooManyAgents(BoundaryId(2)))
 Reason 02 Ended
 Sending 00 Once
 Sending 01 Keyed

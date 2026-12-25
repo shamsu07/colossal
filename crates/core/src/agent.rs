@@ -1,5 +1,6 @@
 //! What is kept of an agent, but for its values, waits and calls.
 
+use crate::walls::Lock;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::program::Used;
@@ -33,6 +34,8 @@ pub struct Agent {
     pub calls: u32,
     /// Its live helpers and the boundaries it made.
     pub inside: u32,
+    /// Whether these may write to each other.
+    pub among: Lock,
     /// Room set aside for answers. It is part of `bytes`.
     pub owed: u64,
     /// The size of all its rows.
@@ -99,6 +102,7 @@ impl Agent {
             waits: 0,
             calls: 0,
             inside: 0,
+            among: Lock::Shut,
             owed: 0,
             bytes: 0,
         }
@@ -207,6 +211,7 @@ pub enum Deed {
     DeletedBoundary {
         boundary: BoundaryId,
     },
+    TurnedLock,
 }
 
 /// A turn that was put aside. Its steps are kept beside it, and say what it did before.

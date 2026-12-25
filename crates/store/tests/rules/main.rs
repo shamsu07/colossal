@@ -16,6 +16,8 @@ mod by_hand;
 mod calls;
 #[path = "../../../core/tests/rules/cost.rs"]
 mod cost;
+#[path = "../../../core/tests/rules/doors.rs"]
+mod doors;
 #[path = "../../../core/tests/rules/explore.rs"]
 mod explore;
 #[path = "../../../core/tests/rules/limits.rs"]

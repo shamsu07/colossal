@@ -1,9 +1,9 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Less, Limits,
-    Millis, Money, Name, NewBoundary, NewCall, Outcome, Prefix, Price, Sending, StepResult, Time,
-    Tool, ToolKey, limits,
+    AgentId, Body, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Effect, Event,
+    Input, Less, Limits, Lock, Millis, Money, Name, NewBoundary, NewCall, Outcome, Prefix, Price,
+    Sending, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -23,7 +23,8 @@ pub const CODE: CodeVersion = CodeVersion(4);
 const MINUTE: u64 = 60_000;
 
 /// What the first records of a test do: they make the boundaries, where the limits are those of
-/// `HOME`, and add a program that all may run and a tool for each.
+/// `HOME`, and add a program that all may run and a tool for each. The agents in `HOME` may write to
+/// each other.
 pub fn groundwork(limits: Limits) -> Vec<Command> {
     let inside = |parent, limits| Command::MakeBoundary {
         parent,
@@ -46,6 +47,13 @@ pub fn groundwork(limits: Limits) -> Vec<Command> {
         tool(TOP),
         tool(HOME),
         tool(ROOM),
+        Command::Boundary {
+            id: HOME,
+            change: BoundaryChange::Lock {
+                door: Door::Among,
+                lock: Lock::Open,
+            },
+        },
     ]
 }
 

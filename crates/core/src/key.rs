@@ -9,6 +9,7 @@ use crate::ids::{
 };
 use crate::rows::Row;
 use crate::task::Task;
+use crate::walls::Door;
 
 /// The order of the variants and their fields is the order of the rows, and scans rely on it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -34,6 +35,8 @@ pub enum Section {
     Tool(Name),
     /// An agent or boundary that has this one as the nearest around it.
     Member(Place),
+    /// A door that is open for this one, which is directly inside.
+    Door(Place, Door),
 }
 
 /// The rows of one agent, side by side.
@@ -57,6 +60,8 @@ pub enum Part {
     Helper(AgentRef),
     /// What the agent calls a boundary that it made.
     Boundary(Name),
+    /// A door that is open for this one, which is directly inside.
+    Door(Place, Door),
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),
@@ -81,9 +86,10 @@ impl Key {
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
-            Self::Boundary(boundary, Section::Program(_) | Section::Text(_) | Section::Tool(_)) => {
-                Some(Place::Boundary(*boundary))
-            }
+            Self::Boundary(
+                boundary,
+                Section::Program(_) | Section::Text(_) | Section::Tool(_) | Section::Door(..),
+            ) => Some(Place::Boundary(*boundary)),
             Self::Agent(agent, _) => Some(Place::Agent(*agent)),
         }
     }
@@ -97,7 +103,11 @@ impl Key {
             | Self::Task(_)
             | Self::Boundary(
                 _,
-                Section::Head | Section::Program(_) | Section::Text(_) | Section::Member(_),
+                Section::Head
+                | Section::Program(_)
+                | Section::Text(_)
+                | Section::Member(_)
+                | Section::Door(..),
             ) => 0,
             Self::Boundary(_, Section::Tool(name)) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
@@ -157,6 +167,7 @@ impl Part {
             | Self::Share(_)
             | Self::Outgoing(..)
             | Self::Helper(_)
+            | Self::Door(..)
             | Self::Step(..)
             | Self::Failure(_)
             | Self::Reply(_) => 0,

@@ -1,12 +1,12 @@
 //! What boundaries inside each other share, by 3.6 of the design.
 
 use colossal_core::{
-    AgentId, BoundaryId, Breach, Effect, Level, Limits, Millis, Money, Outcome, Period, Reason,
-    Refusal, Sending, Short,
+    AgentId, BoundaryId, Breach, Door, Effect, Level, Limits, Millis, Money, Outcome, Period,
+    Place, Reason, Refusal, Sending, Short,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, ROOM, TOP, call, helper, limit, make};
+use crate::scripts::{HOME, ROOM, TOP, call, helper, limit, make, unlock};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
@@ -148,6 +148,8 @@ fn a_step_cannot_fill_its_boundary_through_another_agent() {
         ..Limits::NONE
     };
     let mut world = nested(small, Limits::NONE);
+    let to = Place::Agent(world.agent(2));
+    world.command(unlock(ROOM, Door::In(to))).unwrap();
     world.finishes(1, vec![]);
     world.finishes(2, vec![]);
     // The step uses up a long message, so its own agent is shorter after it than before.

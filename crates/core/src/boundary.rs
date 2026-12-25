@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentId, AgentRef, BoundaryId, Money, Time};
+use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Boundary {
@@ -13,6 +14,10 @@ pub struct Boundary {
     /// The agent that made it, if one did. It is inside that agent.
     pub maker: Option<AgentRef>,
     pub life: Life,
+    /// [`Door::Among`].
+    ///
+    /// [`Door::Among`]: crate::Door::Among
+    pub among: Lock,
     pub prefix: Prefix,
     pub limits: Limits,
     /// How many agents live in it.
@@ -171,6 +176,7 @@ impl Boundary {
             parent,
             maker: None,
             life: Life::Running,
+            among: Lock::Shut,
             prefix: new.prefix,
             limits: new.limits,
             agents: 0,

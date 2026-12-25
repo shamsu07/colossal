@@ -142,7 +142,8 @@ impl SavedStep {
             | Deed::Made { .. }
             | Deed::Ended { .. }
             | Deed::MadeBoundary { .. }
-            | Deed::DeletedBoundary { .. } => DEED,
+            | Deed::DeletedBoundary { .. }
+            | Deed::TurnedLock => DEED,
         });
         events + waits + deeds.sum::<u64>()
     }

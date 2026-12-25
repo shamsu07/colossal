@@ -1,8 +1,8 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, CodeVersion, Effect, Input, Less, Limits, Money, Name, NewAgent, NewCall, Sending,
-    StepResult, Time, Within,
+    AgentId, CodeVersion, Effect, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
+    NewCall, OwnDoor, Sending, StepResult, Time, Within,
 };
 
 use super::hash;
@@ -67,7 +67,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
     let id = AgentId(dice.roll(ADDRESSES).into());
-    match dice.roll(16) {
+    match dice.roll(17) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -107,7 +107,30 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
             name: any_name(dice),
         },
         9 if dice.roll(2) == 0 => Effect::End { id },
+        12 => Effect::Lock {
+            within: any_within(dice),
+            door: any_door(dice),
+            lock: dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]),
+        },
         _ => any_wait(input, dice),
+    }
+}
+
+/// Mostly the inside, since a step fails that names something which isn't there.
+fn any_door(dice: &mut Dice) -> OwnDoor {
+    let mut member = || match dice.roll(3) {
+        0 => Member::Boundary(any_name(dice)),
+        _ => Member::Agent(AgentId(dice.roll(ADDRESSES).into())),
+    };
+    let (one, other) = (member(), member());
+    match dice.roll(12) {
+        0 => OwnDoor::Between {
+            from: one,
+            to: other,
+        },
+        1 => OwnDoor::Out(one),
+        2 => OwnDoor::In(one),
+        _ => OwnDoor::Among,
     }
 }
 

@@ -2,6 +2,7 @@
 //! heard once and its right is checked in one place.
 
 use crate::tool::Tool;
+use crate::walls::{Door, Lock};
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::{Limits, NewBoundary};
@@ -97,6 +98,10 @@ pub enum BoundaryChange {
     Resume,
     /// Ends everything inside and deletes it.
     Delete,
+    Lock {
+        door: Door,
+        lock: Lock,
+    },
 }
 
 /// What someone outside may do with an agent.

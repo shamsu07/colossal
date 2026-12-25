@@ -68,6 +68,10 @@ impl Changes<'_> {
                 self.delete_boundary(boundary, self.now)?;
                 return Ok(Some(Deed::DeletedBoundary { boundary }));
             }
+            Effect::Lock { within, door, lock } => {
+                self.turn_own_lock(agent, &within, &door, lock)?;
+                return Ok(Some(Deed::TurnedLock));
+            }
             Effect::End { id } => return self.end_helper(agent, id),
         }
         Ok(None)

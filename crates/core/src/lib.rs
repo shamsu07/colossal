@@ -29,6 +29,8 @@
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
 //!     is paused or being deleted.
+//! 12. A message arrives only if every wall between its sender and its receiver is open for it at that
+//!     moment. The sender can't tell a shut wall from an address where nobody lives.
 
 mod address;
 mod agent;
@@ -53,6 +55,7 @@ mod task;
 pub mod testing;
 mod tool;
 mod tree;
+mod walls;
 
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
@@ -73,9 +76,12 @@ pub use ids::{
 pub use key::{Key, Part, Section};
 pub use program::{Program, program, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
-pub use record::{Effect, Entry, HoldCause, NewAgent, NewCall, Record, Step, StepResult, Within};
+pub use record::{
+    Effect, Entry, HoldCause, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, Within,
+};
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};
+pub use walls::{Door, Lock, Wall, wall_between};
