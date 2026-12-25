@@ -1,4 +1,4 @@
-use colossal_core::{AgentId, Due, Key, Record, Task};
+use colossal_core::{AgentId, Ask, Due, Key, Record, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -71,19 +71,23 @@ impl Partition {
 
     pub(crate) fn of_record(record: &Record) -> Self {
         let agent = match record {
-            Record::MakeBoundary { .. } | Record::SetLimits { .. } | Record::Tick => {
-                return Self::SHARED;
-            }
-            Record::MakeAgent { new, .. } => new.id,
-            Record::Message { to, .. } => *to,
-            Record::Upgrade { agent, .. }
-            | Record::End { agent }
-            | Record::Hold { agent, .. }
-            | Record::Resume { agent }
-            | Record::EndTurn { agent, .. } => agent.id,
+            Record::Outside { ask, .. } => return Self::of_ask(ask),
+            Record::Tick => return Self::SHARED,
+            Record::Hold { agent, .. } => agent.id,
             Record::Step(step) => step.agent.id,
             Record::Claim { attempt, .. } | Record::Settle { attempt, .. } => attempt.call.agent.id,
-            Record::Answer { question, .. } => question.agent.id,
+        };
+        Self::of(agent)
+    }
+
+    fn of_ask(ask: &Ask) -> Self {
+        let agent = match ask {
+            Ask::MakeBoundary { .. } | Ask::SetLimits { .. } => return Self::SHARED,
+            Ask::MakeAgent(new) => new.id,
+            Ask::Agent { agent, .. } => agent.id,
+            Ask::Message { to, .. } => *to,
+            Ask::Answer { question, .. } => question.agent.id,
+            Ask::Settle { attempt, .. } => attempt.call.agent.id,
         };
         Self::of(agent)
     }

@@ -1,12 +1,12 @@
 //! Messages between agents and from outside, by 3.1 and 3.6 of the design.
 
 use colossal_core::{
-    AgentId, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason, Record, Refusal,
-    Request, limits,
+    AgentChange, AgentId, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason,
+    Refusal, Request, limits,
 };
 
 use crate::by_hand::one_agent;
-use crate::scripts::request;
+use crate::scripts::{message, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -22,37 +22,29 @@ pub(crate) fn from(caller: u64, world: &World, nonce: u64) -> Request {
 fn one_sender_fills_only_its_share_of_an_inbox() {
     let mut world = one_agent(Limits::NONE);
     // The world checks everything after each record, so a few large messages have to do.
-    let message = |request: Request| {
+    let differs = |request: Request| {
         // Texts differ, so that the bench can tell the messages apart.
         let mut text = request.id.nonce.to_be_bytes().to_vec();
         text.push(u8::try_from(request.caller.0).unwrap());
         text.resize(MB, b'x');
-        Record::Message {
-            request,
-            to: AgentId(1),
-            text,
-        }
+        message(request, text)
     };
     for nonce in 0..4 {
         let request = from(7, &world, nonce);
-        world.apply(message(request)).unwrap();
+        world.apply(differs(request)).unwrap();
     }
     let request = from(7, &world, 4);
     let full = Err(Refusal::NoRoom(Level::Agent));
-    assert_eq!(world.apply(message(request)), full);
+    assert_eq!(world.apply(differs(request)), full);
     let request = from(8, &world, 4);
-    world.apply(message(request)).unwrap();
+    world.apply(differs(request)).unwrap();
 }
 
 #[test]
 fn a_message_from_outside_is_only_so_long() {
     let mut world = one_agent(Limits::NONE);
-    let message = |size| Record::Message {
-        request: request(&world, 5),
-        to: AgentId(1),
-        text: vec![b'x'; size],
-    };
-    let (long, longest) = (message(MB + 1), message(MB));
+    let sized = |size| message(request(&world, 5), vec![b'x'; size]);
+    let (long, longest) = (sized(MB + 1), sized(MB));
     assert_eq!(world.apply(long), Err(Refusal::TooLarge));
     world.apply(longest).unwrap();
 }
@@ -60,26 +52,21 @@ fn a_message_from_outside_is_only_so_long() {
 #[test]
 fn an_inbox_takes_so_many_messages_and_so_many_from_one_sender() {
     let mut world = one_agent(Limits::NONE);
-    let message = |request| Record::Message {
-        request,
-        to: AgentId(1),
-        text: vec![],
-    };
     let share = u64::from(limits::INBOX / limits::SHARES);
     // The first message came from caller 1.
     for (caller, nonces) in [(1, 1..share), (2, 0..share), (3, 0..share), (4, 0..share)] {
         for nonce in nonces {
-            world.apply_unchecked(message(from(caller, &world, nonce + 10)));
+            world.apply_unchecked(message(from(caller, &world, nonce + 10), vec![]));
         }
         if caller < 4 {
-            let more = message(from(caller, &world, 0));
+            let more = message(from(caller, &world, 9), vec![]);
             assert_eq!(
                 world.try_unchecked(more),
                 Err(Refusal::NoRoom(Level::Agent))
             );
         }
     }
-    let other = message(from(5, &world, 0));
+    let other = message(from(5, &world, 0), vec![]);
     assert_eq!(
         world.try_unchecked(other),
         Err(Refusal::NoRoom(Level::Agent))
@@ -90,15 +77,11 @@ fn an_inbox_takes_so_many_messages_and_so_many_from_one_sender() {
 fn all_senders_together_fill_an_inbox_only_so_far() {
     let mut world = one_agent(Limits::NONE);
     world.finishes(1, vec![]);
-    let message = |request| Record::Message {
-        request,
-        to: AgentId(1),
-        text: vec![b'x'; MB],
-    };
+    let large = |request| message(request, vec![b'x'; MB]);
     for caller in 1..=limits::INBOX_BYTES / u64::try_from(MB).unwrap() {
-        world.apply_unchecked(message(from(caller, &world, 50)));
+        world.apply_unchecked(large(from(caller, &world, 50)));
     }
-    let more = message(from(99, &world, 1));
+    let more = large(from(99, &world, 1));
     assert_eq!(
         world.try_unchecked(more),
         Err(Refusal::NoRoom(Level::Agent))
@@ -155,7 +138,7 @@ fn a_message_that_waits_for_an_agent_that_ends_comes_back() {
     };
     world.finishes(1, (0..5).map(large).collect());
     let agent = world.agent(2);
-    world.apply(Record::End { agent }).unwrap();
+    world.change(agent, AgentChange::End).unwrap();
     world.passes(limits::NO_ROOM);
     assert_eq!(world.input(1).events, [Event::Returned { to: AgentId(2) }]);
     world.finishes(1, vec![large(5)]);

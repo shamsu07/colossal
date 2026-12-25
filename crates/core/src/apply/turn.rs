@@ -2,11 +2,11 @@
 
 use std::io;
 
-use crate::agent::{Failure, Held, Reason, Stage};
+use crate::agent::{Agent, Failure, Held, Reason, Stage};
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Outgoing, Queued};
-use crate::ids::{AgentRef, CallName, TurnNumber};
+use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::limits;
 use crate::record::HoldCause;
 use crate::rows::{Key, Part, Rows, walk_agent};
@@ -134,26 +134,32 @@ impl Changes<'_> {
         self.delete_all(&agent.rows(Part::steps(turn)), most)
     }
 
-    pub(super) fn hold(&mut self, agent: AgentRef, cause: HoldCause) -> Result<()> {
-        let head = state::living(self, agent)?;
-        if head.held.is_some() {
-            return Err(Refusal::Held.into());
+    /// The step that comes next can't be run.
+    pub(super) fn stop_at(
+        &mut self,
+        agent: AgentRef,
+        step: (TurnNumber, StepNumber),
+        cause: HoldCause,
+    ) -> Result<()> {
+        if state::living(self, agent)?.next_step() != step {
+            return Err(Refusal::Stale.into());
         }
         let held = match cause {
-            HoldCause::ByPerson => Held::ByPerson,
-            HoldCause::Crashed { turn, step } if (turn, step) == head.next_step() => Held::Crashed,
-            HoldCause::Diverged { turn, step } if (turn, step) == head.next_step() => {
-                Held::Diverged
-            }
-            HoldCause::Crashed { .. } | HoldCause::Diverged { .. } => {
-                return Err(Refusal::Stale.into());
-            }
+            HoldCause::Crashed => Held::Crashed,
+            HoldCause::Diverged => Held::Diverged,
         };
+        self.hold(agent, held)
+    }
+
+    pub(super) fn hold(&mut self, agent: AgentRef, held: Held) -> Result<()> {
+        if state::agent(self, agent)?.held.is_some() {
+            return Err(Refusal::Held.into());
+        }
         Ok(self.update_agent(agent, |agent| agent.held = Some(held))?)
     }
 
     pub(super) fn resume(&mut self, agent: AgentRef) -> Result<()> {
-        if state::living(self, agent)?.held.is_none() {
+        if state::agent(self, agent)?.held.is_none() {
             return Err(Refusal::NotHeld.into());
         }
         Ok(self.update_agent(agent, |agent| {
@@ -164,14 +170,18 @@ impl Changes<'_> {
 
     /// A person ends the open turn, or the one that the first event would begin. An agent that is
     /// held stays so.
-    pub(super) fn end_turn(&mut self, agent: AgentRef, turn: TurnNumber) -> Result<()> {
-        let head = state::living(self, agent)?;
+    pub(super) fn end_turn(
+        &mut self,
+        agent: AgentRef,
+        head: &Agent,
+        turn: TurnNumber,
+    ) -> Result<()> {
         if head.next_step().0 != turn {
             return Err(Refusal::Stale.into());
         }
         let mut events = Vec::new();
         if head.stage == Stage::Idle {
-            events = state::next_events(self, agent, &head)?;
+            events = state::next_events(self, agent, head)?;
             events.truncate(1);
             if events.is_empty() {
                 return Err(Refusal::Stale.into());

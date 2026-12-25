@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits, Micros,
-    NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, StepResult, Task, Time,
+    AgentId, AgentRef, Ask, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits,
+    Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, StepResult, Task, Time,
     next_run,
 };
 use colossal_store::{
@@ -198,11 +198,13 @@ fn request(time: Time, nonce: u64) -> Request {
 /// Makes boundaries three deep, and agents that have done their first turn and sleep.
 fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
     for (id, parent) in [(0, None), (1, Some(0)), (2, Some(1))] {
-        node.accept(&Record::MakeBoundary {
+        let request = request(node.time, u64::MAX - id);
+        let ask = Ask::MakeBoundary {
             id: BoundaryId(id),
             parent: parent.map(BoundaryId),
             limits: Limits::NONE,
-        });
+        };
+        node.accept(&Record::Outside { request, ask });
     }
     let mut all = Vec::new();
     for agent in 0..agents {
@@ -213,7 +215,8 @@ fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
             text: b"wake up".to_vec(),
         };
         let request = request(node.time, agent);
-        node.accept(&Record::MakeAgent { request, new });
+        let ask = Ask::MakeAgent(new);
+        node.accept(&Record::Outside { request, ask });
         let agent = AgentRef {
             id: id(agent),
             birth: RecordNumber(node.number),
@@ -243,12 +246,10 @@ fn step(node: &mut Node, agent: AgentRef, effects: Vec<Effect>) {
 }
 
 fn message(node: &mut Node, agent: AgentRef, nonce: u64) {
-    let record = Record::Message {
-        request: request(node.time, nonce),
-        to: agent.id,
-        text: vec![b'm'; 100],
-    };
-    node.accept(&record);
+    let request = request(node.time, nonce);
+    let (to, text) = (agent.id, vec![b'm'; 100]);
+    let ask = Ask::Message { to, text };
+    node.accept(&Record::Outside { request, ask });
 }
 
 #[test]

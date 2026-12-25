@@ -5,9 +5,9 @@ use std::hash::Hash;
 
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
-    Agent, AgentRef, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error, Evidence,
-    GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber, Refusal,
-    Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, next_run, tasks,
+    Agent, AgentChange, AgentRef, Ask, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error,
+    Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber,
+    Refusal, Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -155,13 +155,13 @@ impl World {
             }
             Move::Answer(question) => {
                 let text = b"yes".to_vec();
-                self.offer(Record::Answer { question, text });
+                self.offer(self.asked(Ask::Answer { question, text }));
             }
             Move::Tick => {
                 self.time = self.time.max(self.next_due().unwrap_or(self.time));
                 self.offer(Record::Tick);
             }
-            Move::Resume(agent) => self.offer(Record::Resume { agent }),
+            Move::Resume(agent) => self.offer_change(agent, AgentChange::Resume),
             Move::Crash
             | Move::Freeze
             | Move::Repeat
@@ -182,8 +182,12 @@ impl World {
             }
             Move::Kill(agent) => {
                 let Step { turn, step, .. } = self.running.remove(&agent).unwrap();
-                let cause = HoldCause::Crashed { turn, step };
-                self.offer(Record::Hold { agent, cause });
+                self.offer(Record::Hold {
+                    agent,
+                    turn,
+                    step,
+                    cause: HoldCause::Crashed,
+                });
             }
             Move::Crash => {
                 self.new_leader();
@@ -200,13 +204,10 @@ impl World {
             }
             Move::EndTurn(agent) => {
                 let (turn, _) = self.head(agent).next_step();
-                self.offer(Record::EndTurn { agent, turn });
+                self.offer_change(agent, AgentChange::EndTurn(turn));
             }
-            Move::End(agent) => self.offer(Record::End { agent }),
-            Move::Hold(agent) => {
-                let cause = HoldCause::ByPerson;
-                self.offer(Record::Hold { agent, cause });
-            }
+            Move::End(agent) => self.offer_change(agent, AgentChange::End),
+            Move::Hold(agent) => self.offer_change(agent, AgentChange::Hold),
             quiet => unreachable!("{quiet:?} does no harm"),
         }
     }
@@ -214,6 +215,10 @@ impl World {
     /// Proposes a record that may come too late.
     fn offer(&mut self, record: Record) {
         let _ = self.apply(record);
+    }
+
+    fn offer_change(&mut self, agent: AgentRef, change: AgentChange) {
+        self.offer(self.asked(Ask::Agent { agent, change }));
     }
 
     fn new_leader(&mut self) {

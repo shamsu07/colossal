@@ -1,9 +1,9 @@
 //! Long runs in larger worlds, with faults at random.
 
 use colossal_core::testing::{ADDRESSES, Dice, stranger};
-use colossal_core::{AgentId, CodeVersion, Limits, Money, NewAgent, Record};
+use colossal_core::{AgentId, Ask, CodeVersion, Limits, Money, NewAgent};
 
-use crate::scripts::{HOME, request, world};
+use crate::scripts::{HOME, world};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -52,21 +52,20 @@ fn run(seed: u64, moves: u32) {
 /// Someone outside makes an agent or writes to one, which may be refused.
 pub(crate) fn ask(world: &mut World, nonce: u64, dice: &mut Dice) {
     let id = AgentId(dice.roll(ADDRESSES).into());
-    let request = request(world, nonce);
     let text = format!("from outside {nonce}").into_bytes();
-    let record = if dice.roll(3) == 0 {
+    let ask = if dice.roll(3) == 0 {
         let new = NewAgent {
             id,
             boundary: HOME,
             code: CodeVersion(1),
             text,
         };
-        Record::MakeAgent { request, new }
+        Ask::MakeAgent(new)
     } else {
         let to = id;
-        Record::Message { request, to, text }
+        Ask::Message { to, text }
     };
-    let _ = world.apply(record);
+    let _ = world.ask(ask);
 }
 
 /// `COLOSSAL_SEED=7` runs that seed alone, and `COLOSSAL_SEEDS=200` runs more of them.

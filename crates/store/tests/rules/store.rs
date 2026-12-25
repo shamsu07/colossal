@@ -5,12 +5,12 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use colossal_core::testing::stranger;
-use colossal_core::{AgentId, Limits, Record, RecordNumber};
+use colossal_core::{Limits, RecordNumber};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Error, Log, Memory, Received, Room, Store};
 
 use crate::node::{apply, assert_same, checkpoint, copy, history, last, open, sums_of};
-use crate::scripts::{request, world};
+use crate::scripts::{message, request, world};
 
 const PLENTY: Memory = Memory {
     changes: 1 << 30,
@@ -129,8 +129,7 @@ fn room_ends_when_changes_outgrow_the_disk() {
     let mut world = world(stranger, Limits::NONE).with_agent(1, "hello");
     let texts: Vec<_> = (0..90).map(|_| vec![b'm'; 10_000]).collect();
     for (nonce, text) in (10..).zip(texts) {
-        let (request, to) = (request(&world, nonce), AgentId(1));
-        world.apply_unchecked(Record::Message { request, to, text });
+        world.apply_unchecked(message(request(&world, nonce), text));
     }
     let entries = world.state.entries();
     let small = Memory {

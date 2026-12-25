@@ -1,12 +1,12 @@
 //! What boundaries inside each other share, by 3.6 of the design.
 
 use colossal_core::{
-    AgentId, BoundaryId, Breach, CodeVersion, Effect, Level, Limits, Millis, Money, NewAgent,
-    Outcome, Period, Reason, Record, Refusal, Sending, Short, limits,
+    AgentId, Ask, BoundaryId, Breach, CodeVersion, Effect, Level, Limits, Millis, Money, NewAgent,
+    Outcome, Period, Reason, Refusal, Sending, Short, limits,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, ROOM, TOP, call, request};
+use crate::scripts::{HOME, ROOM, TOP, call};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
@@ -24,7 +24,7 @@ fn helper(id: u128, boundary: BoundaryId) -> Effect {
 fn nested(home: Limits, room: Limits) -> World {
     let mut world = one_agent(home);
     let limits = room;
-    world.apply(Record::SetLimits { id: ROOM, limits }).unwrap();
+    world.ask(Ask::SetLimits { id: ROOM, limits }).unwrap();
     world.finishes(1, vec![helper(2, ROOM)]);
     world.with_message(1, "go on")
 }
@@ -138,8 +138,7 @@ fn agents_count_in_every_boundary_around_them() {
         code: CodeVersion(1),
         text: vec![],
     };
-    let request = request(&world, 3);
-    let refused = world.apply(Record::MakeAgent { request, new });
+    let refused = world.ask(Ask::MakeAgent(new));
     assert_eq!(refused, Err(Refusal::TooManyAgents(HOME)));
 }
 
@@ -182,22 +181,22 @@ fn a_step_cannot_fill_its_boundary_through_another_agent() {
 #[test]
 fn boundaries_keep_their_place_and_are_only_so_deep() {
     let mut world = one_agent(Limits::NONE);
-    let inside = |id, parent| Record::MakeBoundary {
+    let inside = |id, parent| Ask::MakeBoundary {
         id,
         parent: Some(parent),
         limits: Limits::NONE,
     };
-    assert_eq!(world.apply(inside(ROOM, TOP)), Err(Refusal::BoundaryExists));
+    assert_eq!(world.ask(inside(ROOM, TOP)), Err(Refusal::BoundaryExists));
     let missing = BoundaryId(99);
     let nowhere = inside(BoundaryId(98), missing);
-    assert_eq!(world.apply(nowhere), Err(Refusal::NoBoundary));
+    assert_eq!(world.ask(nowhere), Err(Refusal::NoBoundary));
     // Three are there, the deepest of which is `ROOM`, the third.
     let deepest = u64::try_from(limits::DEPTH).unwrap();
     for id in ROOM.0..deepest {
         world
-            .apply(inside(BoundaryId(id + 1), BoundaryId(id)))
+            .ask(inside(BoundaryId(id + 1), BoundaryId(id)))
             .unwrap();
     }
     let deeper = inside(BoundaryId(deepest + 1), BoundaryId(deepest));
-    assert_eq!(world.apply(deeper), Err(Refusal::TooDeep));
+    assert_eq!(world.ask(deeper), Err(Refusal::TooDeep));
 }

@@ -147,7 +147,7 @@ impl Changes<'_> {
     }
 
     /// The call that `attempt` is the last attempt of.
-    fn last_attempt(&self, attempt: Attempt) -> Result<Call> {
+    pub(super) fn last_attempt(&self, attempt: Attempt) -> Result<Call> {
         let call: Option<Call> = read(self, &row(attempt.call))?;
         let call = call.filter(|call| call.attempt == attempt.number);
         Ok(call.ok_or(Refusal::NoAttempt)?)

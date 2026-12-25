@@ -1,14 +1,14 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    AgentId, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Key, Level, Limits, Millis,
-    Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, StepResult,
-    Task, Terms, Time, limits,
+    AgentId, Ask, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Key, Level, Limits,
+    Millis, Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending,
+    StepResult, Task, Terms, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
 use crate::mail::from;
-use crate::scripts::{HOME, call, request};
+use crate::scripts::{HOME, call, message, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -130,7 +130,7 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
         bytes: 1_000,
         ..Limits::NONE
     };
-    world.apply_unchecked(Record::SetLimits { id: HOME, limits });
+    world.apply_unchecked(world.asked(Ask::SetLimits { id: HOME, limits }));
     let mut grown = world.clone();
     let step = grown.step(1, StepResult::Done(vec![set("c", &large)]));
     grown.apply_unchecked(Record::Step(step));
@@ -210,7 +210,7 @@ fn a_call_waits_for_room_in_its_boundary() {
     assert!(!world.has_task(&Task::Send(large)));
     let bytes = 5_000;
     let limits = Limits { bytes, ..small };
-    world.apply(Record::SetLimits { id: HOME, limits }).unwrap();
+    world.ask(Ask::SetLimits { id: HOME, limits }).unwrap();
     world.passes(limits::NO_ROOM);
     assert!(world.has_task(&Task::Send(large)));
 }
@@ -231,18 +231,17 @@ fn an_answer_that_is_longer_than_allowed_is_dropped_and_paid() {
 fn a_step_is_given_so_much_at_once() {
     let mut world = one_agent(Limits::NONE);
     world.finishes(1, vec![]);
-    let message = |world: &World, number: u64, size| Record::Message {
-        request: from(1, world, number + 10),
-        to: AgentId(1),
-        text: [number.to_be_bytes().to_vec(), vec![b'x'; size]].concat(),
+    let sized = |world: &World, number: u64, size| {
+        let text = [number.to_be_bytes().to_vec(), vec![b'x'; size]].concat();
+        message(from(1, world, number + 10), text)
     };
     let mut large = world.clone();
     for number in 0..300 {
-        world.apply_unchecked(message(&world, number, 0));
+        world.apply_unchecked(sized(&world, number, 0));
     }
     assert_eq!(world.input(1).events.len(), limits::EVENTS_IN_STEP);
     for number in 0..3 {
-        large.apply_unchecked(message(&large, number, MB / 2 - 8));
+        large.apply_unchecked(sized(&large, number, MB / 2 - 8));
     }
     assert_eq!(large.input(1).events.len(), 2);
 }
@@ -261,11 +260,7 @@ fn an_agent_has_so_many_helpers() {
     let helpers = (0..limits::HELPERS).map(|id| helper(id + 2)).collect();
     let step = world.step(1, StepResult::Done(helpers));
     world.apply_unchecked(Record::Step(step));
-    world.apply_unchecked(Record::Message {
-        request: request(&world, 5),
-        to: AgentId(1),
-        text: vec![],
-    });
+    world.apply_unchecked(message(request(&world, 5), vec![]));
     let step = world.step(1, StepResult::Done(vec![helper(9_999)]));
     world.apply_unchecked(Record::Step(step));
     let reason = &world.failure(1, 2).unwrap().reason;
@@ -281,17 +276,14 @@ fn a_person_answers_a_question_once_and_as_long_as_allowed() {
         attempt(&world, 1, 1, 1, 0).call,
         attempt(&world, 1, 1, 1, 1).call,
     );
-    let answer = |question, text: &str| Record::Answer {
+    let answer = |question, text: &str| Ask::Answer {
         question,
         text: text.into(),
     };
-    assert_eq!(world.apply(answer(other, "yes")), Err(Refusal::NoWait));
-    assert_eq!(
-        world.apply(answer(question, "maybe")),
-        Err(Refusal::TooLarge)
-    );
-    world.apply(answer(question, "yes")).unwrap();
-    assert_eq!(world.apply(answer(question, "no")), Err(Refusal::NoWait));
+    assert_eq!(world.ask(answer(other, "yes")), Err(Refusal::NoWait));
+    assert_eq!(world.ask(answer(question, "maybe")), Err(Refusal::TooLarge));
+    world.ask(answer(question, "yes")).unwrap();
+    assert_eq!(world.ask(answer(question, "no")), Err(Refusal::NoWait));
     assert_eq!(
         outcomes(&world.input(1)),
         [Outcome::Answered(b"yes".to_vec())]
@@ -302,30 +294,29 @@ fn a_person_answers_a_question_once_and_as_long_as_allowed() {
 fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     let mut world = one_agent(Limits::NONE);
     let once = request(&world, 7);
-    let message = |request: Request| Record::Message {
-        request,
-        to: AgentId(1),
-        text: format!("from {}", request.caller.0).into_bytes(),
+    let told = |request: Request| {
+        let text = format!("from {}", request.caller.0);
+        message(request, text.into_bytes())
     };
-    world.apply(message(once)).unwrap();
+    world.apply(told(once)).unwrap();
     let before = without_clock(&world.state);
-    let repeated = world.apply(message(once));
+    let repeated = world.apply(told(once));
     assert!(matches!(repeated, Err(Refusal::Repeated(_))));
     let mut other = once;
     other.digest.0[0] ^= 1;
-    assert_eq!(world.apply(message(other)), Err(Refusal::RequestReused));
+    assert_eq!(world.apply(told(other)), Err(Refusal::RequestReused));
     let mut early = once;
     early.id.made = Time(world.time.0 + limits::REQUEST.0 + 1);
-    assert_eq!(world.apply(message(early)), Err(Refusal::RequestExpired));
+    assert_eq!(world.apply(told(early)), Err(Refusal::RequestExpired));
     let elsewhere = Request {
         caller: Caller(2),
         ..once
     };
     assert_eq!(without_clock(&world.state), before);
-    world.apply(message(elsewhere)).unwrap();
+    world.apply(told(elsewhere)).unwrap();
 
     world.passes(limits::REQUEST);
-    assert_eq!(world.apply(message(once)), Err(Refusal::RequestExpired));
+    assert_eq!(world.apply(told(once)), Err(Refusal::RequestExpired));
     let receipts = world
         .state
         .keys()

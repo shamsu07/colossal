@@ -1,4 +1,4 @@
-//! Boundaries, agents and messages from outside, each request accepted once.
+//! Making boundaries and agents, and messages from outside.
 
 use std::io;
 
@@ -7,12 +7,11 @@ use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Message, Sender, length};
-use crate::ids::{AgentId, AgentRef, BoundaryId, RecordNumber};
+use crate::ids::{AgentId, AgentRef, BoundaryId, Caller, RecordNumber};
 use crate::limits;
-use crate::record::{NewAgent, Request};
-use crate::rows::{Key, Part, Receipt, read};
+use crate::record::NewAgent;
+use crate::rows::{Key, Part, read};
 use crate::state;
-use crate::task::{Due, Task};
 
 impl Changes<'_> {
     pub(super) fn make_boundary(&mut self, id: BoundaryId, boundary: Boundary) -> Result<()> {
@@ -28,8 +27,7 @@ impl Changes<'_> {
         Ok(self.write(Key::Boundary(id), boundary)?)
     }
 
-    pub(super) fn make_agent(&mut self, request: Request, new: NewAgent) -> Result<()> {
-        self.accept(request)?;
+    pub(super) fn make_agent(&mut self, caller: Caller, new: NewAgent) -> Result<()> {
         self.boundary(new.boundary)?;
         if self.is_taken(new.id)? {
             return Err(Refusal::AgentExists.into());
@@ -38,26 +36,25 @@ impl Changes<'_> {
             return Err(Refusal::TooManyAgents(level).into());
         }
         let agent = self.settle_in(&new, None)?;
-        self.arrive_from_outside(agent, request, new.text)
+        self.arrive_from_outside(agent, caller, new.text)
     }
 
-    pub(super) fn message(&mut self, request: Request, to: AgentId, text: Vec<u8>) -> Result<()> {
-        self.accept(request)?;
+    pub(super) fn message(&mut self, caller: Caller, to: AgentId, text: Vec<u8>) -> Result<()> {
         let birth: RecordNumber = read(self, &Key::Address(to))?.ok_or(Refusal::NoAgent)?;
-        self.arrive_from_outside(AgentRef { id: to, birth }, request, text)
+        self.arrive_from_outside(AgentRef { id: to, birth }, caller, text)
     }
 
     fn arrive_from_outside(
         &mut self,
         agent: AgentRef,
-        request: Request,
+        caller: Caller,
         text: Vec<u8>,
     ) -> Result<()> {
         if length(&text) > limits::VALUE {
             return Err(Refusal::TooLarge.into());
         }
         let message = Message {
-            from: Sender::Outside(request.caller),
+            from: Sender::Outside(caller),
             body: Body::Text(text),
         };
         match self.arrive(agent, 0, message)? {
@@ -66,27 +63,8 @@ impl Changes<'_> {
         }
     }
 
-    /// Remembers the request until it is too old to be accepted.
-    fn accept(&mut self, request: Request) -> Result<()> {
-        let expires = request.id.made.after(limits::REQUEST);
-        if expires <= self.now || request.id.made > self.now.after(limits::REQUEST) {
-            return Err(Refusal::RequestExpired.into());
-        }
-        let key = Key::Request(request.caller, request.id);
-        if let Some(receipt) = read::<Receipt>(self, &key)? {
-            return Err(if receipt.digest == request.digest {
-                Refusal::Repeated(receipt.record).into()
-            } else {
-                Refusal::RequestReused.into()
-            });
-        }
-        let receipt = Receipt {
-            record: self.number,
-            digest: request.digest,
-        };
-        self.write(key, receipt)?;
-        let forget = Due::Forget(request.caller, request.id);
-        Ok(self.write(Key::Task(Task::Wake(expires, forget)), ())?)
+    pub(super) fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
+        Ok(read(self, &Key::Boundary(id))?.ok_or(Refusal::NoBoundary)?)
     }
 
     pub(super) fn is_taken(&self, id: AgentId) -> io::Result<bool> {

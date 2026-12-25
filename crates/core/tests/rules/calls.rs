@@ -1,8 +1,8 @@
 //! Calls and money, by 3.5 and 3.6 of the design.
 
 use colossal_core::{
-    Boundary, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome, Period, Record, Refusal,
-    Sending, Short, Task,
+    AgentChange, Ask, Boundary, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome,
+    Period, Record, Refusal, Sending, Short, Task,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
@@ -119,7 +119,7 @@ fn a_provider_that_charges_more_than_the_worst_case_uses_up_the_limit() {
     let step = world.step(2, colossal_core::StepResult::Open(vec![too]));
     // Set only now, because the bench checks that no limit is passed.
     let limits = all(13);
-    world.apply(Record::SetLimits { id: HOME, limits }).unwrap();
+    world.ask(Ask::SetLimits { id: HOME, limits }).unwrap();
     world.apply(Record::Step(step)).unwrap();
     assert_eq!(outcomes(&world.input(2)), [no_money(Period::All)]);
 }
@@ -234,7 +234,7 @@ fn a_call_that_was_not_claimed_yet_never_leaves_once_it_is_cancelled() {
     let mut world = {
         let agent = world.agent(1);
         let turn = world.by_id(1).turn;
-        world.apply(Record::EndTurn { agent, turn }).unwrap();
+        world.change(agent, AgentChange::EndTurn(turn)).unwrap();
         world.with_message(1, "stop")
     };
     let cancel = Effect::Cancel { tag: "it".into() };
@@ -253,7 +253,7 @@ fn a_late_answer_reaches_nobody_at_the_same_address() {
     let mut world = calling(all(100), Sending::Repeat);
     let old = attempt(&world, 1, 1, 1, 0);
     let agent = world.agent(1);
-    world.apply(Record::End { agent }).unwrap();
+    world.change(agent, AgentChange::End).unwrap();
     world.passes(Millis(1));
     let mut world = world.with_agent(1, "I am new");
     let ask = call("it", Sending::Repeat, world.time);

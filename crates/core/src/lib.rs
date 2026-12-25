@@ -25,6 +25,7 @@
 mod address;
 mod agent;
 mod apply;
+mod ask;
 mod boundary;
 mod call;
 mod changes;
@@ -46,6 +47,7 @@ pub use agent::{
     Waiting,
 };
 pub use apply::apply;
+pub use ask::{AgentChange, Ask, Request};
 pub use boundary::{Boundary, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, Wait, WaitOn};
 pub use error::{Breach, Error, Level, Refusal, Result};
@@ -55,7 +57,7 @@ pub use ids::{
     GatewayId, Micros, Millis, Money, Name, RecordNumber, RequestId, Seed, StepNumber, Time,
     TurnNumber,
 };
-pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Request, Step, StepResult};
+pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Step, StepResult};
 pub use rows::{Key, Part, Receipt, Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};

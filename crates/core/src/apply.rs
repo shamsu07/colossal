@@ -3,6 +3,7 @@
 //! [`apply`] checks a record against the state and carries it out. The files below add the
 //! transitions to [`Changes`], and each kind of row is written in one of them only.
 
+mod ask;
 mod budget;
 mod call;
 mod due;
@@ -15,13 +16,10 @@ mod step;
 mod turn;
 mod wait;
 
-use crate::boundary::Boundary;
 use crate::changes::Changes;
-use crate::error::{Refusal, Result};
-use crate::ids::BoundaryId;
+use crate::error::Result;
 use crate::record::{Entry, Record};
-use crate::rows::{Key, Rows, read};
-use crate::state;
+use crate::rows::Rows;
 use crate::task::Task;
 
 /// Applies a saved record and returns the tasks that it made or renewed. A leader that gets the same
@@ -42,38 +40,17 @@ pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Vec<Task>> {
 impl Changes<'_> {
     fn apply(&mut self, record: Record) -> Result<()> {
         match record {
-            Record::MakeBoundary { id, parent, limits } => {
-                self.make_boundary(id, Boundary::new(parent, limits))
-            }
-            Record::SetLimits { id, limits } => {
-                self.boundary(id)?;
-                self.update(Key::Boundary(id), |boundary: &mut Boundary| {
-                    boundary.limits = limits;
-                })?;
-                Ok(())
-            }
-            Record::MakeAgent { request, new } => self.make_agent(request, new),
-            Record::Message { request, to, text } => self.message(request, to, text),
-            Record::Upgrade { agent, code } => {
-                state::living(self, agent)?;
-                Ok(self.update_agent(agent, |agent| agent.code = code)?)
-            }
-            Record::End { agent } => {
-                state::living(self, agent)?;
-                Ok(self.end(agent)?)
-            }
+            Record::Outside { request, ask } => self.outside(request, ask),
             Record::Step(step) => self.step(step),
-            Record::Hold { agent, cause } => self.hold(agent, cause),
-            Record::Resume { agent } => self.resume(agent),
-            Record::EndTurn { agent, turn } => self.end_turn(agent, turn),
+            Record::Hold {
+                agent,
+                turn,
+                step,
+                cause,
+            } => self.stop_at(agent, (turn, step), cause),
             Record::Claim { attempt, gateway } => self.claim(attempt, gateway),
             Record::Settle { attempt, evidence } => self.settle(attempt, evidence),
-            Record::Answer { question, text } => self.answer(question, text),
             Record::Tick => Ok(self.tick()?),
         }
-    }
-
-    fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
-        Ok(read(self, &Key::Boundary(id))?.ok_or(Refusal::NoBoundary)?)
     }
 }
