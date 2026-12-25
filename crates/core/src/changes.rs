@@ -60,9 +60,14 @@ impl<'a> Changes<'a> {
     /// What to write, and which tasks are among it.
     pub(crate) fn finish(mut self) -> io::Result<(Written, Vec<Task>)> {
         self.count_bytes()?;
-        let tasks = self.written.iter().filter_map(|(key, row)| match key {
-            Key::Task(task) => row.as_ref().map(|_| task.clone()),
-            _ => None,
+        let tasks = self.written.iter().filter_map(|(key, row)| {
+            if let Key::Task(task) = key
+                && row.is_some()
+            {
+                Some(task.clone())
+            } else {
+                None
+            }
         });
         let tasks = tasks.collect();
         Ok((self.written, tasks))
@@ -112,12 +117,13 @@ impl<'a> Changes<'a> {
     ) -> io::Result<usize> {
         let mut keys = Vec::new();
         for row in self.scan(&Key::Agent(agent, first)).take(most) {
-            match row?.0 {
-                Key::Agent(owner, part) if owner == agent && belongs(&part) => {
-                    keys.push(Key::Agent(agent, part));
-                }
-                _ => break,
+            let (key, _) = row?;
+            let is_part =
+                matches!(&key, Key::Agent(owner, part) if *owner == agent && belongs(part));
+            if !is_part {
+                break;
             }
+            keys.push(key);
         }
         for key in &keys {
             self.delete(key)?;

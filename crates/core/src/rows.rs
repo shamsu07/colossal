@@ -302,8 +302,13 @@ where
     T: TryFrom<Row, Error = io::Error>,
     F: Fn(Part) -> Option<K>,
 {
-    walk(rows, &Key::Agent(agent, from), move |key| match key {
-        Key::Agent(owner, part) if owner == agent => pick(part),
-        _ => None,
+    walk(rows, &Key::Agent(agent, from), move |key| {
+        if let Key::Agent(owner, part) = key
+            && owner == agent
+        {
+            pick(part)
+        } else {
+            None
+        }
     })
 }

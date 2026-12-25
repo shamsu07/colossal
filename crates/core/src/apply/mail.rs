@@ -52,7 +52,10 @@ impl Changes<'_> {
             agent.next_number += 1;
             match (&mut agent.stage, queue) {
                 (Stage::Open(turn), Queue::Turn) => turn.events += 1,
-                _ => agent.inbox.events += 1,
+                (Stage::Open(_), Queue::Inbox)
+                | (Stage::Idle | Stage::Ended, Queue::Turn | Queue::Inbox) => {
+                    agent.inbox.events += 1;
+                }
             }
         })
     }

@@ -78,10 +78,18 @@ pub(crate) fn next_events(
         Stage::Idle | Stage::Ended => (Part::Inbox(0), limits::EVENTS_IN_STEP),
     };
     let is_open = matches!(from, Part::Event(_));
-    let queue = walk_agent(rows, agent, from, move |part| match part {
-        Part::Event(number) if is_open => Some(number),
-        Part::Inbox(number) if !is_open => Some(number),
-        _ => None,
+    let queue = walk_agent(rows, agent, from, move |part| {
+        if let Part::Event(number) = part
+            && is_open
+        {
+            Some(number)
+        } else if let Part::Inbox(number) = part
+            && !is_open
+        {
+            Some(number)
+        } else {
+            None
+        }
     });
     let mut events: Vec<(u64, Queued)> = Vec::new();
     let mut bytes = 0;
