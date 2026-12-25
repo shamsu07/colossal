@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "taken"
 harness = false
 
+# Its program also is the process that tries to get out.
+[[test]]
+name = "locked"
+harness = false
+
 [features]
 # Compiles the engine. A worker is built without it, so that it is small and starts fast.
 compiler = ["wasmtime-48/cranelift", "dep:wasm-encoder", "dep:wasmparser"]
@@ -38,6 +43,7 @@ wasmtime-48.workspace = true
 
 [dev-dependencies]
 colossal-worker = { path = ".", features = ["compiler"] }
+rustix = { workspace = true, features = ["fs"] }
 tempfile.workspace = true
 wat = "1.264.0"
 

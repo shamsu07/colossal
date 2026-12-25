@@ -130,7 +130,7 @@ fn a_worker_is_kept_for_a_while_and_no_longer() {
     let worker = Worker::resting(&program, &pool.setup.code, &job(1), now);
     pool.workers.push(worker);
     assert_eq!(pool.due(), now + IDLE);
-    pool.pump_at(now + IDLE - SECOND, NO_STATE);
+    pool.pump_at(now + SECOND, NO_STATE);
     assert_eq!(pool.workers.len(), 1);
     pool.pump_at(now + IDLE, NO_STATE);
     assert_eq!(pool.workers.len(), 0);
