@@ -68,6 +68,8 @@ pub struct Call {
     pub attempt: u32,
     /// Whether its wait is still open.
     pub wanted: bool,
+    /// Whether an attempt was lost before.
+    pub was_lost: bool,
     pub state: CallState,
 }
 
@@ -120,6 +122,16 @@ impl Call {
     pub(crate) fn pause(&self) -> Millis {
         let doublings = self.attempt.saturating_sub(1).min(6);
         Millis((1_000 << doublings).min(60_000))
+    }
+
+    /// How long to wait after a loss. The first may come from a change of leader, so the call goes
+    /// out again at once. After that it is as likely the provider, and every attempt is paid for.
+    pub(crate) fn pause_after_loss(&self) -> Millis {
+        if self.was_lost {
+            self.pause()
+        } else {
+            Millis(0)
+        }
     }
 }
 

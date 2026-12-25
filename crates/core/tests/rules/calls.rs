@@ -146,6 +146,31 @@ fn faults_are_tried_again_after_longer_and_longer_pauses() {
 }
 
 #[test]
+fn a_provider_that_always_cuts_off_is_paid_less_and_less_often() {
+    let mut world = calling(all(1_000), Sending::Repeat);
+    let start = world.time;
+    let mut last = attempt(&world, 1, 1, 1, 0);
+    let mut sent = vec![0];
+    while !world.by_id(1).is_ready() {
+        world.settle(last, Evidence::Lost).unwrap();
+        last = again(last);
+        while !world.has_task(&Task::Send(last)) && !world.by_id(1).is_ready() {
+            world.time = world.next_due().unwrap();
+            world.apply(Record::Tick).unwrap();
+        }
+        if world.has_task(&Task::Send(last)) {
+            sent.push((world.time.0 - start.0) / 1_000);
+        }
+    }
+    // The second goes out at once, since a new leader may be all that happened to the first.
+    let minutes = (62..600).step_by(60);
+    let seconds: Vec<u64> = [0, 0, 2, 6, 14, 30].into_iter().chain(minutes).collect();
+    assert_eq!(sent, seconds);
+    assert_eq!(outcomes(&world.input(1)), [Outcome::TimedOut]);
+    assert_eq!(counts(world.boundary(HOME), 2), (15 * 5, 0));
+}
+
+#[test]
 fn a_once_call_leaves_only_after_one_gateway_has_claimed_it() {
     let mut world = calling(all(5), Sending::Once);
     let only = attempt(&world, 1, 1, 1, 0);

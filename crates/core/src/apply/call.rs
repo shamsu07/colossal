@@ -43,6 +43,7 @@ impl Changes<'_> {
             terms,
             attempt: 0,
             wanted: true,
+            was_lost: false,
             state: CallState::Paused { until: self.now },
         };
         self.write(row(name), call)?;
@@ -98,7 +99,9 @@ impl Changes<'_> {
             }
             (Sent { .. }, Evidence::Lost) => {
                 self.pay(name, &call, call.terms.worst)?;
-                self.again(name, call, self.now)?;
+                let time = self.now.after(call.pause_after_loss());
+                call.was_lost = true;
+                self.again(name, call, time)?;
             }
             (Sent { .. }, Evidence::Failed { cost, pause }) => {
                 self.pay(name, &call, cost)?;
