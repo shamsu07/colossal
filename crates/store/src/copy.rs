@@ -1,7 +1,6 @@
 //! Copies of the state for a node that lacks records which the log no longer has.
 //!
-//! A copy is all rows of one checkpoint in the order of their bytes, in numbered pieces, and at last
-//! the sums. The receiver writes them to a file of its own. That file gets the name of a whole copy
+//! A copy is all rows of one checkpoint in the order of their bytes, in pieces, and at last the sums. The receiver writes them to a file of its own. That file gets the name of a whole copy
 //! when it is on disk and its sums agree, and takes the state's place when the log on disk starts
 //! after its record. So a crash at any point leaves the old state with the old log or the new state
 //! with the new one.
@@ -25,13 +24,14 @@ const PIECE: usize = 256 << 10;
 
 /// What a piece begins with.
 #[derive(Serialize, Deserialize)]
-struct Head {
-    /// The record that the copy is of.
-    record: RecordNumber,
-    /// The piece's place, from 0.
-    place: u64,
-    /// In the last piece, which has no rows.
-    sums: Option<Vec<u64>>,
+enum Head {
+    /// Rows come behind it.
+    Rows,
+    /// That was all, and is the state through this record.
+    End {
+        record: RecordNumber,
+        sums: Vec<u64>,
+    },
 }
 
 /// The pieces of a copy, in order. Later checkpoints don't change them, but until this is dropped
@@ -41,7 +41,6 @@ pub struct Outgoing {
     /// None once the last piece is out.
     view: Option<View>,
     record: RecordNumber,
-    place: u64,
 }
 
 impl Outgoing {
@@ -50,7 +49,6 @@ impl Outgoing {
             rows: view.all()?,
             record: view.position.record,
             view: Some(view),
-            place: 0,
         })
     }
 
@@ -68,15 +66,15 @@ impl Outgoing {
             let row = (Bytes::new(key.value()), Bytes::new(row.value()));
             envelope::put(&row, &mut rows);
         }
-        let head = Head {
-            record: self.record,
-            place: self.place,
-            sums: rows.is_empty().then(|| view.sums.all().to_vec()),
-        };
-        if !rows.is_empty() {
+        let head = if rows.is_empty() {
+            Head::End {
+                record: self.record,
+                sums: view.sums.all().to_vec(),
+            }
+        } else {
             self.view = Some(view);
-        }
-        self.place += 1;
+            Head::Rows
+        };
         let mut piece = Vec::with_capacity(rows.len() + 32);
         wrap(Kind::Piece, &mut piece, |out| {
             envelope::put(&head, out);
@@ -102,9 +100,6 @@ pub struct Incoming {
     database: Database,
     file: Unplaced,
     log: u128,
-    /// The record that the copy is of, once a piece said so.
-    record: Option<RecordNumber>,
-    place: u64,
     last_key: Vec<u8>,
     sums: Sums,
 }
@@ -131,8 +126,6 @@ impl Incoming {
             database,
             file,
             log,
-            record: None,
-            place: 0,
             last_key: Vec::new(),
             sums: Sums::EMPTY,
         })
@@ -141,25 +134,21 @@ impl Incoming {
     /// Takes in the next piece. The last one returns when the whole copy is durable, which takes as
     /// long as writing it. After an error the copy is gone, and another one has to begin.
     pub fn take(mut self, piece: &[u8]) -> Result<Received> {
-        const DAMAGED: Error = Error::Damaged("piece");
         let content = unwrap(Kind::Piece, piece)?;
-        let (head, rows): (Head, _) = postcard::take_from_bytes(content).map_err(|_| DAMAGED)?;
-        let record = *self.record.get_or_insert(head.record);
-        if head.record != record || head.place != self.place {
-            return Err(Error::Damaged("order of pieces"));
+        match postcard::take_from_bytes(content) {
+            Ok((Head::Rows, rows)) => {
+                self.add_rows(rows)?;
+                Ok(Received::Part(Box::new(self)))
+            }
+            Ok((Head::End { record, sums }, [])) => {
+                // This also notices a piece that is missing or of another copy.
+                if Sums::from_all(&sums) != Some(self.sums) {
+                    return Err(Error::Damaged("copy, whose sums differ"));
+                }
+                self.finish(record).map(Received::Whole)
+            }
+            Ok((Head::End { .. }, _)) | Err(_) => Err(Error::Damaged("piece")),
         }
-        self.place += 1;
-        let Some(sums) = head.sums else {
-            self.add_rows(rows)?;
-            return Ok(Received::Part(Box::new(self)));
-        };
-        if !rows.is_empty() {
-            return Err(DAMAGED);
-        }
-        if Sums::from_all(&sums) != Some(self.sums) {
-            return Err(Error::Damaged("copy, whose sums differ"));
-        }
-        self.finish(record).map(Received::Whole)
     }
 
     fn add_rows(&mut self, mut rows: &[u8]) -> Result<()> {
@@ -246,7 +235,6 @@ impl fmt::Debug for Outgoing {
         formatter
             .debug_struct("Outgoing")
             .field("record", &self.record)
-            .field("place", &self.place)
             .finish_non_exhaustive()
     }
 }
@@ -255,8 +243,7 @@ impl fmt::Debug for Incoming {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Incoming")
-            .field("record", &self.record)
-            .field("place", &self.place)
+            .field("last_key", &self.last_key)
             .finish_non_exhaustive()
     }
 }

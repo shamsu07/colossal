@@ -1,13 +1,16 @@
 //! What a node relies on besides coming back after a power cut.
 
+use std::iter;
 use std::sync::mpsc::channel;
 use std::thread;
 
-use colossal_core::RecordNumber;
+use colossal_core::{AgentId, Limits, Record, RecordNumber};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Error, Log, Memory, Received, Room, Store};
 
 use crate::node::{apply, assert_same, checkpoint, copy, history, last, open, sums_of};
+use crate::scripts::{request, world};
+use crate::stranger::stranger;
 
 const PLENTY: Memory = Memory {
     changes: 1 << 30,
@@ -55,17 +58,23 @@ fn a_state_that_does_not_fit_its_log_is_refused() {
 #[test]
 fn a_checkpoint_from_before_a_copy_took_over_changes_nothing() {
     let (entries, rows) = history(200);
+    let copied = &entries[..150];
     let new = || open(&SimulatedDisk::default(), RecordNumber(0), &entries).unwrap();
     let (mut behind, mut ahead) = (new(), new());
     apply(&mut behind, &entries[..80]);
-    apply(&mut ahead, &entries);
+    apply(&mut ahead, copied);
     checkpoint(&mut ahead).unwrap();
 
     let old = behind.checkpoint().unwrap().unwrap();
     behind.replace(copy(&ahead, &behind).unwrap()).unwrap();
-    behind.finish(&old.write().unwrap()).unwrap();
-    assert_same(behind.rows(), &rows);
     assert_eq!(behind.sums(), ahead.sums());
+    apply(&mut behind, &entries[150..]);
+    let new = behind.checkpoint().unwrap().unwrap();
+    behind.finish(&old.write().unwrap()).unwrap();
+    assert_eq!(behind.saved(), last(copied));
+    assert_same(behind.rows(), &rows);
+    behind.finish(&new.write().unwrap()).unwrap();
+    assert_eq!(*behind.sums(), sums_of(&entries));
 }
 
 #[test]
@@ -102,6 +111,11 @@ fn a_damaged_or_misplaced_piece_is_refused() {
     assert!(is_refused(&[end]), "the rows are missing");
     assert!(is_refused(&[rows, rows]), "it came twice");
     assert!(is_refused(&[rows, earlier.last().unwrap()]), "mixed");
+    let mut wrong_sums = end.clone();
+    *wrong_sums.last_mut().unwrap() ^= 1;
+    let checksum = crc32fast::hash(&wrong_sums[4..]);
+    wrong_sums[..4].copy_from_slice(&checksum.to_le_bytes());
+    assert!(is_refused(&[rows, &wrong_sums]), "the sums differ");
     for place in (0..rows.len()).step_by(97) {
         let mut damaged = rows.clone();
         damaged[place] ^= 4;
@@ -112,9 +126,15 @@ fn a_damaged_or_misplaced_piece_is_refused() {
 
 #[test]
 fn room_ends_when_changes_outgrow_the_disk() {
-    let (entries, _) = history(200);
+    let mut world = world(stranger, Limits::NONE).with_agent(1, "hello");
+    let texts: Vec<_> = (0..90).map(|_| vec![b'm'; 10_000]).collect();
+    for (nonce, text) in (10..).zip(texts) {
+        let (request, to) = (request(&world, nonce), AgentId(1));
+        world.apply_unchecked(Record::Message { request, to, text });
+    }
+    let entries = world.state.entries();
     let small = Memory {
-        changes: 40 << 10,
+        changes: 600_000,
         cache: 1 << 20,
     };
     let log = Log {
@@ -124,18 +144,19 @@ fn room_ends_when_changes_outgrow_the_disk() {
     };
     let mut store = Store::open_simulated(&SimulatedDisk::default(), log, small).unwrap();
     let mut entries = entries.into_iter();
+    // Three hundred thousand bytes are a bit less than thirty messages.
     let mut fill = |store: &mut Store| {
-        let mut count = 0;
-        while store.room() == Room::Enough {
-            store.apply(entries.next().unwrap()).unwrap();
-            count += 1;
-        }
-        count
+        let count = iter::repeat_with(|| {
+            let has_room = store.room() == Room::Enough;
+            has_room.then(|| store.apply(entries.next().unwrap()).unwrap())
+        });
+        let count = count.take_while(Option::is_some).count();
+        assert!((24..32).contains(&count), "{count}");
     };
-    assert!(fill(&mut store) > 5);
+    fill(&mut store);
     assert_eq!(store.room(), Room::Low);
     let checkpoint = store.checkpoint().unwrap().unwrap();
-    assert!(fill(&mut store) > 5, "it goes on during a checkpoint");
+    fill(&mut store);
     assert_eq!(store.room(), Room::None);
     assert!(store.checkpoint().unwrap().is_none(), "one at a time");
     store.finish(&checkpoint.write().unwrap()).unwrap();

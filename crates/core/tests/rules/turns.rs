@@ -346,16 +346,31 @@ fn an_agent_ends_itself_and_its_helpers_but_nobody_else() {
     assert_eq!(world.living(), [second]);
 }
 
-#[test]
-fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
-    let mut world = one_agent(Limits::NONE);
-    let helper = NewAgent {
+fn helper() -> NewAgent {
+    NewAgent {
         id: AgentId(2),
         boundary: HOME,
         code: CodeVersion(1),
         text: b"help".to_vec(),
-    };
-    world.finishes(1, vec![Effect::Make(helper)]);
+    }
+}
+
+#[test]
+fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
+    let mut world = one_agent(Limits::NONE);
+    world.finishes(1, vec![Effect::Make(helper())]);
+    let soon = timer(&world, "soon", 1);
+    world.opens(2, vec![soon]);
+    let agent = world.agent(1);
+    world.apply(Record::End { agent }).unwrap();
+    world.passes(Millis(60_000));
+    assert!(world.living().is_empty());
+}
+
+#[test]
+fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
+    let mut world = one_agent(Limits::NONE);
+    world.finishes(1, vec![Effect::Make(helper())]);
     world.does(2, StepResult::Failed("can't".to_owned()));
     assert!(
         matches!(&world.input(1).events[..], [Event::Message(message)]
