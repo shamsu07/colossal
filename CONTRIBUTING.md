@@ -86,9 +86,10 @@ Files that aren't in the table say what they own in their first lines.
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
 uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
-`colossal-gateway` use `colossal-core`; `colossal-node` also uses `colossal-store` and `colossal-log`,
-the last two also `colossal-lock`, and `colossal-worker` also `colossal-loader`. `agent` doesn't know
-that the log exists. If a change needs an arrow pointing up, discuss the design first.
+`colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
+`colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
+`colossal-loader`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
+discuss the design first.
 
 ### Principles
 
