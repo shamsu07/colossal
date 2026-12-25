@@ -3,7 +3,8 @@
 JavaScript agents run in QuickJS, compiled to one WebAssembly module that is the same for everyone. The
 [adapter](adapter) gives them what they expect of a browser or of Node. The [rig](rig) proves what the
 [design](../docs/design/kernel.md#31-agents-turns-and-steps) rests on: a program can be thrown away at every
-wait, and run again from its saved answers.
+wait, and run again from its saved answers. It runs programs as a [worker](../crates/worker) does, but in its
+own process.
 
 ```sh
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
@@ -50,8 +51,10 @@ gave up, since planning hit its own time limit. The commits are in [sources.json
 Each stranger also has an `agent.js` and a `keys.js`, 8 to 17 lines together, in place of its own command line
 and environment.
 
-Nothing differed, on wasmtime 51 and 48 alike, and both came to the same outcomes. A changed limit was noticed
-in the step in which the program looked at it. If it never looked, nothing it did could depend on it.
+Nothing differed. A changed limit was noticed in the step in which the program looked at it. If it never looked,
+nothing it did could depend on it. These turns ran on wasmtime 51, before the rig had the host of a worker. In
+that one, on wasmtime 48, 200 turns of each agent (40 of the two that take the most memory) came to the same
+outcomes.
 
 | Framework | Where it may run |
 |---|---|
@@ -60,22 +63,23 @@ in the step in which the program looked at it. If it never looked, nothing it di
 | LangGraph.js, LangChain | Inside. A model named by a text, as in `"anthropic:..."`, has to be made with `new` instead |
 | OpenAI Agents SDK | Inside. Its own sandboxes and MCP servers over stdio need an operating system, and its realtime voice a socket: those belong outside |
 
-What it costs, on an Apple M5 Pro with wasmtime 51, which compiles the engine in 0.4 s:
+What it costs, on an Apple M5 Pro with wasmtime 48, which compiles the engine in 0.6 s. The last column was
+measured with a turn on each of the 15 cores:
 
-| Program | Its start | Made in | Loaded in | Begun in | A whole turn again |
-|---|---|---|---|---|---|
-| One line | 2.8 MiB | 17 ms | 0.7 ms | 0.2 ms | |
-| By hand, with zod | 5.5 MiB | 37 ms | 1.2 ms | 0.3 ms | 5 ms, 42 events |
-| Vercel AI SDK | 10.9 MiB | 66 ms | 2.5 ms | 0.6 ms | 38 to 56 ms, 50 events |
-| Anthropic SDK | 12.9 MiB | 73 ms | 2.8 ms | 0.7 ms | 12 to 18 ms, 50 events |
-| LangGraph.js | 26.0 MiB | 148 ms | 7.5 ms | 2 ms | 34 to 56 ms, 51 events |
-| OpenAI Agents SDK | 29.1 MiB | 188 ms | 6.9 ms | 2 ms | 38 to 62 ms, 51 events |
-| Deep research | 133 MiB | 567 ms | 37 ms | 8 ms | 33 to 74 ms, 15 to 36 events |
-| ResearchPilot | 139 MiB | 650 ms | 38 ms | 9 ms | 152 to 177 ms, 125 to 152 events |
+| Program | Its start | Made in | Begun in | A whole turn again |
+|---|---|---|---|---|
+| One line | 2.8 MiB | 18 ms | 0.2 ms | |
+| By hand, with zod | 5.5 MiB | 40 ms | 0.4 ms | 7 to 8 ms, 41 events |
+| Vercel AI SDK | 10.9 MiB | 66 ms | 0.8 ms | 66 to 74 ms, 50 events |
+| Anthropic SDK | 12.9 MiB | 70 ms | 0.9 ms | 18 to 35 ms, 50 events |
+| LangGraph.js | 26.0 MiB | 159 ms | 2 ms | 66 to 90 ms, 49 events |
+| OpenAI Agents SDK | 29.1 MiB | 194 ms | 2 ms | 63 to 99 ms, 50 events |
+| Deep research | 133 MiB | 612 ms | 12 ms | 57 to 136 ms, 15 to 37 events |
+| ResearchPilot | 139 MiB | 620 ms | 12 ms | 218 to 300 ms, 116 to 155 events |
 
-A start is made once for each deployment and loaded once by each worker. macOS copies its memory whenever a
-program begins, so that column should be lower on Linux, which isn't measured. Deep research and ResearchPilot
-load the tokenizer `js-tiktoken`, which takes 127 MiB by itself.
+A start is made once for each deployment, and copied whenever a program begins, which is nearly all of that
+column. Deep research and ResearchPilot load the tokenizer `js-tiktoken`, which takes 127 MiB by itself.
+[A step in a worker](../docs/measurements.md#cost-of-a-worker) is measured apart.
 
 ## The interface
 
@@ -84,9 +88,9 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 1. **Split.** The host takes the data and the start function out of the engine's module, and makes a memory of
    that data. An engine that kept them would write over the memory of a saved start.
 2. **Save a start.** In a copy of that memory it calls `_initialize`, then `load` with the adapter, then
-   `load` with the program's text. It wraps the memory in a module that has nothing else and exports it. No
-   code is compiled for a program.
-3. **Run.** Each turn gets a fresh instance of the start's memory, and the engine's code joined to it. The
+   `load` with the program's text. It writes down the parts of the memory that aren't zero, and where they
+   go. No code is compiled for a program.
+3. **Run.** Each turn gets a new memory with a copy of the start, and the engine's code joined to it. The
    host hands in one event at a time with `step` and gets back what the step came to.
 
 | The engine exports | |

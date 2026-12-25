@@ -10,7 +10,6 @@ use std::{env, fs, thread};
 use crate::program::{Engine, Start, State};
 use crate::services::Plan;
 
-mod image;
 mod program;
 mod protocol;
 mod services;
@@ -67,20 +66,18 @@ fn save(engine: &Engine, name: &str) -> Result<Vec<u8>> {
     engine.save(&[&script("adapter")?, &script(name)?])
 }
 
-/// Prints what it costs to make the start of a program, to load it, and to begin a program from it.
+/// Prints what it costs to make the start of a program, and to begin a program from it.
 fn timed_start(engine: &Engine, name: &str) -> Result<Start> {
     let begun = Instant::now();
     let saved = save(engine, name)?;
     let made = begun.elapsed();
-    let begun = Instant::now();
-    let start = engine.start(&saved)?;
-    let loaded = begun.elapsed();
+    let start = Start::new(&saved)?;
     let begun = Instant::now();
     for _ in 0..100 {
         engine.run(&start, State::default())?;
     }
     println!(
-        "{name}: a start of {} KiB, made in {made:.1?}, loaded in {loaded:.2?}, begun in {:.0?}",
+        "{name}: a start of {} KiB, made in {made:.1?}, begun in {:.0?}",
         saved.len() / 1024,
         begun.elapsed() / 100,
     );

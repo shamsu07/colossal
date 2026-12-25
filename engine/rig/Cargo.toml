@@ -7,22 +7,18 @@ description = "Throws programs away at every wait, runs them again from their sa
 license = "FSL-1.1-ALv2"
 publish = false
 
-# A workspace of its own: Colossal itself needs neither a second wasmtime nor the encoder.
+# A workspace of its own: it needs the engine to be built, which Colossal's own tests don't.
 [workspace]
 
-[features]
-# Runs on wasmtime 48 in place of 51.
-wasmtime-48 = ["dep:wasmtime-48"]
-
 [dependencies]
+colossal-core = { path = "../../crates/core" }
+colossal-loader = { path = "../../crates/loader" }
+colossal-worker = { path = "../../crates/worker", features = ["compiler"] }
 rand_chacha = "0.10.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.10.9", default-features = false }
-wasm-encoder = { version = "0.264.0", default-features = false }
-wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
-wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
-wasmtime-48 = { package = "wasmtime", version = "=48.0.12", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
+tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "forbid"

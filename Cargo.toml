@@ -22,8 +22,11 @@ redb = { version = "5.0.1", default-features = false, features = ["std"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
+sha2 = { version = "0.10.9", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+# Beside the version that the old worker has, until that goes.
+wasmtime-48 = { package = "wasmtime", version = "=48.0.12", default-features = false, features = ["runtime", "std"] }
 
 # CONTRIBUTING.md explains these. CI turns every warning into an error.
 [workspace.lints.rust]
@@ -66,7 +69,7 @@ rand_chacha.workspace = true
 redb.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
-sha2 = { version = "0.10.9", default-features = false }
+sha2.workspace = true
 thiserror.workspace = true
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "pooling-allocator", "runtime", "std"] }

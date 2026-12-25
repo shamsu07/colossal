@@ -1,0 +1,106 @@
+//! Which system calls a locked-down process may still make.
+
+use std::collections::BTreeMap;
+use std::{env, io};
+
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule,
+};
+
+use crate::Sandbox;
+
+/// The calls with their rules, one of which has to match. A call without any always does.
+type Calls = BTreeMap<libc::c_long, Vec<SeccompRule>>;
+
+const STDIN: libc::c_int = 0;
+const STDERR: libc::c_int = 2;
+/// The bits of `mmap`'s flags that say who sees what is written.
+const MAP_TYPE: libc::c_int = 0xf;
+
+pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
+    let (calls, others, matching) = match sandbox {
+        // To end the process at once also ends whatever took it over.
+        Sandbox::Engine { .. } => (engine()?, SeccompAction::KillProcess, SeccompAction::Allow),
+        Sandbox::Worker => deny(Vec::new())?,
+        Sandbox::Gateway => deny(rule(vec![
+            compare(0, SeccompCmpOp::Ne, libc::AF_INET)?,
+            compare(0, SeccompCmpOp::Ne, libc::AF_INET6)?,
+        ])?)?,
+    };
+    let arch = env::consts::ARCH.try_into().map_err(io::Error::other)?;
+    let filter = SeccompFilter::new(calls, others, matching, arch).map_err(io::Error::other)?;
+    let filter = BpfProgram::try_from(filter).map_err(io::Error::other)?;
+    seccompiler::apply_filter(&filter).map_err(io::Error::other)
+}
+
+/// All that a worker calls once it is locked down. It has one thread, so it never waits for a lock.
+/// `docs/linux-checks.md` says how to find these calls.
+fn engine() -> io::Result<Calls> {
+    let mut calls: Calls = [
+        libc::SYS_brk,
+        libc::SYS_exit_group,
+        libc::SYS_getrandom,
+        libc::SYS_mremap,
+        libc::SYS_munmap,
+        libc::SYS_rt_sigreturn,
+        libc::SYS_sigaltstack,
+    ]
+    .map(|call| (call, Vec::new()))
+    .into();
+    calls.insert(libc::SYS_read, on(STDIN)?);
+    calls.insert(libc::SYS_write, on(STDIN)?);
+    calls.insert(libc::SYS_pread64, on(STDERR)?);
+    let no_code = || compare(2, masked(libc::PROT_EXEC), 0);
+    // Shared memory would not count towards the limit.
+    let private = compare(3, masked(MAP_TYPE), libc::MAP_PRIVATE)?;
+    calls.insert(libc::SYS_mmap, rule(vec![no_code()?, private])?);
+    calls.insert(libc::SYS_mprotect, rule(vec![no_code()?])?);
+    Ok(calls)
+}
+
+fn on(file: libc::c_int) -> io::Result<Vec<SeccompRule>> {
+    rule(vec![compare(0, SeccompCmpOp::Eq, file)?])
+}
+
+/// `sockets` says which of them are denied: all of them if there is no rule.
+fn deny(sockets: Vec<SeccompRule>) -> io::Result<(Calls, SeccompAction, SeccompAction)> {
+    let mut denied: Calls = [
+        libc::SYS_io_uring_setup,
+        libc::SYS_kill,
+        libc::SYS_tkill,
+        libc::SYS_tgkill,
+        libc::SYS_rt_sigqueueinfo,
+        libc::SYS_rt_tgsigqueueinfo,
+        libc::SYS_pidfd_open,
+        libc::SYS_setpriority,
+        libc::SYS_ioprio_set,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setscheduler,
+    ]
+    .map(|call| (call, Vec::new()))
+    .into();
+    // The C library reads the process's own limits as those of process 0.
+    let another = compare(0, SeccompCmpOp::Ne, 0)?;
+    denied.insert(libc::SYS_prlimit64, rule(vec![another])?);
+    denied.insert(libc::SYS_socket, sockets);
+    let refuse = SeccompAction::Errno(libc::EPERM.unsigned_abs());
+    Ok((denied, SeccompAction::Allow, refuse))
+}
+
+fn rule(conditions: Vec<SeccompCondition>) -> io::Result<Vec<SeccompRule>> {
+    Ok(vec![
+        SeccompRule::new(conditions).map_err(io::Error::other)?,
+    ])
+}
+
+fn masked(bits: libc::c_int) -> SeccompCmpOp {
+    SeccompCmpOp::MaskedEq(bits.unsigned_abs().into())
+}
+
+fn compare(argument: u8, how: SeccompCmpOp, value: libc::c_int) -> io::Result<SeccompCondition> {
+    let value = value.unsigned_abs().into();
+    SeccompCondition::new(argument, SeccompCmpArgLen::Dword, how, value).map_err(io::Error::other)
+}
