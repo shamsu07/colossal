@@ -150,50 +150,10 @@ impl Incoming {
             if self.0.is_some() || number > MAX_SNAPSHOT as u64 || bytes.len() > CHUNK {
                 return Err(invalid());
             }
-            let Request::Raft(partition, message) = Request::decode(frame.0)? else {
-                return Err(invalid());
-            };
-            let runtime = node.partitions.get(&partition).ok_or_else(invalid)?;
-            let snapshot = message.snapshot.as_ref().ok_or_else(invalid)?;
-            let meta = snapshot.get_metadata();
-            let conf = meta.get_conf_state();
-            if message.msg_type() != MessageType::MsgSnapshot
-                || !message.entries.is_empty()
-                || message.to != node.id
-                || message.from == node.id
-                || sender.is_some_and(|who| who != Principal::Peer(message.from))
-                || !node.cluster.nodes.contains_key(&message.from)
-                || !snapshot.data.is_empty()
-                || meta.index == 0
-                || meta.index == u64::MAX
-                || meta.term == 0
-                || meta.term > message.term
-                || conf.voters.len() != node.cluster.nodes.len()
-                || !node
-                    .cluster
-                    .nodes
-                    .keys()
-                    .all(|peer| conf.voters.contains(peer))
-                || !conf.learners.is_empty()
-                || !conf.voters_outgoing.is_empty()
-                || !conf.learners_next.is_empty()
-                || conf.auto_leave
-            {
-                return Err(invalid());
-            }
-            // The single receiving slot covers the final store commit and
-            // activation too, even after the last block left this decoder.
-            let Some(store) = runtime.store() else {
+            let (partition, message) = decode_begin(frame.0, node, sender)?;
+            let Some(stage) = open_stage(node, partition, message.term)? else {
                 return Ok(None);
             };
-            if message.term < runtime.term()
-                || node
-                    .partitions
-                    .values()
-                    .any(crate::Runtime::installing_snapshot)
-            {
-                return Ok(None);
-            }
             let mut digest = crc32fast::Hasher::new();
             digest.update(bytes);
             self.0 = Some(Partial {
@@ -202,7 +162,7 @@ impl Incoming {
                 partition,
                 message,
                 metadata: usize::try_from(number).map_err(|_| invalid())?,
-                stage: store.stage()?,
+                stage,
                 decoder: Decoder::default(),
                 offset: 0,
                 digest,
@@ -220,17 +180,62 @@ impl Incoming {
             return Ok(None);
         }
         let part = self.0.take().ok_or_else(invalid)?;
-        let data = &part.message.get_snapshot().data;
-        if kind != END
-            || frame.0 != part.digest.finalize().to_le_bytes()
-            || data.len() != part.metadata
-            || !part.decoder.row.is_empty()
-            || record::metadata_len(data)? != data.len()
-        {
+        if kind != END {
             return Err(invalid());
         }
-        Ok(Some((part.partition, *part.message, part.stage)))
+        part.finish(frame.0).map(Some)
     }
+}
+
+/// What starts a transfer: a snapshot message for this node from another voter, without its data.
+fn decode_begin(
+    request: &[u8],
+    node: &Node,
+    sender: Option<Principal>,
+) -> Result<(Partition, Box<Message>)> {
+    let Request::Raft(partition, message) = Request::decode(request)? else {
+        return Err(invalid());
+    };
+    let voters = &node.cluster.nodes;
+    let snapshot = message.snapshot.as_ref().ok_or_else(invalid)?;
+    let meta = snapshot.get_metadata();
+    let conf = meta.get_conf_state();
+    if message.msg_type() != MessageType::MsgSnapshot
+        || !message.entries.is_empty()
+        || message.to != node.id
+        || message.from == node.id
+        || sender.is_some_and(|who| who != Principal::Peer(message.from))
+        || !voters.contains_key(&message.from)
+        || !snapshot.data.is_empty()
+        || meta.index == 0
+        || meta.index == u64::MAX
+        || meta.term == 0
+        || meta.term > message.term
+        || conf.voters.len() != voters.len()
+        || !voters.keys().all(|peer| conf.voters.contains(peer))
+        || !conf.learners.is_empty()
+        || !conf.voters_outgoing.is_empty()
+        || !conf.learners_next.is_empty()
+        || conf.auto_leave
+    {
+        return Err(invalid());
+    }
+    Ok((partition, message))
+}
+
+/// Where the rows of a snapshot sent in `term` go, unless the partition can't take one now.
+fn open_stage(node: &Node, partition: Partition, term: u64) -> Result<Option<Stage>> {
+    let runtime = node.partitions.get(&partition).ok_or_else(invalid)?;
+    let Some(store) = runtime.store() else {
+        return Ok(None);
+    };
+    // The single receiving slot covers the final store commit and activation too, even after the
+    // last block left the decoder.
+    let mut partitions = node.partitions.values();
+    if term < runtime.term() || partitions.any(crate::Runtime::installing_snapshot) {
+        return Ok(None);
+    }
+    Ok(Some(store.stage()?))
 }
 
 impl Partial {
@@ -246,6 +251,18 @@ impl Partial {
         data.try_reserve(metadata.len()).map_err(|_| invalid())?;
         data.extend_from_slice(metadata);
         self.decoder.append(self.partition, &mut self.stage, rows)
+    }
+
+    fn finish(self, digest: &[u8]) -> Result<(Partition, Message, Stage)> {
+        let data = &self.message.get_snapshot().data;
+        if digest != self.digest.finalize().to_le_bytes()
+            || data.len() != self.metadata
+            || !self.decoder.row.is_empty()
+            || record::metadata_len(data)? != data.len()
+        {
+            return Err(invalid());
+        }
+        Ok((self.partition, *self.message, self.stage))
     }
 }
 

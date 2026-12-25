@@ -40,22 +40,23 @@ mod frame;
 mod groups;
 mod next;
 mod offline;
+mod open;
 #[cfg(test)]
 mod tests;
 mod zeros;
 
 pub use append::Append;
 pub use archive::Archive;
-use frame::{PAGE, encode_frame, mark, push_frame};
-use groups::{Group, Parsed, Span, parse};
+use frame::{PAGE, encode_frame, mark};
+use groups::{Group, Span};
 pub use next::Next;
 pub use offline::{History, Inspection, history};
-use zeros::{add_zeros, uncache_after};
+use open::Locked;
+use zeros::add_zeros;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{FileExt as _, MetadataExt};
+use std::fs::File;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -172,75 +173,7 @@ fn stored(metadata: SnapshotMetadata) -> Snapshot {
     }
 }
 
-/// Keep the lock through validation, repair and replacement, even on early errors.
-#[derive(Debug)]
-struct Locked(File);
-
-impl Locked {
-    fn new(file: File) -> io::Result<Self> {
-        file.try_lock().map_err(io::Error::from)?;
-        Ok(Self(file))
-    }
-
-    fn at(file: File, path: &Path) -> io::Result<Self> {
-        let file = Self::new(file)?;
-        // A concurrent rewrite could have replaced this inode while we opened it.
-        let locked = file.metadata()?;
-        let current = fs::metadata(path)?;
-        if (locked.dev(), locked.ino()) != (current.dev(), current.ino()) {
-            return Err(ErrorKind::WouldBlock.into());
-        }
-        Ok(file)
-    }
-}
-
-impl std::ops::Deref for Locked {
-    type Target = File;
-
-    fn deref(&self) -> &File {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Locked {
-    fn deref_mut(&mut self) -> &mut File {
-        &mut self.0
-    }
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        // Another thread may be spawning a child. Release the advisory lock now even
-        // if an inherited descriptor still awaits close-on-exec.
-        let _ = self.0.unlock();
-    }
-}
-
 impl Journal {
-    #[cfg(test)]
-    pub(crate) fn open(path: &Path) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        Self::open_node(path, 1, 3, &[1])
-    }
-
-    pub fn open_node(
-        path: &Path,
-        node: u64,
-        depth: u8,
-        members: &[u64],
-    ) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        Self::open_at(path, node, depth, None, members)
-    }
-
-    pub fn open_partition(
-        path: &Path,
-        node: u64,
-        depth: u8,
-        prefix: u64,
-        members: &[u64],
-    ) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        Self::open_at(path, node, depth, Some(prefix), members)
-    }
-
     pub fn store_range(&self, id: u64) -> (u64, u64) {
         self.groups.get(&id).map_or((0, 0), Group::store_range)
     }
@@ -252,96 +185,6 @@ impl Journal {
     /// Where group `id`'s trimmed entries go.
     pub fn archive(&self, id: u64) -> Archive {
         Archive::new(self.path.with_extension("archive").join(id.to_string()))
-    }
-
-    fn open_at(
-        path: &Path,
-        node: u64,
-        depth: u8,
-        prefix: Option<u64>,
-        members: &[u64],
-    ) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        if !members.contains(&node) {
-            return Err(Error::NotMember(node));
-        }
-        let mut layout = vec![depth, u8::from(prefix.is_some())];
-        layout.extend(prefix.unwrap_or_default().to_le_bytes());
-        layout.extend(node.to_le_bytes());
-        let mut members = members.to_vec();
-        members.sort_unstable();
-        for member in members {
-            layout.extend(member.to_le_bytes());
-        }
-        let mut options = OpenOptions::new();
-        options.read(true).write(true);
-        let (file, new) = match options.open(path) {
-            Ok(file) => (file, false),
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                check_fresh(path, prefix.is_some())?;
-                (options.create_new(true).open(path)?, true)
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let mut file = Locked::at(file, path)?;
-        // A failed write can leave its pages in the cache, where they pass for durable.
-        uncache_after(&file, 0);
-        let bytes = if new {
-            let mut id = [0; 16];
-            getrandom::fill(&mut id).map_err(io::Error::other)?;
-            let bytes = header(u128::from_le_bytes(id), &layout);
-            file.write_all(&bytes)?;
-            bytes
-        } else {
-            fs::read(path)?
-        };
-        let Parsed {
-            id,
-            layout: recorded,
-            len,
-            torn,
-            marked,
-            groups,
-            header: found,
-        } = parse(&bytes)?;
-        if layout != recorded {
-            return Err(Error::Corrupt(
-                "journal: node, membership or partition layout changed".into(),
-            ));
-        }
-        let mut reserved = bytes.len() as u64;
-        if torn {
-            file.set_len(len)?;
-            reserved = len;
-        }
-        // A process kill can leave a complete append or a rewrite rename only in
-        // the OS cache. Make the recovered log durable before promoting any store.
-        file.sync_all()?;
-        sync_dir(path)?;
-        uncache_after(&file, len);
-        let (saved, groups) = groups
-            .into_iter()
-            .map(|(id, (saved, group))| ((id, saved), (id, group)))
-            .unzip();
-        let mut journal = Self {
-            path: path.to_path_buf(),
-            file,
-            id,
-            header: header(id, &layout),
-            len,
-            reserved,
-            synced: len,
-            groups,
-            rewrite_at: MIN_REWRITE,
-            next: None,
-            preparing: false,
-            stopped: false,
-            sample: None,
-        };
-        // Until a file has a mark, nothing tells its synced frames from a torn write.
-        if !marked || journal.header != found {
-            journal.rewrite()?;
-        }
-        Ok((journal, saved))
     }
 
     /// Appends `writes` to the log of group `id`, in order. They are durable once synced.
@@ -454,8 +297,9 @@ impl Journal {
 
     #[cfg(any(test, feature = "faults"))]
     pub fn fail_next_write(&mut self) {
-        // Use a read-only descriptor to force an I/O error on the next batch.
-        self.file.0 = File::open(&self.path).unwrap();
+        // A write to a file open only for reading fails.
+        self.file
+            .reopen(File::open(&self.path).expect("the journal's file is there"));
     }
 
     /// The next file, for the caller to extend until it is ready and give back, once the journal
@@ -519,46 +363,6 @@ impl Journal {
         self.stopped = false;
         Ok(value)
     }
-}
-
-fn header(id: u128, layout: &[u8]) -> Vec<u8> {
-    let mut body = FORMAT.to_vec();
-    body.extend(id.to_le_bytes());
-    body.extend(layout);
-    let mut frame = Vec::new();
-    push_frame(&mut frame, &body);
-    frame
-}
-
-/// A missing journal alongside old stores is an incomplete restore or a pre-shared-WAL node.
-/// Neither can safely start a new consensus history.
-fn check_fresh(path: &Path, standalone: bool) -> Result<()> {
-    if path.with_extension("archive").try_exists()?
-        || path.with_extension("rewriting").try_exists()?
-        || path.with_extension("next").try_exists()?
-        || path.with_extension("store").try_exists()?
-    {
-        return Err(Error::Corrupt(
-            "journal: missing beside existing files".into(),
-        ));
-    }
-    if !standalone {
-        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        for entry in fs::read_dir(dir.unwrap_or(Path::new(".")))? {
-            let name = entry?.file_name();
-            let name = name.as_encoded_bytes();
-            if name.starts_with(b"partition-")
-                || (name.starts_with(b".colossal-")
-                    && (name.ends_with(b".ready") || name.ends_with(b".receiving")))
-            {
-                return Err(Error::Corrupt(
-                    "journal: existing partition files require migration or a complete restore"
-                        .into(),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn sync_dir(path: &Path) -> Result<()> {

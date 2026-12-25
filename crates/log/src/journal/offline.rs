@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use raft::eraftpb::Entry;
 
+use super::archive::Trimmed;
 use super::groups::{Group, parse, short};
 use super::{Locked, archive};
 use crate::{Error, Result};
@@ -99,8 +100,13 @@ impl Inspection {
         let empty = Group::default();
         let spans = self.groups.get(&group).unwrap_or(&empty);
         let first = segments.keys().next().copied().unwrap_or(1);
-        let check = |entry: Entry| check(&entry.data);
-        let gap = spans.visit_archive(group, &self.lock, segments, first, check)?;
+        let trimmed = Trimmed {
+            id: group,
+            group: spans,
+            wal: &self.lock,
+            segments,
+        };
+        let gap = trimmed.visit(first, |entry| check(&entry.data))?;
         if let Some(index) = gap {
             return Err(
                 Error::Corrupt(format!("archive: group {group} missing index {index}")).into(),
@@ -158,7 +164,13 @@ pub fn history<E: From<Error> + From<io::Error>>(
     let archive = path.with_extension("archive");
     archive::directory(&archive)?;
     let segments = archive::segments(&archive.join(id.to_string()))?;
-    if let Some(gap) = group.visit_archive(id, &wal, &segments, 1, &mut visit)? {
+    let trimmed = Trimmed {
+        id,
+        group: &group,
+        wal: &wal,
+        segments: &segments,
+    };
+    if let Some(gap) = trimmed.visit(1, &mut visit)? {
         return Ok(report(Some(gap)));
     }
     // parse() checked the live suffix is contiguous from covered + 1.

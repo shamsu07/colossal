@@ -1,5 +1,10 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+
 use raft::eraftpb::SnapshotMetadata;
 
+use super::frame::push_frame;
+use super::groups::parse;
 use super::*;
 
 mod append;
@@ -429,66 +434,22 @@ fn compacting_archives_what_it_trims() {
 }
 
 #[test]
-fn a_rewrite_keeps_what_is_live() {
+fn a_commit_beyond_the_last_entry_is_corrupt() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    let state = HardState {
-        term: 2,
-        ..HardState::default()
-    };
-    let mut archive = journal.archive(0);
-    journal.write(0, vec![entries(1..=4, 1)]).unwrap();
-    journal.write(5, vec![entries(1..=3, 1)]).unwrap();
-    journal
-        .write(0, vec![compact(&mut archive, 1..=2, 1)])
-        .unwrap();
-    journal.write(5, vec![entries(2..=2, 2)]).unwrap();
-    journal.write(5, vec![Write::State(state.clone())]).unwrap();
-    journal.write(5, vec![Write::State(state.clone())]).unwrap();
-    let before = journal.len;
-    journal.rewrite().unwrap();
-    assert!(journal.len < before);
-
-    // What comes after a rewrite goes after the live frames.
-    journal.write(0, vec![entries(5..=5, 1)]).unwrap();
-    let id = journal.id();
-    drop(journal);
-    let (journal, saved) = Journal::open(&path).unwrap();
-    assert_eq!(journal.id(), id);
-    assert_eq!(journal.store_range(0), (2, 5));
-    assert_eq!(saved[&0].snapshot, stored(snapshot(2).take_metadata()));
-    assert_eq!(saved[&0].entries, [entry(3, 1), entry(4, 1), entry(5, 1)]);
-    assert_eq!(saved[&5].entries, [entry(1, 1), entry(2, 2)]);
-    assert_eq!(saved[&5].state, state);
-    assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
-}
-
-#[test]
-fn a_sync_rewrites_a_file_that_is_mostly_dead() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("journal");
-    let mut journal = open(&path);
-    let big = Entry {
-        index: 1,
-        data: vec![0; 1 << 20],
-        ..Entry::default()
-    };
-    for _ in 0..33 {
-        journal
-            .write(0, vec![Write::Entries(vec![big.clone()])])
-            .unwrap();
+    for (commit, is_corrupt) in [(2, false), (3, true)] {
+        let mut journal = open(&path);
+        let state = HardState {
+            commit,
+            ..HardState::default()
+        };
+        let writes = vec![entries(1..=2, 1), Write::State(state)];
+        journal.write(0, writes).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let reopened = Journal::open(&path);
+        assert_eq!(matches!(reopened, Err(Error::Corrupt(_))), is_corrupt);
     }
-    journal.sync().unwrap();
-    assert!(journal.len > 32 << 20, "half a minimum stays");
-    for _ in 0..32 {
-        journal
-            .write(0, vec![Write::Entries(vec![big.clone()])])
-            .unwrap();
-    }
-    journal.sync().unwrap();
-    assert!(journal.len < 2 << 20);
-    assert_eq!(saved(&path, 0).entries, [big]);
 }
 
 #[test]

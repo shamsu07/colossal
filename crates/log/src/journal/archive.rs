@@ -153,38 +153,41 @@ fn before_gap(bytes: &[u8], start: u64) -> Result<usize> {
     Ok(bytes.len())
 }
 
-impl Group {
+/// The entries trimmed from one group's log, as a stopped node's files hold them.
+pub(super) struct Trimmed<'a> {
+    pub(super) id: u64,
+    pub(super) group: &'a Group,
+    pub(super) wal: &'a File,
+    pub(super) segments: &'a BTreeMap<u64, PathBuf>,
+}
+
+impl Trimmed<'_> {
+    /// Visits the entries from `next` on, and returns the first one missing.
+    ///
     /// A crash can leave a whole or partial append ahead of the durable compaction.
     /// A later segment starts again at the first index the WAL still owned after
     /// that crash. Every surplus byte must match the next segment or the live WAL.
-    ///
-    /// Visits the entries from `next` on, and returns the first one missing.
-    pub(super) fn visit_archive<E: From<Error> + From<io::Error>>(
+    pub(super) fn visit<E: From<Error> + From<io::Error>>(
         &self,
-        group: u64,
-        wal: &File,
-        segments: &BTreeMap<u64, PathBuf>,
         mut next: u64,
         mut visit: impl FnMut(Entry) -> Result<(), E>,
     ) -> Result<Option<u64>, E> {
-        let covered = self.covered;
-        let last = covered + self.entries.len() as u64;
-        let mut segments = segments.iter().peekable();
+        let covered = self.group.covered;
+        let last = covered + self.group.entries.len() as u64;
+        let mut segments = self.segments.iter().peekable();
         let mut surplus = Vec::new();
-        let invalid =
-            || Error::Corrupt(format!("archive: incomplete or conflicting group {group}"));
         while let Some((&start, path)) = segments.next() {
             let end = segments.peek().map_or(covered + 1, |&(&index, _)| index);
             if start > next && next <= covered {
                 return Ok(Some(next));
             }
             if start != next || start > last || end > covered + 1 {
-                return Err(invalid().into());
+                return Err(self.invalid().into());
             }
             let bytes = fs::read(path)?;
             let common = before_gap(&bytes, start)?.min(surplus.len());
             if bytes[..common] != surplus[..common] {
-                return Err(invalid().into());
+                return Err(self.invalid().into());
             }
             let mut rest = bytes.as_slice();
             while next < end {
@@ -196,7 +199,7 @@ impl Group {
                     return Ok(Some(next));
                 }
                 if entry.index < next {
-                    return Err(invalid().into());
+                    return Err(self.invalid().into());
                 }
                 visit(entry)?;
                 next += 1;
@@ -211,25 +214,37 @@ impl Group {
         if next != covered + 1 {
             return Ok(Some(next));
         }
-        let mut rest = surplus.as_slice();
-        for &span in &self.entries {
-            if rest.is_empty() {
+        self.check_surplus(&surplus)?;
+        Ok(None)
+    }
+
+    /// What the last segment holds past the compaction must be what the live log starts with.
+    fn check_surplus(&self, mut surplus: &[u8]) -> Result<()> {
+        for &span in &self.group.entries {
+            if surplus.is_empty() {
                 break;
             }
-            let frame = read_span(wal, span)?;
-            let body = next_frame(&mut frame.as_slice())?.ok_or_else(invalid)?;
+            let frame = read_span(self.wal, span)?;
+            let body = next_frame(&mut frame.as_slice())?;
+            let entry = body.and_then(|body| body.get(HEADER..));
             let mut expected = Vec::new();
-            push_frame(&mut expected, body.get(HEADER..).ok_or_else(invalid)?);
-            let common = expected.len().min(rest.len());
-            if rest[..common] != expected[..common] {
-                return Err(invalid().into());
+            push_frame(&mut expected, entry.ok_or_else(|| self.invalid())?);
+            let common = expected.len().min(surplus.len());
+            if surplus[..common] != expected[..common] {
+                return Err(self.invalid());
             }
-            rest = &rest[common..];
+            surplus = &surplus[common..];
         }
-        if !rest.is_empty() {
-            return Err(invalid().into());
+        if surplus.is_empty() {
+            Ok(())
+        } else {
+            Err(self.invalid())
         }
-        Ok(None)
+    }
+
+    fn invalid(&self) -> Error {
+        let id = self.id;
+        Error::Corrupt(format!("archive: incomplete or conflicting group {id}"))
     }
 }
 
