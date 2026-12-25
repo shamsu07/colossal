@@ -1,10 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::sync::Mutex;
-use std::sync::mpsc;
+use std::sync::{Barrier, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ureq::Error;
 use ureq::config::Config;
@@ -350,20 +349,56 @@ fn say(mut stream: &TcpStream, answer: &str) {
     stream.write_all(answer.as_bytes()).unwrap();
 }
 
-/// Else many calls with long answers would take all of the machine's memory.
+/// Both hold some of the memory, and both need more than is left.
 #[test]
-fn long_answers_share_the_memory() {
-    let long = "x".repeat(SHORT + 1);
+fn long_answers_that_share_the_memory_all_end_well() {
+    const PART: usize = 64 << 10;
+    let long = "x".repeat(SHORT + 2 * PART);
     let provider = Provider::saying(response(200, "", &long));
-    let caller = caller();
+    let mut caller = caller();
+    caller.room = Room::new(length(2 * PART));
+    let call = call(provider.address);
+    let both = Barrier::new(2);
+    let make = || {
+        let is_waiting = Cell::new(true);
+        let tell = |piece: Piece| {
+            let end = piece.at + length(piece.bytes.len());
+            if end >= length(SHORT + PART) && is_waiting.replace(false) {
+                both.wait();
+                // How long the answer has taken so far doesn't shorten a wait for memory.
+                thread::sleep(call.patience.silence + Duration::from_millis(50));
+            }
+        };
+        let (evidence, _share) = caller.make(&call, &Stop::default(), tell);
+        assert_eq!(read_response(evidence).body.len(), long.len());
+    };
+    thread::scope(|scope| {
+        scope.spawn(make);
+        scope.spawn(make);
+    });
+}
+
+#[test]
+fn a_stopped_call_that_waits_for_memory_gives_back_what_it_held() {
+    const ROOM: usize = 64 << 10;
+    let provider = Provider::saying(response(200, "", &"x".repeat(SHORT + 2 * ROOM)));
+    let mut caller = caller();
+    caller.room = Room::new(length(ROOM));
+    let stop = Stop::default();
+    // This one goes on beyond the room, so that the call can't.
+    let mut other = caller.room.share();
+    assert!(other.grow(length(ROOM) + 1, Duration::ZERO, &stop));
     let mut call = call(provider.address);
-    call.terms.room = SHARED;
-    let (evidence, taken) = caller.make(&call, &Stop::default(), |_| ());
-    read_response(evidence);
-    // The first answer is still on its way to the node.
-    let (evidence, _) = caller.make(&call, &Stop::default(), |_| ());
-    assert_eq!(evidence, Evidence::Lost);
-    drop(taken);
-    let (evidence, _) = caller.make(&call, &Stop::default(), |_| ());
-    read_response(evidence);
+    call.patience.silence = call.patience.whole;
+    let began = Instant::now();
+    thread::scope(|scope| {
+        let made = scope.spawn(|| caller.make(&call, &stop, |_| ()).0);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!made.is_finished());
+        caller.stop(&stop);
+        assert_eq!(made.join().unwrap(), Evidence::Lost);
+    });
+    assert!(began.elapsed() < call.patience.whole / 2);
+    let mut next = caller.room.share();
+    assert!(next.grow(length(ROOM), Duration::ZERO, &stop));
 }

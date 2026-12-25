@@ -2,7 +2,8 @@
 //!
 //! - A connection goes to the very addresses that were checked, right after the name resolved to
 //!   them. There is no second look that could bring other ones.
-//! - It is known whether a call's request has left. Nothing of it does after its deadline.
+//! - It is known whether a call's request has left. It doesn't begin to after its deadline, but what
+//!   began before goes on.
 //! - A request is written once. Nothing here sends one again.
 
 use std::fmt;

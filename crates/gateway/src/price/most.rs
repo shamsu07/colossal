@@ -3,12 +3,11 @@
 //! No text has more tokens than bytes. Everything else that a request can ask for is either known
 //! here, or makes the most unknown.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::Deserialize;
-use serde::de::{Error, MapAccess, Visitor};
-use serde_json::Value;
+use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
 
 use super::{Format, Model, Tokens, Unknown, shorten};
 
@@ -115,14 +114,17 @@ const CLIENT_TOOLS: [&str; 5] = [
 
 /// The body of a request.
 pub(super) struct Fields {
-    fields: BTreeMap<String, Value>,
+    fields: Map<String, Value>,
     bytes: u64,
 }
 
 impl Fields {
-    /// None if it isn't an object, or has a field twice, since another reader may take the other.
+    /// None if it isn't an object, or has a field twice anywhere, since another reader may take the
+    /// other.
     pub(super) fn read(body: &[u8]) -> Option<Self> {
-        let Unique(fields) = serde_json::from_slice(body).ok()?;
+        let Unique(Value::Object(fields)) = serde_json::from_slice(body).ok()? else {
+            return None;
+        };
         let bytes = u64::try_from(body.len()).ok()?;
         Some(Self { fields, bytes })
     }
@@ -328,30 +330,63 @@ fn uses(what: &str) -> Unknown {
     Unknown::Uses(shorten(what))
 }
 
-struct Unique(BTreeMap<String, Value>);
+/// A value in which no object has a field twice, at any depth.
+struct Unique(Value);
 
 impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Object;
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Reader).map(Self)
+    }
+}
 
-        impl<'de> Visitor<'de> for Object {
-            type Value = Unique;
+struct Reader;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("an object that has each field once")
-            }
+impl<'de> Visitor<'de> for Reader {
+    type Value = Value;
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
-                let mut fields = BTreeMap::new();
-                while let Some((name, value)) = map.next_entry()? {
-                    if fields.insert(name, value).is_some() {
-                        return Err(A::Error::custom("a field that comes twice"));
-                    }
-                }
-                Ok(Unique(fields))
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a value whose objects have each field once")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(Unique(value)) = list.next_element()? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = Map::new();
+        while let Some((name, Unique(value))) = map.next_entry()? {
+            if fields.insert(name, value).is_some() {
+                return Err(A::Error::custom("a field that comes twice"));
             }
         }
-
-        deserializer.deserialize_map(Object)
+        Ok(Value::Object(fields))
     }
 }
