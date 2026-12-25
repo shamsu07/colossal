@@ -72,6 +72,6 @@ pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{Effect, Entry, HoldCause, NewAgent, NewCall, Record, Step, StepResult};
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Run, next_run};
-pub use state::{Listing, items, value};
+pub use state::{Listing, items, list_length, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

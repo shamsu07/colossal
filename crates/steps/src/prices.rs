@@ -15,6 +15,6 @@ pub fn has_known_prices(tool: &Tool) -> bool {
 }
 
 /// The prices of a tool that goes by [`PRICE_LIST`].
-pub fn listed() -> Prices {
+pub(crate) fn listed() -> Prices {
     Prices::Models(PriceList::shipped())
 }

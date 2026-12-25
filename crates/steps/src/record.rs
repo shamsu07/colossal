@@ -18,15 +18,14 @@ mod call;
 mod tests;
 
 /// Who asks, in which state.
-#[expect(missing_debug_implementations, reason = "it is all of the state")]
-pub struct Asking<'a> {
-    pub rows: &'a dyn Rows,
-    pub agent: AgentRef,
+pub(crate) struct Asking<'a> {
+    pub(crate) rows: &'a dyn Rows,
+    pub(crate) agent: AgentRef,
     /// Where the agent lives.
-    pub boundary: BoundaryId,
+    pub(crate) boundary: BoundaryId,
     /// The program that runs.
-    pub code: CodeVersion,
-    pub prices: &'a Prices,
+    pub(crate) code: CodeVersion,
+    pub(crate) prices: &'a Prices,
 }
 
 /// Why nothing comes of what a program asked for.
@@ -44,7 +43,7 @@ impl From<io::Error> for Halt {
 }
 
 impl Asking<'_> {
-    pub fn result(&self, outcome: Outcome) -> io::Result<StepResult> {
+    pub(crate) fn result(&self, outcome: Outcome) -> io::Result<StepResult> {
         let result = match outcome.status {
             Status::Failed(reason) => return Ok(failed(reason)),
             Status::Open => self.effects(outcome.asked).map(StepResult::Open),

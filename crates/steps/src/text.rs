@@ -132,7 +132,7 @@ enum Code {
 }
 
 /// The run as a worker takes it. An error means that the state is damaged.
-pub fn turn(run: &Run) -> io::Result<Turn> {
+pub(crate) fn turn(run: &Run) -> io::Result<Turn> {
     let past = run.past.iter();
     let past = past.map(|(past, digest)| Ok((input(past)?, *digest)));
     Ok(Turn {
@@ -289,7 +289,7 @@ fn wait(tag: &Name) -> io::Result<Wait> {
     Wait::of(tag).ok_or_else(|| damaged("a wait that no program can have asked for"))
 }
 
-fn damaged(what: &str) -> io::Error {
+pub(crate) fn damaged(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
