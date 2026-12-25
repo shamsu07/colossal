@@ -189,7 +189,7 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             return Err(Breach::NameTooLong);
         }
         let (most, room) = match effect {
-            Effect::Call { terms, .. } => (limits::EFFECT_BYTES_IN_STEP, terms.room),
+            Effect::Call(_) => (limits::EFFECT_BYTES_IN_STEP, 0),
             Effect::Ask { room, .. } => (limits::VALUE, *room),
             Effect::Set { .. }
             | Effect::Delete { .. }

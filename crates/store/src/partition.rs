@@ -14,7 +14,7 @@ pub struct OwnerCount(pub u32);
 impl Partition {
     pub(crate) const COUNT: usize = 65;
 
-    /// Boundaries with their programs, receipts and the clock.
+    /// Boundaries with all that is theirs, receipts and the clock.
     pub const SHARED: Self = Self(0);
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -87,7 +87,9 @@ impl Partition {
             Command::MakeBoundary { .. }
             | Command::SetLimits { .. }
             | Command::AddProgram { .. }
-            | Command::RemoveProgram { .. } => return Self::SHARED,
+            | Command::RemoveProgram { .. }
+            | Command::PutTool { .. }
+            | Command::RemoveTool { .. } => return Self::SHARED,
             Command::MakeAgent(new) => new.id,
             Command::Agent { agent, .. } => agent.id,
             Command::Message { to, .. } => *to,

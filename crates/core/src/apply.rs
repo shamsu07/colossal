@@ -15,6 +15,7 @@ mod named;
 pub(crate) mod program;
 mod reply;
 mod step;
+mod tool;
 mod turn;
 mod wait;
 

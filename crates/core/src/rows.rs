@@ -1,5 +1,6 @@
 //! The state as rows, ordered by their keys, in a store that this crate knows nothing about.
 
+use crate::tool::Tool;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, Deed, Failure, SavedStep, Span, Waiting};
 use crate::boundary::Boundary;
-use crate::call::{Call, Wait};
+use crate::call::{Call, ToolRequest, Wait};
 use crate::event::{Body, Event, Outgoing, Queued, Share, length};
 use crate::ids::{EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
@@ -66,10 +67,12 @@ rows! {
     Time(Time),
     Boundary(Boundary),
     Program(Program),
+    Tool(Tool),
     Receipt(Receipt),
     Birth(RecordNumber),
     Agent(Agent),
     Call(Call),
+    Request(ToolRequest),
     Wait(Wait),
     Effect(EffectId),
     Queued(Queued),
@@ -106,6 +109,8 @@ impl Row {
                 body: Body::HelperFailed(_),
                 ..
             }) => 0,
+            Self::Tool(tool) => ROW + tool.bytes(),
+            Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
             Self::Queued(queued) => ROW + queued.event.bytes(),
             Self::Outgoing(outgoing) => ROW + outgoing.body.bytes(),

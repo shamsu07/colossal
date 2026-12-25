@@ -1,11 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, CodeVersion, Effect, Input, Money, Name, NewAgent, Sending, StepResult, Terms, Time,
+    AgentId, CodeVersion, Effect, Input, Less, Money, Name, NewAgent, NewCall, Sending, StepResult,
+    Time,
 };
 
 use super::hash;
-use super::scripts::{CODE, HOME, ROOM, TOP, done, seen};
+use super::scripts::{CODE, HOME, PROVIDER, ROOM, TOP, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -101,16 +102,26 @@ fn any_wait(input: &Input, dice: &mut Dice) -> Effect {
             room: 10,
         },
         2 => Effect::Receive { tag, deadline },
-        _ => Effect::Call {
+        _ => Effect::Call(NewCall {
             tag,
-            deadline,
-            request: vec![b'r'; 100],
-            terms: Terms {
-                sending: dice.pick(&[Sending::Repeat, Sending::Keyed, Sending::Once]),
-                worst: Money(1 + dice.roll(20)),
+            tool: dice
+                .pick(&[None, None, Some(PROVIDER), Some("other")])
+                .map(Name::from),
+            address: dice
+                .pick(&[
+                    "https://provider.test/a",
+                    "https://provider.test/b/c",
+                    "nowhere",
+                ])
+                .to_owned(),
+            content: vec![b'r'; 100],
+            less: Less {
+                sending: Some(dice.pick(&[Sending::Repeat, Sending::Keyed, Sending::Once])),
+                worst: Some(Money(1 + dice.roll(20))),
                 // The answers have four bytes, so some are too large.
-                room: dice.pick(&[2, 100, 2_000]),
+                room: Some(dice.pick(&[2, 100, 2_000])),
+                deadline: Some(deadline),
             },
-        },
+        }),
     }
 }

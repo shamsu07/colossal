@@ -2,10 +2,11 @@
 
 use colossal_core::testing::{ADDRESSES, Dice, stranger};
 use colossal_core::{
-    AgentChange, AgentId, CodeVersion, Command, Digest, Key, Limits, Money, NewAgent, Section,
+    AgentChange, AgentId, CodeVersion, Command, Digest, Key, Limits, Money, NewAgent, Price,
+    Section, Sending, Tool,
 };
 
-use crate::scripts::{HOME, ROOM, world};
+use crate::scripts::{HOME, PROVIDER, ROOM, provider, world};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -57,7 +58,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
     let text = format!("from outside {nonce}").into_bytes();
     let code = dice.pick(&world.programs());
     let boundary = dice.pick(&[HOME, HOME, ROOM]);
-    let command = match dice.roll(12) {
+    let command = match dice.roll(16) {
         0..=2 => Command::MakeAgent(NewAgent {
             id,
             boundary,
@@ -78,9 +79,34 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             let change = AgentChange::Upgrade(code);
             Command::Agent { agent, change }
         }
+        6 => Command::PutTool {
+            boundary,
+            name: dice.pick(&[PROVIDER, "other"]).into(),
+            tool: any_tool(dice),
+        },
+        7 => Command::RemoveTool {
+            boundary,
+            name: dice.pick(&[PROVIDER, "other"]).into(),
+        },
         _ => Command::Message { to: id, text },
     };
     let _ = world.command(command);
+}
+
+fn any_tool(dice: &mut Dice) -> Tool {
+    let address = dice.pick(&["https://provider.test/", "https://provider.test/b"]);
+    let worst = Money(5 + dice.roll(20));
+    Tool {
+        address: address.parse().unwrap(),
+        sending: dice.pick(&[Sending::Repeat, Sending::Repeat, Sending::Once]),
+        price: if dice.roll(2) == 0 {
+            Price::Fixed(worst)
+        } else {
+            let name = "prices".into();
+            Price::List { name, worst }
+        },
+        ..provider()
+    }
 }
 
 impl World {

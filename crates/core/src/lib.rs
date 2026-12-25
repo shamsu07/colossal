@@ -25,6 +25,7 @@
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
 //! 9. Every agent's programs are there for as long as it runs them.
+//! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
 
 mod address;
 mod agent;
@@ -47,6 +48,7 @@ mod state;
 mod task;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod tool;
 
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
@@ -55,7 +57,7 @@ pub use agent::{
 };
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Limits, Period, Short, Tally};
-pub use call::{Call, CallState, Evidence, Sending, Terms, Wait, WaitOn};
+pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, Command, Request};
 pub use error::{Breach, Error, Level, Refusal, Result};
 pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
@@ -67,8 +69,9 @@ pub use ids::{
 pub use key::{Key, Part, Section};
 pub use program::{Program, program, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
-pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Step, StepResult};
+pub use record::{Effect, Entry, HoldCause, NewAgent, NewCall, Record, Step, StepResult};
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
+pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

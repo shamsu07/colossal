@@ -390,5 +390,4 @@ fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     assert_eq!(world.boundary(HOME).agents, 0);
     world.passes(limits::HISTORY);
     assert_eq!(world.count(|_| true), 0);
-    assert_eq!(world.boundary(HOME).bytes, 0);
 }

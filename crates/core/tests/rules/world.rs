@@ -6,9 +6,9 @@ use std::hash::Hash;
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryId, Call, CallName, Caller, Command, Digest,
-    Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record,
-    RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage, Step, StepResult, Task,
-    Terms, Time, next_run, tasks,
+    Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Less, Micros, Millis, Money, Part,
+    Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage, Step, StepResult,
+    Task, Terms, Time, find_tool, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -105,6 +105,7 @@ impl World {
     fn take(&mut self, task: &Task) {
         match task {
             Task::Send(attempt) => {
+                self.check_door(*attempt);
                 let flight = Flight {
                     terms: self.call(attempt.call).unwrap().terms,
                     boundary: self.head(attempt.call.agent).boundary,
@@ -310,6 +311,22 @@ impl World {
             digest: digest(&inputs, &result),
             result,
         })
+    }
+
+    /// What leaves goes through a tool that its agent has.
+    fn check_door(&self, attempt: Attempt) {
+        let CallName { agent, effect } = attempt.call;
+        let request = self.state.get(&Key::Agent(agent, Part::Request(effect)));
+        let Some(Row::Request(request)) = request else {
+            panic!("a call without a request: {request:?}");
+        };
+        let found = find_tool(&self.state, agent, &request.address, Some(&request.tool));
+        let tool = found.unwrap().expect("10: the agent has the tool").tool;
+        let terms = self.call(attempt.call).unwrap().terms;
+        let allowed = tool.terms(&Less::default(), self.time).unwrap().0;
+        assert!(terms.sending <= allowed.sending, "10: too often");
+        assert!(terms.worst <= allowed.worst, "10: too much money");
+        assert!(terms.room <= allowed.room, "10: too long an answer");
     }
 
     /// The provider never charged more than the kernel counts, at any level.

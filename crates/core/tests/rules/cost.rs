@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use colossal_core::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence,
-    Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending, StepNumber,
-    StepResult, Terms, Time, TurnNumber, next_run,
+    Input, Less, Limits, Millis, Money, NewAgent, NewCall, Record, RecordNumber, Seed, StepNumber,
+    StepResult, Time, TurnNumber, next_run,
 };
 
 use crate::by_hand::step_of;
@@ -58,16 +58,18 @@ fn append() -> Effect {
 }
 
 fn call(now: Time) -> Effect {
-    Effect::Call {
+    Effect::Call(NewCall {
         tag: "model".into(),
-        deadline: now.after(Millis(600_000)),
-        request: vec![b'r'; 10 * KB],
-        terms: Terms {
-            sending: Sending::Repeat,
-            worst: Money(5),
-            room: 8 * 1_024,
+        tool: None,
+        address: "https://provider.test/v1/messages".to_owned(),
+        content: vec![b'r'; 10 * KB],
+        less: Less {
+            worst: Some(Money(5)),
+            room: Some(8 * 1_024),
+            deadline: Some(now.after(Millis(600_000))),
+            ..Less::default()
         },
-    }
+    })
 }
 
 /// Every agent has a turn of two steps with a model call between them, and 20 values.

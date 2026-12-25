@@ -143,15 +143,18 @@ fn room_ends_when_changes_outgrow_the_disk() {
     };
     let mut store = Store::open_simulated(&SimulatedDisk::default(), log, small).unwrap();
     let mut entries = entries.into_iter();
-    // Three hundred thousand bytes are a bit less than thirty messages. A few small records make the
-    // boundaries and the agent.
+    let small = entries.len() - 90;
+    for entry in entries.by_ref().take(small) {
+        store.apply(entry).unwrap();
+    }
+    // Three hundred thousand bytes are a bit less than thirty messages.
     let mut fill = |store: &mut Store| {
         let count = iter::repeat_with(|| {
             let has_room = store.room() == Room::Enough;
             has_room.then(|| store.apply(entries.next().unwrap()).unwrap())
         });
         let count = count.take_while(Option::is_some).count();
-        assert!((24..35).contains(&count), "{count}");
+        assert!((24..32).contains(&count), "{count}");
     };
     fill(&mut store);
     assert_eq!(store.room(), Room::Low);

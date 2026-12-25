@@ -21,6 +21,8 @@ pub const FAILED_TURNS: u8 = 3;
 pub const STATE: u64 = 1 << 30;
 /// A named value, a list's item or a message.
 pub const VALUE: u64 = MB;
+/// The tools of one boundary.
+pub const TOOLS: usize = 100;
 /// A program's text.
 pub const PROGRAM: u64 = 16 * MB;
 pub const NAME: usize = 256;

@@ -125,6 +125,7 @@ enums! {
         0 Head,
         1 Program(code),
         2 Text(code),
+        3 Tool(name),
     }
     Part {
         0 Head,

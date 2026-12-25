@@ -39,7 +39,7 @@ impl Changes<'_> {
         match due {
             Due::Forget(caller, request) => self.delete(&Key::Request(caller, request)),
             Due::Deadline(agent, effect) => self.time_out(CallName { agent, effect }),
-            Due::Retry(call) => self.attempt(call),
+            Due::Retry(call) => self.retry(call),
             Due::Deliver(from, to) => self.deliver(from, to),
             Due::Trim(agent, list) => self.trim(agent, list),
             Due::Discard(agent, turn) => self.discard(agent, turn),

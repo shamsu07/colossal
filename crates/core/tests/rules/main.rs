@@ -16,5 +16,6 @@ mod random;
 mod replies;
 mod scripts;
 mod state;
+mod tools;
 mod turns;
 mod world;

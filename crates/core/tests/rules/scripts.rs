@@ -8,7 +8,8 @@ use colossal_core::{
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    CODE, HOME, ROOM, Script, TOP, booker, call, done, groundwork, picky, racer, talker, thinker,
+    CODE, HOME, PROVIDER, ROOM, Script, TOP, booker, call, done, groundwork, picky, provider,
+    racer, talker, thinker,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.
@@ -60,7 +61,8 @@ impl World {
     }
 
     pub(crate) fn commanded(&self, command: Command) -> Record {
-        let request = (0..u64::MAX)
+        // Tests choose small numbers by themselves.
+        let request = (1_000_000..u64::MAX)
             .map(|nonce| request(self, nonce))
             .find(|it| !self.state.contains_key(&Key::Request(it.caller, it.id)));
         Record::Outside {

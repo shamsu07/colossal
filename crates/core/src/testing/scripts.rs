@@ -1,8 +1,8 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Limits, Money,
-    Name, Outcome, Sending, StepResult, Terms, Time,
+    AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Less, Limits,
+    Millis, Money, Name, NewCall, Outcome, Price, Sending, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -22,10 +22,15 @@ pub const CODE: CodeVersion = CodeVersion(4);
 const MINUTE: u64 = 60_000;
 
 /// What the first records of a test do: they make the boundaries, where the limits are those of
-/// `HOME`, and add a program that all may run.
-pub fn groundwork(limits: Limits) -> [Command; 4] {
+/// `HOME`, and add a program that all may run and a tool for each.
+pub fn groundwork(limits: Limits) -> Vec<Command> {
     let boundary = |id, parent, limits| Command::MakeBoundary { id, parent, limits };
-    [
+    let tool = |boundary| Command::PutTool {
+        boundary,
+        name: PROVIDER.into(),
+        tool: provider(),
+    };
+    vec![
         boundary(TOP, None, Limits::NONE),
         boundary(HOME, Some(TOP), limits),
         boundary(ROOM, Some(HOME), Limits::NONE),
@@ -34,7 +39,31 @@ pub fn groundwork(limits: Limits) -> [Command; 4] {
             start: Digest([0; 32]),
             text: b"a program".to_vec(),
         },
+        tool(TOP),
+        tool(HOME),
+        tool(ROOM),
     ]
+}
+
+/// The name of the tool that [`call`] uses.
+pub const PROVIDER: &str = "provider";
+
+/// It allows whatever a call in a test asks for.
+pub fn provider() -> Tool {
+    Tool {
+        address: "https://provider.test/".parse().unwrap(),
+        key: Some(ToolKey {
+            name: "secret".into(),
+            header: "x-api-key".into(),
+        }),
+        sending: Sending::Repeat,
+        price: Price::List {
+            name: "prices".into(),
+            worst: Money(1_000),
+        },
+        room: limits::ANSWER,
+        patience: Millis(60 * MINUTE),
+    }
 }
 
 /// Ends the turn with these effects, and a reply that tells how many there are.
@@ -46,16 +75,18 @@ pub fn done(effects: Vec<Effect>) -> StepResult {
 }
 
 pub fn call(tag: &str, sending: Sending, now: Time) -> Effect {
-    Effect::Call {
+    Effect::Call(NewCall {
         tag: tag.into(),
-        deadline: Time(now.0 + 10 * MINUTE),
-        request: format!("please {tag}").into_bytes(),
-        terms: Terms {
-            sending,
-            worst: PRICE,
-            room: 100,
+        tool: None,
+        address: "https://provider.test/v1/act".to_owned(),
+        content: format!("please {tag}").into_bytes(),
+        less: Less {
+            sending: Some(sending),
+            worst: Some(PRICE),
+            room: Some(100),
+            deadline: Some(Time(now.0 + 10 * MINUTE)),
         },
-    }
+    })
 }
 
 /// Adds the messages of a step to the list `seen`, so that named state tells which turns were done.

@@ -44,7 +44,7 @@ enum Host {
 }
 
 /// What is wrong with an address, in words for the author of the code that wrote it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 pub enum BadAddress {
     #[error("the address is over 8 KB long")]
     TooLong,

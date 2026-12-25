@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use colossal_core::{
-    AgentChange, Body, Breach, CallState, Command, Deed, Due, Effect, Event, Evidence, Fate, Held,
-    HoldCause, Key, Level, Origin, Outcome, Part, Period, Reason, Record, Row, Section, Sender,
-    Sending, Stage, StepResult, Task, Time, WaitOn,
+    AgentChange, BadAddress, Body, Breach, CallState, Command, Deed, Due, Effect, Event, Evidence,
+    Fate, Held, HoldCause, Key, Level, NoCall, Origin, Outcome, Part, Period, Price, Reason,
+    Record, Row, Section, Sender, Sending, Stage, StepResult, Task, Term, Time, WaitOn,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -22,8 +22,9 @@ use crate::partition::OwnerCount;
 const LINES: &str = include_str!("formats.txt");
 
 /// Bytes in which many types can be read: small ones for variants and lengths, and larger ones so
-/// that fields differ.
+/// that fields differ. Every second one has an address near its start, which no noise ever is.
 fn noise(seed: u64) -> Vec<u8> {
+    const ADDRESS: &[u8] = b"\x09https://a";
     let mut state = seed;
     let mut next = || {
         state = state
@@ -32,7 +33,12 @@ fn noise(seed: u64) -> Vec<u8> {
         u8::try_from(state >> 57).unwrap()
     };
     let bytes = (0..500).map(|_| if next() < 90 { next() % 4 } else { next() });
-    bytes.collect()
+    let mut bytes: Vec<u8> = bytes.collect();
+    if seed % 2 == 1 {
+        let place = usize::try_from(seed / 2 % 8).unwrap();
+        bytes.splice(place..place, ADDRESS.iter().copied());
+    }
+    bytes
 }
 
 /// Many values that begin like this, each with how many different bytes it is made of.
@@ -160,13 +166,17 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<Held>("Held"),
         inner::<HoldCause>("HoldCause"),
         inner::<Level>("Level"),
+        inner::<NoCall>("NoCall"),
         inner::<Origin>("Origin"),
         inner::<Outcome>("Outcome"),
         inner::<Period>("Period"),
+        inner::<Price>("Price"),
         inner::<Reason>("Reason"),
         inner::<Sending>("Sending"),
         inner::<Stage>("Stage"),
         inner::<StepResult>("StepResult"),
+        inner::<BadAddress>("BadAddress"),
+        inner::<Term>("Term"),
         inner::<WaitOn>("WaitOn"),
     ];
     let missing = missing.concat();

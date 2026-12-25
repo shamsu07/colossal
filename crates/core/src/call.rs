@@ -51,15 +51,36 @@ pub struct Terms {
     pub room: u64,
 }
 
-/// How often a call may go out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// How often a call may go out, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Sending {
-    /// Again after a loss or a fault, with new money.
-    Repeat,
-    /// As `Repeat`, and the provider gets the call's name as its key against doubles.
-    Keyed,
     /// Never a second time, whatever became of the first.
     Once,
+    /// As `Repeat`, and the provider gets the call's name as its key against doubles.
+    Keyed,
+    /// Again after a loss or a fault, with new money.
+    Repeat,
+}
+
+/// What a call sends, and where.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ToolRequest {
+    pub tool: Name,
+    pub address: String,
+    /// The method, headers and body, as the runtime encodes them.
+    #[serde(with = "serde_bytes")]
+    pub content: Vec<u8>,
+}
+
+impl ToolRequest {
+    pub(crate) fn bytes(&self) -> u64 {
+        let texts = [
+            self.tool.0.as_bytes(),
+            self.address.as_bytes(),
+            &self.content,
+        ];
+        texts.into_iter().map(length).sum()
+    }
 }
 
 /// Exists until its last attempt is settled. Its request is a row of its own.

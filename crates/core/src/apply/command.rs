@@ -38,6 +38,12 @@ impl Changes<'_> {
                 text,
             } => self.add_program(boundary, start, text)?,
             Command::RemoveProgram { boundary, code } => self.remove_program(boundary, code)?,
+            Command::PutTool {
+                boundary,
+                name,
+                tool,
+            } => self.put_tool(boundary, name, tool)?,
+            Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
             Command::MakeAgent(new) => {
                 self.make_agent(origin, new)?;
                 fate = Fate::Waiting;

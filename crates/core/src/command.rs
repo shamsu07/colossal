@@ -1,12 +1,13 @@
 //! What people and programs outside want done. All of it comes as one kind of record, so that it is
 //! heard once and its right is checked in one place.
 
+use crate::tool::Tool;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::Limits;
 use crate::call::Evidence;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, RequestId,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
     TurnNumber,
 };
 use crate::record::NewAgent;
@@ -46,6 +47,17 @@ pub enum Command {
     RemoveProgram {
         boundary: BoundaryId,
         code: CodeVersion,
+    },
+
+    /// Adds a tool, or puts it in the place of the one with this name.
+    PutTool {
+        boundary: BoundaryId,
+        name: Name,
+        tool: Tool,
+    },
+    RemoveTool {
+        boundary: BoundaryId,
+        name: Name,
     },
 
     MakeAgent(NewAgent),

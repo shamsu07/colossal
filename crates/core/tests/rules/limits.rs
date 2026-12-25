@@ -1,9 +1,9 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    AgentId, Attempt, BoundaryId, Breach, Caller, Command, Effect, Key, Level, Limits, Millis,
-    Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task, Terms,
-    Time, limits,
+    AgentId, Attempt, BoundaryId, Breach, Caller, Command, Effect, Key, Less, Level, Limits,
+    Millis, Money, NewAgent, NewCall, Outcome, Part, Reason, Record, Refusal, Request, Row,
+    Sending, Task, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
@@ -30,16 +30,18 @@ fn ask(world: &World, room: u64) -> Effect {
 }
 
 fn call_with_room(world: &World, tag: &str, room: u64) -> Effect {
-    Effect::Call {
+    Effect::Call(NewCall {
         tag: tag.into(),
-        deadline: Time(world.time.0 + 60_000),
-        request: vec![],
-        terms: Terms {
-            sending: Sending::Repeat,
-            worst: Money(1),
-            room,
+        tool: None,
+        address: "https://provider.test/".to_owned(),
+        content: vec![],
+        less: Less {
+            worst: Some(Money(1)),
+            room: Some(room),
+            deadline: Some(Time(world.time.0 + 60_000)),
+            ..Less::default()
         },
-    }
+    })
 }
 
 #[test]
@@ -63,10 +65,6 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
         (vec![set(&"n".repeat(257), "")], Breach::NameTooLong),
         (vec![set("a", &large)], Breach::TooLarge),
         (vec![append("a", &large)], Breach::TooLarge),
-        (
-            vec![call_with_room(&world, "a", limits::ANSWER + 1)],
-            Breach::AnswerTooLarge,
-        ),
         (
             vec![ask(&world, limits::ANSWER + 1)],
             Breach::AnswerTooLarge,

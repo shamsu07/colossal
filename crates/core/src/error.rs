@@ -43,6 +43,13 @@ pub enum Refusal {
     #[error("an agent runs the program")]
     ProgramInUse,
 
+    #[error("no such tool")]
+    NoTool,
+    #[error("the tool's name or header can't be one, or its answers are too long")]
+    BadTool,
+    #[error("the boundary has 100 tools")]
+    TooManyTools,
+
     #[error("no such agent")]
     NoAgent,
     #[error("the agent exists")]

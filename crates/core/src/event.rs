@@ -1,5 +1,6 @@
 //! What reaches an agent: messages, and the ends of what it waited for.
 
+use crate::tool::NoCall;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::Short;
@@ -68,6 +69,8 @@ pub enum Outcome {
     Failed,
     /// The call did not go out, or not again, because this level has too little money left.
     NoMoney(Short),
+    /// The call did not go out, or not again, because the agent may not make it.
+    Refused(NoCall),
     /// The deadline passed first.
     TimedOut,
     /// The deadline passed, and nobody knows whether the call happened.
@@ -146,6 +149,7 @@ impl Outcome {
             Self::TooLarge
             | Self::Failed
             | Self::NoMoney(_)
+            | Self::Refused(_)
             | Self::TimedOut
             | Self::Unknown
             | Self::Fired => 0,

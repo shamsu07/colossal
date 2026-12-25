@@ -26,16 +26,7 @@ impl Changes<'_> {
             Effect::Append { list, item } => self.append(agent, list, step, item)?,
             Effect::Cut { list, items } => self.cut(agent, list, step, items)?,
 
-            Effect::Call {
-                tag,
-                deadline,
-                request,
-                terms,
-            } => {
-                let deed = self.wait_for(name, tag, deadline, (WaitOn::Call, 0))?;
-                self.call(name, request, terms)?;
-                return Ok(Some(deed));
-            }
+            Effect::Call(new) => return self.make_call(name, new).map(Some),
             Effect::Ask {
                 tag,
                 deadline,
@@ -69,7 +60,7 @@ impl Changes<'_> {
         Ok(None)
     }
 
-    fn wait_for(
+    pub(super) fn wait_for(
         &mut self,
         name: CallName,
         tag: Name,

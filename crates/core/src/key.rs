@@ -31,6 +31,7 @@ pub enum Section {
     Program(CodeVersion),
     /// What a program was made of.
     Text(CodeVersion),
+    Tool(Name),
 }
 
 /// The rows of one agent, side by side.
@@ -39,7 +40,7 @@ pub enum Part {
     Head,
     /// Outlives everything else, because its money has to be settled.
     Call(EffectId),
-    /// What a call asks for.
+    /// What a call sends, and where.
     Request(EffectId),
     Wait(EffectId),
     /// The newest wait with this tag.
@@ -76,7 +77,7 @@ impl Key {
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
-            Self::Boundary(boundary, Section::Program(_) | Section::Text(_)) => {
+            Self::Boundary(boundary, Section::Program(_) | Section::Text(_) | Section::Tool(_)) => {
                 Some(Place::Boundary(*boundary))
             }
             Self::Agent(agent, _) => Some(Place::Agent(*agent)),
@@ -90,13 +91,22 @@ impl Key {
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_)
-            | Self::Boundary(..) => 0,
+            | Self::Boundary(_, Section::Head | Section::Program(_) | Section::Text(_)) => 0,
+            Self::Boundary(_, Section::Tool(name)) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };
         match row.bytes() {
             0 => 0,
             content => name + content,
         }
+    }
+}
+
+impl BoundaryId {
+    /// All its rows from this one on.
+    pub(crate) fn rows_from(self, first: Section) -> Range<Key> {
+        let next = Self(self.0 + 1);
+        Key::Boundary(self, first)..Key::Boundary(next, Section::Head)
     }
 }
 

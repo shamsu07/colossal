@@ -32,6 +32,8 @@ mod random;
 mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
+#[path = "../../../core/tests/rules/tools.rs"]
+mod tools;
 #[path = "../../../core/tests/rules/turns.rs"]
 mod turns;
 #[path = "../../../core/tests/rules/world.rs"]

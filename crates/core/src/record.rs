@@ -1,9 +1,10 @@
 //! What the log says: everything that ever changes the state.
 
+use crate::tool::Less;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
-use crate::call::{Evidence, Terms};
+use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
@@ -98,6 +99,19 @@ pub enum HoldCause {
     Diverged,
 }
 
+/// A request to one of the agent's tools. If it can't go out, the reason is its outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NewCall {
+    pub tag: Name,
+    /// Which tool, if the code names one. Else the address decides.
+    pub tool: Option<Name>,
+    pub address: String,
+    /// The method, headers and body, as the runtime encodes them.
+    #[serde(with = "serde_bytes")]
+    pub content: Vec<u8>,
+    pub less: Less,
+}
+
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Effect {
@@ -120,13 +134,7 @@ pub enum Effect {
         items: u64,
     },
 
-    Call {
-        tag: Name,
-        deadline: Time,
-        #[serde(with = "serde_bytes")]
-        request: Vec<u8>,
-        terms: Terms,
-    },
+    Call(NewCall),
     /// A question to a person, whose answer may have `room` bytes.
     Ask {
         tag: Name,
@@ -165,9 +173,9 @@ pub enum Effect {
 impl Effect {
     pub(crate) fn bytes(&self) -> u64 {
         match self {
+            Self::Call(call) => length(call.address.as_bytes()) + length(&call.content),
             Self::Set { value: text, .. }
             | Self::Append { item: text, .. }
-            | Self::Call { request: text, .. }
             | Self::Ask { question: text, .. }
             | Self::Send { text, .. }
             | Self::Make(NewAgent { text, .. }) => length(text),
@@ -187,7 +195,7 @@ impl Effect {
             | Self::Delete { name }
             | Self::Append { list: name, .. }
             | Self::Cut { list: name, .. }
-            | Self::Call { tag: name, .. }
+            | Self::Call(NewCall { tag: name, .. })
             | Self::Ask { tag: name, .. }
             | Self::Timer { tag: name, .. }
             | Self::Receive { tag: name, .. }
