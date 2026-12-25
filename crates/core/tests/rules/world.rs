@@ -1,0 +1,362 @@
+//! A leader, its gateways, a provider and time, all of which can fail between any two records.
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use colossal_core::{
+    Agent, AgentRef, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error, Evidence,
+    GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber, Refusal,
+    Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, apply, next_run, tasks,
+};
+
+use crate::history::{self, History};
+use crate::invariants::{self, State};
+use crate::moves::Move;
+use crate::provider::{Deed, Provider};
+
+/// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
+/// when its turn runs again shows whether the inputs were the same.
+pub(crate) type Script = fn(&[Input]) -> StepResult;
+
+#[derive(Clone, Debug, Hash)]
+pub(crate) struct World {
+    pub(crate) state: State,
+    pub(crate) time: Time,
+    pub(crate) provider: Provider,
+    script: Script,
+    records: u64,
+    /// The gateway of the leader. A new leader has a new one.
+    gateway: GatewayId,
+    /// Steps that ran and aren't saved.
+    pub(crate) running: BTreeMap<AgentRef, Step>,
+    pub(crate) flights: BTreeMap<Attempt, Flight>,
+    /// Those of earlier leaders that seemed dead and weren't.
+    pub(crate) frozen: BTreeMap<Attempt, Flight>,
+    last: Option<Record>,
+    history: History,
+}
+
+/// An attempt in a gateway: not sent yet, or with what the gateway learnt.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Flight {
+    terms: Terms,
+    boundary: BoundaryId,
+    pub(crate) evidence: Option<Evidence>,
+}
+
+impl World {
+    pub(crate) fn new(script: Script) -> Self {
+        Self {
+            state: State::new(),
+            // 26 December 2026, 23:59 UTC, so that a day ends soon.
+            time: Time(1_798_329_540_000),
+            provider: Provider::default(),
+            script,
+            records: 0,
+            gateway: GatewayId(1),
+            running: BTreeMap::new(),
+            flights: BTreeMap::new(),
+            frozen: BTreeMap::new(),
+            last: None,
+            history: History::default(),
+        }
+    }
+
+    /// Tells worlds apart, but not by how many records led to them.
+    pub(crate) fn key(&self) -> u64 {
+        hash(&Self {
+            records: 0,
+            ..self.clone()
+        })
+    }
+
+    /// Applies a record, checks everything, and hands the leader its tasks.
+    pub(crate) fn apply(&mut self, record: Record) -> Result<(), Refusal> {
+        let before = self.state.clone();
+        let entry = Entry {
+            number: RecordNumber(self.records + 1),
+            time: self.time,
+            record: record.clone(),
+        };
+        let tasks = match apply(&mut self.state, entry) {
+            Ok(tasks) => tasks,
+            Err(Error::Refused(refusal)) => {
+                assert_eq!(self.state, before, "{record:?} was refused");
+                return Err(refusal);
+            }
+            Err(Error::Rows(error)) => panic!("{record:?}: {error}"),
+        };
+        self.records += 1;
+        invariants::check(&self.state);
+        history::check_named_state(&before, &self.state, &record);
+        self.history.note(&before, &self.state);
+        self.check_ledger();
+        for task in tasks {
+            assert!(self.state.contains_key(&Key::Task(task.clone())));
+            self.take(&task);
+        }
+        self.last = Some(record);
+        Ok(())
+    }
+
+    /// What the leader does at once with a task that `apply` returned.
+    fn take(&mut self, task: &Task) {
+        match task {
+            Task::Send(attempt) => {
+                let flight = Flight {
+                    terms: self.call(attempt.call).unwrap().terms,
+                    boundary: self.head(attempt.call.agent).boundary,
+                    evidence: None,
+                };
+                let twice = self.flights.insert(*attempt, flight);
+                assert_eq!(twice, None, "{attempt:?} is to be sent twice");
+            }
+            Task::Stop(attempt) => {
+                if let Some(flight) = self.flights.get_mut(attempt) {
+                    flight.evidence.get_or_insert(Evidence::Failed {
+                        cost: Money::ZERO,
+                        pause: Millis(0),
+                    });
+                }
+            }
+            Task::Step(_) | Task::Claim(_) | Task::Wake(..) => {}
+        }
+    }
+
+    pub(crate) fn make(&mut self, it: Move) {
+        match it {
+            Move::Run(agent) => {
+                if let Some(step) = self.run(agent) {
+                    self.running.insert(agent, step);
+                }
+            }
+            Move::Save(agent) => {
+                let step = self.running.remove(&agent).unwrap();
+                self.offer(Record::Step(step));
+            }
+            Move::Claim(attempt) => {
+                let gateway = self.gateway;
+                self.offer(Record::Claim { attempt, gateway });
+            }
+            Move::Submit(attempt, deed) => self.submit(attempt, deed),
+            Move::Settle(attempt) => {
+                let evidence = self.flights.remove(&attempt).unwrap().evidence.unwrap();
+                self.offer(Record::Settle { attempt, evidence });
+            }
+            Move::Thaw(attempt) => {
+                let flight = self.frozen.remove(&attempt).unwrap();
+                if let Some(evidence) = flight.evidence {
+                    self.offer(Record::Settle { attempt, evidence });
+                }
+            }
+            Move::Recover(attempt) => {
+                let evidence = Evidence::Lost;
+                self.offer(Record::Settle { attempt, evidence });
+            }
+            Move::LookUp(attempt) => {
+                let evidence = self.provider.look_up(attempt);
+                self.offer(Record::Settle { attempt, evidence });
+            }
+            Move::Answer(question) => {
+                let text = b"yes".to_vec();
+                self.offer(Record::Answer { question, text });
+            }
+            Move::Tick => {
+                self.time = self.time.max(self.next_due().unwrap_or(self.time));
+                self.offer(Record::Tick);
+            }
+            Move::Resume(agent) => self.offer(Record::Resume { agent }),
+            Move::Crash
+            | Move::Freeze
+            | Move::Repeat
+            | Move::Throw(_)
+            | Move::Kill(_)
+            | Move::EndTurn(_)
+            | Move::End(_)
+            | Move::Hold(_) => self.harm(it),
+        }
+    }
+
+    fn harm(&mut self, it: Move) {
+        match it {
+            Move::Throw(agent) => {
+                let mut step = self.running.remove(&agent).unwrap();
+                step.result = StepResult::Failed("oh no".to_owned());
+                self.offer(Record::Step(step));
+            }
+            Move::Kill(agent) => {
+                let Step { turn, step, .. } = self.running.remove(&agent).unwrap();
+                let cause = HoldCause::Crashed { turn, step };
+                self.offer(Record::Hold { agent, cause });
+            }
+            Move::Crash => {
+                self.new_leader();
+                self.flights.clear();
+            }
+            Move::Freeze => {
+                self.new_leader();
+                self.frozen.append(&mut self.flights);
+            }
+            Move::Repeat => {
+                if let Some(record) = self.last.clone() {
+                    self.offer(record);
+                }
+            }
+            Move::EndTurn(agent) => {
+                let (turn, _) = self.head(agent).next_step();
+                self.offer(Record::EndTurn { agent, turn });
+            }
+            Move::End(agent) => self.offer(Record::End { agent }),
+            Move::Hold(agent) => {
+                let cause = HoldCause::ByPerson;
+                self.offer(Record::Hold { agent, cause });
+            }
+            quiet => unreachable!("{quiet:?} does no harm"),
+        }
+    }
+
+    /// Proposes a record that may come too late.
+    fn offer(&mut self, record: Record) {
+        let _ = self.apply(record);
+    }
+
+    fn new_leader(&mut self) {
+        self.running.clear();
+        self.gateway.0 += 1;
+    }
+
+    fn submit(&mut self, attempt: Attempt, deed: Deed) {
+        let flight = self.flight(attempt).clone();
+        let evidence = self
+            .provider
+            .submit(attempt, flight.boundary, flight.terms, deed);
+        self.flight(attempt).evidence = Some(evidence);
+    }
+
+    fn flight(&mut self, attempt: Attempt) -> &mut Flight {
+        let frozen = self.frozen.get_mut(&attempt);
+        frozen.or(self.flights.get_mut(&attempt)).unwrap()
+    }
+
+    pub(crate) fn next_due(&self) -> Option<Time> {
+        tasks(&self.state).find_map(|task| match task.unwrap() {
+            Task::Wake(time, _) => Some(time),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn call(&self, name: CallName) -> Option<&Call> {
+        match self
+            .state
+            .get(&Key::Agent(name.agent, Part::Call(name.effect)))
+        {
+            Some(Row::Call(call)) => Some(call),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn head(&self, agent: AgentRef) -> &Agent {
+        match self.state.get(&Key::Agent(agent, Part::Head)) {
+            Some(Row::Agent(head)) => head,
+            other => panic!("{agent}: {other:?}"),
+        }
+    }
+
+    pub(crate) fn living(&self) -> Vec<AgentRef> {
+        let addresses = self.state.iter().filter_map(|(key, row)| match (key, row) {
+            (Key::Address(id), Row::Birth(birth)) => Some(AgentRef {
+                id: *id,
+                birth: *birth,
+            }),
+            _ => None,
+        });
+        addresses.collect()
+    }
+
+    /// Runs the agent's turn again from its start, compares each step with what was saved, and then
+    /// runs the next one.
+    pub(crate) fn run(&self, agent: AgentRef) -> Option<Step> {
+        let seed = Seed([u8::try_from(self.time.0 % 251).unwrap(); 32]);
+        let run = next_run(&self.state, agent, self.time, seed).unwrap()?;
+        let Run { past, next } = run;
+        let mut inputs = Vec::new();
+        for (input, saved) in past {
+            inputs.push(input);
+            let result = (self.script)(&inputs);
+            assert_eq!(
+                digest(&inputs, &result),
+                saved,
+                "4: the turn runs differently"
+            );
+        }
+        let (turn, step, given) = (next.turn, next.step, next.given.clone());
+        let events = u32::try_from(next.events.len()).unwrap();
+        inputs.push(next);
+        let result = (self.script)(&inputs);
+        Some(Step {
+            agent,
+            turn,
+            step,
+            given,
+            events,
+            ran: Micros(1_000),
+            digest: digest(&inputs, &result),
+            result,
+        })
+    }
+
+    /// The provider never charged more than the kernel counts, at any level.
+    fn check_ledger(&self) {
+        let mut charged: BTreeMap<_, Money> = BTreeMap::new();
+        for entry in self.provider.ledger.values() {
+            for level in invariants::levels(&self.state, entry.boundary) {
+                let sum = charged.entry(level).or_insert(Money::ZERO);
+                *sum = sum.plus(entry.charged);
+            }
+        }
+        for (level, charged) in charged {
+            let Some(Row::Boundary(boundary)) = self.state.get(&Key::Boundary(level)) else {
+                panic!("no boundary {level}");
+            };
+            let [_, _, all] = boundary.spending;
+            assert!(
+                charged <= all.spent.plus(all.held),
+                "4: {level} was charged {charged:?} and counts {all:?}"
+            );
+        }
+    }
+
+    /// Checks a world in which nothing is left to happen.
+    pub(crate) fn check_end(&self) {
+        assert!(
+            tasks(&self.state).next().is_none(),
+            "something is left to do"
+        );
+        assert!(self.flights.is_empty() && self.frozen.is_empty());
+        for (key, row) in &self.state {
+            if let Row::Boundary(boundary) = row {
+                for tally in boundary.spending {
+                    assert_eq!(tally.held, Money::ZERO, "{key:?} never got it back");
+                }
+            }
+        }
+        for agent in self.living() {
+            let head = self.head(agent);
+            assert_eq!(head.stage, Stage::Idle, "{agent} is stuck");
+            assert_eq!(head.inbox.events, 0, "{agent} has work left");
+            assert_eq!((head.waits, head.calls, head.owed), (0, 0, 0));
+        }
+    }
+}
+
+pub(crate) fn digest(inputs: &[Input], result: &StepResult) -> Digest {
+    let mut digest = [0; 32];
+    digest[..8].copy_from_slice(&hash(&(inputs, result)).to_be_bytes());
+    Digest(digest)
+}
+
+pub(crate) fn hash(it: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    it.hash(&mut hasher);
+    hasher.finish()
+}

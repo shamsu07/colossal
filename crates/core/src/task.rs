@@ -1,0 +1,90 @@
+//! What a leader has to do, as rows.
+//!
+//! These rows are the leader's whole memory. [`apply`](crate::apply) returns those that a record
+//! wrote, and a new leader reads them all, so it needs to know nothing about the agents that sleep.
+
+use std::io;
+
+use crate::ids::{
+    AgentRef, Attempt, CallName, Caller, EffectId, Name, RequestId, Time, TurnNumber,
+};
+use crate::rows::{Key, Rows, walk};
+
+/// In the order in which [`tasks`] returns them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Task {
+    /// Run the agent's next step, unless one of it is running.
+    Step(AgentRef),
+    /// Choose a gateway for this `once` call and have it saved.
+    Claim(Attempt),
+    /// Send it, but only if [`apply`](crate::apply) just returned this. A leader that finds it in
+    /// the rows can't know whether an earlier one sent it, and reports the attempt as lost once the
+    /// gateway is gone.
+    Send(Attempt),
+    /// Nobody waits for the answer any more. End the attempt and report what became of it. For a
+    /// leader that finds it in the rows, the same holds as for `Send`.
+    Stop(Attempt),
+    /// Propose a [`Tick`](crate::Record::Tick) at this time.
+    Wake(Time, Due),
+}
+
+/// What happens at a time.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Due {
+    /// A request is too old to be accepted, so its receipt can go.
+    Forget(Caller, RequestId),
+    /// A wait's deadline.
+    Deadline(AgentRef, EffectId),
+    /// The next attempt of a paused call.
+    Retry(CallName),
+    /// Another try for the messages from the first to the second, which had no room.
+    Deliver(AgentRef, AgentRef),
+    /// The items that were cut off the front of a list.
+    Trim(AgentRef, Name),
+    /// What a failed turn left behind.
+    Discard(AgentRef, TurnNumber),
+    /// The end of a helper, by its maker's wish or because its maker ended.
+    End(AgentRef),
+    /// The rows of an ended agent.
+    Erase(AgentRef),
+}
+
+/// Everything there is to do, those with a time last and in their order.
+pub fn tasks(rows: &dyn Rows) -> impl Iterator<Item = io::Result<Task>> {
+    tasks_from(rows, FIRST)
+}
+
+/// What happens at a time, in this order.
+pub(crate) fn dues(rows: &dyn Rows) -> impl Iterator<Item = io::Result<(Time, Due)>> {
+    tasks_from(rows, FIRST_WAKE).map_while(|task| match task {
+        Ok(Task::Wake(time, due)) => Some(Ok((time, due))),
+        Ok(_) => None,
+        Err(error) => Some(Err(error)),
+    })
+}
+
+fn tasks_from(rows: &dyn Rows, first: Task) -> impl Iterator<Item = io::Result<Task>> {
+    walk(rows, &Key::Task(first), |key| {
+        if let Key::Task(task) = key {
+            Some(task)
+        } else {
+            None
+        }
+    })
+    .map(|row| row.map(|(task, ())| task))
+}
+
+/// Not above any other task.
+const FIRST: Task = Task::Step(AgentRef::FIRST);
+
+/// Not above any other task with a time.
+const FIRST_WAKE: Task = Task::Wake(
+    Time(0),
+    Due::Forget(
+        Caller(0),
+        RequestId {
+            made: Time(0),
+            nonce: 0,
+        },
+    ),
+);

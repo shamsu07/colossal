@@ -1,0 +1,58 @@
+//! The rules of agents, turns, calls and money (`docs/design/kernel.md`, 3.1, 3.5 and 3.6), as one
+//! state machine without I/O, threads, clocks or random numbers.
+//!
+//! Every replica applies the same records in the same order with [`apply`], and so has the same
+//! [`Rows`]. The leader does the [`Task`]s that this returns, but only once the record is saved, and
+//! proposes what comes of them as new records. It decides nothing by itself: whether a step counts,
+//! a call may go out or a limit is passed is checked here, against the rows alone.
+//!
+//! What always holds, after every record:
+//!
+//! 1. An agent has at most one open turn. An open turn has an event for its next step, or an open
+//!    wait of its own that will end.
+//! 2. A wait ends once, with one event. An event is used by one step, and by a turn that is done at
+//!    most once.
+//! 3. Named state changes only when a turn is done. A failed turn leaves its calls, their costs and
+//!    its messages as they are, and what it was given is put aside.
+//! 4. For each level and period, what is spent and set aside is within the limit, unless the limit
+//!    was lowered or a provider charged more than the worst case. What is set aside is the worst case
+//!    of every attempt that isn't settled.
+//! 5. A `once` call has at most one attempt, and one gateway that may send it.
+//! 6. The bytes of an agent are those of its rows, with the room set aside for answers. Those of a
+//!    boundary are the sum of its agents'. Both are within their limits, unless a limit was lowered.
+//! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
+
+mod agent;
+mod apply;
+mod boundary;
+mod call;
+mod changes;
+mod error;
+mod event;
+mod ids;
+pub mod limits;
+mod record;
+mod rows;
+mod run;
+mod state;
+mod task;
+
+pub use agent::{
+    Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
+    Waiting,
+};
+pub use apply::apply;
+pub use boundary::{Boundary, Limits, Period, Short, Tally};
+pub use call::{Call, CallState, Evidence, Sending, Terms, Wait, WaitOn};
+pub use error::{Breach, Error, Level, Refusal, Result};
+pub use event::{Body, Event, Message, Outcome, Outgoing, Queued, Sender, Share};
+pub use ids::{
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, EffectId,
+    GatewayId, Micros, Millis, Money, Name, RecordNumber, RequestId, Seed, StepNumber, Time,
+    TurnNumber,
+};
+pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Request, Step, StepResult};
+pub use rows::{Key, Part, Receipt, Row, Rows};
+pub use run::{Input, Run, next_run};
+pub use state::{Listing, items, value};
+pub use task::{Due, Task, tasks};
