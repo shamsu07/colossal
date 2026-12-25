@@ -31,6 +31,7 @@ use self::log::Log;
 use crate::journal::{Saved, Write};
 use crate::{Error, Result};
 
+mod checks;
 mod elections;
 mod log;
 
@@ -174,15 +175,27 @@ impl Replica {
         Ok(self.node.raft.raft_log.last_index())
     }
 
-    /// Steps `message`, which is dropped while restoring a snapshot.
+    /// Proposes each of these as an entry of its own, all in one message to each peer, and returns
+    /// the index of the first. The caller has seen that this replica leads and
+    /// [isn't handing over](Self::is_handing_over).
+    pub fn propose_all(&mut self, records: Vec<Vec<u8>>) -> Result<u64> {
+        let first = self.node.raft.raft_log.last_index() + 1;
+        let entries = records.into_iter().map(|data| Entry {
+            data,
+            ..Entry::default()
+        });
+        let mut message = Message::default();
+        message.set_msg_type(MessageType::MsgPropose);
+        message.from = self.node.raft.id;
+        message.entries = entries.collect();
+        self.node.step(message)?;
+        Ok(first)
+    }
+
+    /// Steps `message`, which is dropped while restoring a snapshot, or if no honest peer could
+    /// have sent it.
     pub fn receive(&mut self, message: Message) -> Result<()> {
-        // Only local leaders request read indexes. No peer can supply the result.
-        if self.restoring
-            || matches!(
-                message.msg_type(),
-                MessageType::MsgReadIndex | MessageType::MsgReadIndexResp
-            )
-        {
+        if self.restoring || !self.is_sound(&message) {
             return Ok(());
         }
         Ok(self.node.step(message)?)
@@ -353,6 +366,19 @@ impl Replica {
             }
         }
         Ok(())
+    }
+
+    /// The snapshots waiting to be sent, for a caller that sends the state apart from them. Each may
+    /// go once the state through its index is with the peer. Until then, or until
+    /// [`snapshot_sent`](Self::snapshot_sent) says that it failed, the peer gets no entries.
+    pub fn take_snapshots(&mut self) -> Vec<Message> {
+        mem::take(&mut self.snapshots)
+    }
+
+    /// The last entry that this leader knows `peer` to have.
+    pub fn matched(&self, peer: u64) -> u64 {
+        let peer = self.node.raft.prs().get(peer);
+        peer.map_or(0, |peer| peer.matched)
     }
 
     fn send(&mut self, messages: Vec<Message>) {

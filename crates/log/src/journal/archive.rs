@@ -19,9 +19,10 @@ use std::path::{Path, PathBuf};
 use prost::Message as _;
 use raft::eraftpb::Entry;
 
+use super::HEADER;
 use super::frame::{encode_frame, next_frame, push_frame};
 use super::groups::{Group, decode, read_span};
-use super::{HEADER, sync_dir};
+use super::sync::{sync_data, sync_dir};
 use crate::{Error, Result};
 
 /// A segment that has grown past this is followed by a new one, so that a reader holds one segment
@@ -81,7 +82,7 @@ impl Archive {
             }
         };
         segment.write_all(&frames)?;
-        segment.sync_data()?;
+        sync_data(segment)?;
         *len += frames.len() as u64;
         Ok(())
     }
