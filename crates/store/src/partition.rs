@@ -1,6 +1,8 @@
 use colossal_core::{AgentId, Due, Key, Record, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::{Error, Result};
+
 /// One of 64 ranges of agent ids, with all rows of its agents, or the rows that belong to no agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Partition(u8);
@@ -26,6 +28,18 @@ impl Partition {
 
     pub(crate) fn number(self) -> u8 {
         self.0
+    }
+
+    pub(crate) fn next(self) -> Option<Self> {
+        (self.0 < 64).then(|| Self(self.0 + 1))
+    }
+
+    /// The partition that the bytes of a key begin with.
+    pub(crate) fn of_bytes(key: &[u8]) -> Result<Self> {
+        match key.first() {
+            Some(&number @ 0..=64) => Ok(Self(number)),
+            Some(_) | None => Err(Error::Damaged("partition")),
+        }
     }
 
     pub(crate) fn of_key(key: &Key) -> Self {

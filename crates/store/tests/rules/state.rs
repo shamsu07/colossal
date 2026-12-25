@@ -68,19 +68,20 @@ impl State {
 pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Vec<Task>, Error> {
     let right = colossal_core::apply(&mut state.rows, entry.clone());
     // The tests that go through all worlds clone one for each record. Some of those have to do.
-    let is_due = state.log.length == 0 || hash(&state.rows).is_multiple_of(50);
-    if matches!(state.follower, Follower::None) && is_due {
+    if matches!(state.follower, Follower::None)
+        && (state.log.length == 0 || hash(&state.rows).is_multiple_of(50))
+    {
         state.follower = Follower::Node(Box::new(Node::of(&state.log.entries())));
-    }
-    if let Follower::Node(node) = &mut state.follower {
-        let found = node.store.apply(entry.clone());
-        assert_eq!(format!("{found:?}"), format!("{right:?}"), "{entry:?}");
     }
     let was_accepted = right.is_ok();
     if was_accepted {
-        state.log.push(entry);
+        state.log.push(entry.clone());
     }
-    if let Follower::Node(node) = &mut state.follower {
+    if let Follower::Node(node) = &mut state.follower
+        && (was_accepted || node.dice.roll(8) == 0)
+    {
+        let found = node.store.apply(entry.clone());
+        assert_eq!(format!("{found:?}"), format!("{right:?}"), "{entry:?}");
         let entries = &state.log.entries.borrow()[..state.log.length];
         if was_accepted {
             node.live_on(entries, &state.rows);

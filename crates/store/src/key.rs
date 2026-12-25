@@ -12,15 +12,15 @@ use crate::partition::Partition;
 use crate::{Error, Result};
 
 pub(crate) fn encode(key: &Key) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(64);
-    encode_in(Partition::of_key(key), key, &mut bytes);
-    bytes
+    encode_in(Partition::of_key(key), key)
 }
 
 /// The key as it would be in `partition`, to look for the keys behind it there.
-pub(crate) fn encode_in(partition: Partition, key: &Key, out: &mut Vec<u8>) {
-    out.push(partition.number());
-    key.put(out);
+pub(crate) fn encode_in(partition: Partition, key: &Key) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(64);
+    bytes.push(partition.number());
+    key.put(&mut bytes);
+    bytes
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Key> {

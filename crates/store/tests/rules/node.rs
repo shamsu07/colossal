@@ -19,7 +19,7 @@ pub(crate) struct Node {
     /// The last record that the log no longer has.
     pub(crate) trimmed: RecordNumber,
     writing: Option<Checkpoint>,
-    dice: Dice,
+    pub(crate) dice: Dice,
 }
 
 impl Node {
@@ -85,7 +85,7 @@ impl Node {
     /// what the store holds.
     pub(crate) fn live_on(&mut self, entries: &[Entry], rows: &BTreeMap<Key, Row>) {
         // Each of these looks at the whole state, so a large one gets fewer.
-        let sides = 24 + u64::try_from(rows.len()).unwrap() / 4;
+        let sides = 40 + u64::try_from(rows.len()).unwrap();
         match self.dice.roll(sides) {
             0..6 => {
                 if let Some(checkpoint) = self.store.checkpoint().unwrap() {

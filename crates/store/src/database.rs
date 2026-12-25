@@ -2,6 +2,8 @@
 //! a sum for each partition. redb never writes over a page that a commit needs, so after a crash the
 //! file is as one of its commits left it.
 
+use std::iter;
+use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,6 +21,8 @@ use crate::partition::Partition;
 use crate::{Error, Result};
 
 type Bytes = &'static [u8];
+
+pub(crate) type Found<'a> = Box<dyn Iterator<Item = Result<(Key, Row)>> + 'a>;
 
 const ROWS: TableDefinition<Bytes, Bytes> = TableDefinition::new("rows");
 
@@ -123,27 +127,58 @@ impl View {
         Ok(self.rows.get(&*key::encode(key))?.is_some())
     }
 
-    /// The rows of one partition with these keys.
-    pub(crate) fn range(
-        &self,
-        partition: Partition,
-        keys: &Range<&Key>,
-    ) -> Result<impl Iterator<Item = Result<(Key, Row)>> + use<'_>> {
-        let bytes = |key| {
-            let mut bytes = Vec::with_capacity(64);
-            key::encode_in(partition, key, &mut bytes);
-            bytes
-        };
-        let keys = bytes(keys.start)..bytes(keys.end);
-        let rows = self.rows.range(&*keys.start..&*keys.end)?;
-        Ok(rows.map(|row| {
+    /// The rows with these keys, which are of one address or tasks.
+    pub(crate) fn scan(&self, keys: &Range<&Key>) -> Result<Found<'_>> {
+        if !matches!(keys.start, Key::Task(_)) {
+            return self.range(Partition::of_key(keys.start), keys);
+        }
+        // Every partition has its own tasks in order.
+        let mut partitions = Vec::new();
+        let mut next = Some(Partition::SHARED);
+        while let Some(partition) = next {
+            // An empty partition costs nothing, since the row behind it says where to go on.
+            let first = key::encode_in(partition, keys.start);
+            let Some(row) = self.rows.range(&*first..)?.next() else {
+                break;
+            };
+            let found = Partition::of_bytes(row?.0.value())?;
+            if found == partition {
+                let mut rows = self.range(partition, keys)?;
+                if let Some(first) = rows.next() {
+                    partitions.push((first?, rows));
+                }
+                next = partition.next();
+            } else {
+                next = Some(found);
+            }
+        }
+        Ok(Box::new(iter::from_fn(move || next_task(&mut partitions))))
+    }
+
+    fn range(&self, partition: Partition, keys: &Range<&Key>) -> Result<Found<'_>> {
+        let first = key::encode_in(partition, keys.start);
+        let end = key::encode_in(partition, keys.end);
+        let rows = self.rows.range(&*first..&*end)?;
+        Ok(Box::new(rows.map(|row| {
             let (key, row) = row?;
             Ok((key::decode(key.value())?, decode_row(row.value())?))
-        }))
+        })))
     }
 
     pub(crate) fn all(&self) -> Result<OwnedRange<Bytes, Bytes>> {
         Ok(self.rows.range_owned(..)?)
+    }
+}
+
+/// Takes the first of all tasks. Each partition comes with its own first one and those behind it.
+fn next_task(partitions: &mut Vec<((Key, Row), Found<'_>)>) -> Option<Result<(Key, Row)>> {
+    let firsts = partitions.iter().enumerate();
+    let (place, _) = firsts.min_by(|(_, (a, _)), (_, (b, _))| a.0.cmp(&b.0))?;
+    let (first, rows) = &mut partitions[place];
+    match rows.next() {
+        Some(Ok(next)) => Some(Ok(mem::replace(first, next))),
+        Some(Err(error)) => Some(Err(error)),
+        None => Some(Ok(partitions.swap_remove(place).0)),
     }
 }
 

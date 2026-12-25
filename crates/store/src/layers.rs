@@ -11,8 +11,7 @@ use std::sync::Arc;
 use colossal_core::{Key, Row, Rows, WaitOn, merge};
 
 use crate::Result;
-use crate::database::View;
-use crate::partition::Partition;
+use crate::database::{Found, View};
 
 type Scan<'a> = Box<dyn Iterator<Item = io::Result<(Key, Row)>> + 'a>;
 
@@ -96,11 +95,7 @@ impl Layers {
         }
     }
 
-    fn merge<'a>(
-        &'a self,
-        saved: impl Iterator<Item = Result<(Key, Row)>> + 'a,
-        keys: Range<&Key>,
-    ) -> Scan<'a> {
+    fn merge<'a>(&'a self, saved: Found<'a>, keys: Range<&Key>) -> Scan<'a> {
         let saved = saved.map(|row| row.map_err(io::Error::from));
         let recent = self.recent.scan(keys.clone());
         match &self.writing {
@@ -109,7 +104,7 @@ impl Layers {
         }
     }
 
-    /// The tasks of all partitions in one order.
+    /// Goes over what is done only once.
     fn scan_tasks(&self, keys: &Range<&Key>) -> Result<Scan<'_>> {
         let mut done = self.done.borrow_mut();
         let is_known = done.contains(keys.start);
@@ -117,26 +112,8 @@ impl Layers {
         if start >= *keys.end {
             return Ok(Box::new(iter::empty()));
         }
-        let mut partitions = Vec::new();
-        for partition in Partition::all() {
-            let mut rows = self.saved.range(partition, &(&start..keys.end))?;
-            if let Some(first) = rows.next() {
-                partitions.push((first?, rows));
-            }
-        }
-        let saved = iter::from_fn(move || {
-            let firsts = partitions.iter().enumerate();
-            let (first, _) = firsts.min_by(|(_, (a, _)), (_, (b, _))| a.0.cmp(&b.0))?;
-            match partitions[first].1.next() {
-                Some(Ok(next)) => {
-                    let row = std::mem::replace(&mut partitions[first].0, next);
-                    Some(Ok(row))
-                }
-                Some(Err(error)) => Some(Err(error)),
-                None => Some(Ok(partitions.swap_remove(first).0)),
-            }
-        });
-        let mut rows = self.merge(saved, &start..keys.end).peekable();
+        let keys = &start..keys.end;
+        let mut rows = self.merge(self.saved.scan(&keys)?, keys.clone()).peekable();
         let first = match rows.peek() {
             Some(Ok((key, _))) => key,
             Some(Err(_)) => return Ok(Box::new(rows)),
@@ -164,7 +141,7 @@ impl Rows for Layers {
         let rows = if matches!(keys.start, Key::Task(_)) {
             self.scan_tasks(&keys)
         } else {
-            let saved = self.saved.range(Partition::of_key(keys.start), &keys);
+            let saved = self.saved.scan(&keys);
             saved.map(|saved| self.merge(saved, keys))
         };
         rows.unwrap_or_else(|error| Box::new(iter::once(Err(error.into()))))
