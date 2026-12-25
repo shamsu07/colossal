@@ -60,7 +60,8 @@ impl Loaded {
         // SAFETY: these are the bytes of the memory that was just made, which nothing refers to yet.
         // They are whole pages that wasmtime mapped for this memory alone, since `Code::load` gave
         // the engine no other kind. What takes their place can be read and written as they could.
-        // It goes when wasmtime unmaps the memory, and a write to it never reaches the file.
+        // It goes when wasmtime unmaps the memory. A write to it never reaches the file, and nobody
+        // writes to the file, as `Start` says.
         let mapped = unsafe {
             mmap(
                 place,
@@ -93,13 +94,18 @@ mod tests {
     use crate::Code;
 
     fn loaded() -> Loaded {
-        let wasm = wat::parse_str("(module)").unwrap();
-        let compiled = Engine::default().precompile_module(&wasm).unwrap();
+        with(Config::new())
+    }
+
+    fn with(config: Config) -> Loaded {
+        let mut compiler = config.clone();
+        let compiler = Engine::new(compiler.signals_based_traps(true)).unwrap();
+        let compiled = compiler.precompile_module(b"\0asm\x01\0\0\0").unwrap();
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(&compiled).unwrap();
         let hash = Sha256::digest(&compiled).into();
         let code = Code::open(file.path(), hash).unwrap();
-        code.load(Config::new()).unwrap()
+        code.load(config).unwrap()
     }
 
     fn file(bytes: &[u8]) -> File {
@@ -147,6 +153,21 @@ mod tests {
             assert!(is_all(added, 0));
             added.fill(9);
         }
+    }
+
+    #[test]
+    fn a_memory_is_mapped_whatever_the_settings_are() {
+        let mut heap = Config::new();
+        heap.signals_based_traps(false)
+            .memory_guard_size(0)
+            .memory_reservation(0)
+            .memory_init_cow(false);
+        let loaded = with(heap);
+        let file = file(&vec![7; PAGE]);
+        let start = Start::open(file.as_fd()).unwrap();
+        let mut store = Store::new(loaded.module().engine(), ());
+        let memory = loaded.memory(&mut store, start).unwrap();
+        assert!(is_all(memory.data(&store), 7));
     }
 
     #[test]

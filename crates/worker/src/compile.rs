@@ -36,7 +36,6 @@ struct Parts {
 fn split(engine: &[u8]) -> Result<Parts> {
     let mut code = Module::new();
     let mut memory = Vec::new();
-    let mut size = None;
     for payload in Parser::new(0).parse_all(engine) {
         let payload = payload?;
         match &payload {
@@ -50,8 +49,8 @@ fn split(engine: &[u8]) -> Result<Parts> {
             Payload::DataCountSection { .. } | Payload::StartSection { .. } => continue,
             Payload::ImportSection(imports) => {
                 for import in imports.clone().into_imports() {
-                    if let wasmparser::TypeRef::Memory(memory) = import?.ty {
-                        size = Some(usize::try_from(memory.initial)? * 65536);
+                    if let wasmparser::TypeRef::Memory(ty) = import?.ty {
+                        memory = vec![0; usize::try_from(ty.initial)? * 65536];
                     }
                 }
             }
@@ -62,18 +61,16 @@ fn split(engine: &[u8]) -> Result<Parts> {
             code.section(&RawSection { id, data });
         }
     }
-    let size = size.ok_or_else(|| format_err!("the engine imports no memory"))?;
-    if memory.len() > size {
-        bail!("the engine has data outside of its memory");
+    if memory.is_empty() {
+        bail!("the engine imports no memory");
     }
-    memory.resize(size, 0);
     Ok(Parts {
         code: code.finish(),
         memory,
     })
 }
 
-fn put(memory: &mut Vec<u8>, kind: &DataKind<'_>, data: &[u8]) -> Result<()> {
+fn put(memory: &mut [u8], kind: &DataKind<'_>, data: &[u8]) -> Result<()> {
     let DataKind::Active { offset_expr, .. } = kind else {
         bail!("the engine has data that isn't loaded at the start");
     };
@@ -81,11 +78,10 @@ fn put(memory: &mut Vec<u8>, kind: &DataKind<'_>, data: &[u8]) -> Result<()> {
         bail!("the engine has data without a fixed place");
     };
     let start = usize::try_from(value)?;
-    let end = start + data.len();
-    if memory.len() < end {
-        memory.resize(end, 0);
-    }
-    memory[start..end].copy_from_slice(data);
+    memory
+        .get_mut(start..start + data.len())
+        .ok_or_else(|| format_err!("the engine has data outside of its memory"))?
+        .copy_from_slice(data);
     Ok(())
 }
 
@@ -100,6 +96,20 @@ mod tests {
                     local.get 0 local.get 1 {sum}))"#
         );
         compile(&wat::parse_str(engine).unwrap()).is_ok()
+    }
+
+    #[test]
+    fn a_blank_start_is_the_whole_memory_of_the_engine() {
+        let blank = |engine: &str| {
+            let compiled = compile(&wat::parse_str(engine).unwrap());
+            compiled.ok().map(|compiled| compiled.blank)
+        };
+        let mut memory = vec![0; 2 * 65536];
+        memory[65536..65538].copy_from_slice(b"ab");
+        let begins = r#"(module (import "env" "memory" (memory 2)) (data (i32.const"#;
+        assert_eq!(blank(&format!(r#"{begins} 65536) "ab"))"#)), Some(memory));
+        assert_eq!(blank(&format!(r#"{begins} 131071) "ab"))"#)), None);
+        assert_eq!(blank("(module (memory 2))"), None);
     }
 
     #[test]

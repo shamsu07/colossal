@@ -192,3 +192,16 @@ fn a_start_that_is_damaged_ends_only_its_own_workers() {
         ran(world.step(1, turn(&[], &["c"])));
     }
 }
+
+/// On macOS a locked worker can't even ask for the size of such a file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_cannot_be_mapped_ends_its_worker() {
+    let mut world = World::new(1);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(65536).unwrap();
+    let unreadable = File::options().write(true).open(file.path()).unwrap();
+    let start = Start::new(unreadable, Digest([1; 32]));
+    let end = world.run(job(1, &start, turn(&[], &["c"]))).end;
+    assert!(matches!(end, End::Crashed(Crash::Died(_))), "{end:?}");
+}
