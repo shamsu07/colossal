@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use colossal_core::testing::Dice;
-use colossal_core::{Evidence, GatewayId, Time};
+use colossal_core::{Attempt, Evidence, GatewayId, Time};
 use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
 use colossal_store::Memory;
 use colossal_store::faults::SimulatedDisk;
@@ -34,6 +34,10 @@ pub(crate) struct Machine {
     gateways: Gateways,
     /// Those that died, and a caller may not know it yet.
     dead: Vec<GatewayId>,
+    /// The attempts whose end the node has heard of.
+    settled: BTreeSet<Attempt>,
+    /// Whether its power fails in the middle of something soon.
+    is_failing: bool,
 }
 
 pub(crate) enum Life {
@@ -76,6 +80,8 @@ impl Machine {
             jobs: Vec::new(),
             gateways: Gateways::default(),
             dead: Vec::new(),
+            settled: BTreeSet::new(),
+            is_failing: false,
         }
     }
 
@@ -99,13 +105,21 @@ impl Machine {
             bytes.copy_from_slice(&shared.dice.roll(u64::MAX).to_be_bytes());
         }
         let config = self.config.clone();
-        let mut node = Node::open_simulated(self.directory.path(), &self.disk, config).unwrap();
+        let node = Node::open_simulated(self.directory.path(), &self.disk, config);
+        let mut node = match node {
+            Ok(node) => node,
+            Err(error) => {
+                assert!(self.is_failing, "it doesn't open: {error}");
+                return self.stop(End::PowerCut, shared.now, shared);
+            }
+        };
         node.set_time(self.clock(shared.now));
         shared.truth.compare(node.rows(), node.applied());
         self.life = Life::Runs(Box::new(node));
     }
 
     pub(crate) fn stop(&mut self, end: End, until: u64, shared: &mut Shared) {
+        let end = if self.is_failing { End::PowerCut } else { end };
         let dice = &mut shared.dice;
         for (_, chore) in mem::take(&mut self.chores) {
             match (end, dice.roll(3)) {
@@ -133,6 +147,8 @@ impl Machine {
         self.jobs.clear();
         self.gateways = Gateways::default();
         self.dead.clear();
+        self.settled.clear();
+        self.is_failing = false;
         shared.people.hang_up(self.id);
     }
 
@@ -201,11 +217,36 @@ impl Machine {
             .gateways
             .go_on((shared.now, clock), provider, truth, dice);
         for (attempt, evidence) in learnt {
+            if evidence != Evidence::Lost {
+                self.settled.insert(attempt);
+            }
             node.settled(attempt, evidence);
         }
         if let Err(error) = self.act(shared) {
-            panic!("a machine whose disk is fine stopped: {error}");
+            assert!(self.is_failing, "nothing was wrong, and yet: {error}");
+            let again = self.node().map(Node::take_actions);
+            assert!(matches!(again, Some(Err(Error::Stopped))), "it went on");
+            shared.note("failures");
+            self.stop(End::PowerCut, shared.now, shared);
         }
+    }
+
+    /// Has its disk fail within so many operations.
+    pub(crate) fn fail_after(&mut self, operations: u64) {
+        self.is_failing = true;
+        let cut = self.disk.operations() + operations;
+        self.disk.cut_power_after(cut);
+    }
+
+    pub(crate) fn stop_failing(&mut self, shared: &mut Shared) {
+        if self.is_failing {
+            self.stop(End::PowerCut, 0, shared);
+        }
+    }
+
+    /// Whether what became of this `once` call is known here, or may still be.
+    pub(crate) fn may_know(&self, attempt: Attempt) -> bool {
+        self.settled.contains(&attempt) || self.gateways.have(attempt)
     }
 
     fn act(&mut self, shared: &mut Shared) -> Result<(), Error> {

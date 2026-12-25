@@ -14,7 +14,7 @@ use crate::people::People;
 use crate::truth::Truth;
 
 /// How long things go wrong, in simulated milliseconds.
-const HARM: u64 = 60_000;
+const HARM: u64 = 40_000;
 
 /// How much time passes in one step, in milliseconds.
 const STEP: u64 = 10;
@@ -107,6 +107,10 @@ impl Cluster {
                 machine.start(shared);
             }
             machine.go_on(shared);
+        }
+        for attempt in shared.truth.take_lost() {
+            let is_known = machines.iter().any(|machine| machine.may_know(attempt));
+            assert!(!is_known, "{attempt:?} was given up too early");
         }
         if shared.dice.roll(5) == 0 {
             let machine = usize::try_from(shared.dice.roll(3)).unwrap();

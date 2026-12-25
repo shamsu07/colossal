@@ -23,7 +23,7 @@ impl Cluster {
         }
         let machine = usize::try_from(dice.roll(3)).unwrap();
         let until = self.shared.now + any_length(dice);
-        match dice.roll(12) {
+        match dice.roll(13) {
             0 | 1 => self.stop(machine, End::Kill, until),
             2 | 3 => self.stop(machine, End::PowerCut, until),
             4 => {
@@ -40,7 +40,8 @@ impl Cluster {
                     node.hand_over(to);
                 }
             }
-            10 => self.machines[machine].latency = dice.pick(&[5, 10, 100, 1_500]),
+            10 => self.machines[machine].fail_after(dice.roll(50)),
+            11 => self.machines[machine].latency = dice.pick(&[5, 10, 100, 1_500]),
             _ => self.machines[machine].ahead = dice.roll(5 * SECOND),
         }
     }
@@ -73,6 +74,7 @@ impl Cluster {
         for machine in &mut self.machines {
             machine.thaw_gateways();
             machine.latency = 10;
+            machine.stop_failing(&mut self.shared);
             if let Life::Down(until) = &mut machine.life {
                 *until = 0;
             }

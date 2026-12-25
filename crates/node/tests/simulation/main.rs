@@ -23,7 +23,7 @@ use cluster::Cluster;
 const SEEDS: u64 = 24;
 
 /// Without these, the seeds would prove little.
-const EXPECTED: [&str; 12] = [
+const EXPECTED: [&str; 13] = [
     "answered",
     "failed",
     "lost",
@@ -34,6 +34,7 @@ const EXPECTED: [&str; 12] = [
     "refused",
     "kills",
     "power cuts",
+    "failures",
     "Checkpoint",
     "Take",
 ];

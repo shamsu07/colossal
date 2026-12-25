@@ -74,6 +74,13 @@ impl Gateways {
         }
     }
 
+    /// Whether a gateway for `once` calls has this one under way.
+    pub(crate) fn have(&self, attempt: Attempt) -> bool {
+        let once = self.living.iter().filter(|(id, _)| id.is_some());
+        once.into_iter()
+            .any(|(_, gateway)| gateway.calls.contains_key(&attempt))
+    }
+
     pub(crate) fn freeze(&mut self, dice: &mut Dice, until: u64) {
         for gateway in self.living.values_mut() {
             if dice.roll(2) == 0 {
@@ -149,6 +156,7 @@ impl Flight {
             _ => Deed::Answers,
         };
         let payer = truth.payer(attempt);
+        assert!(!truth.is_denied(attempt), "{attempt:?} goes out after all");
         self.stage = Stage::Back(provider.submit(attempt, payer, terms, deed));
     }
 }

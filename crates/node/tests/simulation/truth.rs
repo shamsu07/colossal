@@ -3,13 +3,14 @@
 //! Every machine's records are compared with it, and it never takes one back. So a record that was
 //! lost after one machine acted on it shows up as another in its place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::rc::Rc;
 
 use colossal_core::testing::{History, State, assert_same, check, check_named_state};
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryId, Caller, Entry, Error, Evidence, Key, Part, Record,
-    RecordNumber, Refusal, Request, RequestId, Row, Rows, Task, apply,
+    RecordNumber, Refusal, Request, RequestId, Row, Rows, Sending, Task, apply,
 };
 
 /// The rows are kept for so many records back, for machines that lag behind.
@@ -24,6 +25,10 @@ pub(crate) struct Truth {
     /// The attempts that a record allowed to go out, and where their money counts.
     allowed: BTreeMap<Attempt, BoundaryId>,
     accepted: BTreeMap<(Caller, RequestId), RecordNumber>,
+    /// The attempts that were said not to have happened.
+    denied: BTreeSet<Attempt>,
+    /// The attempts of `once` calls that were said to be lost since the last look.
+    lost: Vec<Attempt>,
     /// The texts from outside, all different, with the records that brought them.
     texts: BTreeMap<Vec<u8>, RecordNumber>,
 }
@@ -45,6 +50,14 @@ impl Truth {
 
     pub(crate) fn numbers(&self) -> impl Iterator<Item = RecordNumber> {
         self.entries.keys().copied()
+    }
+
+    pub(crate) fn is_denied(&self, attempt: Attempt) -> bool {
+        self.denied.contains(&attempt)
+    }
+
+    pub(crate) fn take_lost(&mut self) -> Vec<Attempt> {
+        mem::take(&mut self.lost)
     }
 
     /// Someone heard that this record was refused. If a copy of it was accepted all the same, that
@@ -100,6 +113,13 @@ impl Truth {
             let twice = self.accepted.insert((request.caller, request.id), number);
             assert_eq!(twice, None, "{request:?} was accepted twice");
             self.texts.insert(text.to_vec(), number);
+        }
+        if let (Record::Settle { attempt, evidence }, Ok(())) = (&entry.record, &result) {
+            match evidence {
+                Evidence::Lost if is_once(&before, *attempt) => self.lost.push(*attempt),
+                Evidence::NotDone { .. } => drop(self.denied.insert(*attempt)),
+                Evidence::Lost | Evidence::Answered { .. } | Evidence::Failed { .. } => {}
+            }
         }
         check(&after);
         self.history.note(&before, &after);
@@ -209,6 +229,12 @@ pub(crate) fn request(record: &Record) -> Option<(&Request, &[u8])> {
         Record::Message { request, text, .. } => Some((request, text)),
         _ => None,
     }
+}
+
+fn is_once(state: &State, attempt: Attempt) -> bool {
+    let part = Part::Call(attempt.call.effect);
+    let call = state.get(&Key::Agent(attempt.call.agent, part));
+    matches!(call, Some(Row::Call(call)) if call.terms.sending == Sending::Once)
 }
 
 pub(crate) fn head(state: &State, agent: AgentRef) -> &Agent {
