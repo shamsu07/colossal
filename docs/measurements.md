@@ -409,24 +409,37 @@ wasmtime 48. "New" is from handing the pool a job to its answer when a process h
 "kept" when its worker is there already. Each is the median, of 50 and of 500 runs. The agents are those
 in `engine/`, and the step only takes a message in.
 
-| | Its start | Made in | New | Kept |
-|---|---|---|---|---|
-| The engine of the tests | | | 8.8 ms | 0.03 ms |
-| One line | 2.8 MiB | 35 ms | 9.6 ms | 0.2 ms |
-| By hand, with zod | 5.5 MiB | 52 ms | 10.0 ms | 0.5 ms |
-| Vercel AI SDK | 10.9 MiB | 96 ms | 10.4 ms | 0.8 ms |
-| Anthropic SDK | 12.9 MiB | 107 ms | 11.3 ms | 1.6 ms |
-| LangGraph.js | 26.0 MiB | 221 ms | 14.8 ms | 4.1 ms |
-| OpenAI Agents SDK | 29.1 MiB | 288 ms | 14.4 ms | 2.5 ms |
-| Deep research | 133 MiB | 1.0 s | 26.4 ms | 13.2 ms |
+The Linux machine is an AWS m7i-flex.large with 2 vCPUs and 8 GB: x86-64, Ubuntu 24.04, kernel 7.0, glibc 2.39.
+It was measured when each step still copied its start.
 
-- **A new worker is slow here because of macOS:** `sandbox-exec` takes 5.5 ms to start even
+| | Its start | Made in | Mac, new | Mac, kept | Linux, new | Linux, kept |
+|---|---|---|---|---|---|---|
+| The engine of the tests | | | 9.2 ms | 0.03 ms | 0.98 ms | 0.05 ms |
+| One line | 2.8 MiB | 35 ms | 9.8 ms | 0.14 ms | 2.34 ms | 1.07 ms |
+| By hand, with zod | 5.5 MiB | 52 ms | 10.2 ms | 0.33 ms | 3.79 ms | 2.40 ms |
+| Vercel AI SDK | 10.9 MiB | 96 ms | 10.0 ms | 0.38 ms | 5.54 ms | 4.08 ms |
+| Anthropic SDK | 12.9 MiB | 107 ms | 11.3 ms | 1.3 ms | 9.73 ms | 7.69 ms |
+| LangGraph.js | 26.0 MiB | 221 ms | 13.7 ms | 3.1 ms | 19.77 ms | 17.69 ms |
+| OpenAI Agents SDK | 29.1 MiB | 288 ms | 10.2 ms | 0.41 ms | 14.56 ms | 13.01 ms |
+| Deep research | 133 MiB | 1.0 s | 11.7 ms | 0.93 ms | 67.70 ms | 65.67 ms |
+
+- **Steps share the pages of their start** and copy only those that they write to. This is what that brought in a
+  kept worker, on Linux 7.0 (arm64) in a virtual machine on the Mac. Both ways took turns, three times each, and
+  this is the middle one:
+
+  | | One line | zod | AI SDK | Anthropic | LangGraph.js | OpenAI | Deep research |
+  |---|---|---|---|---|---|---|---|
+  | All copied | 0.38 ms | 0.65 ms | 1.25 ms | 2.27 ms | 4.68 ms | 1.54 ms | 6.44 ms |
+  | Shared | 0.14 ms | 0.33 ms | 0.42 ms | 1.55 ms | 3.12 ms | 0.39 ms | 0.69 ms |
+
+- **What is left is touching memory for the first time, and JavaScript.** There, the first message to the one line
+  took 0.10 ms and 122 page faults, and a second one to the same program 0.01 ms. With LangGraph.js it was 3.7 ms
+  and 2.0 ms. To map all pages in advance took as long as it saved.
+- **A new worker is slow on the Mac because of macOS:** `sandbox-exec` takes 5.5 ms to start even
   `/usr/bin/true`, and the program starts twice. Linux locks a worker down without either. We stop if a start
   takes over 2 ms there.
-- **A step copies its start:** half of its time with LangGraph.js, and nearly all with Deep research. To map
-  it instead, wasmtime would have to compile what a customer made.
-- 2,000 idle workers had 2.8 MiB each in memory, counting what they share in each of them. What is a worker's own
-  was 1.5 MiB, in pages of 16 KiB. On Linux the limit is 1 MiB.
+- **2,000 idle workers** had 516 KiB each on the Linux machine, where the limit is 1 MiB. On the Mac it was 2.8 MiB,
+  counting what they share in each of them. What is a worker's own there was 1.5 MiB, in pages of 16 KiB.
 - The program is 1.7 MB on macOS and 1.3 MB on Linux (arm64, static, stripped), without the compiler.
 
 [Linux checks](linux-checks.md#the-new-worker) has the commands.

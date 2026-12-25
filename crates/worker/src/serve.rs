@@ -8,13 +8,12 @@
 use std::io;
 use std::{env, process};
 
-use colossal_loader::Code;
+use colossal_loader::{Code, Start};
 use colossal_lock::{Sandbox, lock_down};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::stdio::{stderr, stdin, stdout};
 
 use crate::engine::THREAD_STACK;
-use crate::image::MOST_MEMORY;
 use crate::program::{Machine, Outside};
 use crate::turn::{Turn, digest};
 use crate::wire::{
@@ -36,6 +35,8 @@ pub fn serve() -> io::Result<()> {
     grow_stack()?;
     let code = Code::inherited(stdout().try_clone_to_owned()?)?;
     let machine = Machine::new(code).map_err(io::Error::other)?;
+    // The lock keeps it from asking how large the file is.
+    let start = Start::open(stderr())?;
     lock_down(Sandbox::Engine {
         memory: memory.saturating_add(OVERHEAD),
     })?;
@@ -43,8 +44,8 @@ pub fn serve() -> io::Result<()> {
     let memory = usize::try_from(memory).map_err(io::Error::other)?;
     while let Some(request) = receive()? {
         let reply = match request {
-            Request::Run(turn) => run(&machine, memory, &turn),
-            Request::Load(scripts) => load(&machine, memory, &scripts),
+            Request::Run(turn) => run(&machine, start, memory, &turn),
+            Request::Load(scripts) => load(&machine, start, memory, &scripts),
             Request::State(_) => return Err(invalid("state that nobody asked for")),
         };
         send(&reply.unwrap_or_else(|error| Reply::Broke(reason(&error))))?;
@@ -91,9 +92,14 @@ impl Outside for Node {
     }
 }
 
-fn run(machine: &Machine<Node>, memory: usize, turn: &Turn) -> wasmtime_48::Result<Reply> {
+fn run(
+    machine: &Machine<Node>,
+    start: Start<'_>,
+    memory: usize,
+    turn: &Turn,
+) -> wasmtime_48::Result<Reply> {
     // The node has heard what the past logged.
-    let mut program = machine.start(stderr(), memory, Node { log_room: 0 })?;
+    let mut program = machine.start(start, memory, Node { log_room: 0 })?;
     for (step, (input, expected)) in turn.past.iter().enumerate() {
         let outcomes = program.step(input)?;
         if digest(&outcomes) != *expected {
@@ -104,14 +110,19 @@ fn run(machine: &Machine<Node>, memory: usize, turn: &Turn) -> wasmtime_48::Resu
     Ok(Reply::Ran(program.step(&turn.next)?))
 }
 
-fn load(machine: &Machine<Node>, memory: usize, scripts: &[String]) -> wasmtime_48::Result<Reply> {
+fn load(
+    machine: &Machine<Node>,
+    start: Start<'_>,
+    memory: usize,
+    scripts: &[String],
+) -> wasmtime_48::Result<Reply> {
     let node = Node { log_room: LOG_ROOM };
-    let mut program = machine.start(stderr(), memory, node)?;
+    let mut program = machine.start(start, memory, node)?;
     program.load(scripts)?;
-    if program.memory().len() > MOST_MEMORY {
+    if program.memory().len() > MAX_START {
         return Err(invalid("a start of over 256 MB").into());
     }
-    Ok(Reply::Loaded(program.save()))
+    Ok(Reply::Loaded(program.memory().to_vec()))
 }
 
 /// What went wrong, without the engine's own functions that were running.

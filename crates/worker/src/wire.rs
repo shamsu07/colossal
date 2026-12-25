@@ -8,15 +8,14 @@ use std::io;
 
 use colossal_core::{Digest, Seed, Time, limits};
 
-use crate::image::MOST_MEMORY;
 use crate::turn::{Input, Turn};
 
 /// A turn with all its events, or the scripts of a program.
 pub(crate) const MAX_REQUEST: usize = 64 << 20;
 /// What a step came to: 8 MB of effects, as JSON.
 pub(crate) const MAX_OUTCOME: usize = 16 << 20;
-/// All that a program may begin with, and where its parts go.
-pub(crate) const MAX_START: usize = MOST_MEMORY + (1 << 20);
+/// The most memory that a program may begin with.
+pub(crate) const MAX_START: usize = 256 << 20;
 /// A name of 256 bytes, as JSON.
 const MAX_QUESTION: usize = 4 << 10;
 /// What a step may log. A worker leaves out the rest.
@@ -257,8 +256,8 @@ fn put_input(body: &mut Vec<u8>, input: &Input) {
     put_texts(body, &input.events);
 }
 
-/// Takes apart what came from a process or a file that may lie.
-pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
+/// Takes apart what came from a process that may lie.
+struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn bytes(&mut self, len: usize) -> io::Result<&'a [u8]> {
@@ -273,12 +272,8 @@ impl<'a> Reader<'a> {
         Ok(*bytes)
     }
 
-    pub(crate) fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
-
-    pub(crate) fn length(&mut self) -> io::Result<usize> {
-        usize::try_from(self.u32()?).map_err(io::Error::other)
+    fn length(&mut self) -> io::Result<usize> {
+        usize::try_from(u32::from_le_bytes(self.array()?)).map_err(io::Error::other)
     }
 
     /// Empty texts take many times the room of their frame, so there may be only so many.

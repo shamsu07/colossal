@@ -4,19 +4,17 @@
 //! A worker runs programs with this, and so does the rig in `engine/`, in its own process. Nothing
 //! here locks that process down, so a node never runs a customer's program with it.
 
-use std::os::fd::BorrowedFd;
 use std::{fmt, io};
 
-use colossal_loader::Code;
+use colossal_loader::{Code, Loaded, Start};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use wasmtime_48::{
-    Caller, Engine, Extern, Instance, Linker, Memory, MemoryType, Module, Result, Store,
-    StoreLimits, StoreLimitsBuilder, TypedFunc, bail, format_err,
+    Caller, Extern, Instance, Linker, Memory, Result, Store, StoreLimits, StoreLimitsBuilder,
+    TypedFunc, bail, format_err,
 };
 
 use crate::engine::config;
-use crate::image::{self, Image};
 use crate::turn::Input;
 use crate::wire::{MAX_OUTCOME, texts_size};
 
@@ -32,8 +30,7 @@ pub trait Outside: 'static {
 /// The engine's code, ready to run programs. The stack of a thread that runs them has to have
 /// [`THREAD_STACK`](crate::THREAD_STACK) bytes.
 pub struct Machine<O> {
-    engine: Engine,
-    code: Module,
+    engine: Loaded,
     linker: Linker<Host<O>>,
 }
 
@@ -56,8 +53,8 @@ struct Host<O> {
 
 impl<O: Outside> Machine<O> {
     pub fn new(code: Code) -> Result<Self> {
-        let engine = Engine::new(&config())?;
-        let mut linker = Linker::new(&engine);
+        let engine = code.load(config())?;
+        let mut linker = Linker::new(engine.module().engine());
         linker.func_wrap("rt", "now", |caller: Caller<'_, Host<O>>| {
             caller.data().time
         })?;
@@ -65,20 +62,13 @@ impl<O: Outside> Machine<O> {
         linker.func_wrap("rt", "read", read)?;
         linker.func_wrap("rt", "log", log)?;
         linker.func_wrap("rt", "fail", fail)?;
-        Ok(Self {
-            code: code.load(&engine)?,
-            engine,
-            linker,
-        })
+        Ok(Self { engine, linker })
     }
 
-    /// A new program that begins from the start in this file, and may have so many bytes of memory
-    /// on top of it.
-    pub fn start(&self, start: BorrowedFd<'_>, memory: usize, outside: O) -> Result<Program<O>> {
-        let image = Image::open(start)?;
-        let ty = MemoryType::new(image.pages, None);
-        let begins_with = usize::try_from(ty.minimum() * ty.page_size())?;
-        let most = begins_with.saturating_add(memory);
+    /// A new program that begins from this start, and may have so many bytes of memory on top of
+    /// it.
+    pub fn start(&self, start: Start<'_>, memory: usize, outside: O) -> Result<Program<O>> {
+        let most = start.size().saturating_add(memory);
         let host = Host {
             outside,
             limits: StoreLimitsBuilder::new().memory_size(most).build(),
@@ -86,13 +76,13 @@ impl<O: Outside> Machine<O> {
             random: ChaCha20Rng::from_seed([0; 32]),
             unread: None,
         };
-        let mut store = Store::new(&self.engine, host);
+        let code = self.engine.module();
+        let mut store = Store::new(code.engine(), host);
         store.limiter(|host| &mut host.limits);
-        let memory = Memory::new(&mut store, ty)?;
-        image.copy_to(memory.data_mut(&mut store))?;
+        let memory = self.engine.memory(&mut store, start)?;
         let mut linker = self.linker.clone();
         linker.define(&store, "env", "memory", memory)?;
-        let instance = linker.instantiate(&mut store, &self.code)?;
+        let instance = linker.instantiate(&mut store, code)?;
         Ok(Program {
             alloc: instance.get_typed_func(&mut store, "alloc")?,
             store,
@@ -157,13 +147,9 @@ impl<O: Outside> Program<O> {
         Ok(outcomes)
     }
 
+    /// The memory as it is now. A file with these bytes is a start for other programs.
     pub fn memory(&self) -> &[u8] {
         self.memory.data(&self.store)
-    }
-
-    /// Writes down the memory as it is now, for other programs to begin from.
-    pub fn save(&self) -> Vec<u8> {
-        image::save(self.memory(), 0)
     }
 
     fn put(&mut self, text: &str) -> Result<(u32, u32)> {

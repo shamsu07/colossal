@@ -10,7 +10,6 @@
 //! there runs [`Program`]s without a worker, to look into them.
 
 mod engine;
-mod image;
 mod outcome;
 mod pool;
 mod program;

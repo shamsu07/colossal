@@ -92,13 +92,14 @@ impl Engine {
         program
             .load(&scripts)
             .map_err(|error| error.root_cause().to_string())?;
-        Ok(program.save())
+        Ok(program.memory().to_vec())
     }
 
     pub(crate) fn run(&self, start: &Start, state: State) -> Result<Program> {
         let log = Vec::new();
         let host = Host { state, log };
-        let program = self.machine.start(start.0.as_fd(), MAX_MEMORY, host)?;
+        let start = colossal_loader::Start::open(start.0.as_fd())?;
+        let program = self.machine.start(start, MAX_MEMORY, host)?;
         Ok(Program(program))
     }
 }

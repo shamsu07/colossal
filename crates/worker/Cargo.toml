@@ -18,11 +18,6 @@ path = "src/main.rs"
 name = "taken"
 harness = false
 
-# Its program also is the process that tries to get out.
-[[test]]
-name = "locked"
-harness = false
-
 [features]
 # Compiles the engine. A worker is built without it, so that it is small and starts fast.
 compiler = ["wasmtime-48/cranelift", "dep:wasm-encoder", "dep:wasmparser"]

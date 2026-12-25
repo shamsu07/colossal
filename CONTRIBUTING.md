@@ -50,7 +50,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
-| `colossal-loader`, in `crates/loader` | Loading the engine's compiled code, once its hash is right. |
+| `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
@@ -127,8 +127,8 @@ We avoid, until a real need shows up:
   waits, and a node syncs its journal on a few writer threads and its checkpoints on another, so
   that its loop and other commits go on meanwhile.
 - Macros where a function works.
-- `unsafe` in the host's crates, where it is forbidden. The one exception is the call in `crates/loader`
-  that loads compiled code. Guests use it only at the FFI boundary.
+- `unsafe` in the host's crates, where it is forbidden. The one exception is `crates/loader`, with a call that
+  maps compiled code and one that maps a program's memory. Guests use it only at the FFI boundary.
 
 ## Rust conventions
 
