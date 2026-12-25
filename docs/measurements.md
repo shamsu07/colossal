@@ -376,6 +376,9 @@ ranges are three runs.
 | Steps that take ten messages | 31,000–32,000 | 0.5 µs | 7.2–7.6 µs | 23.1–24.3 µs | 14.1–15.0 µs |
 | Requests forgotten after an hour | 361,000, in one run | | | 2.3 µs | |
 
+On an AWS `m7i-flex.large` (2 vCPUs, x86-64, Linux 7.0) one run did 45,000 messages alone a second, 22,000 with the
+step that each sets off, and 12,000 steps that take ten messages.
+
 - **Applying is mostly looking up rows.** In a profile of messages with their steps, 28% of it read
   rows, half of that from redb. 14% put changed rows into the tree in memory, 12% deleted rows, and
   9% went through ranges of them. Comparing keys, spread over all of these, was 22%.

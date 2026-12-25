@@ -147,7 +147,8 @@ order matters. We ran 300 turns in plain JavaScript with up to eight calls open 
 limits, and answered their 37,232 events in random order (m, Mac). Handed back in the saved order, every request and
 every byte of memory came out the same. Handed back by call number, all 300 turns came out different. Then we ran four
 frameworks and five agents that strangers wrote, 16,300 turns with up to 34 calls open, and nothing differed either
-(m, Mac; [the rig](../../engine/README.md#what-the-rig-found) has the numbers). Linux isn't measured yet.
+(m, Mac; [the rig](../../engine/README.md#what-the-rig-found) has the numbers). On Linux with an Intel processor, 40
+turns of each agent came to the same outcomes as on the Mac (m), so machines can be mixed.
 
 **What is kept.** For good: the named state, until the agent or its boundary is deleted. While a turn is open: its
 events, answers, times, seeds, what the code was shown of its limits, its unfinished writes, and what it waits for.
@@ -771,7 +772,6 @@ upgrades that happen by themselves, a chart for Kubernetes, a second region.
 
 **Not known yet**
 
-- Whether turns run again exactly on Linux and on Intel's processors too. On a Mac they do (3.1).
 - How long customers' own code takes. Our loads assume 1 ms a step, a guess; section 5 uses measured frameworks.
 - How we do on more than two processors, on fast local disks, and with real providers' limits on open connections.
 - Our two factors: 1.5 for a full machine and 0.3 ms for ourselves. Both could be off by half.
