@@ -286,6 +286,28 @@ fn a_call_that_may_repeat_goes_out_again_under_the_next_leader() {
 }
 
 #[test]
+fn a_call_whose_wait_ends_in_the_tick_that_would_repeat_it_is_settled() {
+    let mut desk = Desk::new(thinker).with_agent("a");
+    desk.run_step();
+    let attempt = desk.take_call().attempt;
+    let evidence = Evidence::Failed {
+        cost: Money::ZERO,
+        pause: Millis(60_000),
+    };
+    desk.work.settled(attempt, evidence);
+    desk.apply_proposed();
+    desk.time = desk.time.after(REQUEST);
+    desk.apply_proposed();
+    let actions = desk.work.take_actions();
+    assert!(actions.is_empty(), "nothing goes out: {actions:?}");
+    let second = Attempt {
+        number: 2,
+        ..attempt
+    };
+    assert_eq!(desk.call_state(second), None);
+}
+
+#[test]
 fn a_call_that_may_not_repeat_is_lost_only_when_its_gateway_is_gone() {
     let mut desk = Desk::new(booker).with_agent("a");
     desk.run_step();

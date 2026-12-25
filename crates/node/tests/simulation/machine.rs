@@ -1,0 +1,314 @@
+//! A machine: a node with its disk, workers and gateways, and what they have under way.
+
+use std::collections::BTreeSet;
+use std::mem;
+
+use colossal_core::testing::Dice;
+use colossal_core::{Evidence, GatewayId, Time};
+use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
+use colossal_store::Memory;
+use colossal_store::faults::SimulatedDisk;
+use tempfile::TempDir;
+
+use crate::agents::{self, CALM};
+use crate::cluster::Shared;
+use crate::gateways::Gateways;
+use crate::people;
+
+const WORKERS: usize = 3;
+const WRITERS: usize = 3;
+
+pub(crate) struct Machine {
+    pub(crate) id: NodeId,
+    config: Config,
+    directory: TempDir,
+    disk: SimulatedDisk,
+    pub(crate) life: Life,
+    /// How far its clock is ahead, in milliseconds.
+    pub(crate) ahead: u64,
+    /// How long its disk may take for one thing, in milliseconds.
+    pub(crate) latency: u64,
+    /// What its disk does, and when that is done.
+    chores: Vec<(u64, Chore)>,
+    jobs: Vec<(u64, Job)>,
+    gateways: Gateways,
+    /// Those that died, and a caller may not know it yet.
+    dead: Vec<GatewayId>,
+}
+
+pub(crate) enum Life {
+    Runs(Box<Node>),
+    /// Until then.
+    Down(u64),
+}
+
+/// How a machine stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// Its process dies. What was written stays.
+    Kill,
+    /// Its disk forgets what it wasn't told to keep.
+    PowerCut,
+}
+
+impl Machine {
+    pub(crate) fn new(id: NodeId, members: &BTreeSet<NodeId>, dice: &mut Dice) -> Self {
+        let config = Config {
+            id,
+            members: members.clone(),
+            memory: Memory {
+                changes: dice.pick(&[20_000, 100_000, 10 << 20]),
+                cache: 1 << 20,
+            },
+            log: dice.pick(&[5_000, 50_000, 1 << 20]),
+            history: None,
+            seed: [0; 32],
+        };
+        Self {
+            id,
+            config,
+            directory: TempDir::new().unwrap(),
+            disk: SimulatedDisk::default(),
+            life: Life::Down(0),
+            ahead: dice.roll(500),
+            latency: 10,
+            chores: Vec::new(),
+            jobs: Vec::new(),
+            gateways: Gateways::default(),
+            dead: Vec::new(),
+        }
+    }
+
+    pub(crate) fn node(&mut self) -> Option<&mut Node> {
+        match &mut self.life {
+            Life::Runs(node) => Some(node),
+            Life::Down(_) => None,
+        }
+    }
+
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        self.directory.path()
+    }
+
+    fn clock(&self, now: u64) -> Time {
+        Time(now + self.ahead)
+    }
+
+    pub(crate) fn start(&mut self, shared: &mut Shared) {
+        for bytes in self.config.seed.chunks_mut(8) {
+            bytes.copy_from_slice(&shared.dice.roll(u64::MAX).to_be_bytes());
+        }
+        let config = self.config.clone();
+        let mut node = Node::open_simulated(self.directory.path(), &self.disk, config).unwrap();
+        node.set_time(self.clock(shared.now));
+        shared.truth.compare(node.rows(), node.applied());
+        self.life = Life::Runs(Box::new(node));
+    }
+
+    pub(crate) fn stop(&mut self, end: End, until: u64, shared: &mut Shared) {
+        let dice = &mut shared.dice;
+        for (_, chore) in mem::take(&mut self.chores) {
+            match (end, dice.roll(3)) {
+                (_, 0) => {}
+                (End::Kill, _) => drop(chore.run()),
+                (End::PowerCut, 1) if chore.is_batch() => {
+                    chore.lose_power(|| dice.roll(2) == 0).unwrap();
+                }
+                (End::PowerCut, _) => {
+                    // The disk may stop in the middle of it.
+                    let cut = self.disk.operations() + dice.roll(20);
+                    self.disk.cut_power_after(cut);
+                    drop(chore.run());
+                }
+            }
+        }
+        self.life = Life::Down(until);
+        if end == End::PowerCut {
+            self.disk = self.disk.after_power_cut(dice.roll(u64::MAX));
+        }
+        shared.note(match end {
+            End::Kill => "kills",
+            End::PowerCut => "power cuts",
+        });
+        self.jobs.clear();
+        self.gateways = Gateways::default();
+        self.dead.clear();
+        shared.people.hang_up(self.id);
+    }
+
+    pub(crate) fn receive(&mut self, from: NodeId, message: Message) {
+        if let Some(node) = self.node() {
+            node.receive(from, message);
+        }
+    }
+
+    pub(crate) fn freeze_gateways(&mut self, until: u64, dice: &mut Dice) {
+        self.gateways.freeze(dice, until);
+    }
+
+    pub(crate) fn thaw_gateways(&mut self) {
+        self.gateways.thaw();
+    }
+
+    pub(crate) fn kill_gateway(&mut self, dice: &mut Dice) {
+        let Life::Runs(node) = &mut self.life else {
+            return;
+        };
+        match self.gateways.kill(dice) {
+            Some((Some(id), _)) => {
+                self.dead.push(id);
+                node.gateway_ended(id);
+            }
+            Some((None, lost)) => {
+                for attempt in lost {
+                    node.settled(attempt, Evidence::Lost);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Does all that is due by now, and what comes of it.
+    pub(crate) fn go_on(&mut self, shared: &mut Shared) {
+        let clock = self.clock(shared.now);
+        let Life::Runs(node) = &mut self.life else {
+            return;
+        };
+        node.set_time(clock);
+        if (shared.now + u64::from(self.id.0) * 30).is_multiple_of(100) {
+            node.tick();
+        }
+        for (_, chore) in self.chores.extract_if(.., |(at, _)| *at <= shared.now) {
+            node.did(chore.run());
+        }
+        for (_, job) in self.jobs.extract_if(.., |(at, _)| *at <= shared.now) {
+            let ran = match shared.dice.roll(200) {
+                _ if shared.is_calm => agents::run(&job.run),
+                0 => Ran::Crashed,
+                1 => Ran::Diverged,
+                2..8 => Ran::NotRun,
+                _ => agents::run(&job.run),
+            };
+            node.ran(job.id, ran);
+        }
+        let Shared {
+            dice,
+            truth,
+            provider,
+            ..
+        } = shared;
+        let learnt = self
+            .gateways
+            .go_on((shared.now, clock), provider, truth, dice);
+        for (attempt, evidence) in learnt {
+            node.settled(attempt, evidence);
+        }
+        if let Err(error) = self.act(shared) {
+            panic!("a machine whose disk is fine stopped: {error}");
+        }
+    }
+
+    fn act(&mut self, shared: &mut Shared) -> Result<(), Error> {
+        let Life::Runs(node) = &mut self.life else {
+            return Ok(());
+        };
+        let actions = node.take_actions()?;
+        shared.truth.take(node.take_history());
+        node.check()?;
+        for action in actions {
+            self.take(action, shared);
+        }
+        let Life::Runs(node) = &mut self.life else {
+            return Ok(());
+        };
+        let end = |dice: &mut Dice, most: u64| shared.now + 1 + dice.roll(most);
+        while self.chores.iter().filter(|(_, it)| it.is_batch()).count() < WRITERS
+            && let Some(batch) = node.take_batch()?
+        {
+            let end = end(&mut shared.dice, self.latency);
+            self.chores.push((end, batch));
+        }
+        while self.jobs.len() < WORKERS
+            && let Some(job) = node.take_job()?
+        {
+            let agent = job.run.next.agent;
+            let is_same = |(_, other): &(u64, Job)| other.run.next.agent == agent;
+            assert!(!self.jobs.iter().any(is_same), "{agent} runs twice");
+            self.jobs.push((end(&mut shared.dice, 100), job));
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, action: Action, shared: &mut Shared) {
+        let Life::Runs(node) = &mut self.life else {
+            return;
+        };
+        let (now, dice) = (shared.now, &mut shared.dice);
+        match action {
+            Action::Tell(to, message) => {
+                shared.network.send((self.id, to), &message, now, dice);
+            }
+            Action::Answer(asker, answer) => {
+                shared.people.hear(asker, answer, node, &shared.truth);
+            }
+            Action::Forget(id) => self.jobs.retain(|(_, job)| job.id != id),
+            Action::Claim(attempt) => {
+                let living = self.gateways.any(dice).filter(|_| dice.roll(3) > 0);
+                let gateway = match (living, self.dead.last()) {
+                    (_, Some(dead)) if dice.roll(4) == 0 => *dead,
+                    (Some(living), _) => living,
+                    (None, _) => {
+                        let gateway = node.name_gateway();
+                        self.gateways.start(gateway);
+                        gateway
+                    }
+                };
+                node.claim(attempt, gateway);
+            }
+            Action::Call(errand) => self.gateways.send(errand, now + 1 + dice.roll(50)),
+            Action::Stop(attempt) => self.gateways.stop(attempt),
+            Action::Do(chore) => {
+                shared
+                    .seen
+                    .entry(chore.name())
+                    .and_modify(|it| *it += 1)
+                    .or_insert(1);
+                self.chores
+                    .push((now + 1 + dice.roll(5 * self.latency), chore));
+            }
+        }
+    }
+
+    /// Lets people do what waits for them, and ask for something new.
+    pub(crate) fn serve(&mut self, shared: &mut Shared) {
+        let clock = self.clock(shared.now);
+        let Life::Runs(node) = &mut self.life else {
+            return;
+        };
+        let Shared {
+            dice,
+            truth,
+            people,
+            provider,
+            ..
+        } = shared;
+        people.ask_again(self.id, node);
+        if !shared.has_begun {
+            if let Some(record) = people.begin_next() {
+                people.submit(self.id, node, record);
+            }
+            return;
+        }
+        if clock < Time(CALM)
+            && let Some(record) = people.wish(clock, truth, dice)
+        {
+            people.submit(self.id, node, record);
+        }
+        for record in people::chores(truth, provider) {
+            if shared.is_calm || dice.roll(3) == 0 {
+                people.submit(self.id, node, record);
+            }
+        }
+        people.read(self.id, node, truth);
+    }
+}

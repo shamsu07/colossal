@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use colossal_core::{Attempt, Evidence, GatewayId, Millis, Money, Rows, Task, Time, tasks};
+use colossal_core::{Attempt, Evidence, GatewayId, Rows, Task, Time, tasks};
 
 use crate::action::Action;
 use crate::ids::NodeId;
 use crate::rows;
-use crate::work::News;
+use crate::work::{NEVER_LEFT, News};
 
 #[derive(Debug)]
 pub(crate) struct Claimed {
@@ -35,12 +35,6 @@ enum State {
     /// The log doesn't have it yet.
     Settled(Evidence),
 }
-
-/// It never left.
-const NEVER_LEFT: Evidence = Evidence::Failed {
-    cost: Money::ZERO,
-    pause: Millis(0),
-};
 
 impl Claimed {
     pub(crate) fn new(machine: NodeId) -> Self {

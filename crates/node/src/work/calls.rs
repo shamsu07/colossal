@@ -2,11 +2,17 @@
 
 use std::io;
 
-use colossal_core::{Attempt, Evidence, GatewayId, Record, Rows};
+use colossal_core::{Attempt, Evidence, GatewayId, Millis, Money, Record, Rows};
 
 use super::Work;
 use crate::action::Action;
 use crate::rows;
+
+/// What became of an attempt that surely never went out.
+pub(crate) const NEVER_LEFT: Evidence = Evidence::Failed {
+    cost: Money::ZERO,
+    pause: Millis(0),
+};
 
 impl Work {
     /// An attempt that was there before this leader. If it may repeat, whoever sent it leads no
@@ -63,10 +69,15 @@ impl Work {
         Ok(())
     }
 
-    pub(super) fn stop(&mut self, attempt: Attempt) {
+    /// Nobody waits for the attempt any more. The machine of its gateway sees to a `once` call.
+    pub(super) fn stop(&mut self, rows: &dyn Rows, attempt: Attempt) -> io::Result<()> {
         if self.out.contains(&attempt) {
             self.actions.push(Action::Stop(attempt));
+        } else if rows::claimed_by(rows, attempt)?.is_none() {
+            // The tick that would have sent it again also ended its wait.
+            self.settle(attempt, NEVER_LEFT);
         }
+        Ok(())
     }
 
     /// What became of an attempt that this leader sent.

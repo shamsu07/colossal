@@ -84,7 +84,7 @@ impl Kind {
         })
     }
 
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Append(..) => "Append",
             Self::Rewrite(..) => "Rewrite",

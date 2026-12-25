@@ -3,7 +3,7 @@
 use std::mem;
 use std::path::Path;
 
-use colossal_core::Entry;
+use colossal_core::{Entry, RecordNumber};
 use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
 
@@ -26,6 +26,11 @@ impl Node {
         mem::take(&mut self.state.history)
     }
 
+    /// The last record that is applied here.
+    pub fn applied(&self) -> RecordNumber {
+        self.state.store.applied()
+    }
+
     /// Checks what always holds for a leader's work.
     pub fn check(&self) -> Result<()> {
         let work = self.lead.as_ref().and_then(|lead| lead.work.as_ref());
@@ -46,6 +51,11 @@ impl Chore {
             | Kind::Read(..)
             | Kind::Take(..) => Ok(()),
         }
+    }
+
+    /// What it is.
+    pub fn name(&self) -> &'static str {
+        self.0.name()
     }
 
     /// Whether it is a batch for the journal.

@@ -25,6 +25,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use calls::NEVER_LEFT;
 use steps::Stepping;
 
 pub(crate) struct Work {
@@ -140,7 +141,7 @@ impl Work {
                 Task::Step(agent) => self.step(agent),
                 Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
                 Task::Send(attempt) => self.send(rows, attempt)?,
-                Task::Stop(attempt) => self.stop(attempt),
+                Task::Stop(attempt) => self.stop(rows, attempt)?,
                 Task::Wake(time, _) => self.wake = self.wake.or_at(time),
             }
         }
