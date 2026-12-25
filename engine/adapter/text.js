@@ -35,9 +35,7 @@ class TextDecoder {
     const end = bytes.length - (stream ? incomplete(bytes) : 0);
     this.#rest = bytes.slice(end);
     let text = host.decode(bytes.subarray(0, end));
-    if (this.fatal && text.includes("\ufffd") && !isSame(host.encode(text), bytes.subarray(0, end))) {
-      throw new TypeError("the bytes are not UTF-8");
-    }
+    if (this.fatal && textOf(bytes.subarray(0, end)) === undefined) throw new TypeError("the bytes are not UTF-8");
     if (!this.#started && text.startsWith("\ufeff")) text = text.slice(1);
     this.#started = stream && (this.#started || end > 0);
     return text;
@@ -45,6 +43,12 @@ class TextDecoder {
 }
 
 const isSame = (left, right) => left.length === right.length && left.every((byte, at) => byte === right[at]);
+
+/// The text that these bytes are in UTF-8, if they are one.
+export function textOf(bytes) {
+  const text = host.decode(bytes);
+  return text.includes("\ufffd") && !isSame(host.encode(text), bytes) ? undefined : text;
+}
 
 export function join(chunks) {
   const all = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));

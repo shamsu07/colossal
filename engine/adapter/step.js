@@ -2,13 +2,13 @@
 //
 // The engine calls `host.step` with the event's text, runs all jobs, and calls it again without one
 // until it returns the outcome. engine/README.md describes both texts.
-import { startTurn } from "./agent.js";
-import { takeAnswer, isCallOpen } from "./calls.js";
+import { goOnWith, startTurn } from "./agent.js";
 import { takeEffects } from "./effects.js";
 import { ending, fail } from "./ending.js";
 import { host } from "./host.js";
 import { setLeft, takeShown } from "./limits.js";
-import { emitTimer, isTimerSet, runDueTimer, takeTimer } from "./timers.js";
+import { dropTimer, emitTimer, isTimerSet, runDueTimer, takeTimer } from "./timers.js";
+import { dropWaits, endWait, isWaiting } from "./waits.js";
 
 // As in Node, a rejection that nobody handles ends the program.
 const rejections = new Map();
@@ -17,11 +17,12 @@ host.onRejection = (promise, reason, isHandled) => {
   else rejections.set(promise, reason);
 };
 
-function takeEvent({ left, message, answer }) {
+function takeEvent({ left, turn, ...event }) {
   setLeft(left);
-  if (message) startTurn(message);
-  else if (answer) takeAnswer(answer);
-  else takeTimer();
+  if (turn) return startTurn(turn, event);
+  if (event.returned) return goOnWith(event);
+  const [[kind, end]] = Object.entries(event);
+  return kind === "timer" && takeTimer(end.tag) ? undefined : endWait(kind, end);
 }
 
 /// Says whether something ran.
@@ -39,14 +40,25 @@ function goOn() {
 
 function outcome() {
   if (!ending()) {
-    if (isCallOpen() || isTimerSet()) emitTimer();
+    if (isWaiting() || isTimerSet()) emitTimer();
     else fail("the program waits, but for nothing that it asked for");
   }
-  return { ...(ending() ?? { status: "open" }), effects: takeEffects(), shown: takeShown() };
+  if (ending()) {
+    dropTimer();
+    dropWaits();
+  }
+  const shown = JSON.stringify(takeShown());
+  const more = shown === undefined ? "" : `,"shown":${shown}`;
+  return `{${ending() ?? '"status":"open"'},"effects":${takeEffects()}${more}}`;
 }
 
 host.step = (text) => {
-  if (text !== undefined) takeEvent(JSON.parse(text));
-  else if (!goOn()) return JSON.stringify(outcome());
+  if (text === undefined) return goOn() ? undefined : outcome();
+  try {
+    takeEvent(JSON.parse(text));
+  } catch (error) {
+    // Such as a message that nests too deep. It is of no use to any other turn either.
+    fail(error);
+  }
   return undefined;
 };

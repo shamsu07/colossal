@@ -12,7 +12,7 @@
   ;; 0: the end of what is allocated. 4: the length of the script, which is at 1024. 8: whether
   ;; `_initialize` has run.
   (data (i32.const 0) "\00\00\02\00")
-  (data (i32.const 256) "{\"status\":\"open\",\"effects\":[{\"cancel\":{\"tag\":0}}]}")
+  (data (i32.const 256) "{\"status\":\"open\",\"effects\":[{\"cancel\":{\"ask\":0}}]}")
   (data (i32.const 512) "the engine gave up")
 
   (func (export "_initialize") (i32.store (i32.const 8) (i32.const 1)))

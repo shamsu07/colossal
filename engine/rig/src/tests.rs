@@ -4,13 +4,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use colossal_core::Name;
+use colossal_worker::{Tag, Wait};
 use serde_json::{Value, json};
 
 use crate::program::{self, Engine, Start, State};
-use crate::protocol::{Effect, Event, Outcome, Status};
+use crate::protocol::{Answer, Beginning, Effect, Event, Outcome, Status};
 use crate::services::{Plan, Services};
 use crate::trial;
-use crate::turn::{self, Beginning, Difference, Saved, Turn, Waiting};
+use crate::turn::{self, Difference, Origin, Saved, Turn, Waiting};
 use crate::world::World;
 use crate::{built, save};
 
@@ -29,22 +31,26 @@ fn adapter_tests() {
     let start = Start::new(&save(&engine, "adapter-tests").unwrap()).unwrap();
     let state = State {
         values: BTreeMap::from([("large".into(), r#"["é"]"#.into())]),
-        lists: BTreeMap::from([("talk".into(), vec!["1".into(), "2".into(), "3".into()])]),
+        lists: BTreeMap::from([
+            ("talk".into(), vec!["1".into(), "2".into(), "3".into()]),
+            ("untold".into(), vec!["7".into()]),
+        ]),
     };
-    let message = Event::Message {
-        body: json!(null),
+    let told = Beginning {
+        number: 5,
         values: BTreeMap::from([("small".into(), json!({"a": 1}))]),
         lists: BTreeMap::from([("talk".into(), 3)]),
+        complete: false,
     };
-    let beginning = Beginning {
+    let origin = Origin {
         engine: &engine,
         start: &start,
         state: &state,
+        told: &told,
     };
     let run = |waiting| {
         let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
-        let message = message.clone();
-        turn::run(beginning, message, &mut world, waiting).unwrap()
+        turn::run(origin, message(json!(null)), &mut world, waiting).unwrap()
     };
     let kept = run(Waiting::InMemory);
     let Status::Done { result } = &kept.status else {
@@ -56,13 +62,9 @@ fn adapter_tests() {
     assert!(turn::compare(&kept, &run(Waiting::ThrownAway)).is_none());
 }
 
-/// A message that starts a turn without named state.
 fn message(body: Value) -> Event {
-    Event::Message {
-        body,
-        values: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    }
+    let from = json!({"caller": "7"});
+    Event::Message { from, body }
 }
 
 /// A turn of an agent with 20 calls open at once.
@@ -74,13 +76,14 @@ fn turn(engine: &Engine) -> (Start, Turn) {
     };
     let message = message(json!({"question": "why?", "stream": false}));
     let mut world = World::new(3, Services::new(plan));
-    let beginning = Beginning {
+    let origin = Origin {
         engine,
         start: &start,
         state: &State::default(),
+        told: &Beginning::default(),
     };
     let waiting = Waiting::InMemory;
-    let turn = turn::run(beginning, message, &mut world, waiting).unwrap();
+    let turn = turn::run(origin, message, &mut world, waiting).unwrap();
     assert!(turn.most_open >= 20);
     (start, turn)
 }
@@ -171,19 +174,23 @@ fn two_runs_of_a_turn_differ_in_an_outcome_a_log_a_step_or_the_memory() {
 
 /// The turn of a small program.
 fn turn_of(program: &str) -> Turn {
+    let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
+    turn_from(program, message(json!(null)), &mut world)
+}
+
+/// `program` is what it calls `agent` with.
+fn turn_from(program: &str, event: Event, world: &mut World) -> Turn {
     let engine = engine();
     let adapter = fs::read_to_string(built("adapter.js")).unwrap();
     let script = format!("process.getBuiltinModule('colossal').agent({program})");
     let start = Start::new(&engine.save(&[&adapter, &script]).unwrap()).unwrap();
-    let message = message(json!(null));
-    let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
-    let beginning = Beginning {
+    let origin = Origin {
         engine: &engine,
         start: &start,
         state: &State::default(),
+        told: &Beginning::default(),
     };
-    let waiting = Waiting::ThrownAway;
-    turn::run(beginning, message, &mut world, waiting).unwrap()
+    turn::run(origin, event, world, Waiting::ThrownAway).unwrap()
 }
 
 fn assert_fails(program: &str, expected: &str) {
@@ -246,11 +253,61 @@ fn the_host_hears_once_of_a_timer_and_of_a_call_that_is_no_longer_wanted() {
     let effects: Vec<_> = effects
         .filter_map(|effect| match effect {
             Effect::Timer { .. } => Some("timer".to_owned()),
-            Effect::Cancel { tag } => Some(format!("cancel {tag}")),
+            Effect::Cancel(wait) => Some(format!("cancel {}", Name::from(&wait).0)),
             _ => None,
         })
         .collect();
-    assert_eq!(effects, ["timer", "timer", "cancel 3"]);
+    let cancels = [r#"cancel {"call":5}"#, r#"cancel {"timer":4}"#];
+    assert_eq!(effects, [&["timer", "timer"], &cancels[..]].concat());
+}
+
+#[test]
+fn what_has_no_name_ends_with_the_turn() {
+    let turn = turn_of(
+        "() => {
+            fetch('https://echo.example/', { colossal: { name: 'model', sending: 'once' } });
+            fetch('https://echo.example/').catch(() => {});
+        }",
+    );
+    let outcome: Outcome = serde_json::from_str(&turn.saved[0].output.outcome).unwrap();
+    let [Effect::Call(named), Effect::Call(_), Effect::Cancel(wait)] = &outcome.effects[..] else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(named.tag, Tag::Name("model".into()));
+    assert_eq!(*wait, Wait::Call(Tag::Number(1)));
+}
+
+#[test]
+fn a_turn_can_begin_with_the_end_of_an_earlier_wait() {
+    const PROGRAM: &str = "() => 'a message', ({ timer, message }) => timer?.tag ?? message.failed";
+    let begin = |event| {
+        let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
+        match turn_from(PROGRAM, event, &mut world).status {
+            Status::Done { result } => result,
+            other => panic!("{other:?}"),
+        }
+    };
+    let timer = |tag| Event::end(Wait::Timer(tag), Answer::Rang {});
+    assert_eq!(begin(timer(Tag::Name("nap".into()))), Some(json!("nap")));
+    // The program that waited for it is gone.
+    assert_eq!(begin(timer(Tag::Number(1))), None);
+}
+
+#[test]
+fn what_the_kernel_could_not_read_fails_the_turn() {
+    assert_fails(
+        "() => { const all = {}; all.all = all; return all; }",
+        "TypeError",
+    );
+    assert_fails("() => { throw '\\ud83d' }", "\u{fffd}");
+    assert_fails(
+        "() => { const all = new Error('round'); all.cause = all; throw all; }",
+        "the program threw something that can't be told",
+    );
+    let deep = [vec!["["; 100_000], vec!["]"; 100_000]].concat().concat();
+    let program = format!("() => JSON.parse('{deep}')");
+    let deep = program::thread().spawn(move || assert_fails(&program, "RangeError"));
+    deep.unwrap().join().unwrap();
 }
 
 #[test]

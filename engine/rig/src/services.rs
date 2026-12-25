@@ -92,6 +92,7 @@ fn refusal(random: &mut ChaCha20Rng) -> Answer {
         0 => {
             return Answer::Lost {
                 error: "the connection was reset".into(),
+                code: "failed",
             };
         }
         1 => (429, vec![("retry-after".into(), "2".into())]),
@@ -112,6 +113,7 @@ fn echo(call: &Call) -> Result<Answer> {
     if call.url.ends_with("/lost") {
         return Ok(Answer::Lost {
             error: "nobody is there".into(),
+            code: "failed",
         });
     }
     let Call {
@@ -119,9 +121,11 @@ fn echo(call: &Call) -> Result<Answer> {
         url,
         headers,
         body,
+        bytes,
         ..
     } = call;
-    let said = json!({"method": method, "url": url, "headers": headers, "body": body});
+    let said =
+        json!({"method": method, "url": url, "headers": headers, "body": body, "bytes": bytes});
     json_answer(&said)
 }
 

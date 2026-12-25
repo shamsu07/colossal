@@ -3,7 +3,7 @@
 use colossal_core::{Effect, Micros, Seed, Time};
 use colossal_worker::{Asked, Crash, Done, End, Input, Status, Task, Turn, digest};
 
-use crate::world::{FIRST, SECOND, World, input, job, ran, start, turn};
+use crate::world::{FIRST, SECOND, World, input, job, ran, start, tag, turn};
 
 #[test]
 fn a_step_comes_to_what_the_engine_says() {
@@ -14,7 +14,9 @@ fn a_step_comes_to_what_the_engine_says() {
     assert_eq!(ran.events, 1);
     assert_eq!(ran.digest, digest(&[FIRST.to_owned()]));
     assert_eq!(ran.outcome.status, Status::Open);
-    let cancel = Effect::Cancel { tag: "1".into() };
+    let cancel = Effect::Cancel {
+        tag: r#"{"ask":1}"#.into(),
+    };
     assert_eq!(ran.outcome.asked, [Asked::Effect(cancel)]);
 }
 
@@ -70,15 +72,8 @@ fn time_and_random_numbers_come_from_the_step() {
     assert!(seeds.iter().any(|digest| *digest != seeds[0]));
 }
 
-/// The tags of the cancels that a step asked for.
-fn tags(done: Done) -> Vec<String> {
-    let asked = ran(done).outcome.asked.into_iter();
-    asked
-        .map(|asked| match asked {
-            Asked::Effect(Effect::Cancel { tag }) => tag.0,
-            other => panic!("{other:?}"),
-        })
-        .collect()
+fn tags(done: Done) -> Vec<u64> {
+    ran(done).outcome.asked.iter().map(tag).collect()
 }
 
 #[test]
@@ -87,13 +82,13 @@ fn a_program_gets_no_more_memory_than_its_limit() {
     let mut job = job(1, &world.blank, turn(&[], &["m"; 6]));
     // What it begins with isn't counted.
     job.limits.memory = 4 << 20;
-    assert_eq!(tags(world.run(job)), ["1", "1", "1", "1", "0", "0"]);
+    assert_eq!(tags(world.run(job)), [1, 1, 1, 1, 0, 0]);
 }
 
 #[test]
 fn every_processor_makes_the_same_nan() {
     let mut world = World::new(1);
-    assert_eq!(tags(world.step(1, turn(&[], &["N"]))), ["1"]);
+    assert_eq!(tags(world.step(1, turn(&[], &["N"]))), [1]);
 }
 
 #[test]
@@ -113,7 +108,7 @@ fn a_program_reads_its_state_through_the_node() {
 #[test]
 fn only_the_new_step_logs_and_only_so_much() {
     let mut world = World::new(1);
-    let quiet = r#"{"status":"open","effects":[{"cancel":{"tag":0}}]}"#;
+    let quiet = r#"{"status":"open","effects":[{"cancel":{"ask":0}}]}"#;
     let done = world.step(1, turn(&[("w old", quiet)], &["w new", "w too"]));
     assert_eq!(done.log, ["w new", "w too"]);
 

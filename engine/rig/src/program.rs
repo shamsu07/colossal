@@ -55,6 +55,7 @@ enum Read {
         from: usize,
         to: usize,
     },
+    Length(String),
 }
 
 /// What a step came to, as the adapter wrote it, and what the program logged meanwhile.
@@ -142,6 +143,11 @@ impl Outside for Host {
                 .get(&name)
                 .and_then(|items| items.get(from..to))
                 .map(|items| format!("[{}]", items.join(","))),
+            Read::Length(name) => self
+                .state
+                .lists
+                .get(&name)
+                .map(|items| items.len().to_string()),
         })
     }
 
