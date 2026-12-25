@@ -1,9 +1,13 @@
 //! What a step gets and gives.
 
-use colossal_core::{Effect, Micros, Seed, Time};
-use colossal_worker::{Asked, Crash, Done, End, Input, Status, Task, Turn, digest};
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::FileExt;
 
-use crate::world::{FIRST, SECOND, World, input, job, ran, start, tag, turn};
+use colossal_core::{Digest, Effect, Micros, Seed, Time};
+use colossal_worker::{Asked, Crash, Done, End, Input, Start, Status, Task, Turn, digest};
+
+use crate::world::{FIRST, SECOND, World, engine, input, job, ran, start, tag, turn};
 
 #[test]
 fn a_step_comes_to_what_the_engine_says() {
@@ -162,4 +166,37 @@ fn a_step_pays_only_for_itself() {
     let long = world.step(1, turn(&[], &["b"])).ran;
     let short = world.step(1, turn(&[], &["c"])).ran;
     assert!(short.0 < long.0 / 2, "{short:?} after {long:?}");
+}
+
+/// Only the node can write to the file, so this is a disk that fails.
+#[test]
+fn a_start_that_is_damaged_ends_only_its_own_workers() {
+    let cut_short = |file: &File| file.set_len(65536).unwrap();
+    let overwritten = |file: &File| file.write_all_at(&[0xff; 4096], 0).unwrap();
+    let mut world = World::new(1);
+    for (name, damage) in [(1, cut_short as fn(&File)), (2, overwritten)] {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&engine().blank).unwrap();
+        let start = Start::new(File::open(file.path()).unwrap(), Digest([name; 32]));
+        let step = job(1, &start, turn(&[], &["c"]));
+        ran(world.run(step.clone()));
+        // Its worker has the file open.
+        damage(file.as_file());
+        let end = world.run(step).end;
+        assert!(matches!(end, End::Crashed(_)), "{name}: {end:?}");
+        ran(world.step(1, turn(&[], &["c"])));
+    }
+}
+
+/// On macOS a locked worker can't even ask for the size of such a file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_cannot_be_mapped_ends_its_worker() {
+    let mut world = World::new(1);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(65536).unwrap();
+    let unreadable = File::options().write(true).open(file.path()).unwrap();
+    let start = Start::new(unreadable, Digest([1; 32]));
+    let end = world.run(job(1, &start, turn(&[], &["c"]))).end;
+    assert!(matches!(end, End::Crashed(Crash::Died(_))), "{end:?}");
 }

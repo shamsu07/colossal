@@ -163,8 +163,9 @@ pub struct Pool {
 }
 
 impl Start {
-    /// `hash` has to be that of the file's bytes, which must not change any more. The file is
-    /// handed to workers, so it must not be open for writing.
+    /// `hash` has to be that of the file's bytes, which must not change any more: programs run from
+    /// the file itself, not from a copy. So only the node may be able to write to it. It is handed
+    /// to workers, so it must not be open for writing.
     pub fn new(file: File, hash: Digest) -> Self {
         Self {
             hash,

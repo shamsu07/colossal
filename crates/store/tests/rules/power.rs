@@ -3,13 +3,12 @@
 
 use std::cell::Cell;
 
+use colossal_core::testing::assert_same;
 use colossal_core::{Entry, RecordNumber};
 use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
 
-use crate::node::{
-    History, apply, assert_same, checkpoint, copy, history, last, open, rows_of, sums_of,
-};
+use crate::node::{History, apply, checkpoint, copy, history, last, open, rows_of, sums_of};
 
 /// What is tried for each point.
 const SEEDS: u64 = 8;
@@ -111,12 +110,34 @@ fn a_copy_that_the_log_never_heard_of_leaves_no_trace() {
     cut_everywhere(
         || follower_and_leader(first, &all),
         |_, (follower, leader)| {
-            // It is as if the power went before the log could say that it starts there.
-            std::mem::forget(copy(&leader, &follower)?);
-            Ok(())
+            // The log can't say any more that it starts there.
+            copy(&leader, &follower).map(drop)
         },
         |disk, _| assert_eq!(check_state(disk, last(first), &before), last(first)),
     );
+}
+
+/// A node may close after its log said that it starts there, and before the copy took its place.
+#[test]
+fn a_whole_copy_is_still_there_when_the_store_opens_again() {
+    let all = history(200);
+    let copied = last(&all.0);
+    let (disk, (follower, leader)) = follower_and_leader(&all.0[..80], &all.0);
+    drop(copy(&leader, &follower).unwrap());
+    drop(follower);
+    assert_eq!(check_state(&disk, copied, &all), copied);
+}
+
+#[test]
+fn a_whole_copy_goes_when_another_begins() {
+    let all = history(200).0;
+    let (disk, (follower, leader)) = follower_and_leader(&all[..80], &all);
+    drop(copy(&leader, &follower).unwrap());
+    assert_eq!(disk.files(), 2);
+    let incoming = follower.receive().unwrap();
+    assert_eq!(disk.files(), 2, "the state and the new copy");
+    drop(incoming);
+    assert_eq!(disk.files(), 1);
 }
 
 #[test]

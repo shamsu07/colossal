@@ -98,7 +98,7 @@ pub struct Incoming {
     // These two are closed before their file goes.
     transaction: WriteTransaction,
     database: Database,
-    file: Unplaced,
+    file: Half,
     log: u128,
     last_key: Vec<u8>,
     sums: Sums,
@@ -114,10 +114,8 @@ pub enum Received {
 impl Incoming {
     pub(crate) fn new(disk: Arc<dyn Disk>, log: u128, memory: Memory) -> Result<Self> {
         disk.remove(Name::Half)?;
-        let file = Unplaced {
-            disk,
-            name: Some(Name::Half),
-        };
+        disk.remove(Name::Whole)?;
+        let file = Half { disk };
         let database = file.disk.open(Name::Half, &builder(memory.cache))?;
         let transaction = database.begin_write()?;
         drop(database::rows(&transaction)?);
@@ -178,17 +176,19 @@ impl Incoming {
         };
         database::finish(self.transaction, position, &self.sums)?;
         self.database.close()?;
-        let mut file = self.file;
-        file.rename(Name::Whole)?;
-        Ok(Whole { file, record })
+        let disk = self.file.disk.clone();
+        disk.rename(Name::Half, Name::Whole)?;
+        disk.sync()?;
+        Ok(Whole { disk, record })
     }
 }
 
-/// A copy that is all here and durable, but not yet the state. It goes when this is dropped, or at
-/// the next start if the log doesn't say that it starts after its record.
+/// A copy that is all here and durable, but not yet the state. Its file outlives this, since the log
+/// may say already that it starts after its record. It goes at the next start if the log doesn't, or
+/// when another copy begins.
 #[derive(Debug)]
 pub struct Whole {
-    file: Unplaced,
+    disk: Arc<dyn Disk>,
     record: RecordNumber,
 }
 
@@ -198,35 +198,21 @@ impl Whole {
         self.record
     }
 
-    pub(crate) fn publish(mut self, name: Name) -> Result<()> {
-        self.file.rename(name)?;
-        self.file.name = None;
-        Ok(())
-    }
-}
-
-/// A file that goes when it is dropped before it has found its place.
-#[derive(Debug)]
-struct Unplaced {
-    disk: Arc<dyn Disk>,
-    name: Option<Name>,
-}
-
-impl Unplaced {
-    fn rename(&mut self, to: Name) -> Result<()> {
-        if let Some(from) = self.name.replace(to) {
-            self.disk.rename(from, to)?;
-        }
+    pub(crate) fn publish(self) -> Result<()> {
+        self.disk.rename(Name::Whole, Name::State)?;
         Ok(self.disk.sync()?)
     }
 }
 
-impl Drop for Unplaced {
+/// The file of a copy that isn't all here. It goes when this is dropped, if it still has that name.
+struct Half {
+    disk: Arc<dyn Disk>,
+}
+
+impl Drop for Half {
     fn drop(&mut self) {
-        if let Some(name) = self.name {
-            // The next start tries again.
-            let _ = self.disk.remove(name);
-        }
+        // The next start tries again.
+        let _ = self.disk.remove(Name::Half);
     }
 }
 

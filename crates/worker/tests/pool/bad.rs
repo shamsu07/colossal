@@ -99,3 +99,14 @@ fn a_script_that_throws_makes_no_start() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_start_over_the_limit_is_not_sent() {
+    let mut world = World::new(1);
+    let mut large = job(1, &world.blank, Task::Load(vec!["+".to_owned()]));
+    large.limits.memory = 512 << 20;
+    match world.run(large).end {
+        End::Crashed(Crash::Broke(why)) => assert_eq!(why, "a start of over 256 MB"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -1,6 +1,8 @@
 //! Tries to break each promise of the lock from inside a process that is locked down as a worker
 //! is. Started with an attempt's name, this program makes it, and otherwise it runs all of them.
 //! Each is also made without the lock, where it has to succeed: otherwise it would prove nothing.
+//!
+//! It is here and not beside the lock because some attempts take `unsafe`.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
@@ -13,10 +15,17 @@ use std::process::{self, Command};
 use std::{env, fs};
 
 use colossal_lock::{Sandbox, lock_down};
+#[cfg(target_os = "linux")]
+use rustix::mm::ProtFlags;
 use rustix::process::{Pid, Signal, kill_process};
+#[cfg(target_os = "linux")]
+use rustix::stdio::{stderr, stdout};
 use wasmtime_48::Engine;
 
-const MEMORY: u64 = 256 << 20;
+#[cfg(target_os = "linux")]
+mod memory;
+
+const MEMORY: usize = 256 << 20;
 const REFUSED: i32 = 42;
 
 /// Things to reach for, all of them known before the lock.
@@ -65,7 +74,7 @@ const ATTEMPTS: [(&str, Attempt); 7] = [
 
 /// What only the lock on Linux promises.
 #[cfg(target_os = "linux")]
-const LINUX_ATTEMPTS: [(&str, Attempt); 6] = [
+const LINUX_ATTEMPTS: [(&str, Attempt); 13] = [
     ("start a thread", |_| {
         std::thread::Builder::new().spawn(|| ()).is_ok()
     }),
@@ -73,14 +82,26 @@ const LINUX_ATTEMPTS: [(&str, Attempt); 6] = [
         wasmtime_48::Module::new(&target.compiler, &target.wasm).is_ok()
     }),
     ("use more memory", |_| {
-        let bytes = usize::try_from(2 * MEMORY).unwrap();
-        Vec::<u8>::new().try_reserve_exact(bytes).is_ok()
+        Vec::<u8>::new().try_reserve_exact(2 * MEMORY).is_ok()
     }),
+    ("use shared memory", |_| memory::shared()),
+    ("use memory as a stack", |_| memory::as_a_stack()),
+    ("stretch its own stack", |_| memory::a_longer_stack()),
+    ("fill memory and give up writing to it", |_| {
+        memory::no_longer_writable()
+    }),
+    ("make the kernel keep many tables", |_| memory::far_apart()),
     ("make a file in memory", |_| {
         rustix::fs::memfd_create("x", rustix::fs::MemfdFlags::empty()).is_ok()
     }),
     ("read the file that all workers share", |_| {
-        rustix::io::read(rustix::stdio::stdout(), &mut [0; 1]).is_ok()
+        rustix::io::read(stdout(), &mut [0; 1]).is_ok()
+    }),
+    ("map the file that all workers share", |_| {
+        memory::from_file(stdout(), ProtFlags::READ | ProtFlags::WRITE)
+    }),
+    ("make its start machine code", |_| {
+        memory::from_file(stderr(), ProtFlags::READ | ProtFlags::EXEC)
     }),
     ("change its limits", |_| {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -106,12 +127,14 @@ fn main() {
     let _socket = UnixListener::bind(folder.path().join("socket")).unwrap();
     let network = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = network.local_addr().unwrap().to_string();
+    let secret = || File::open(folder.path().join("secret")).unwrap();
     let run = |name, lock| {
         Command::new(env::current_exe().unwrap())
             .args([name, lock])
             .args([folder.path().to_str().unwrap(), &address])
-            // One of the attempts reads it.
-            .stdout(File::open(folder.path().join("secret")).unwrap())
+            // A worker has the engine's code there, and its start.
+            .stdout(secret())
+            .stderr(secret())
             .status()
             .unwrap()
     };
@@ -138,7 +161,8 @@ fn make(attempt: Attempt, is_locked: bool, folder: &str, address: &str) -> i32 {
         wasm,
     };
     if is_locked {
-        lock_down(Sandbox::Engine { memory: MEMORY }).unwrap();
+        let memory = MEMORY as u64;
+        lock_down(Sandbox::Engine { memory }).unwrap();
     }
     if attempt(&target) { 0 } else { REFUSED }
 }

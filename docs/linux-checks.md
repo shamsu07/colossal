@@ -50,9 +50,11 @@ COLOSSAL_ROUNDS=1000 cargo test --release -p colossal-worker
 ```
 
 Once [the engine is built](../engine/README.md), they also run harmful JavaScript and measure
-[what a worker costs](measurements.md#cost-of-a-worker):
+[what a worker costs](measurements.md#cost-of-a-worker). The pool keeps a connection to each worker open, so
+2,000 of them need more open files than most systems allow at first. Without that, the test ends with `NotRun`.
 
 ```bash
+ulimit -n 65536
 export COLOSSAL_WORKERS=2000
 cargo test --release -p colossal-worker --test pool -- --ignored --nocapture --test-threads 1
 ```
@@ -67,6 +69,15 @@ cargo test --release -p colossal-worker --test pool --no-run
 strace --follow-forks --output-separately --output target/calls/of \
     cargo test --release -p colossal-worker --test pool
 sed --quiet --separate '/SECCOMP_SET_MODE_FILTER/,$ s/(.*//p' target/calls/of.* | sort | uniq --count
+```
+
+A worker's limit on memory counts what it may write to, and how many addresses it uses. What the kernel keeps
+for each separate mapping isn't in either: 244 bytes on Linux 7.0 on arm64. That is 16 MB for a worker that
+somebody has taken over, with the kernel's own limit of 65,530 mappings. Ubuntu 24.04 raises that limit to
+1,048,576, so set it back on a machine that runs customers' code:
+
+```bash
+sudo sysctl vm.max_map_count=65530
 ```
 
 ## The new gateway

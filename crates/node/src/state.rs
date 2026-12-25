@@ -1,0 +1,154 @@
+//! This machine's state: from a committed entry of the log to an applied record, and from there to
+//! a checkpoint, which lets the log be trimmed.
+
+use std::collections::VecDeque;
+
+use colossal_core::{Entry, RecordNumber, Refusal, Rows};
+use colossal_log::{Archive, Covered, Replica};
+use colossal_store::{Room, Store, Whole, Written, decode_record};
+use raft::eraftpb;
+
+use crate::Result;
+use crate::chore::Kind;
+use crate::work::News;
+
+/// A checkpoint is taken after so many ticks, a minute, if anything was applied.
+pub(crate) const CHECKPOINT: u64 = 600;
+
+pub(crate) struct State {
+    pub(crate) store: Store,
+    /// Committed, but not applied yet, because the store has no room.
+    waiting: VecDeque<eraftpb::Entry>,
+    /// The last entry of the log that is applied, which may be one without a record.
+    applied: u64,
+    /// None while a checkpoint is being written.
+    archive: Option<Archive>,
+    /// How much of the log is kept until a checkpoint, in bytes.
+    log_bytes: usize,
+    /// The tick of the last checkpoint.
+    checkpoint_at: u64,
+    #[cfg(feature = "faults")]
+    pub(crate) history: Vec<Entry>,
+}
+
+/// What came of a record, or why it was refused.
+pub(crate) struct Applied {
+    pub(crate) number: RecordNumber,
+    pub(crate) news: News,
+    pub(crate) result: Result<colossal_core::Applied, Refusal>,
+}
+
+impl State {
+    pub(crate) fn new(store: Store, archive: Archive, log_bytes: usize) -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            applied: store.applied().0,
+            store,
+            archive: Some(archive),
+            log_bytes,
+            checkpoint_at: 0,
+            #[cfg(feature = "faults")]
+            history: Vec::new(),
+        }
+    }
+
+    pub(crate) fn rows(&self) -> &dyn Rows {
+        self.store.rows()
+    }
+
+    pub(crate) fn applied(&self) -> u64 {
+        self.applied
+    }
+
+    pub(crate) fn has_room(&self) -> bool {
+        self.store.room() != Room::None
+    }
+
+    pub(crate) fn committed(&mut self, entries: Vec<eraftpb::Entry>) {
+        self.waiting.extend(entries);
+    }
+
+    /// The next entry to apply, if there is one and room for it.
+    pub(crate) fn next(&mut self) -> Option<eraftpb::Entry> {
+        self.has_room().then(|| self.waiting.pop_front())?
+    }
+
+    /// Applies an entry. The one with which a leader begins holds no record.
+    pub(crate) fn apply(&mut self, entry: &eraftpb::Entry) -> Result<Option<Applied>> {
+        self.applied = entry.index;
+        if entry.data.is_empty() {
+            return Ok(None);
+        }
+        let mut bytes = entry.data.as_slice();
+        let (stamp, record) = decode_record(&mut bytes)?;
+        if !bytes.is_empty() {
+            return Err(colossal_store::Error::Damaged("entry with more than a record").into());
+        }
+        let number = RecordNumber(entry.index);
+        let news = News::from(&record);
+        let entry = Entry {
+            number,
+            time: stamp.time,
+            record,
+        };
+        #[cfg(feature = "faults")]
+        self.history.push(entry.clone());
+        let result = match self.store.apply(entry) {
+            Ok(applied) => Ok(applied),
+            Err(colossal_core::Error::Refused(refusal)) => Err(refusal),
+            Err(colossal_core::Error::Rows(error)) => return Err(error.into()),
+        };
+        Ok(Some(Applied {
+            number,
+            news,
+            result,
+        }))
+    }
+
+    /// Begins a checkpoint if it is time for one and none is under way.
+    pub(crate) fn begin_checkpoint(
+        &mut self,
+        replica: &mut Replica,
+        tick: u64,
+    ) -> Result<Option<Kind>> {
+        let is_due = self.store.room() == Room::Low
+            || replica.wants_snapshot(self.log_bytes)
+            || tick >= self.checkpoint_at + CHECKPOINT;
+        // A log that starts after a copy no longer has what this state would cover.
+        if !is_due || self.archive.is_none() || replica.restoring() {
+            return Ok(None);
+        }
+        self.checkpoint_at = tick;
+        let Some(checkpoint) = self.store.checkpoint()? else {
+            return Ok(None);
+        };
+        let covered = replica.cover(self.store.applied().0);
+        let archive = self.archive.take();
+        Ok(archive.map(|archive| Kind::Checkpoint(checkpoint, archive, covered)))
+    }
+
+    /// The checkpoint is on disk, so the log needn't hold what it covers.
+    pub(crate) fn checkpointed(
+        &mut self,
+        replica: &mut Replica,
+        (written, archive, covered): (Written, Archive, Covered),
+    ) -> Result<Kind> {
+        self.archive = Some(archive);
+        self.store.finish(&written)?;
+        // Not if a copy took the state's place meanwhile, with a log that starts later.
+        let through = covered.entries.last().map(|entry| entry.index);
+        if let Some(through) = through.filter(|through| *through > replica.snapshot().0) {
+            replica.compact(through, Vec::new())?;
+        }
+        Ok(Kind::Free(written, covered.unused))
+    }
+
+    /// Puts another machine's copy in the place of this state. The log starts after it by now.
+    pub(crate) fn install(&mut self, copy: Whole) -> Result<()> {
+        let RecordNumber(through) = copy.record();
+        self.store.replace(copy)?;
+        self.waiting.retain(|entry| entry.index > through);
+        self.applied = through;
+        Ok(())
+    }
+}
