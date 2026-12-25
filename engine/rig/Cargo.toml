@@ -1,0 +1,36 @@
+[package]
+name = "rig"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98.1"
+description = "Throws programs away at every wait, runs them again from their saved answers, and compares"
+license = "FSL-1.1-ALv2"
+publish = false
+
+# A workspace of its own: Colossal itself needs neither a second wasmtime nor the encoder.
+[workspace]
+
+[features]
+# Runs on wasmtime 48 in place of 51.
+wasmtime-48 = ["dep:wasmtime-48"]
+
+[dependencies]
+rand_chacha = "0.10.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.10.9", default-features = false }
+wasm-encoder = { version = "0.264.0", default-features = false }
+wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime-48 = { package = "wasmtime", version = "=48.0.12", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
