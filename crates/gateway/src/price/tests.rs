@@ -234,7 +234,9 @@ fn a_request_that_is_not_for_a_known_model_has_no_known_most() {
     assert_eq!(with(Method::Get, body), Err(Unknown::Address));
     // Another reader might take the first.
     let twice = r#"{"max_tokens":100000,"model":"claude-opus-5-6","max_tokens":1}"#;
-    for body in [twice, "", "[]", "{", "{} {}"] {
+    let twice_inside = r#"{"model":"claude-opus-5-6","max_tokens":1,"messages":[{"content":[
+        {"type":"document","type":"text","source":{"type":"url","url":"https://a.test"}}]}]}"#;
+    for body in [twice, twice_inside, "", "[]", "{", "{} {}"] {
         assert_eq!(with(Method::Post, body), Err(Unknown::Unreadable), "{body}");
     }
 }
