@@ -1,13 +1,15 @@
 //! How a machine that lacks what the log no longer has takes in a copy of the state.
 
-use colossal_core::RecordNumber;
+use colossal_core::{AgentChange, Command, RecordNumber};
 use raft::eraftpb::{self, ConfState, MessageType, SnapshotMetadata};
 
-use super::{Machines, agent};
-use crate::action::Answer;
+use super::{Machines, NOW, agent};
+use crate::action::{Action, Answer, Errand};
+use crate::claimed::Claimed;
 use crate::ids::NodeId;
 use crate::message::{Message, Word};
 use crate::state::CHECKPOINT;
+use crate::work::NEVER_LEFT;
 
 /// Machines of which the second misses so much that it needs a copy. It has all of that and gets
 /// Raft's snapshot next, which is returned.
@@ -114,4 +116,30 @@ fn a_copy_that_a_machine_has_already_keeps_nothing_from_it() {
         machines.settle();
     }
     check_that_all_agree(machines);
+}
+
+#[test]
+fn a_copy_tells_a_machine_that_its_call_is_stopped() {
+    let mut machines = Machines::new(1);
+    let Errand {
+        attempt, gateway, ..
+    } = machines.begin();
+    let [mut knows_the_claim, mut knows_nothing] = [(); 2].map(|()| {
+        let mut claimed = Claimed::new(NodeId(1));
+        claimed.started(gateway.unwrap());
+        claimed
+    });
+    let rows = machines.node(1).rows();
+    let actions = knows_the_claim.skipped(rows, NOW).unwrap();
+    assert!(matches!(actions[..], [Action::Call(_)]), "{actions:?}");
+
+    let (agent, change) = (attempt.call.agent, AgentChange::End);
+    machines.ask(1, Command::Agent { agent, change });
+    let rows = machines.node(1).rows();
+    let actions = knows_the_claim.skipped(rows, NOW).unwrap();
+    assert!(matches!(actions[..], [Action::Stop(it)] if it == attempt));
+    let actions = knows_nothing.skipped(rows, NOW).unwrap();
+    assert!(actions.is_empty(), "{actions:?}");
+    let evidence: Vec<_> = knows_nothing.evidence().collect();
+    assert_eq!(evidence, [(attempt, NEVER_LEFT)]);
 }
