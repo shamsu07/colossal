@@ -26,6 +26,8 @@
 //! 8. Who submits a record hears once what came of it when it is applied, or has to ask again when
 //!    the lead is lost first. Any machine takes questions and passes them on to the leader. A read
 //!    waits for a round of the majority.
+//!    The network may repeat a question on its way there. A record with a request id is then
+//!    accepted once and heard as done. One without may be accepted and then heard as refused.
 //! 9. What the leader's own work proposes is never turned away. New work from outside is, as long
 //!    as too much is under way.
 //! 10. Any error of the log or the state stops the node, which then has to be opened again.
