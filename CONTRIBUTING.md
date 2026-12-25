@@ -97,6 +97,9 @@ discuss the design first.
   or `pub(super)` when only the parent uses it.
 - **Types carry meaning where it is cheap:** newtypes for ids we own (`AgentId`, `CallId`), and
   enums for states and records.
+- **A thing with states is an enum.** Its transitions live in one place, and an impossible one is an
+  error or can't be written. State its invariants once, and check them in tests after every
+  transition.
 
 ### Patterns
 
