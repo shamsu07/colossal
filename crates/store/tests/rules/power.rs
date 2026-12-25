@@ -3,13 +3,12 @@
 
 use std::cell::Cell;
 
+use colossal_core::testing::assert_same;
 use colossal_core::{Entry, RecordNumber};
 use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
 
-use crate::node::{
-    History, apply, assert_same, checkpoint, copy, history, last, open, rows_of, sums_of,
-};
+use crate::node::{History, apply, checkpoint, copy, history, last, open, rows_of, sums_of};
 
 /// What is tried for each point.
 const SEEDS: u64 = 8;

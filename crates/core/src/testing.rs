@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::{Key, Row};
+use crate::{AgentRef, Key, Part, RecordNumber, Row, Rows, Task, tasks};
 
 mod history;
 mod invariants;
@@ -30,4 +30,34 @@ pub fn hash(it: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     it.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Compares every row by its key, and what scans find of each agent and among the tasks.
+pub fn assert_same(found: &dyn Rows, right: &State) {
+    for (key, row) in right {
+        assert_eq!(found.get(key).unwrap().as_ref(), Some(row), "{key:?}");
+    }
+    let right_tasks: Vec<Task> = right
+        .keys()
+        .filter_map(|key| match key {
+            Key::Task(task) => Some(task.clone()),
+            _ => None,
+        })
+        .collect();
+    let found_tasks = tasks(found).map(Result::unwrap);
+    assert_eq!(found_tasks.collect::<Vec<_>>(), right_tasks);
+    let heads = right.keys().filter_map(|key| match key {
+        Key::Agent(agent, Part::Head) => Some(*agent),
+        _ => None,
+    });
+    for agent in heads {
+        let next = AgentRef {
+            birth: RecordNumber(agent.birth.0 + 1),
+            ..agent
+        };
+        let (first, end) = (Key::Agent(agent, Part::Head), Key::Agent(next, Part::Head));
+        let found: Vec<_> = found.scan(&first..&end).map(Result::unwrap).collect();
+        let right: Vec<_> = right.scan(&first..&end).map(Result::unwrap).collect();
+        assert_eq!(found, right);
+    }
 }

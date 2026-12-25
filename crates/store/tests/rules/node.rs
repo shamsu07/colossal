@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::{Dice, stranger};
-use colossal_core::{AgentRef, Entry, Key, Limits, Part, RecordNumber, Row, Rows, Task};
+use colossal_core::testing::{Dice, assert_same, stranger};
+use colossal_core::{Entry, Key, Limits, RecordNumber, Row, Rows};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Log, Memory, Received, Store, Sums, Whole};
 
@@ -122,36 +122,6 @@ pub(crate) fn open(
         last: entries.last().map_or(trimmed, |entry| entry.number),
     };
     Store::open_simulated(disk, log, MEMORY)
-}
-
-/// Compares every row by its key, and what scans find of each agent and among the tasks.
-pub(crate) fn assert_same(found: &dyn Rows, right: &BTreeMap<Key, Row>) {
-    for (key, row) in right {
-        assert_eq!(found.get(key).unwrap().as_ref(), Some(row), "{key:?}");
-    }
-    let tasks: Vec<Task> = right
-        .keys()
-        .filter_map(|key| match key {
-            Key::Task(task) => Some(task.clone()),
-            _ => None,
-        })
-        .collect();
-    let found_tasks = colossal_core::tasks(found).map(Result::unwrap);
-    assert_eq!(found_tasks.collect::<Vec<_>>(), tasks);
-    let heads = right.keys().filter_map(|key| match key {
-        Key::Agent(agent, Part::Head) => Some(*agent),
-        _ => None,
-    });
-    for agent in heads {
-        let next = AgentRef {
-            birth: RecordNumber(agent.birth.0 + 1),
-            ..agent
-        };
-        let (first, end) = (Key::Agent(agent, Part::Head), Key::Agent(next, Part::Head));
-        let found: Vec<_> = found.scan(&first..&end).map(Result::unwrap).collect();
-        let right: Vec<_> = right.scan(&first..&end).map(Result::unwrap).collect();
-        assert_eq!(found, right);
-    }
 }
 
 /// A log, and the rows that it leads to.
