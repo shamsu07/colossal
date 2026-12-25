@@ -63,6 +63,12 @@ impl People {
         self.are_done().then(|| self.first.pop())?
     }
 
+    /// Asks for room for whatever still waits for some.
+    pub(crate) fn raise_limits(&mut self) {
+        let (id, limits) = (HOME, Limits::NONE);
+        self.again.push(Record::SetLimits { id, limits });
+    }
+
     /// Whether nobody waits for anything.
     pub(crate) fn are_done(&self) -> bool {
         self.open.is_empty() && self.again.is_empty()

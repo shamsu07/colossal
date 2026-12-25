@@ -166,21 +166,25 @@ impl Machine {
         self.gateways.thaw();
     }
 
-    pub(crate) fn kill_gateway(&mut self, dice: &mut Dice) {
+    pub(crate) fn kill_any_gateway(&mut self, dice: &mut Dice) {
+        let ids = self.gateways.ids();
+        if !ids.is_empty() {
+            self.kill_gateway(dice.pick(&ids));
+        }
+    }
+
+    fn kill_gateway(&mut self, id: Option<GatewayId>) {
         let Life::Runs(node) = &mut self.life else {
             return;
         };
-        match self.gateways.kill(dice) {
-            Some((Some(id), _)) => {
-                self.dead.push(id);
-                node.gateway_ended(id);
+        let lost = self.gateways.kill(id);
+        if let Some(id) = id {
+            self.dead.push(id);
+            node.gateway_ended(id);
+        } else {
+            for attempt in lost {
+                node.settled(attempt, Evidence::Lost);
             }
-            Some((None, lost)) => {
-                for attempt in lost {
-                    node.settled(attempt, Evidence::Lost);
-                }
-            }
-            None => {}
         }
     }
 
@@ -216,11 +220,19 @@ impl Machine {
         let learnt = self
             .gateways
             .go_on((shared.now, clock), provider, truth, dice);
-        for (attempt, evidence) in learnt {
+        let mut dying = Vec::new();
+        for (id, attempt, evidence) in learnt {
             if evidence != Evidence::Lost {
                 self.settled.insert(attempt);
             }
             node.settled(attempt, evidence);
+            // What it said last must not be lost with it.
+            if !shared.is_calm && shared.dice.roll(20) == 0 {
+                dying.push(id);
+            }
+        }
+        for id in dying {
+            self.kill_gateway(id);
         }
         if let Err(error) = self.act(shared) {
             assert!(self.is_failing, "nothing was wrong, and yet: {error}");
@@ -305,6 +317,7 @@ impl Machine {
                     }
                 };
                 node.claim(attempt, gateway);
+                shared.claimant = Some(self.id);
             }
             Action::Call(errand) => self.gateways.send(errand, now + 1 + dice.roll(50)),
             Action::Stop(attempt) => self.gateways.stop(attempt),

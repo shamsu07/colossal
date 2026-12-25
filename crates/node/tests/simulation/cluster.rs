@@ -37,6 +37,8 @@ pub(crate) struct Shared {
     pub(crate) provider: Provider,
     pub(crate) people: People,
     pub(crate) truth: Truth,
+    /// The machine that just had a `once` call claimed.
+    pub(crate) claimant: Option<NodeId>,
     pub(crate) has_begun: bool,
     pub(crate) is_calm: bool,
     /// How often each thing happened that a run is there to survive.
@@ -66,6 +68,7 @@ impl Cluster {
                 provider: Provider::default(),
                 people,
                 truth: Truth::default(),
+                claimant: None,
                 has_begun: false,
                 is_calm: false,
                 seen: BTreeMap::new(),

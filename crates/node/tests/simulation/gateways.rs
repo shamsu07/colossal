@@ -95,15 +95,14 @@ impl Gateways {
         }
     }
 
-    /// Kills one. Returns its id, and what it had under way.
-    pub(crate) fn kill(&mut self, dice: &mut Dice) -> Option<(Option<GatewayId>, Vec<Attempt>)> {
-        let ids: Vec<_> = self.living.keys().copied().collect();
-        if ids.is_empty() {
-            return None;
-        }
-        let id = dice.pick(&ids);
-        let gateway = self.living.remove(&id)?;
-        Some((id, gateway.calls.into_keys().collect()))
+    pub(crate) fn ids(&self) -> Vec<Option<GatewayId>> {
+        self.living.keys().copied().collect()
+    }
+
+    /// Kills one. Returns what it had under way.
+    pub(crate) fn kill(&mut self, id: Option<GatewayId>) -> Vec<Attempt> {
+        let gateway = self.living.remove(&id);
+        gateway.map_or(Vec::new(), |it| it.calls.into_keys().collect())
     }
 
     /// Lets time pass, and returns what the gateways have learnt. `clock` is their machine's.
@@ -113,9 +112,9 @@ impl Gateways {
         provider: &mut Provider,
         truth: &Truth,
         dice: &mut Dice,
-    ) -> Vec<(Attempt, Evidence)> {
+    ) -> Vec<(Option<GatewayId>, Attempt, Evidence)> {
         let mut learnt = Vec::new();
-        for gateway in self.living.values_mut() {
+        for (id, gateway) in &mut self.living {
             if gateway.frozen > now {
                 continue;
             }
@@ -131,7 +130,7 @@ impl Gateways {
             };
             for (attempt, flight) in gateway.calls.extract_if(.., is_back) {
                 if let Stage::Back(evidence) = flight.stage {
-                    learnt.push((attempt, evidence));
+                    learnt.push((*id, attempt, evidence));
                 }
             }
         }

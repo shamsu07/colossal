@@ -5,6 +5,8 @@ use colossal_core::{
     AgentId, Caller, CodeVersion, Digest, Key, Limits, Micros, Money, NewAgent, Record,
     RecordNumber, Refusal, Request, RequestId, Row, Task, tasks,
 };
+use colossal_store::faults::SimulatedDisk;
+use raft::eraftpb::{self, ConfState, MessageType, SnapshotMetadata};
 use tempfile::TempDir;
 
 use super::*;
@@ -33,17 +35,7 @@ impl Machines {
         let members: BTreeSet<_> = (1..=count).map(NodeId).collect();
         let open = |&id: &NodeId| {
             let directory = TempDir::new().unwrap();
-            let config = Config {
-                id,
-                members: members.clone(),
-                memory: Memory {
-                    changes: 10 << 20,
-                    cache: 1 << 20,
-                },
-                log: 1 << 20,
-                history: None,
-                seed: [7; 32],
-            };
+            let config = config(id, &members, 1 << 20);
             let mut node = Node::open(directory.path(), config).unwrap();
             node.set_time(NOW);
             (id, (node, directory))
@@ -165,6 +157,20 @@ impl Machines {
     /// Whether the only call is still open, as this machine knows.
     fn has_call(&mut self, id: u16) -> bool {
         tasks(self.node(id).rows()).any(|task| matches!(task.unwrap(), Task::Send(_)))
+    }
+}
+
+fn config(id: NodeId, members: &BTreeSet<NodeId>, log: usize) -> Config {
+    Config {
+        id,
+        members: members.clone(),
+        memory: Memory {
+            changes: 10 << 20,
+            cache: 1 << 20,
+        },
+        log,
+        history: None,
+        seed: [7; 32],
     }
 }
 
@@ -302,6 +308,55 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     assert!(matches!(ended, Some((_, Answer::Done(_)))));
     machines.answers.clear();
     assert_ne!(machines.ask(1, large(201)), Answer::Busy);
+}
+
+#[test]
+fn a_snapshot_whose_state_is_not_here_is_not_taken() {
+    let mut machines = Machines::new(3);
+    let conf_state = Some(ConfState::from((vec![1, 2, 3], Vec::new())));
+    let mut message = eraftpb::Message::default();
+    message.set_msg_type(MessageType::MsgSnapshot);
+    (message.from, message.to) = (1, 2);
+    message.term = machines.node(1).log.replica.term();
+    message.mut_snapshot().metadata = Some(SnapshotMetadata {
+        conf_state,
+        index: 1_000,
+        term: message.term,
+    });
+    machines.hear(1, 2, Word::Raft(Box::new(message)));
+    assert!(matches!(machines.ask(2, agent(1)), Answer::Refused(_)));
+}
+
+#[test]
+fn a_node_whose_disk_fails_has_to_be_opened_again() {
+    let (directory, disk) = (TempDir::new().unwrap(), SimulatedDisk::default());
+    let config = || config(NodeId(1), &[NodeId(1)].into(), 0);
+    let mut node = Node::open_simulated(directory.path(), &disk, config()).unwrap();
+    let error = loop {
+        node.tick();
+        node.submit(Asker(1), Submission::try_from(agent(1)).unwrap());
+        let actions = match node.take_actions() {
+            Ok(actions) => actions,
+            Err(error) => break error,
+        };
+        let chores = actions.into_iter().filter_map(|action| match action {
+            Action::Do(chore) => Some(chore),
+            _ => None,
+        });
+        let batch = node.take_batch().unwrap();
+        for chore in batch.into_iter().chain(chores) {
+            if chore.name() == "Checkpoint" {
+                disk.cut_power_after(disk.operations());
+            }
+            node.did(chore.run());
+        }
+    };
+    assert!(matches!(error, Error::Store(_)), "{error}");
+    assert!(matches!(node.take_actions(), Err(Error::Stopped)));
+    assert!(matches!(node.take_batch(), Err(Error::Stopped)));
+    drop(node);
+    let disk = disk.after_power_cut(1);
+    Node::open_simulated(directory.path(), &disk, config()).unwrap();
 }
 
 #[test]

@@ -17,7 +17,17 @@ impl Cluster {
 
     /// Lets something go wrong now and then.
     pub(crate) fn harm(&mut self) {
+        let claimant = self.shared.claimant.take();
         let dice = &mut self.shared.dice;
+        if let Some(id) = claimant
+            && dice.roll(10) == 0
+        {
+            // The others get the claim, and one of them will lead before it hears of that.
+            let until = self.shared.now + 2 * SECOND + any_length(dice);
+            for other in self.machines.iter().filter(|other| other.id != id) {
+                self.shared.network.cut(other.id, id, until);
+            }
+        }
         if dice.roll(self.pace) >= 10 {
             return;
         }
@@ -32,7 +42,7 @@ impl Cluster {
                 }
             }
             5 | 6 => self.cut_off(machine, until),
-            7 => self.machines[machine].kill_gateway(dice),
+            7 => self.machines[machine].kill_any_gateway(dice),
             8 => self.machines[machine].freeze_gateways(until, dice),
             9 => {
                 let to = self.machines[(machine + 1) % 3].id;
@@ -71,6 +81,7 @@ impl Cluster {
     pub(crate) fn mend(&mut self) {
         self.shared.is_calm = true;
         self.shared.network.heal();
+        self.shared.people.raise_limits();
         for machine in &mut self.machines {
             machine.thaw_gateways();
             machine.latency = 10;
