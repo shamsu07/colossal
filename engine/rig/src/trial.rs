@@ -12,7 +12,7 @@ use crate::Result;
 use crate::program::{self, Engine, Start, State};
 use crate::protocol::{Event, Outcome, Status};
 use crate::services::{Plan, Services};
-use crate::turn::{self, Saved, Turn, Waiting};
+use crate::turn::{self, Beginning, Saved, Turn, Waiting};
 use crate::world::World;
 
 /// What the turns of a trial came to.
@@ -88,23 +88,22 @@ fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally)
         values: BTreeMap::new(),
         lists: BTreeMap::new(),
     };
+    let state = &State::default();
+    let beginning = Beginning {
+        engine,
+        start,
+        state,
+    };
     let run = |waiting| {
         let mut world = World::new(seed, Services::new(plan));
-        turn::run(
-            engine,
-            start,
-            &State::default(),
-            message(),
-            &mut world,
-            waiting,
-        )
+        turn::run(beginning, message(), &mut world, waiting)
     };
     let kept = run(Waiting::InMemory)?;
     let again = run(Waiting::ThrownAway)?;
     if let Some(difference) = turn::compare(&kept, &again) {
         return Err(difference.into());
     }
-    tally.limits_noticed += u64::from(change_a_limit(engine, start, seed, &kept)?);
+    tally.limits_noticed += u64::from(change_a_limit(beginning, seed, &kept)?);
 
     let outcomes = kept.saved.iter().fold(Sha256::new(), |hash, saved| {
         hash.chain_update(&saved.output.outcome)
@@ -126,7 +125,7 @@ fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally)
 
 /// Runs the turn again with one saved limit changed. Says whether that was noticed, which has to be so if
 /// the program looked at that limit, and only then.
-fn change_a_limit(engine: &Engine, start: &Start, seed: u64, turn: &Turn) -> Result<bool> {
+fn change_a_limit(beginning: Beginning<'_>, seed: u64, turn: &Turn) -> Result<bool> {
     let mut saved = turn.saved.clone();
     let shown = |saved: &Saved| {
         serde_json::from_str::<Outcome>(&saved.output.outcome).map(|outcome| outcome.shown)
@@ -140,7 +139,7 @@ fn change_a_limit(engine: &Engine, start: &Start, seed: u64, turn: &Turn) -> Res
     };
     let event = &mut saved[step].input.event;
     *event = event.replacen("\"cents\":", "\"cents\":1", 1);
-    let mut program = engine.run(start, State::default())?;
+    let mut program = beginning.program()?;
     let noticed = turn::run_again(&mut program, &saved)?;
     let seen = shown(&saved[step])?;
     match (seen, noticed) {

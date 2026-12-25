@@ -68,22 +68,34 @@ impl fmt::Display for Difference {
 
 impl std::error::Error for Difference {}
 
+/// What every program of a turn begins from.
+#[derive(Clone, Copy)]
+pub(crate) struct Beginning<'a> {
+    pub(crate) engine: &'a Engine,
+    pub(crate) start: &'a Start,
+    pub(crate) state: &'a State,
+}
+
+impl Beginning<'_> {
+    pub(crate) fn program(self) -> Result<Program> {
+        self.engine.run(self.start, self.state.clone())
+    }
+}
+
 /// Runs a turn to its end.
 pub(crate) fn run(
-    engine: &Engine,
-    start: &Start,
-    state: &State,
+    beginning: Beginning<'_>,
     message: Event,
     world: &mut World,
     waiting: Waiting,
 ) -> Result<Turn> {
-    let mut program = engine.run(start, state.clone())?;
+    let mut program = beginning.program()?;
     let mut saved: Vec<Saved> = Vec::new();
     let mut event = message;
     let mut most_open = 0;
     loop {
         if waiting == Waiting::ThrownAway && !saved.is_empty() {
-            program = engine.run(start, state.clone())?;
+            program = beginning.program()?;
             run_again(&mut program, &saved)?.map_or(Ok(()), Err)?;
         }
         let input = world.input(&event)?;

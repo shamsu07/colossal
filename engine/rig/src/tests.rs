@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::program::{self, Engine, Start, State};
 use crate::protocol::{Effect, Event, Outcome, Status};
 use crate::services::{Plan, Services};
 use crate::trial;
-use crate::turn::{self, Difference, Saved, Turn, Waiting};
+use crate::turn::{self, Beginning, Difference, Saved, Turn, Waiting};
 use crate::world::World;
 use crate::{built, save};
 
@@ -38,10 +38,15 @@ fn adapter_tests() {
         values: BTreeMap::from([("small".into(), json!({"a": 1}))]),
         lists: BTreeMap::from([("talk".into(), 3)]),
     };
+    let beginning = Beginning {
+        engine: &engine,
+        start: &start,
+        state: &state,
+    };
     let run = |waiting| {
         let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
         let message = message.clone();
-        turn::run(&engine, &start, &state, message, &mut world, waiting).unwrap()
+        turn::run(beginning, message, &mut world, waiting).unwrap()
     };
     let kept = run(Waiting::InMemory);
     let Status::Done { result } = &kept.status else {
@@ -53,6 +58,15 @@ fn adapter_tests() {
     assert!(turn::compare(&kept, &run(Waiting::ThrownAway)).is_none());
 }
 
+/// A message that starts a turn without named state.
+fn message(body: Value) -> Event {
+    Event::Message {
+        body,
+        values: BTreeMap::new(),
+        lists: BTreeMap::new(),
+    }
+}
+
 /// A turn of an agent with 20 calls open at once.
 fn turn(engine: &Engine) -> (Start, Turn) {
     let start = engine.start(&save(engine, "ai-sdk").unwrap()).unwrap();
@@ -60,15 +74,15 @@ fn turn(engine: &Engine) -> (Start, Turn) {
         open: 20,
         calls: 40,
     };
-    let message = Event::Message {
-        body: json!({"question": "why?", "stream": false}),
-        values: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    let message = message(json!({"question": "why?", "stream": false}));
     let mut world = World::new(3, Services::new(plan));
-    let state = State::default();
+    let beginning = Beginning {
+        engine,
+        start: &start,
+        state: &State::default(),
+    };
     let waiting = Waiting::InMemory;
-    let turn = turn::run(engine, &start, &state, message, &mut world, waiting).unwrap();
+    let turn = turn::run(beginning, message, &mut world, waiting).unwrap();
     assert!(turn.most_open >= 20);
     (start, turn)
 }
@@ -165,15 +179,15 @@ fn turn_of(program: &str) -> Turn {
     let start = engine
         .start(&engine.save(&[&adapter, &script]).unwrap())
         .unwrap();
-    let message = Event::Message {
-        body: json!(null),
-        values: BTreeMap::new(),
-        lists: BTreeMap::new(),
-    };
+    let message = message(json!(null));
     let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
-    let state = State::default();
+    let beginning = Beginning {
+        engine: &engine,
+        start: &start,
+        state: &State::default(),
+    };
     let waiting = Waiting::ThrownAway;
-    turn::run(&engine, &start, &state, message, &mut world, waiting).unwrap()
+    turn::run(beginning, message, &mut world, waiting).unwrap()
 }
 
 fn assert_fails(program: &str, expected: &str) {
@@ -193,6 +207,16 @@ fn a_rejection_that_nobody_handles_ends_the_turn() {
         panic!("a handled rejection ended the turn");
     };
     assert_eq!(result, Some(json!(3)));
+}
+
+#[test]
+fn the_log_shows_values_as_text() {
+    let turn = turn_of("() => console.log('a', { b: [1] }, undefined, new Error('c'))");
+    let line = &turn.saved[0].output.log[0];
+    assert!(
+        line.starts_with(r#"a {"b":[1]} undefined Error: c"#),
+        "{line}"
+    );
 }
 
 #[test]

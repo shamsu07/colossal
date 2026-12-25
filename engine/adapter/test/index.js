@@ -8,3 +8,4 @@ import "./random.test.js";
 import "./state.test.js";
 import "./text.test.js";
 import "./timers.test.js";
+import "./url.test.js";
