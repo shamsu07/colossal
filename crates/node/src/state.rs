@@ -13,7 +13,7 @@ use crate::chore::Kind;
 use crate::work::News;
 
 /// A checkpoint is taken after so many ticks, a minute, if anything was applied.
-const CHECKPOINT: u64 = 600;
+pub(crate) const CHECKPOINT: u64 = 600;
 
 pub(crate) struct State {
     pub(crate) store: Store,
@@ -114,7 +114,8 @@ impl State {
         let is_due = self.store.room() == Room::Low
             || replica.wants_snapshot(self.log_bytes)
             || tick >= self.checkpoint_at + CHECKPOINT;
-        if !is_due || self.archive.is_none() {
+        // A log that starts after a copy no longer has what this state would cover.
+        if !is_due || self.archive.is_none() || replica.restoring() {
             return Ok(None);
         }
         self.checkpoint_at = tick;

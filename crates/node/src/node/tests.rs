@@ -6,11 +6,12 @@ use colossal_core::{
     RecordNumber, Refusal, Request, RequestId, Row, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
-use raft::eraftpb::{self, ConfState, MessageType, SnapshotMetadata};
 use tempfile::TempDir;
 
 use super::*;
 use crate::action::Errand;
+
+mod copies;
 
 const NOW: Time = Time(1_798_329_540_000);
 const DAY: u64 = 24 * 60 * 60 * 1_000;
@@ -82,7 +83,7 @@ impl Machines {
                     Action::Answer(asker, answer) => self.answers.push((asker, answer)),
                     Action::Do(chore) => chores.push(chore),
                     Action::Forget(_) | Action::Claim(_) | Action::Call(_) | Action::Stop(_) => {
-                        self.wanted.push((id, action))
+                        self.wanted.push((id, action));
                     }
                 }
             }
@@ -170,7 +171,7 @@ impl Machines {
     }
 }
 
-/// Takes a checkpoint whenever it can.
+/// The first machine takes a checkpoint whenever it can.
 fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
     Config {
         id,
@@ -179,7 +180,7 @@ fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
             changes: 10 << 20,
             cache: 1 << 20,
         },
-        log: 0,
+        log: if id == NodeId(1) { 0 } else { 1 << 20 },
         history: None,
         seed: [7; 32],
     }
@@ -347,57 +348,6 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     assert!(matches!(ended, Some((_, Answer::Done(_)))));
     machines.answers.clear();
     assert_ne!(machines.ask(1, large(201)), Answer::Busy);
-}
-
-#[test]
-fn a_snapshot_whose_state_is_not_here_is_not_taken() {
-    let mut machines = Machines::new(3);
-    let conf_state = Some(ConfState::from((vec![1, 2, 3], Vec::new())));
-    let mut message = eraftpb::Message::default();
-    message.set_msg_type(MessageType::MsgSnapshot);
-    (message.from, message.to) = (1, 2);
-    message.term = machines.node(1).log.replica.term();
-    message.mut_snapshot().metadata = Some(SnapshotMetadata {
-        conf_state,
-        index: 1_000,
-        term: message.term,
-    });
-    machines.hear(1, 2, Word::Raft(Box::new(message)));
-    assert!(matches!(machines.ask(2, agent(1)), Answer::Refused(_)));
-}
-
-#[test]
-fn no_piece_takes_the_place_of_a_copy_that_the_log_will_start_after() {
-    let mut machines = Machines::new(3);
-    let away = machines.nodes.remove(&NodeId(2)).unwrap();
-    for id in 1..100 {
-        machines.ask(1, agent(id));
-    }
-    machines.nodes.insert(NodeId(2), away);
-    let is_snapshot = |message: &Message| matches!(&message.0, Word::Raft(it) if it.msg_type() == MessageType::MsgSnapshot);
-    let snapshot = (0..1_000).find_map(|_| {
-        machines.node(1).tick();
-        let mut found = None;
-        for (from, to, message) in machines.go_on()? {
-            if is_snapshot(&message) {
-                found = Some(message);
-            } else {
-                machines.node(to.0).receive(from, message);
-            }
-        }
-        found
-    });
-    let piece = Word::Piece {
-        record: RecordNumber(1_000),
-        place: 0,
-        bytes: vec![1],
-    };
-    let node = machines.node(2);
-    node.receive(NodeId(1), snapshot.unwrap());
-    node.receive(NodeId(1), Message(piece));
-    machines.settle();
-    let applied = machines.node(1).applied();
-    assert_eq!(machines.node(2).applied(), applied);
 }
 
 #[test]
