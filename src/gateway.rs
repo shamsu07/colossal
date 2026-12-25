@@ -1,5 +1,5 @@
 //! Makes agents' external calls in a gateway process per tenant, which holds that tenant's URLs
-//! and credentials and nothing else of the node's (L5-D8). Agents never see them either.
+//! and credentials and nothing else of the node's. Agents never see them either.
 //!
 //! The node never waits on a call: it sends calls to the gateway and polls for their results, as
 //! it does for workers' answers. A gateway that stops is replaced, and the calls it had are made once

@@ -28,7 +28,7 @@ record the same confirmation from the contributor in the review.
 ## Philosophy
 
 - **Small, working steps.** Each change runs, has a test that proves it, and moves toward
-  [the design](docs/design/architecture.md) along [the roadmap](docs/roadmap.md).
+  [the design](docs/design/kernel.md) along [the roadmap](docs/roadmap.md).
 - **Simple beats clever.** Write the smallest code that solves today's problem well. Add an
   abstraction (a trait, a generic, a config option, a layer) when the second real use arrives.
 - **Every line has a purpose.** If you can't say what breaks without it, delete it.
@@ -163,7 +163,7 @@ Write for a reader who knows Rust and has the design open.
 - Each module opens with a few `//!` lines: what it owns, and the rule a reader must not break.
 - A `///` doc is for a contract the name and signature don't show: what an error means, ordering,
   what persists. Most private items need none.
-- A comment says why: an invariant, a reason, a trade-off, or a pointer to the design (`L3-D1`).
+- A comment says why: an invariant, a reason, a trade-off, or a section of the design (`kernel.md`, 3.3).
   It never says what the next line does, and never tells the history of
   a change.
 - Rename or restructure before you explain. No comment beats a stale one.

@@ -98,7 +98,7 @@ reports verified inputs per second and time after the acknowledgements.
 This interval includes reporting, drain, quorum reads and, for the final
 batch, syncing the client's count manifest. For a combined rate, divide
 total timed inputs by total seconds through verification. Compare
-against G3.2 in the design. For separate warm-connection trials, set
+against the [targets](measurements.md#commit-latency). For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
 
 Events are 10 to 13 bytes. Set `COLOSSAL_LOAD_BYTES` on the client, up to 1048576,
@@ -166,7 +166,7 @@ for earlier batches and local application. It excludes network round trips,
 request decoding, admission checks and delivery of the reply. Retry hits can
 share an earlier commit. `committed` counts timed receipts, with ambiguous
 outcomes counted separately under `unknown`. The four `le_*us` fields count
-committed receipts at or below each design threshold. Sum each field over the
+committed receipts at or below each target. Sum each field over the
 same windows and nodes before dividing by the total committed count. For
 example, a cloud trial needs at least 50% within 1,500 µs and 99% within 4,000 µs.
 Use this diagnostic alongside the uninstrumented client percentiles. Keep

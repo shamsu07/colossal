@@ -1,4 +1,4 @@
-//! The channels that carry messages from one partition to another (L4-D2, L4-D3). No I/O.
+//! The channels that carry messages from one partition to another. No I/O.
 //!
 //! A message for an agent in another partition is journaled where it was sent, and leaves as
 //! [`Mail`] once that commits. The receiver takes each sender's messages in order, so all it keeps
@@ -8,10 +8,10 @@
 //! The receiver decides once whether to take a message, and journals the decision before it
 //! acknowledges. One it refuses goes back to the agent that sent it, as a bounce on the channel
 //! the other way, which is never refused. So each message becomes exactly one event: where it was
-//! sent, or as a bounce where it came from (L4-D2).
+//! sent, or as a bounce where it came from.
 //!
 //! The receiver's acknowledgements say how much room each tenant has, and the sender holds messages
-//! for a tenant's agents while it has sent as much beyond what was acknowledged (L4-D3). A message
+//! for a tenant's agents while it has sent as much beyond what was acknowledged. A message
 //! takes its sequence number only when it goes, so a tenant's held messages hold up no other's, and
 //! every replica of the sender, applying the same journal, releases them alike.
 

@@ -5,13 +5,14 @@ results are in this file's git history.
 
 All of it was measured in December 2026. The [cloud numbers](#three-machines-on-aws) come from four
 AWS machines, and the rest from one Apple M5 Pro with 15 cores and 24 GiB, running macOS 27,
-Rust 1.98.1, Go 1.26.5 and wasmtime 51. **The Mac's numbers are no evidence for a design gate that
-names bare metal or cloud hardware.**
+Rust 1.98.1, Go 1.26.5 and wasmtime 51. **The Mac's numbers say nothing about bare metal
+or the cloud.**
 
 ## Commit latency
 
-G3.2 asks for commits within 1.5 ms at p50 and 4 ms at p99 in the cloud, and within 100 µs and
-250 µs on bare metal, at light and at heavy load.
+We aim for commits within 1.5 ms at p50 and 4 ms at p99 in the cloud, and within 100 µs and
+250 µs on bare metal, at light and at heavy load. Heavy means 64 clients that each send again as soon
+as they are answered.
 
 The load test starts three `colossal node` processes that hold 1,000 agents. Each client sends one
 event at a time and waits until it commits. An agent handles its event in one step, which counts
@@ -37,7 +38,7 @@ trials of five seconds.
 | 8 | 16 | 1.53 ms | 2.14–2.23 ms | 9,980–10,020 |
 | 8 | 64 | 1.81–1.88 ms | 3.66–4.03 ms | 31,600–32,600 |
 
-G3.2's cloud bound holds in every trial with one and four clients, and with 16 on one partition. With
+The cloud target holds in every trial with one and four clients, and with 16 on one partition. With
 16 on eight partitions, p50 is 0.03 ms over. With 64, p50 misses it everywhere. p99 misses it on one
 partition, and in one trial of three on eight.
 
@@ -52,8 +53,8 @@ p50 and 1.75–1.81 ms at p99, on one partition or eight. With 64 it did 34,100�
 on one partition, with p99 at 3.7–5.1 ms, and 31,700–32,000 on eight, with p99 at 4.0–4.1 ms.
 
 The disk is most of what is left with one client. A durable 4 KiB write to gp3 takes 0.9 ms at the
-median and 1.3 ms at p99, because the volume is on the network. The [design](design/architecture.md)
-assumes local drives with power-loss protection, which take microseconds.
+median and 1.3 ms at p99, because the volume is on the network. Local drives with
+power-loss protection take microseconds.
 
 `lazytime` keeps ext4 from recording each change of the journal's modification time. A build shortly
 before this one, with 64 clients, in turn with it and without it:
@@ -182,9 +183,8 @@ its sync with part of a batch.
 ### The kernel's own share
 
 To see what is left when the drive is fast, we replaced the journal's sync with a plain `fsync` in
-a scratch build. On these volumes that takes 14 µs at the median and 26 µs at p99, which is
-in the range the [design study](design/stress-tests.md) gives for drives that keep their cache
-through a power cut.
+a scratch build. On these volumes that takes 14 µs at the median and 26 µs at p99. Drives that
+keep their cache through a power cut take 1–10 µs.
 
 | Partitions | Clients | p50 | p99 | Commits/s |
 |---:|---:|---:|---:|---:|
@@ -195,11 +195,9 @@ through a power cut.
 | 8 | 1 | 128 µs | 310–325 µs | 7,200–7,300 |
 | 8 | 64 | 0.96–0.97 ms | 2.57–2.65 ms | 56,800–57,800 |
 
-Every row is outside the bare-metal bound: with one client by 24–28 µs at p50 and 54–75 µs at p99.
+Every row is outside the bare-metal target: with one client by 24–28 µs at p50 and 54–75 µs at p99.
 A client sends again as soon as it is answered, so with 64 of them the median is about 64 divided by
-the rate: 100 µs would take some 640,000 commits a second. One event loop per node is far from that,
-and G3.2 doesn't say what rate counts as heavy. For v1 the [roadmap](roadmap.md#freeze-criteria)
-counts 64 clients as heavy load.
+the rate: 100 µs would take some 640,000 commits a second. One event loop per node is far from that.
 
 ### One shared SSD
 
@@ -324,7 +322,7 @@ and the follower then copied the store again and again until the load ended.
 The same counter in [Rust](../agents/counter) and [Go](../agents/counter-go): it reads its count,
 makes one external call and writes the sum. Each timing covers 1,000 runs, and the ranges three runs
 of the whole measurement. Workers ran under macOS's sandbox. They run steps in memory that stays
-mapped (wasmtime's pooling allocator), without the copy-on-write snapshots that the design counts on.
+mapped (wasmtime's pooling allocator), without copy-on-write snapshots.
 The Mac was in low-power mode, where it is about 1.5 times slower.
 
 | | Rust | Go |
@@ -349,14 +347,14 @@ a rebuild 10.4–11.0 / 17.3–18.6 µs and an invocation 93–96 µs. Go gained
 - An idle agent takes 371–373 bytes of memory, measured over 100,000 agents. Its state is on disk.
 - One invocation takes 293 bytes of journal, in two entries that 1,000 agents share.
 
-| Gate | Design | Rust | Go |
+| | Target | Rust | Go |
 |---|---|---|---|
-| G1.1 fresh instance, p99 | ≤ 10 µs | 7.2–7.4 µs | 14 times over |
-| G1.6 overhead per resident agent | ≤ 150 KiB | 70 KiB | 10 times over |
-| G2.2 invocation start, p99, with 64 KiB of state | ≤ 1 ms | 11–14 µs with a few bytes of state | 143–147 µs with a few bytes of state |
+| Fresh instance, p99 | ≤ 10 µs | 7.2–7.4 µs | 14 times over |
+| Overhead per resident agent | ≤ 150 KiB | 70 KiB | 10 times over |
+| Invocation start, p99, with 64 KiB of state | ≤ 1 ms | 11–14 µs with a few bytes of state | 143–147 µs with a few bytes of state |
 
 Go's extra cost is start-up: instantiating a 1.9 MB module and starting its runtime, for every fresh
-instance. The design's answer is to start from a snapshot taken after start-up.
+instance. Starting from a snapshot taken after start-up would avoid it.
 
 To run it (it needs Go 1.24 or later):
 
@@ -550,7 +548,24 @@ and at 22 the model and tools went away for 2 s.
 
 ## Three-machine procedure
 
-Use the [Linux preflight and trial procedure](linux-checks.md) with three named machines and separate
-drives. It uses mutual TLS, records the host and build, and checks acknowledged inputs after a
-machine goes down. Publish the hardware, where the clients ran, and every trial, including the ones
-that failed. We ran it [on AWS](#three-machines-on-aws), and nobody has run it on bare metal.
+Use the [Linux preflight and trial procedure](linux-checks.md) with **three named machines with separate
+storage**. It uses mutual TLS, records the host and build, and checks acknowledged inputs after a
+machine goes down. The [load harness](../tests/runtime/load.rs) times acknowledgements, and checks each
+agent's sequence, count and last value through quorum reads.
+
+- Record each machine's CPU, memory, OS, filesystem, drive and network, the build, where the clients ran
+  and the seed.
+- Run one and eight partitions with 1, 4, 16 and 64 clients. Publish every trial, including the ones that
+  failed.
+- Report the clients' p50 and p99 against the [targets](#commit-latency), and the total time through
+  verification. If the time to drain grows, find out why before quoting a rate that can be sustained.
+- Run the [server timing trial](linux-checks.md#memory-under-load) separately to see where delays are.
+- Run the [simulator](../tests/runtime/simulation.rs) on each build with 100 seeds or more, with its
+  temporary files on the drive under test:
+
+  ```sh
+  mkdir -p target/test-tmp
+  TMPDIR="$PWD/target/test-tmp" COLOSSAL_SEEDS=100 cargo test --release --offline --locked
+  ```
+
+We ran it [on AWS](#three-machines-on-aws), and nobody has run it on bare metal.

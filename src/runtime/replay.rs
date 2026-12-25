@@ -1,12 +1,12 @@
 //! Running a partition's history again, offline, to check that each step it journaled reproduces
-//! bit-exactly (L7-D1, G7.2).
+//! bit-exactly.
 //!
 //! An agent's state at the start of an invocation is a pure function of the log, so a step needs
 //! nothing beyond its agent's code that the history doesn't hold. Replay applies the history from
 //! its first entry, as a follower applies the log, and runs each step again in a worker: from the
 //! same state, event, earlier steps, time and seed, on the same fuel. Its outcome, held to the
-//! same rules, must be the one journaled. A step that differs is reported, not fatal (L7-D1): it
-//! points at an agent that isn't deterministic, an engine that changed, or a fault (L2-D3).
+//! same rules, must be the one journaled. A step that differs is reported, not fatal: it
+//! points at an agent that isn't deterministic, an engine that changed, or a fault.
 
 use std::collections::HashMap;
 use std::fmt;

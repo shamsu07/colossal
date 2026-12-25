@@ -2,9 +2,9 @@
 //! from it.
 //!
 //! The runtime runs no agent code. On the serving leader it hands agents' steps out as jobs, and
-//! journals a step when the caller brings back a worker's answer, so Raft never waits on an agent
-//! (L1-D7). TiKV keeps applying apart from its Raft loop, and Restate's log never waits on a
-//! handler, for the same reason.
+//! journals a step when the caller brings back a worker's answer, so Raft never waits on an agent.
+//! TiKV keeps applying apart from its Raft loop, and Restate's log never waits on a handler, for the
+//! same reason.
 //!
 //! The leader applies what it journals before it commits, so its state is that of the log only
 //! while nothing is left unproposed: it snapshots only then, and saves the snapshot only once the
@@ -296,9 +296,9 @@ impl Runtime {
         })
     }
 
-    /// Campaigns to lead at once, as the controller designates a leader (L3-D1); groups also elect
-    /// leaders on their own as their clocks run. The node serves once it wins and commits an entry
-    /// of its own term.
+    /// Campaigns to lead at once, for a caller that chooses the leader; groups also elect leaders on
+    /// their own as their clocks run. The node serves once it wins and commits an entry of its own
+    /// term.
     pub fn campaign(&mut self) -> Result<()> {
         self.change(|node| {
             node.replica.campaign()?;

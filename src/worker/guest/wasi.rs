@@ -2,7 +2,7 @@
 //! recorded so replay stays exact. There are no arguments, environment or files. Clocks read the
 //! step's time plus 1 ns per read, randomness is the step's stream, and sleeping or exiting traps.
 //!
-//! The design links such a shim into the guest. Go's linker cannot, so the host provides it.
+//! The host answers them because Go's linker can't link a shim into the guest.
 
 use wasmtime::{Caller, Linker, Result, bail};
 

@@ -5,10 +5,10 @@
 //! each step out as a [`Job`] for a worker, which replays the invocation's earlier steps on a fresh
 //! instance and then runs the new one. So a step must replay exactly: it records the time and
 //! random seed it saw, and runs on a fixed fuel budget. An agent has at most one step out at a
-//! time, and takes an [`Answer`] only for that step (L1-D7).
+//! time, and takes an [`Answer`] only for that step.
 //!
 //! Nothing a worker returns is trusted: a step that breaks the rules fails. One of them is that an
-//! agent reaches another only through a capability it was granted (L4), which it names by handle.
+//! agent reaches another only through a capability it was granted, which it names by handle.
 
 mod history;
 
@@ -96,7 +96,7 @@ pub(crate) enum Output {
 pub(crate) enum Event {
     /// From a client or another agent.
     Message(Vec<u8>),
-    /// A message the agent sent through `handle`, which its target's partition refused (L4-D2).
+    /// A message the agent sent through `handle`, which its target's partition refused.
     Bounced { handle: Handle, message: Vec<u8> },
 }
 

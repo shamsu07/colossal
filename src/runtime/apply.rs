@@ -165,7 +165,7 @@ impl Runtime {
 
     /// The state as records that rebuild it, without the agents' state, which the store holds,
     /// and without what only a leader knows. The checkpoint adds the retry window, whose size would
-    /// hold up commits here. An open invocation keeps its steps, so it replays as before (L2-D5).
+    /// hold up commits here. An open invocation keeps its steps, so it replays as before.
     /// Agents go in order of id, so that a snapshot of the same state is the same bytes on every
     /// replica.
     fn snapshot(&self) -> Batch {

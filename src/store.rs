@@ -1,6 +1,6 @@
 //! Agents' state on disk: what their finished invocations wrote, as far as the log has committed,
 //! and the snapshots of everything else that the log starts from. The log supplies checkpoint
-//! bounds. Transfers scan a pinned view and build the replacement on disk in bounded batches (L6-D4).
+//! bounds. Transfers scan a pinned view and build the replacement on disk in bounded batches.
 //!
 //! A write is durable once a later [`Unsynced::sync`] returns. Each commit binds the values to a
 //! journal, partition, and applied index. Each write sets keys to what the log says and none
@@ -9,9 +9,8 @@
 //! log only behind what its backend has committed.
 //!
 //! The store is [redb](https://www.redb.org): a copy-on-write B-tree in one file, as etcd keeps
-//! its state in bbolt. The design asks for an LSM tree that keeps values apart from keys, so that
-//! long values are written about once (L2-D4). A B-tree also writes each value once per put, but
-//! rewrites a whole page for a small one; gate G2.4 will tell whether that is too much.
+//! its state in bbolt. It writes each value once per put, as an LSM tree that keeps values apart from
+//! keys does, but rewrites a whole page for a small one.
 
 mod rows;
 mod stage;

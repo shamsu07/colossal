@@ -6,8 +6,8 @@
 //! needs, and tracing any process outside the sandbox. Seccomp denies creating `io_uring` rings,
 //! whose operations would get past seccomp, and acting on another process: signalling it, or
 //! changing its limits or scheduling. It denies a worker every socket, and a gateway all but IP
-//! ones, which keeps it from the host's Unix sockets. The process also asks the kernel for L1-D7's
-//! flushes between trust domains, where the CPU needs them. On macOS, the process starts itself
+//! ones, which keeps it from the host's Unix sockets. The process also asks the kernel to
+//! flush what the CPU remembers when it switches between tenants, where the CPU needs that. On macOS, the process starts itself
 //! again under `sandbox-exec`, with a profile that denies all but starting it, and for a gateway,
 //! connecting out over IP and asking the system's resolver. A process that can't lock down doesn't
 //! run.
@@ -76,7 +76,7 @@ fn flush_between_trust_domains() {
         self, SpeculationFeature as Feature, SpeculationFeatureControl as Control,
     };
 
-    // L1-D7's flushes between trust domains: a branch predictor barrier whenever the kernel
+    // Against reading another tenant's memory by timing: a branch predictor barrier whenever the kernel
     // switches to or from the process, no speculative store bypass, and, where the host allows
     // it, an L1D flush when the process leaves a core. The kernel refuses where the CPU isn't
     // affected or the host has decided for every process, and either is fine.

@@ -1,4 +1,4 @@
-//! Worker processes, which run agents' code apart from the node (L1-D7).
+//! Worker processes, which run agents' code apart from the node.
 //!
 //! A node starts workers from the `colossal-worker` program, each for one tenant, and sends each
 //! one step at a time over its stdin and stdout, with no more steps out than there are cores.

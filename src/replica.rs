@@ -8,10 +8,10 @@
 //! and its own entries count toward a commit only once synced (Raft thesis 10.2.1).
 //!
 //! The log starts from a snapshot of the state it built, which the caller makes and the replica
-//! keeps (L2-D5). A leader sends a follower its snapshot in place of entries it no longer holds,
+//! keeps. A leader sends a follower its snapshot in place of entries it no longer holds,
 //! as etcd and TiKV do, once the caller has added what it keeps outside the journal.
 //!
-//! Groups elect their own leaders, as etcd and TiKV run Raft (L3-D1). Pre-vote keeps a node that
+//! Groups elect their own leaders, as etcd and TiKV run Raft. Pre-vote keeps a node that
 //! can't win from disrupting a leader, and check-quorum makes a leader cut off from its majority
 //! step down. Elections time out after 10 to 20 ticks, ten times the heartbeat, as etcd suggests.
 //!
@@ -198,8 +198,8 @@ impl Replica {
     }
 
     /// Starts an election at once, skipping pre-vote and the followers' leases as a leadership
-    /// transfer does: how the controller designates a leader (L3-D1). A candidate ignores it, as
-    /// does a replica restoring a snapshot.
+    /// transfer does, for a caller that chooses the leader. A candidate ignores it, as does a
+    /// replica restoring a snapshot.
     pub(crate) fn campaign(&mut self) -> Result<()> {
         if self.restoring {
             return Ok(());
@@ -212,7 +212,7 @@ impl Replica {
         Ok(self.node.step(timeout)?)
     }
 
-    /// Has a leader hand its lead to `peer` by leader transfer (L3-D1), once `peer` answers and has
+    /// Has a leader hand its lead to `peer` by leader transfer, once `peer` answers and has
     /// all that the log holds now. A transfer holds up proposals until `peer` has the rest too, and
     /// raft-rs gives up on it after an election timeout. So a `peer` that takes longer than that to
     /// catch up is left alone.

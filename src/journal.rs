@@ -2,13 +2,13 @@
 //! entries compaction trims.
 //!
 //! The groups share the file so that one sync makes what all of them wrote durable, as TiKV's
-//! raft-engine shares one log among a store's regions (L2-D2). A versioned header binds the file
+//! raft-engine shares one log among a store's regions. A versioned header binds the file
 //! to its stores and topology. Each frame holds a checked length and a checksummed body that
 //! names its kind and group and holds a protobuf. An `Entry`
 //! replaces the group's entries from its index on, a `HardState` replaces the group's, and a
 //! `Snapshot` starts the group's log, after the entries it covers or in place of all of them.
 //!
-//! The file ends in zeros that appends overwrite, as in `PostgreSQL`'s log (L2-D2). A sync that also
+//! The file ends in zeros that appends overwrite, as in `PostgreSQL`'s log. A sync that also
 //! has to record new blocks and a new length waits for the file system's own log. On a cloud disk
 //! that took 2.9 ms instead of 0.9 ms.
 //!
@@ -29,7 +29,7 @@
 //!
 //! Before a compaction is written, its caller must have put the snapshot in the group's store, since
 //! megabytes of it here would hold up every group's commits. The entries it trims must be in the
-//! group's [`Archive`], which keeps its history on disk for replay (L2-D5, L7-D1).
+//! group's [`Archive`], which keeps its history on disk for replay.
 //!
 //! After a failed write, memory may not match the file, so the journal refuses everything until it
 //! is opened again.

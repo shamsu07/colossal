@@ -14,7 +14,7 @@
 //! the nodes they prefer, as Kafka does with preferred replicas.
 //!
 //! The partitions share one journal, so that one sync makes durable what all of them wrote since
-//! the last (L2-D2). [`Node::propose`] syncs, once the caller has handed the node what arrived: the
+//! the last. [`Node::propose`] syncs, once the caller has handed the node what arrived: the
 //! more that arrives between syncs, the more each one carries, as in a group commit.
 
 use std::collections::BTreeMap;

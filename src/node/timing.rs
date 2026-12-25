@@ -18,7 +18,7 @@ struct Sample {
     max_writer: Duration,
     committed: u64,
     unknown: u64,
-    // Cumulative counts at the four G3.2 latency thresholds.
+    // How many took at most 100 µs, 250 µs, 1.5 ms and 4 ms.
     within: [u64; 4],
 }
 
