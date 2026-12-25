@@ -11,6 +11,8 @@ use colossal_gateway::testing::{KEY, Provider, Then, call_to, response};
 use colossal_gateway::{Answer, News, Pool, Setup};
 use rustix::event::{Timespec, poll};
 
+mod cost;
+
 const OWNER: BoundaryId = BoundaryId(1);
 const NAME: GatewayId = GatewayId(9);
 

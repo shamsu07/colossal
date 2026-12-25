@@ -428,6 +428,25 @@ in `engine/`, and the step only takes a message in.
 
 [Linux checks](linux-checks.md#the-new-worker) has the commands.
 
+## Cost of a call
+
+A gateway of the new kernel (`crates/gateway`) with 1,000 open calls to a provider on the same machine, over plain
+HTTP, in three runs:
+
+| | |
+|---|---|
+| Until the provider had all requests | 97 to 126 ms |
+| Until the node had all answers, once they were sent | 22 to 25 ms |
+| Threads | 1,001 |
+| Memory for each open call | 89 KiB, on top of 1 MiB |
+
+A call with TLS has another 32 KiB of buffers, which is not measured. macOS counts memory in pages of 16 KiB,
+so Linux should need less.
+
+```bash
+cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
+```
+
 ## Faults and recovery
 
 | Check | How to run it |

@@ -26,9 +26,9 @@ mod socket;
 
 use socket::Socket;
 
-/// The longest head of an answer, which has to fit into the buffer. Each open call holds a buffer
-/// of either size, and with TLS two.
-const IN: usize = 32 << 10;
+/// The longest head of an answer, which has to fit into the buffer. Node.js takes no longer ones
+/// either. Each open call holds a buffer of either size, and with TLS two.
+const IN: usize = 16 << 10;
 /// A request's address and each of its headers have to fit into it.
 const OUT: usize = 16 << 10;
 /// How long a connection is kept open for the next call. Servers mostly keep them for longer.

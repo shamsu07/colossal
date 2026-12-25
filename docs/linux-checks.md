@@ -69,6 +69,15 @@ strace --follow-forks --output-separately --output target/calls/of \
 sed --quiet --separate '/SECCOMP_SET_MODE_FILTER/,$ s/(.*//p' target/calls/of.* | sort | uniq --count
 ```
 
+## The new gateway
+
+`crates/gateway` makes the calls of the new kernel. Its tests play the providers on the machine itself and never
+use the network beyond it. They also need OpenSSL. They haven't run on Linux yet.
+
+```bash
+cargo test --release -p colossal-gateway
+```
+
 ## One trial
 
 Choose a **fresh RUN on every trial**, including repeats and depth changes.
