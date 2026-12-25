@@ -195,6 +195,19 @@ fn events_that_failed_together_are_tried_one_at_a_time() {
 }
 
 #[test]
+fn events_that_failed_together_in_a_later_step_are_put_aside() {
+    let mut world = one_agent(Limits::NONE);
+    let timers = vec![timer(&world, "a", 1), timer(&world, "b", 1)];
+    world.opens(1, timers);
+    world.passes(Millis(60_000));
+    assert_eq!(world.input(1).events.len(), 2);
+    // The first step may have called, so the turn can't begin again.
+    world.does(1, StepResult::Failed("one of them".to_owned()));
+    assert_eq!(world.failure(1, 1).unwrap().events.len(), 2);
+    assert!(!world.by_id(1).is_ready());
+}
+
+#[test]
 fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
     let mut world = one_agent(Limits::NONE);
     let fail = |world: World, text| {
