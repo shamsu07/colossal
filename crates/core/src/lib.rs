@@ -22,6 +22,7 @@
 //!    boundary are the sum of its agents'. Both are within their limits, unless a limit was lowered.
 //! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
 
+mod address;
 mod agent;
 mod apply;
 mod boundary;
@@ -39,6 +40,7 @@ mod task;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
     Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
     Waiting,
