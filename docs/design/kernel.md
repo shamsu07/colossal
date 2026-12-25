@@ -145,9 +145,9 @@ otherwise a turn that runs again could take another path. The **effects** are:
 Rule 4 lets a program with a plain `await` in the middle wait three days for a person and cost nothing. The saved
 order matters. We ran 300 turns in plain JavaScript with up to eight calls open at once, cancelled calls and time
 limits, and answered their 37,232 events in random order (m, Mac). Handed back in the saved order, every request and
-every byte of memory came out the same. Handed back by call number, all 300 turns came out different. Four frameworks
-have run a job of 41 answers this way with one call open at a time (m); several at a time inside a framework is what
-step 1 of the build has to prove.
+every byte of memory came out the same. Handed back by call number, all 300 turns came out different. Then we ran four
+frameworks and five agents that strangers wrote, 16,300 turns with up to 34 calls open, and nothing differed either
+(m, Mac; [the rig](../../engine/README.md#what-the-rig-found) has the numbers). Linux isn't measured yet.
 
 **What is kept.** For good: the named state, until the agent or its boundary is deleted. While a turn is open: its
 events, answers, times, seeds, what the code was shown of its limits, its unfinished writes, and what it waits for.
@@ -186,12 +186,16 @@ turn. The outermost boundary may raise the limit to 10 seconds.
 | Limit | Normal | Most | | Limit | Normal and most |
 |---|---|---|---|---|---|
 | Processor time of a step | 150 ms | 1 s | | Events in a step | 256 or 1 MB, or one larger answer alone |
-| Memory of a step | 64 MB | 256 MB | | Effects of a step | 1,000, and 8 MB together |
+| Memory of a step, on top of the program's start | 64 MB | 256 MB | | Effects of a step | 1,000, and 8 MB together |
+| A program's start | 256 MB | same | | Live helpers | 1,000 an agent |
 | Running a turn again | 1 s | 10 s | | Open calls, timers and questions | 1,000 an agent |
-| State of an agent | 1 GB | 1 GB | | Live helpers | 1,000 an agent |
-| Answer to a call | 1 MB | 8 MB | | Messages set off by one message | 1,000 in a chain |
-| Inbox | 10,000 or 16 MB | same | | One sender's share of an inbox | a quarter; more waits with the sender |
-| Answers still owed to an agent | 64 MB | 256 MB | | A request's id is remembered for | an hour; an older one is refused |
+| State of an agent | 1 GB | 1 GB | | Messages set off by one message | 1,000 in a chain |
+| Answer to a call | 1 MB | 8 MB | | One sender's share of an inbox | a quarter; more waits with the sender |
+| Inbox | 10,000 or 16 MB | same | | A request's id is remembered for | an hour; an older one is refused |
+| Answers still owed to an agent | 64 MB | 256 MB | | | |
+
+A program's start has a limit of its own because two of the five strangers' agents load a tokenizer that takes 127 MB
+by itself (m). All runs of a program in one worker share the pages of its start that they don't write to.
 
 **Room is set aside like money.** Before a call leaves, its longest allowed answer counts against the agent, its
 boundaries and the disk. Without room, the call waits. A tenth of the disk stays free for stopping, settling and repair.
@@ -226,9 +230,10 @@ export default agent(async (message, { state, tools }) => {
 });
 ```
 
-**The adapter.** Frameworks expect a browser or Node. About 90 lines stand in for what they use: `fetch`, timers, the
-clock, random numbers, streams, `AsyncLocalStorage` and a few Node modules (m). There are no files, sockets or
-processes. The clock stands still during a step and random numbers come from the step's seed.
+**The adapter.** Frameworks expect a browser or Node. About 950 lines of ours and two libraries stand in for what they
+use: `fetch`, timers, the clock, random numbers, streams, `AsyncLocalStorage` and a few Node modules (m). There are no
+files, sockets or processes, and no `Intl`. An answer that a provider streams arrives whole. The clock stands still
+during a step and random numbers come from the step's seed.
 
 **An address belongs to a tool.** Frameworks write addresses into their requests, and we let them. A tool is an entry
 in a boundary: a name, an address (scheme, host, start of the path), where the key goes, and who may use it. When code
@@ -245,11 +250,11 @@ still reaches only what its boundary was given.
 
 **The engine.** JavaScript runs in QuickJS, compiled to WebAssembly once and shipped, signed, with our release.
 Customers hand in text. Their code runs once at deployment in a locked worker, and its memory at that moment becomes
-the start of every later run. Starting from it takes 0.05 ms (m). Compiling the engine takes 1.1 to 1.5 s (m), which
-we do once for each release. How long it takes to make a customer's start isn't measured yet. A customer's own
-WebAssembly, such as the Rust counter in this repository, needs a yes from the outermost boundary, because the known
-ways out of wasmtime start with a specially made module. Python inside waits for a measurement: we know neither its
-memory nor its start.
+the start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we
+tried. Starting from it takes 0.6 ms and 9 ms (m, Mac). Compiling the engine takes 0.4 to 1.5 s (m), which we do once
+for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from the
+outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits for
+a measurement: we know neither its memory nor its start.
 
 ### 3.3 The log and the state
 
@@ -692,7 +697,7 @@ Drafts of seven parts came before this document. Where two of them disagreed, th
 | How long may a turn get? | No limit: one agent could take a whole processor. By answers: 70 or 300, unfair either way. By the time to run it again | 1 s, at most 10 | It is what hurts, and the node knows it | A saved image of the memory every so many answers |
 | When do a turn's writes count? | At once: a failed turn leaves half of them, and a turn that runs again reads other values. At the end: a turn that is ended loses them | At the end | Rule 4 of 3.1 needs the state to stand still | Agents that must show others half-done work; then a separate "write now" |
 | May code name addresses? | Never: no framework works. Always: anything can be sent anywhere. Only if a tool covers it | The last | Existing code runs, and the list of tools stays the only way out | Tools whose address changes with each call |
-| Which JavaScript engine? | V8: faster, but makes machine code while running, which the lock would have to allow. QuickJS in WebAssembly: slower, starts in 0.05 ms (m), repeats to the byte (m) | QuickJS | Agents wait more than they compute | Agents whose own code often takes over 50 ms a step |
+| Which JavaScript engine? | V8: faster, but makes machine code while running, which the lock would have to allow. QuickJS in WebAssembly: slower, starts in 0.2 to 9 ms (m), repeats to the byte (m) | QuickJS | Agents wait more than they compute | Agents whose own code often takes over 50 ms a step |
 | When is something saved? | One disk: a dead machine loses it. Two of three: 1.4 to 1.9 ms (m). A bucket for each step: $33 million a month at a billion | Two of three | 2 ms in a step every 4 s, with no service of others in the way | Disks shared by two zones, if every cloud had them; [AWS does](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html), at twice the price |
 | May a call leave before its step is saved? | Yes: 2 ms gained, but a crash forgets money already spent | No | Promise 1 comes before speed | Agents for which 2 ms matter, such as a voice on the phone |
 | Where does the state live? | On three machines: simple, but a cluster can't shrink below its sleepers. In a bucket, disks as cache: $1,500 a month at a billion, one read more to wake | Machines first, bucket from step 12 | One new thing at a time, and the files prove themselves as backups first | Cold reads over 300 ms at the 99th percentile |
@@ -766,7 +771,7 @@ upgrades that happen by themselves, a chart for Kubernetes, a second region.
 
 **Not known yet**
 
-- Whether frameworks with several calls open run again exactly. Plain JavaScript does (3.1). Step 1 answers it.
+- Whether turns run again exactly on Linux and on Intel's processors too. On a Mac they do (3.1).
 - How long customers' own code takes. Our loads assume 1 ms a step, a guess; section 5 uses measured frameworks.
 - How we do on more than two processors, on fast local disks, and with real providers' limits on open connections.
 - Our two factors: 1.5 for a full machine and 0.3 ms for ourselves. Both could be off by half.
