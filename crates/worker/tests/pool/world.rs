@@ -20,6 +20,8 @@ use sha2::{Digest as _, Sha256};
 pub(crate) const FIRST: &str = r#"{"status":"open","effects":[{"cancel":{"tag":1}}]}"#;
 pub(crate) const SECOND: &str = r#"{"status":"open","effects":[{"cancel":{"tag":2}}]}"#;
 
+pub(crate) const PROGRAM: &str = env!("CARGO_BIN_EXE_worker");
+
 pub(crate) struct World {
     pub(crate) pool: Pool,
     pub(crate) blank: Start,
@@ -82,12 +84,15 @@ pub(crate) fn job(boundary: u64, start: &Start, task: Task) -> Job {
 
 impl World {
     pub(crate) fn new(processors: usize) -> Self {
-        Self::with(Path::new(env!("CARGO_BIN_EXE_worker")), processors, "c")
+        Self::with(Path::new(PROGRAM), processors, "c")
     }
 
     /// `probe` is the event of our own program, which should come to [`FIRST`].
     pub(crate) fn with(program: &Path, processors: usize, probe: &str) -> Self {
-        let compiled = engine();
+        Self::of(&engine(), program, processors, probe)
+    }
+
+    pub(crate) fn of(compiled: &Compiled, program: &Path, processors: usize, probe: &str) -> Self {
         let blank = start(&compiled.blank);
         let probe = Probe {
             job: job(0, &blank, turn(&[], &[probe])),
@@ -95,9 +100,9 @@ impl World {
         };
         let setup = Setup {
             program: program.to_owned(),
-            code: code(&compiled),
+            code: code(compiled),
             processors,
-            workers: 64,
+            workers: 4_000,
             probe,
         };
         Self {

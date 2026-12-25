@@ -3,5 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod bad;
+mod cost;
+mod javascript;
 mod steps;
 mod world;
