@@ -14,6 +14,7 @@ use ureq::unversioned::transport::NextTimeout;
 
 use super::*;
 use crate::network::Network;
+use crate::price::{Format, Rates};
 use crate::request::Headers;
 use crate::testing::{KEY, Provider, Then, call_to, request_to, response};
 
@@ -148,6 +149,31 @@ fn an_answer_comes_back_in_pieces_and_whole_at_its_price() {
     assert_eq!(response.body, b"hello world");
     let expected = [(0, b"hello".to_vec()), (5, b" world".to_vec())];
     assert_eq!(pieces.into_inner(), expected);
+}
+
+#[test]
+fn an_answer_that_doesnt_say_its_cost_costs_the_most() {
+    let rates = Rates {
+        input: Money(2),
+        cache_read: Money(1),
+        cache_write: Money(3),
+        long_cache_write: Money(4),
+        output: Money(7),
+    };
+    let by_tokens = Meter::Tokens {
+        format: Format::Messages,
+        rates,
+        beyond: None,
+    };
+    let cost = |meter, body| {
+        let mut call = call(Provider::saying(response(200, "", body)).address);
+        call.meter = meter;
+        read(make(&call)).1
+    };
+    let used = r#"{"usage":{"input_tokens":3,"output_tokens":2}}"#;
+    assert_eq!(cost(Some(by_tokens), used), Money(20));
+    assert_eq!(cost(Some(by_tokens), "{}"), WORST);
+    assert_eq!(cost(None, used), WORST);
 }
 
 #[test]
