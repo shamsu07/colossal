@@ -1,0 +1,33 @@
+[package]
+name = "colossal-node"
+description = "One machine's part of a cluster: its log, its state, and what a leader has under way, without I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# A node on a disk that can lose its power, for tests here and in other crates.
+faults = ["colossal-log/faults", "colossal-store/faults"]
+
+[dependencies]
+colossal-core = { path = "../core" }
+colossal-log = { path = "../log" }
+colossal-store = { path = "../store" }
+postcard.workspace = true
+prost.workspace = true
+raft.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+colossal-core = { path = "../core", features = ["testing"] }
+colossal-node = { path = ".", features = ["faults"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

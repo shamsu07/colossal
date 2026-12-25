@@ -168,7 +168,8 @@ impl Store {
         Outgoing::new(View::new(self.layers.saved.database().clone())?)
     }
 
-    /// Begins to take in another node's copy, beside this state. There can be one at a time.
+    /// Begins to take in another node's copy, beside this state. There can be one at a time, so a
+    /// whole one goes that hasn't taken the state's place. The log mustn't start after it already.
     pub fn receive(&self) -> Result<Incoming> {
         let log = self.layers.saved.position.log;
         Incoming::new(self.disk.clone(), log, self.memory)
@@ -179,7 +180,7 @@ impl Store {
         // Whatever fails here, this state no longer fits its log.
         self.has_failed = true;
         let record = copy.record();
-        copy.publish(Name::State)?;
+        copy.publish()?;
         let log = Log {
             id: self.layers.saved.position.log,
             trimmed: record,

@@ -8,15 +8,21 @@ use std::fs::File;
 use std::os::unix::fs::FileExt as _;
 
 use super::frame::PAGE;
-use super::sync::sync_data;
+use super::sync::{sync_data, waits};
 use crate::Result;
 
 /// Writes `count` zeros from the first page after `end` on, and returns where they end. Everything
 /// written to the file so far is durable then.
 pub(super) fn add_zeros(file: &File, end: u64, count: usize) -> Result<u64> {
     let start = end.next_multiple_of(PAGE as u64);
-    file.write_all_at(&vec![0; count], start)?;
-    sync_data(file)?;
+    if waits() {
+        file.write_all_at(&vec![0; count], start)?;
+        sync_data(file)?;
+    } else {
+        // These read as zeros too, and a simulation doesn't write gigabytes of them.
+        file.set_len(start)?;
+        file.set_len(start + count as u64)?;
+    }
     // Only what is on disk can leave the cache.
     uncache_after(file, end);
     Ok(start + count as u64)

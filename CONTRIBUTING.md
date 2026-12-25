@@ -52,6 +52,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
+| `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
 | Module | Owns |
@@ -84,9 +85,11 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
-uses `colossal`. Of those crates `colossal-store`, `colossal-worker` and `colossal-gateway` use
-`colossal-core`, the last two also `colossal-lock`, and `colossal-worker` also `colossal-loader`.
-`agent` doesn't know that the log exists. If a change needs an arrow pointing up, discuss the design first.
+uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
+`colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
+`colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
+`colossal-loader`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
+discuss the design first.
 
 ### Principles
 
@@ -196,7 +199,9 @@ Write for a reader who knows Rust and has the design open.
   messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
   safety after every tick and liveness once the faults stop. A failure names its seed:
   `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
-- For `colossal-log`, `colossal-store`, `runtime`, `agent`, `worker` and `node`, break the code on
+- `crates/node/tests/simulation` does the same with three whole machines of the new kernel, their
+  disks, gateways and people. It takes the same variables.
+- For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
   purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
   `cargo test --release --test runtime load::load -- --ignored --exact --nocapture` runs the load
