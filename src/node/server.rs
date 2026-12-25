@@ -12,6 +12,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use colossal_log::JournalSample;
 use raft::eraftpb::MessageType;
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
@@ -25,7 +26,6 @@ use super::transfer::{self, Incoming, Outgoing};
 use super::wire::{Reply, Request};
 use super::writer::{self, Barrier, Work, Writer};
 use crate::gateway::{Gateways, raise_open_files};
-use crate::journal::JournalSample;
 use crate::worker::Workers;
 use crate::{Call, Error, Result};
 

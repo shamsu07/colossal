@@ -17,7 +17,7 @@ use super::{BASE, COMPACT, ENTRY, FORMAT, FORMAT_WITHOUT_GAPS, MARK, RESTORE, ST
 use crate::{Error, Result};
 
 /// Where one group's live frames are.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Group {
     /// The last entry the snapshot covers.
     pub(super) covered: u64,

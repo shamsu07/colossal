@@ -29,7 +29,7 @@ benchmark() {
 }
 
 check_sources() {
-    git diff --quiet HEAD -- Cargo.toml Cargo.lock build.rs rust-toolchain.toml agents src tests scripts/linux-checks.sh ||
+    git diff --quiet HEAD -- Cargo.toml Cargo.lock build.rs rust-toolchain.toml agents crates src tests scripts/linux-checks.sh ||
         fail "Commit the build, workload and runner changes before collecting results."
 }
 

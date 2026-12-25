@@ -28,10 +28,11 @@ pub(super) struct Log {
 }
 
 /// See [`Replica::cover`](super::Replica::cover).
-pub(crate) struct Covered {
-    pub(crate) entries: Arc<Vec<Entry>>,
+#[derive(Debug)]
+pub struct Covered {
+    pub entries: Arc<Vec<Entry>>,
     /// What the log has no more use for. Freeing it takes milliseconds.
-    pub(crate) unused: Vec<Arc<Vec<Entry>>>,
+    pub unused: Vec<Arc<Vec<Entry>>>,
 }
 
 fn bytes(entries: &[Entry]) -> usize {

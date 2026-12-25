@@ -30,7 +30,7 @@ original build. Moving bound histories to a later profile requires an explicit
 offline migration and replay checks before accepting traffic. Never
 replace a revision digest to force an upgrade.
 
-For future changes, keep the [fixtures](../src/journal/tests/layout.rs) readable, assign
+For future changes, keep the [fixtures](../crates/log/src/journal/tests/layout.rs) readable, assign
 fresh record tags and test old histories against the new reader. Any
 incompatible encoding requires a new format version, an explicit converter
 and a rollback rehearsal on a copy. A new execution profile also needs

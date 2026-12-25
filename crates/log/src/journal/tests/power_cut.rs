@@ -91,7 +91,7 @@ fn a_sector_lost_after_its_sync_is_damage() {
             "sector {sector}"
         );
         assert!(fs::read(&path).unwrap() == bytes, "kept for repair");
-        assert!(history(&path, 3, 0, |_| Ok(())).is_err());
+        assert!(history(&path, 3, 0, |_| Ok::<_, Error>(())).is_err());
     }
 }
 
@@ -157,7 +157,10 @@ fn a_write_cut_short_at_the_end_of_the_file_is_dropped() {
     journal.write(0, vec![entries(1..=2, 1)]).unwrap();
     journal.file.set_len(journal.len - 1).unwrap();
     drop(journal);
-    assert!(history(&path, 3, 0, |_| Ok(())).is_err(), "never repairs");
+    assert!(
+        history(&path, 3, 0, |_| Ok::<_, Error>(())).is_err(),
+        "never repairs"
+    );
 
     let mut journal = open(&path);
     assert_eq!(saved(&path, 0).entries, [entry(1, 1)]);

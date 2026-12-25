@@ -2,7 +2,7 @@
 //! waits on the network, and answers each by id as soon as it returns. The threads share a budget for
 //! large replies, which one holds from before it reads the reply until the node has taken it.
 //!
-//! Before it takes its endpoints, a gateway locks itself down (see `sandbox`): it may connect out
+//! Before it takes its endpoints, a gateway locks itself down (see `colossal_lock`): it may connect out
 //! over IP and resolve names, but it can open no other file and reach no Unix socket. So a server
 //! whose response takes a gateway over gets one tenant's credentials, never the journal or another
 //! tenant's.
@@ -13,6 +13,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use std::{process, thread};
 
+use colossal_lock::{Sandbox, lock_down};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
 
@@ -24,7 +25,6 @@ use super::{
 use crate::Result;
 use crate::agent::CallId;
 use crate::record::{Reader, read_frame};
-use crate::sandbox::{Sandbox, lock_down};
 
 /// How long resolving a host's name may take, and then connecting to it, before the next attempt.
 const CONNECT_TIME: Duration = Duration::from_secs(10);

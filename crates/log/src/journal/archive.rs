@@ -29,7 +29,8 @@ use crate::{Error, Result};
 const SEGMENT: u64 = 64 << 20;
 
 /// One group's archive, for appending.
-pub(crate) struct Archive {
+#[derive(Debug)]
+pub struct Archive {
     dir: PathBuf,
     /// The segment entries go to, and its length, once an append since opening has started one.
     segment: Option<(File, u64)>,
@@ -46,12 +47,12 @@ impl Archive {
         }
     }
 
-    pub(crate) fn set_bound(&mut self, bytes: u64) {
+    pub fn set_bound(&mut self, bytes: u64) {
         self.bound = Some(bytes);
     }
 
     /// Makes `trimmed`, the group's next entries, durable.
-    pub(crate) fn append(&mut self, trimmed: &[Entry]) -> Result<()> {
+    pub fn append(&mut self, trimmed: &[Entry]) -> Result<()> {
         let Some(first) = trimmed.first().map(|entry| entry.index) else {
             return Ok(());
         };
@@ -110,7 +111,7 @@ fn delete_oldest(dir: &Path, bound: u64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn directory(path: &Path) -> Result<bool> {
+pub fn directory(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -118,7 +119,7 @@ pub(crate) fn directory(path: &Path) -> Result<bool> {
     }
 }
 
-pub(crate) fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
+pub fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
     let mut segments = BTreeMap::new();
     if directory(dir)? {
         for file in fs::read_dir(dir)? {
@@ -158,14 +159,14 @@ impl Group {
     /// that crash. Every surplus byte must match the next segment or the live WAL.
     ///
     /// Visits the entries from `next` on, and returns the first one missing.
-    pub(super) fn visit_archive(
+    pub(super) fn visit_archive<E: From<Error> + From<io::Error>>(
         &self,
         group: u64,
         wal: &File,
         segments: &BTreeMap<u64, PathBuf>,
         mut next: u64,
-        mut visit: impl FnMut(Entry) -> Result<()>,
-    ) -> Result<Option<u64>> {
+        mut visit: impl FnMut(Entry) -> Result<(), E>,
+    ) -> Result<Option<u64>, E> {
         let covered = self.covered;
         let last = covered + self.entries.len() as u64;
         let mut segments = segments.iter().peekable();
@@ -178,12 +179,12 @@ impl Group {
                 return Ok(Some(next));
             }
             if start != next || start > last || end > covered + 1 {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             let bytes = fs::read(path)?;
             let common = before_gap(&bytes, start)?.min(surplus.len());
             if bytes[..common] != surplus[..common] {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             let mut rest = bytes.as_slice();
             while next < end {
@@ -195,7 +196,7 @@ impl Group {
                     return Ok(Some(next));
                 }
                 if entry.index < next {
-                    return Err(invalid());
+                    return Err(invalid().into());
                 }
                 visit(entry)?;
                 next += 1;
@@ -221,12 +222,12 @@ impl Group {
             push_frame(&mut expected, body.get(HEADER..).ok_or_else(invalid)?);
             let common = expected.len().min(rest.len());
             if rest[..common] != expected[..common] {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             rest = &rest[common..];
         }
         if !rest.is_empty() {
-            return Err(invalid());
+            return Err(invalid().into());
         }
         Ok(None)
     }
@@ -258,7 +259,8 @@ mod tests {
     /// The first entry that a backup of the stopped node at `path` would keep.
     fn first_kept(path: &Path) -> Result<u64> {
         let segments = segments(&path.with_extension("archive").join("0"))?;
-        Inspection::open(path, 3, |_| Ok(()))?.check_archive(0, &segments, |_| Ok(()))
+        Inspection::open(path, 3, |_| Ok::<_, Error>(()))?
+            .check_archive(0, &segments, |_| Ok::<_, Error>(()))
     }
 
     #[test]

@@ -1,8 +1,9 @@
-use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
 use std::path::Path;
 
+use colossal_log::Write;
+use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
+
 use super::*;
-use crate::journal::Write;
 use crate::node::writer;
 use crate::store::Store;
 use crate::{Cluster, State};

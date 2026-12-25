@@ -87,3 +87,19 @@ pub enum Error {
     #[error("the call failed: {0}")]
     CallFailed(String),
 }
+
+impl From<colossal_log::Error> for Error {
+    fn from(error: colossal_log::Error) -> Self {
+        use colossal_log::Error as Log;
+
+        match error {
+            Log::Stopped => Self::Stopped,
+            Log::WrongPartition => Self::WrongPartition,
+            Log::NotMember(node) => Self::NotMember(node),
+            Log::Corrupt(what) => Self::Corrupt(what),
+            Log::Unsupported(what) => Self::Unsupported(what),
+            Log::Io(error) => Self::Io(error),
+            Log::Raft(error) => Self::Raft(error),
+        }
+    }
+}

@@ -23,13 +23,12 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::{fmt, mem};
 
+use colossal_log::{Archive, Covered, Journal, Replica, Saved, Write};
 use raft::eraftpb::{Message, MessageType};
 
 use crate::agent::{Agent, AgentId, Call, State, Template, TenantId};
-use crate::journal::{Archive, Journal, Saved, Write};
 use crate::partition::{Channels, Mail, Partition};
 use crate::record::{AgentRecord, Batch};
-use crate::replica::{Covered, Replica};
 use crate::store::{self, Stage, Store, Unsynced};
 use crate::{Error, Result};
 
@@ -159,7 +158,7 @@ impl Checkpoint {
         self.store
             .sync(self.start, self.index, self.snapshot.as_bytes())?;
         self.covered.unused.clear();
-        self.archive.append(&self.covered.entries)
+        Ok(self.archive.append(&self.covered.entries)?)
     }
 }
 

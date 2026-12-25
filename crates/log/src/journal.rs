@@ -35,7 +35,7 @@
 //! is opened again.
 
 mod append;
-pub(crate) mod archive;
+pub mod archive;
 mod frame;
 mod groups;
 mod next;
@@ -44,12 +44,12 @@ mod offline;
 mod tests;
 mod zeros;
 
-pub(crate) use append::Append;
-pub(crate) use archive::Archive;
+pub use append::Append;
+pub use archive::Archive;
 use frame::{PAGE, encode_frame, mark, push_frame};
 use groups::{Group, Parsed, Span, parse};
-pub(crate) use next::Next;
-pub(crate) use offline::{Inspection, history};
+pub use next::Next;
+pub use offline::{History, Inspection, history};
 use zeros::{add_zeros, uncache_after};
 
 use std::collections::BTreeMap;
@@ -92,7 +92,8 @@ const FORMAT_WITHOUT_GAPS: &[u8; 8] = b"COLWAL\0\x02";
 /// The kind and the group, before a frame's protobuf.
 const HEADER: usize = 9;
 
-pub(crate) struct Journal {
+#[derive(Debug)]
+pub struct Journal {
     path: PathBuf,
     file: Locked,
     id: u128,
@@ -111,20 +112,20 @@ pub(crate) struct Journal {
     preparing: bool,
     /// Set while a change may write, and left set if it fails.
     stopped: bool,
-    pub(crate) sample: Option<JournalSample>,
+    pub sample: Option<JournalSample>,
 }
 
 /// Successful journal operations since the last TCP server sample.
-#[derive(Default)]
-pub(crate) struct JournalSample {
-    pub(crate) bytes: u64,
-    pub(crate) appends: u64,
-    pub(crate) append: Duration,
-    pub(crate) compactions: u64,
-    pub(crate) syncs: u64,
-    pub(crate) sync: Duration,
-    pub(crate) longest: Duration,
-    pub(crate) rewrites: u64,
+#[derive(Debug, Default)]
+pub struct JournalSample {
+    pub bytes: u64,
+    pub appends: u64,
+    pub append: Duration,
+    pub compactions: u64,
+    pub syncs: u64,
+    pub sync: Duration,
+    pub longest: Duration,
+    pub rewrites: u64,
 }
 
 impl JournalSample {
@@ -138,17 +139,17 @@ impl JournalSample {
 /// What the journal holds of one group: the snapshot its log starts from, the entries after it,
 /// and its hard state.
 #[derive(Debug, Default)]
-pub(crate) struct Saved {
-    pub(crate) snapshot: Snapshot,
+pub struct Saved {
+    pub snapshot: Snapshot,
     /// Whether the snapshot's data is in the group's store and not here.
-    pub(crate) stored: bool,
-    pub(crate) entries: Vec<Entry>,
-    pub(crate) state: HardState,
+    pub stored: bool,
+    pub entries: Vec<Entry>,
+    pub state: HardState,
 }
 
 /// A change to a group's log, for [`Journal::write`].
 #[derive(Debug)]
-pub(crate) enum Write {
+pub enum Write {
     /// Replaces the entries from the first one's index on.
     Entries(Vec<Entry>),
     State(HardState),
@@ -172,6 +173,7 @@ fn stored(metadata: SnapshotMetadata) -> Snapshot {
 }
 
 /// Keep the lock through validation, repair and replacement, even on early errors.
+#[derive(Debug)]
 struct Locked(File);
 
 impl Locked {
@@ -220,7 +222,7 @@ impl Journal {
         Self::open_node(path, 1, 3, &[1])
     }
 
-    pub(crate) fn open_node(
+    pub fn open_node(
         path: &Path,
         node: u64,
         depth: u8,
@@ -229,7 +231,7 @@ impl Journal {
         Self::open_at(path, node, depth, None, members)
     }
 
-    pub(crate) fn open_partition(
+    pub fn open_partition(
         path: &Path,
         node: u64,
         depth: u8,
@@ -239,16 +241,16 @@ impl Journal {
         Self::open_at(path, node, depth, Some(prefix), members)
     }
 
-    pub(crate) fn store_range(&self, id: u64) -> (u64, u64) {
+    pub fn store_range(&self, id: u64) -> (u64, u64) {
         self.groups.get(&id).map_or((0, 0), Group::store_range)
     }
 
-    pub(crate) fn id(&self) -> u128 {
+    pub fn id(&self) -> u128 {
         self.id
     }
 
     /// Where group `id`'s trimmed entries go.
-    pub(crate) fn archive(&self, id: u64) -> Archive {
+    pub fn archive(&self, id: u64) -> Archive {
         Archive::new(self.path.with_extension("archive").join(id.to_string()))
     }
 
@@ -343,11 +345,11 @@ impl Journal {
     }
 
     /// Appends `writes` to the log of group `id`, in order. They are durable once synced.
-    pub(crate) fn write(&mut self, id: u64, writes: Vec<Write>) -> Result<()> {
+    pub fn write(&mut self, id: u64, writes: Vec<Write>) -> Result<()> {
         self.write_batch([(id, writes)])
     }
 
-    pub(crate) fn write_batch(
+    pub fn write_batch(
         &mut self,
         groups: impl IntoIterator<Item = (u64, Vec<Write>)>,
     ) -> Result<()> {
@@ -359,12 +361,12 @@ impl Journal {
 
     /// Whether the next batch can be staged for another thread. Otherwise the file has to grow or
     /// be rewritten, and [`Journal::sync`] does that once every batch staged is durable.
-    pub(crate) fn has_room(&self) -> bool {
+    pub fn has_room(&self) -> bool {
         self.len < self.rewrite_at && self.len <= self.reserved
     }
 
     /// Puts together a batch for the caller to write, which can be beside those staged before it.
-    pub(crate) fn stage(&mut self, groups: impl IntoIterator<Item = (u64, Vec<Write>)>) -> Append {
+    pub fn stage(&mut self, groups: impl IntoIterator<Item = (u64, Vec<Write>)>) -> Append {
         let start = Instant::now();
         let end = self.len;
         let at = end.next_multiple_of(PAGE as u64);
@@ -392,7 +394,7 @@ impl Journal {
     }
 
     /// `append` is durable, and so is every batch staged before it.
-    pub(crate) fn appended(&mut self, append: &Append) {
+    pub fn appended(&mut self, append: &Append) {
         self.synced = append.end;
         if let Some(sample) = &mut self.sample {
             sample.record_sync(append.took);
@@ -450,15 +452,15 @@ impl Journal {
         Span { at, len }
     }
 
-    #[cfg(test)]
-    pub(crate) fn fail_next_write(&mut self) {
+    #[cfg(any(test, feature = "faults"))]
+    pub fn fail_next_write(&mut self) {
         // Use a read-only descriptor to force an I/O error on the next batch.
         self.file.0 = File::open(&self.path).unwrap();
     }
 
     /// The next file, for the caller to extend until it is ready and give back, once the journal
     /// has been written to enough to need one.
-    pub(crate) fn start_next(&mut self) -> Option<Next> {
+    pub fn start_next(&mut self) -> Option<Next> {
         if self.preparing || self.next.is_some() || self.len < RESERVE as u64 {
             return None;
         }
@@ -466,7 +468,7 @@ impl Journal {
         Some(Next::new(self.path.with_extension("next")))
     }
 
-    pub(crate) fn give_next(&mut self, next: Next) {
+    pub fn give_next(&mut self, next: Next) {
         assert!(next.is_ready(), "a rewrite relies on the zeros");
         self.preparing = false;
         self.next = Some(next);
@@ -475,7 +477,7 @@ impl Journal {
     /// Makes everything written so far durable. Rewrites the file instead, once it is more than
     /// twice what is live, and either at least `MIN_REWRITE` or out of zeros with the next file
     /// ready.
-    pub(crate) fn sync(&mut self) -> Result<()> {
+    pub fn sync(&mut self) -> Result<()> {
         let start = self.sample.as_ref().map(|_| Instant::now());
         self.change(Self::sync_or_rewrite)?;
         self.synced = self.len;

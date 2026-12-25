@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::{env, io};
 
-use colossal::Sandbox;
+use colossal_lock::Sandbox;
 use rustix::process;
 
 fn main() -> colossal::Result<ExitCode> {
@@ -42,7 +42,7 @@ fn drill(sandbox: Sandbox, journal: &Path, address: &OsString) -> colossal::Resu
         eprintln!("not a socket address: {}", address.display());
         return Ok(ExitCode::from(2));
     };
-    colossal::lock_down(sandbox)?;
+    colossal_lock::lock_down(sandbox)?;
     Ok(attempt(sandbox, journal, address))
 }
 

@@ -20,7 +20,7 @@
 //! the same every time its seed runs, without aligning all the groups' elections.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::mem;
+use std::{fmt, mem};
 
 use raft::eraftpb::{
     ConfState, Entry, HardState, Message, MessageType, Snapshot, SnapshotMetadata,
@@ -33,7 +33,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use slog::{Discard, Logger, o};
 
-pub(crate) use self::log::Covered;
+pub use self::log::Covered;
 use self::log::Log;
 use crate::journal::{Saved, Write};
 use crate::{Error, Result};
@@ -58,7 +58,15 @@ struct Submitted {
     start: u64,
 }
 
-pub(crate) struct Replica {
+/// What came of adding the caller's part to a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filled {
+    Whole,
+    /// It is more than one message may hold, so it isn't sent.
+    TooLarge,
+}
+
+pub struct Replica {
     node: RawNode<Log>,
     /// For the caller to make durable.
     writes: Vec<Write>,
@@ -102,7 +110,7 @@ struct Successor {
 
 impl Replica {
     /// Node `id` of the group `members`, with what the journal holds of its log.
-    pub(crate) fn new(saved: Saved, id: u64, members: &[u64], group: u64) -> Result<Self> {
+    pub fn new(saved: Saved, id: u64, members: &[u64], group: u64) -> Result<Self> {
         if !members.contains(&id) {
             return Err(Error::NotMember(id));
         }
@@ -160,22 +168,22 @@ impl Replica {
         })
     }
 
-    pub(crate) fn leader(&self) -> Option<u64> {
+    pub fn leader(&self) -> Option<u64> {
         let leader = self.node.raft.leader_id;
         (leader != raft::INVALID_ID).then_some(leader)
     }
 
-    pub(crate) fn term(&self) -> u64 {
+    pub fn term(&self) -> u64 {
         self.node.raft.term
     }
 
-    pub(crate) fn is_leader(&self) -> bool {
+    pub fn is_leader(&self) -> bool {
         self.node.raft.state == StateRole::Leader
     }
 
     /// Leads, and has committed an entry of its own term, so its log holds everything earlier
     /// leaders committed.
-    pub(crate) fn can_serve(&self) -> bool {
+    pub fn can_serve(&self) -> bool {
         // Two peers can form a quorum before the new leader's disk finishes.
         // Do not resume agents until the current term is applied here too.
         self.is_leader()
@@ -189,18 +197,18 @@ impl Replica {
     }
 
     /// Confirms leadership with a quorum for all reads through this token.
-    pub(crate) fn read_index(&mut self, token: u64) {
+    pub fn read_index(&mut self, token: u64) {
         self.node.read_index(token.to_le_bytes().to_vec());
     }
 
-    pub(crate) fn confirmed_read(&self) -> u64 {
+    pub fn confirmed_read(&self) -> u64 {
         self.confirmed
     }
 
     /// Starts an election at once, skipping pre-vote and the followers' leases as a leadership
     /// transfer does, for a caller that chooses the leader. A candidate ignores it, as does a
     /// replica restoring a snapshot.
-    pub(crate) fn campaign(&mut self) -> Result<()> {
+    pub fn campaign(&mut self) -> Result<()> {
         if self.restoring {
             return Ok(());
         }
@@ -216,7 +224,7 @@ impl Replica {
     /// all that the log holds now. A transfer holds up proposals until `peer` has the rest too, and
     /// raft-rs gives up on it after an election timeout. So a `peer` that takes longer than that to
     /// catch up is left alone.
-    pub(crate) fn hand_over(&mut self, peer: u64) {
+    pub fn hand_over(&mut self, peer: u64) {
         self.successor = Some(Successor {
             id: peer,
             index: self.node.raft.raft_log.last_index(),
@@ -225,7 +233,7 @@ impl Replica {
     }
 
     /// Whether raft-rs drops proposals because the lead is on its way to a peer.
-    pub(crate) fn is_handing_over(&self) -> bool {
+    pub fn is_handing_over(&self) -> bool {
         self.node.raft.lead_transferee.is_some()
     }
 
@@ -246,7 +254,7 @@ impl Replica {
     }
 
     /// Advances the clock, except while restoring a snapshot.
-    pub(crate) fn tick(&mut self) {
+    pub fn tick(&mut self) {
         if self.restoring {
             return;
         }
@@ -267,13 +275,13 @@ impl Replica {
     }
 
     /// Returns the new entry's index.
-    pub(crate) fn propose(&mut self, records: Vec<u8>) -> Result<u64> {
+    pub fn propose(&mut self, records: Vec<u8>) -> Result<u64> {
         self.node.propose(Vec::new(), records)?;
         Ok(self.node.raft.raft_log.last_index())
     }
 
     /// Steps `message`, which is dropped while restoring a snapshot.
-    pub(crate) fn receive(&mut self, message: Message) -> Result<()> {
+    pub fn receive(&mut self, message: Message) -> Result<()> {
         // Only local leaders request read indexes. No peer can supply the result.
         if self.restoring
             || matches!(
@@ -286,7 +294,7 @@ impl Replica {
         Ok(self.node.step(message)?)
     }
 
-    pub(crate) fn take_messages(&mut self, streaming: bool) -> Vec<Message> {
+    pub fn take_messages(&mut self, streaming: bool) -> Vec<Message> {
         let messages = mem::take(&mut self.outbox);
         if streaming {
             // The server reports completion when it queues the last block.
@@ -303,7 +311,7 @@ impl Replica {
         messages
     }
 
-    pub(crate) fn snapshot_sent(&mut self, peer: u64, term: u64, success: bool) {
+    pub fn snapshot_sent(&mut self, peer: u64, term: u64, success: bool) {
         if self.is_leader() && self.term() == term {
             let status = if success {
                 SnapshotStatus::Finish
@@ -317,7 +325,7 @@ impl Replica {
 
     /// Runs raft-rs's ready loop and returns the newly committed entries that are durable here,
     /// oldest first.
-    pub(crate) fn advance(&mut self) -> Vec<Entry> {
+    pub fn advance(&mut self) -> Vec<Entry> {
         let mut committed = Vec::new();
         while self.node.has_ready() {
             let mut ready = self.node.ready();
@@ -381,7 +389,7 @@ impl Replica {
 
     /// Take one batch. The caller may take more before this one is durable, and must complete them
     /// in order.
-    pub(crate) fn take_writes(&mut self) -> Vec<Write> {
+    pub fn take_writes(&mut self) -> Vec<Write> {
         if self.writes.is_empty() {
             return Vec::new();
         }
@@ -397,12 +405,12 @@ impl Replica {
         mem::take(&mut self.writes)
     }
 
-    pub(crate) fn queued_for_disk(&self) -> bool {
+    pub fn queued_for_disk(&self) -> bool {
         !self.writes.is_empty() || !self.held.is_empty()
     }
 
     /// The oldest batch that [`Replica::take_writes`] returned is durable.
-    pub(crate) fn persisted(&mut self) {
+    pub fn persisted(&mut self) {
         let batch = self
             .submitted
             .pop_front()
@@ -429,15 +437,15 @@ impl Replica {
 
     /// Lets each snapshot waiting to be sent go, once `fill` has added to its data what the caller
     /// keeps outside the journal.
-    pub(crate) fn fill_snapshots(
+    pub fn fill_snapshots<E>(
         &mut self,
-        mut fill: impl FnMut(&mut Vec<u8>) -> Result<()>,
-    ) -> Result<()> {
+        mut fill: impl FnMut(&mut Vec<u8>) -> Result<Filled, E>,
+    ) -> Result<(), E> {
         for mut message in mem::take(&mut self.snapshots) {
             let snapshot = message.snapshot.as_mut();
-            match fill(&mut snapshot.expect("a snapshot message carries one").data) {
-                Ok(()) => self.outbox.push(message),
-                Err(Error::Busy) => {
+            match fill(&mut snapshot.expect("a snapshot message carries one").data)? {
+                Filled::Whole => self.outbox.push(message),
+                Filled::TooLarge => {
                     // The local store is still valid. Never send an incomplete image or
                     // stop the rest of the group because a follower cannot catch up.
                     eprintln!(
@@ -448,7 +456,6 @@ impl Replica {
                     self.node
                         .report_snapshot(message.to, SnapshotStatus::Failure);
                 }
-                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -473,18 +480,18 @@ impl Replica {
         }
     }
 
-    pub(crate) fn restoring(&self) -> bool {
+    pub fn restoring(&self) -> bool {
         self.restoring
     }
 
     /// The last committed entry that [`Replica::advance`] has handed out. A node may learn that
     /// entries have committed before they are durable here, so this can trail the commit index.
-    pub(crate) fn applied(&self) -> u64 {
+    pub fn applied(&self) -> u64 {
         self.node.raft.raft_log.applied
     }
 
     /// The entries after the snapshot that [`Replica::advance`] has handed out.
-    pub(crate) fn committed_entries(&self) -> Result<Vec<Entry>> {
+    pub fn committed_entries(&self) -> Result<Vec<Entry>> {
         let log = self.node.store();
         let context = GetEntriesContext::empty(false);
         let high = log.first().max(self.applied() + 1);
@@ -492,30 +499,30 @@ impl Replica {
     }
 
     /// The snapshot the log starts from: the last entry it covers, and the state through it.
-    pub(crate) fn snapshot(&self) -> (u64, &[u8]) {
+    pub fn snapshot(&self) -> (u64, &[u8]) {
         let snapshot = &self.node.store().snapshot;
         (snapshot.get_metadata().index, &snapshot.data)
     }
 
     /// The last entry covered by the snapshot that the log would start from after a crash.
-    pub(crate) fn durable_start(&self) -> u64 {
+    pub fn durable_start(&self) -> u64 {
         self.start
     }
 
     /// Whether the entries after the snapshot have outgrown it, so that taking another is worth
     /// its cost.
-    pub(crate) fn wants_snapshot(&self, floor: usize) -> bool {
+    pub fn wants_snapshot(&self, floor: usize) -> bool {
         let log = self.node.store();
         log.bytes >= log.snapshot.data.len().max(floor)
     }
 
-    pub(crate) fn log_bytes(&self) -> usize {
+    pub fn log_bytes(&self) -> usize {
         self.node.store().bytes
     }
 
     /// The entries that a snapshot through `index` covers, which this replica has applied. raft-rs
     /// may read entries after what it has applied again. Compacting then trims them.
-    pub(crate) fn cover(&mut self, index: u64) -> Covered {
+    pub fn cover(&mut self, index: u64) -> Covered {
         let unneeded = self.unneeded();
         self.node.mut_store().cover(index, unneeded)
     }
@@ -540,7 +547,7 @@ impl Replica {
     }
 
     /// Replaces the entries through `index`, the last ones covered, with `state`: what they built.
-    pub(crate) fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
+    pub fn compact(&mut self, index: u64, state: Vec<u8>) -> Result<()> {
         let log = self.node.store();
         let metadata = SnapshotMetadata {
             conf_state: Some(log.state.conf_state.clone()),
@@ -553,6 +560,16 @@ impl Replica {
             metadata: Some(metadata),
         });
         Ok(())
+    }
+}
+
+impl fmt::Debug for Replica {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Replica")
+            .field("id", &self.node.raft.id)
+            .field("term", &self.term())
+            .field("role", &self.node.raft.state)
+            .finish_non_exhaustive()
     }
 }
 

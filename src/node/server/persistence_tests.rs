@@ -5,10 +5,10 @@ mod overlap;
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 
+use colossal_log::history;
 use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
 
 use super::*;
-use crate::journal::history;
 use crate::record::{RequestId, put_bytes, write_frame};
 use crate::testing::COUNTER;
 use crate::{AgentId, Cluster, Partition, Template, TenantId};
@@ -374,7 +374,7 @@ fn a_partition_goes_on_while_its_checkpoint_syncs() {
         let mut through = 0;
         let history = history(&journal, node.cluster.depth, 0, |entry| {
             through = entry.index;
-            Ok(())
+            Ok::<_, Error>(())
         });
         assert_eq!(history.unwrap().gap, None);
         through

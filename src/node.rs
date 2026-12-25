@@ -5,7 +5,7 @@
 //! lost, repeated or reordered. `server` is that caller over TCP, and tests drive it over a
 //! simulated network.
 //!
-//! Each partition's group elects its leader as its clock runs (see `replica`), and Raft's
+//! Each partition's group elects its leader as its clock runs (see `colossal_log`), and Raft's
 //! heartbeats repair lost messages. Sending what is unacknowledged again every `RESEND` ticks
 //! repairs lost mail.
 //!
@@ -24,10 +24,10 @@ use std::path::Path;
 use std::time::Instant;
 use std::{fmt, fs, mem};
 
+use colossal_log::{Journal, Next};
 use raft::raw_node::is_local_msg;
 
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
-use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
 use crate::runtime::Runtime;
 use crate::worker::Room;

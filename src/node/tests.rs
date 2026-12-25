@@ -1,9 +1,9 @@
+use colossal_log::history;
 use raft::eraftpb::{Message, MessageType};
 
 use super::replies::MAX_READ_BYTES;
 use super::*;
 use crate::agent::Status;
-use crate::journal::history;
 use crate::record::RequestId;
 use crate::testing::COUNTER;
 
@@ -414,7 +414,7 @@ fn a_compaction_waits_for_the_archive() {
     let mut events = 0;
     let history = history(&dir.path().join("journal"), 0, 0, |entry| {
         events += usize::from(entry.data.len() > 1 << 20);
-        Ok(())
+        Ok::<_, Error>(())
     });
     assert_eq!(history.unwrap().gap, None);
     assert_eq!(events, 1);

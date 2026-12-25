@@ -23,13 +23,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{fmt, mem, thread};
 
+use colossal_lock::{Sandbox, lock_down};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
 use crate::agent::{Answer, Event, Job, Response, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{Reader, read_frame, write_frame};
-use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
 #[cfg(test)]

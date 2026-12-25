@@ -354,7 +354,8 @@ fn advance(
             node.persisted();
             node.advance();
         }
-        node.fill_snapshots(|_| Ok(())).unwrap();
+        node.fill_snapshots(|_| Ok::<_, Error>(Filled::Whole))
+            .unwrap();
         network.extend(node.take_messages(false));
     }
 }

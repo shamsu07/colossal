@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::mem;
 
+use colossal_log::Filled;
+
 use super::requests::{Requests, digest_of};
 use super::{Checkpoint, Receipt, Release, Runtime, Usage};
 use crate::agent::{Agent, AgentId, Event, Response, State, Step, envelope};
@@ -97,16 +99,16 @@ impl Runtime {
         self.replica.fill_snapshots(|data| {
             let metadata = record::metadata_len(data)?;
             if metadata > record::MAX_SNAPSHOT {
-                return Err(Error::Busy);
+                return Ok(Filled::TooLarge);
             }
             if self.streaming {
                 data.truncate(metadata);
             } else if metadata == data.len()
                 && !store.each(|id, state| record::append_snapshot_state(data, id, &state))?
             {
-                return Err(Error::Busy);
+                return Ok(Filled::TooLarge);
             }
-            Ok(())
+            Ok::<_, Error>(Filled::Whole)
         })?;
         self.compact()
     }

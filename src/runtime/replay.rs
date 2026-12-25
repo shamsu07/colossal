@@ -12,13 +12,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use colossal_log::history;
+
 use super::Usage;
 use super::apply::apply;
 use super::requests::{Requests, digest_of};
 use crate::agent::{
     Agent, AgentId, CallId, Event, Output, Response, State, Status, Template, TenantId,
 };
-use crate::journal;
 use crate::partition::Partition;
 use crate::record::{self, AgentRecord, Record, Settled};
 use crate::worker::Workers;
@@ -108,7 +109,7 @@ pub fn replay(
     let (mut backlog, mut usage) = (0, Usage::default());
     let mut replay = Replay::default();
     let mut bindings = HashMap::new();
-    let history = journal::history(path, partition.depth, partition.prefix, |entry| {
+    let history = history(path, partition.depth, partition.prefix, |entry| {
         for record in record::decode(&entry.data)? {
             let (id, record) = match record {
                 Record::Agent(id, record) => (id, record),

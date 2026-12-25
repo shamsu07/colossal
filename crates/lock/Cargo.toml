@@ -1,0 +1,18 @@
+[package]
+name = "colossal-lock"
+description = "Locks a process down, so that code that takes it over gets little"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+libc = "0.2.191"
+rustix = { workspace = true, features = ["process"] }
+seccompiler = "0.5.0"
+
+[lints]
+workspace = true

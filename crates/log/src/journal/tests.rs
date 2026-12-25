@@ -63,7 +63,7 @@ pub(super) fn indexes(path: &Path) -> (Vec<u64>, Option<u64>) {
     let mut indexes = Vec::new();
     let gap = history(path, 3, 0, |entry| {
         indexes.push(entry.index);
-        Ok(())
+        Ok::<_, Error>(())
     })
     .unwrap()
     .gap;
@@ -177,7 +177,7 @@ fn a_checksum_failure_preserves_the_file_for_repair() {
             "{offset}"
         );
         assert!(fs::read(&path).unwrap() == damaged, "{offset}");
-        assert!(history(&path, 3, 0, |_| Ok(())).is_err());
+        assert!(history(&path, 3, 0, |_| Ok::<_, Error>(())).is_err());
     }
 }
 
@@ -194,7 +194,7 @@ fn a_missing_log_cannot_reset_existing_state() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         fs::write(dir.path().join(previous), b"old state").unwrap();
-        assert!(history(&path, 3, 0, |_| Ok(())).is_err());
+        assert!(history(&path, 3, 0, |_| Ok::<_, Error>(())).is_err());
         assert!(matches!(Journal::open(&path), Err(Error::Corrupt(_))));
         assert!(!path.exists());
     }
@@ -217,7 +217,7 @@ fn the_header_binds_the_owner_and_partition_across_rewrites() {
     assert!(Journal::open_partition(&path, 2, 4, 5, &[1, 2]).is_err());
     assert!(Journal::open_partition(&path, 2, 3, 5, &[2]).is_err());
     assert!(Journal::open_partition(&path, 1, 3, 5, &[1, 2]).is_err());
-    assert!(history(&path, 3, 6, |_| Ok(())).is_err());
+    assert!(history(&path, 3, 6, |_| Ok::<_, Error>(())).is_err());
     let (journal, _) = Journal::open_partition(&path, 2, 3, 5, &[2, 1]).unwrap();
     assert_eq!(journal.id(), id);
     assert_eq!(

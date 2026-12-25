@@ -17,9 +17,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::Duration;
 
+use colossal_log::{Append, Journal, Next, Write};
 use rustix::event::{PollFd, PollFlags};
 
-use crate::journal::{Append, Journal, Next, Write};
 use crate::runtime::{Checkpoint, Install};
 use crate::{Error, Partition, Result};
 
@@ -53,7 +53,7 @@ impl Barrier {
         match self {
             Self::Checkpoint(_, checkpoint) => checkpoint.sync(),
             Self::Install(group) => group.install.as_mut().map_or(Ok(()), Install::prepare),
-            Self::Next(next) => next.extend(),
+            Self::Next(next) => Ok(next.extend()?),
         }
     }
 }
@@ -83,7 +83,7 @@ pub(super) type Batch = (Work, Vec<Group>);
 
 pub(super) fn persist((work, batch): &mut Batch) -> Result<()> {
     match work {
-        Work::Beside(append) => append.write(),
+        Work::Beside(append) => Ok(append.write()?),
         Work::Alone(journal) => commit(batch, journal),
     }
 }

@@ -172,25 +172,49 @@ dependencies = [
 name = "colossal"
 version = "0.1.0"
 dependencies = [
+ "colossal-lock",
+ "colossal-log",
  "crc32fast",
  "getrandom 0.4.4",
- "landlock",
- "libc",
  "prost",
  "raft",
  "rand_chacha 0.10.0",
  "redb",
  "rustix 1.1.6",
  "rustls",
- "seccompiler",
  "sha2",
- "slog",
  "tempfile",
  "thiserror 2.0.21",
  "tiny_http",
  "ureq",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "colossal-lock"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "rustix 1.1.6",
+ "seccompiler",
+]
+
+[[package]]
+name = "colossal-log"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "getrandom 0.4.4",
+ "libc",
+ "prost",
+ "raft",
+ "rand_chacha 0.10.0",
+ "rustix 1.1.6",
+ "slog",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
