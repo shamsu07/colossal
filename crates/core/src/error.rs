@@ -1,0 +1,117 @@
+//! Why a record or a step was not accepted.
+
+use std::io;
+
+use crate::ids::{BoundaryId, RecordNumber};
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The record doesn't fit the state and changed nothing. Every replica refuses it alike.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+
+    /// The rows can't be read or written, or contradict each other. The replica has to stop, and
+    /// throw away what this record wrote.
+    #[error("the state can't be used: {0}")]
+    Rows(#[from] io::Error),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum Refusal {
+    #[error("no such boundary")]
+    NoBoundary,
+    #[error("the boundary exists")]
+    BoundaryExists,
+    #[error("boundaries nest too deep")]
+    TooDeep,
+
+    /// It was accepted before, by this record.
+    #[error("the request was accepted in record {}", .0.0)]
+    Repeated(RecordNumber),
+    #[error("the request's id was used for another request")]
+    RequestReused,
+    #[error("the request is over an hour old, or from the future")]
+    RequestExpired,
+
+    #[error("no such agent")]
+    NoAgent,
+    #[error("the agent exists")]
+    AgentExists,
+    #[error("boundary {0} has its number of agents")]
+    TooManyAgents(BoundaryId),
+    #[error("the message is too large")]
+    TooLarge,
+    #[error("no room at {0}")]
+    NoRoom(Level),
+
+    #[error("the agent is held")]
+    Held,
+    #[error("the agent isn't held")]
+    NotHeld,
+    /// It is about a turn or step that isn't the next one.
+    #[error("the agent is past this step")]
+    Stale,
+    #[error("the step had other events than those that come next")]
+    WrongEvents,
+
+    #[error("nobody waits for this answer")]
+    NoWait,
+    /// It was settled, or is not the call's last attempt.
+    #[error("no such attempt")]
+    NoAttempt,
+    #[error("the call is in no state for this")]
+    WrongState,
+}
+
+/// The rule that a step broke. Its turn fails, and the code's maker can read why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum Breach {
+    #[error("over 1,000 effects or 8 MB of them in a step")]
+    TooManyEffects,
+    #[error("a name over 256 bytes")]
+    NameTooLong,
+    #[error("a value, item or message over 1 MB")]
+    TooLarge,
+    #[error("an answer of over 8 MB asked for")]
+    AnswerTooLarge,
+    #[error("over 1,000 open calls, timers and questions")]
+    TooManyWaits,
+    #[error("over 1,000 live helpers")]
+    TooManyHelpers,
+    #[error("no room at {0}")]
+    NoRoom(Level),
+    #[error("already waiting for a message")]
+    AlreadyReceiving,
+    #[error("an open turn that waits for nothing")]
+    NeverWakes,
+    #[error("the turn takes too long to run again")]
+    TurnTooLong,
+    #[error("over 1,000 messages in a chain")]
+    ChainTooLong,
+    #[error("the helper's id is taken")]
+    AgentExists,
+    #[error("the helper's boundary is not inside its maker's")]
+    OutsideBoundary,
+    #[error("boundary {0} has its number of agents")]
+    TooManyAgents(BoundaryId),
+    #[error("not a helper of this agent")]
+    NotAHelper,
+}
+
+/// Whose limit it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    Agent,
+    Boundary(BoundaryId),
+}
+
+impl std::fmt::Display for Level {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Agent => formatter.write_str("the agent"),
+            Self::Boundary(boundary) => write!(formatter, "boundary {boundary}"),
+        }
+    }
+}
