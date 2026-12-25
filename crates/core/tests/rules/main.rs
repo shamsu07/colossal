@@ -16,6 +16,7 @@ mod moves;
 mod provider;
 mod random;
 mod scripts;
+mod state;
 mod stranger;
 mod turns;
 mod world;

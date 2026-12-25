@@ -7,7 +7,7 @@ use colossal_core::{
     Span, Stage, Task, Wait, WaitOn,
 };
 
-pub(crate) type State = BTreeMap<Key, Row>;
+use crate::state::State;
 
 /// Checks the rows against each other.
 pub(crate) fn check(state: &State) {

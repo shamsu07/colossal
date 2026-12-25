@@ -6,7 +6,7 @@ use colossal_core::{
     AgentRef, Body, EffectId, Event, Key, Message, Outcome, Part, Record, Row, Stage, StepResult,
 };
 
-use crate::invariants::State;
+use crate::state::State;
 
 /// How each event was used up.
 #[derive(Clone, Debug, Default, Hash)]

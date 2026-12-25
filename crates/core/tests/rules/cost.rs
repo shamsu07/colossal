@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 use colossal_core::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, CodeVersion, Effect, EffectId, Entry,
     Evidence, Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending,
-    StepNumber, StepResult, Terms, Time, TurnNumber, apply, next_run,
+    StepNumber, StepResult, Terms, Time, TurnNumber, next_run,
 };
 
 use crate::by_hand::step_of;
-use crate::invariants::State;
 use crate::scripts::{HOME, ROOM, TOP, request};
+use crate::state::{State, apply};
 use crate::world::World;
 
 const KB: usize = 1 << 10;

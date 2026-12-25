@@ -50,7 +50,7 @@ fn run(seed: u64, moves: u32) {
 }
 
 /// Someone outside makes an agent or writes to one, which may be refused.
-fn ask(world: &mut World, nonce: u64, dice: &mut Dice) {
+pub(crate) fn ask(world: &mut World, nonce: u64, dice: &mut Dice) {
     let id = AgentId(dice.roll(ADDRESSES).into());
     let request = request(world, nonce);
     let text = format!("from outside {nonce}").into_bytes();
