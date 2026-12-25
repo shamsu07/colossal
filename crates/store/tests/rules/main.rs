@@ -34,6 +34,8 @@ mod replies;
 mod scripts;
 #[path = "../../../core/tests/rules/tools.rs"]
 mod tools;
+#[path = "../../../core/tests/rules/tree.rs"]
+mod tree;
 #[path = "../../../core/tests/rules/turns.rs"]
 mod turns;
 #[path = "../../../core/tests/rules/world.rs"]

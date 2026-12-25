@@ -32,6 +32,8 @@ pub enum Section {
     /// What a program was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// An agent or boundary that has this one as the nearest around it.
+    Member(Place),
 }
 
 /// The rows of one agent, side by side.
@@ -53,6 +55,8 @@ pub enum Part {
     /// By receiver and number, the messages that wait with this agent.
     Outgoing(AgentRef, u64),
     Helper(AgentRef),
+    /// What the agent calls a boundary that it made.
+    Boundary(Name),
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),
@@ -73,7 +77,7 @@ impl Key {
     pub fn owner(&self) -> Option<Place> {
         match self {
             Self::Clock
-            | Self::Boundary(_, Section::Head)
+            | Self::Boundary(_, Section::Head | Section::Member(_))
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
@@ -91,7 +95,10 @@ impl Key {
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_)
-            | Self::Boundary(_, Section::Head | Section::Program(_) | Section::Text(_)) => 0,
+            | Self::Boundary(
+                _,
+                Section::Head | Section::Program(_) | Section::Text(_) | Section::Member(_),
+            ) => 0,
             Self::Boundary(_, Section::Tool(name)) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };
@@ -134,7 +141,8 @@ impl Part {
     /// What the names in it count.
     pub fn bytes(&self) -> u64 {
         match self {
-            Self::Value(name)
+            Self::Boundary(name)
+            | Self::Value(name)
             | Self::List(name)
             | Self::Item(name, _)
             | Self::ValueDraft(name, _)

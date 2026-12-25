@@ -32,6 +32,8 @@ pub(crate) struct Changes<'a> {
     /// The number of the record.
     pub(crate) number: RecordNumber,
     pub(crate) now: Time,
+    /// See [`Applied`].
+    pub(crate) look_again: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -55,6 +57,7 @@ impl<'a> Changes<'a> {
             uncounted: BTreeMap::new(),
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
+            look_again: false,
         };
         if clock != Some(changes.now) {
             changes.write(Key::Clock, changes.now)?;
@@ -65,7 +68,10 @@ impl<'a> Changes<'a> {
     /// What to write, and what the leader has to know of it.
     pub(crate) fn finish(mut self) -> io::Result<(Written, Applied)> {
         self.count_bytes()?;
-        let mut applied = Applied::default();
+        let mut applied = Applied {
+            look_again: self.look_again,
+            ..Applied::default()
+        };
         for (key, row) in &self.written {
             match (key, row) {
                 (Key::Task(task), Some(_)) => applied.tasks.push(task.clone()),

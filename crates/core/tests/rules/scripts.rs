@@ -1,15 +1,15 @@
 //! Worlds with boundaries and agents in them, for the scripts that run there.
 
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Caller, Command, Digest, Key, Limits, Money, NewAgent, Record,
-    Refusal, Request, RequestId,
+    AgentChange, AgentId, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Effect,
+    Key, Limits, Money, NewAgent, Record, Refusal, Request, RequestId, Within,
 };
 
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    CODE, HOME, PROVIDER, ROOM, Script, TOP, booker, call, done, groundwork, picky, provider,
-    racer, talker, thinker,
+    CODE, HOME, PROVIDER, ROOM, Script, TOP, booker, call, done, groundwork, new_boundary, picky,
+    provider, racer, talker, thinker,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.
@@ -54,6 +54,33 @@ pub(crate) fn message(request: Request, text: Vec<u8>) -> Record {
     }
 }
 
+/// Makes an agent.
+pub(crate) fn make(id: u128, boundary: BoundaryId, text: &str) -> Command {
+    let new = NewAgent {
+        id: AgentId(id),
+        code: CODE,
+        text: text.into(),
+    };
+    Command::MakeAgent { boundary, new }
+}
+
+pub(crate) fn limit(id: BoundaryId, limits: Limits) -> Command {
+    let change = BoundaryChange::Limit(limits);
+    Command::Boundary { id, change }
+}
+
+/// An effect that makes a helper right inside its maker.
+pub(crate) fn helper(id: u128) -> Effect {
+    Effect::Make {
+        within: Within::Itself,
+        new: NewAgent {
+            id: AgentId(id),
+            code: CODE,
+            text: b"help".to_vec(),
+        },
+    }
+}
+
 impl World {
     /// Someone outside wants this done, under an id that wasn't used yet.
     pub(crate) fn command(&mut self, command: Command) -> Result<(), Refusal> {
@@ -77,13 +104,7 @@ impl World {
 
     /// Makes an agent in `HOME` with a first message.
     pub(crate) fn with_agent(mut self, id: u128, text: &str) -> Self {
-        let new = NewAgent {
-            id: AgentId(id),
-            boundary: HOME,
-            code: CODE,
-            text: text.into(),
-        };
-        self.command(Command::MakeAgent(new)).unwrap();
+        self.command(make(id, HOME, text)).unwrap();
         self
     }
 

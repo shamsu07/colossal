@@ -1,4 +1,4 @@
-//! The rules of agents, turns, calls and money (`docs/design/kernel.md`, 3.1, 3.5 and 3.6), as one
+//! The rules of boundaries, agents, turns, calls and money (`docs/design/kernel.md`, 3.1, 3.5 and 3.6), as one
 //! state machine without I/O, threads, clocks or random numbers.
 //!
 //! Every replica applies the same records in the same order with [`apply`], and so has the same
@@ -26,6 +26,9 @@
 //!    settled once.
 //! 9. Every agent's programs are there for as long as it runs them.
 //! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
+//! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
+//!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
+//!     is paused or being deleted.
 
 mod address;
 mod agent;
@@ -49,6 +52,7 @@ mod task;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod tool;
+mod tree;
 
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
@@ -56,9 +60,9 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use boundary::{Boundary, Limits, Period, Short, Tally};
+pub use boundary::{Boundary, Life, Limits, NewBoundary, Period, Prefix, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
-pub use command::{AgentChange, Command, Request};
+pub use command::{AgentChange, BoundaryChange, Command, Request};
 pub use error::{Breach, Error, Level, Refusal, Result};
 pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
 pub use ids::{
@@ -69,7 +73,7 @@ pub use ids::{
 pub use key::{Key, Part, Section};
 pub use program::{Program, program, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
-pub use record::{Effect, Entry, HoldCause, NewAgent, NewCall, Record, Step, StepResult};
+pub use record::{Effect, Entry, HoldCause, NewAgent, NewCall, Record, Step, StepResult, Within};
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};

@@ -12,7 +12,7 @@ use crate::agent::{Agent, Deed, Failure, SavedStep, Span, Waiting};
 use crate::boundary::Boundary;
 use crate::call::{Call, ToolRequest, Wait};
 use crate::event::{Body, Event, Outgoing, Queued, Share, length};
-use crate::ids::{EffectId, RecordNumber, Time};
+use crate::ids::{BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::program::Program;
 use crate::receipt::Receipt;
@@ -33,6 +33,9 @@ pub trait Rows {
 
 /// What a row counts for its key and its fields of fixed size.
 pub(crate) const ROW: u64 = 64;
+
+/// The same for a boundary that an agent made. People's boundaries are few, and count nothing.
+const BOUNDARY: u64 = 8 * ROW;
 
 /// Declares the kinds of rows, and turns each kind's content into a row and back.
 macro_rules! rows {
@@ -66,6 +69,8 @@ macro_rules! rows {
 rows! {
     Time(Time),
     Boundary(Boundary),
+    /// One that an agent made.
+    Made(BoundaryId),
     Program(Program),
     Tool(Tool),
     Receipt(Receipt),
@@ -109,6 +114,7 @@ impl Row {
                 body: Body::HelperFailed(_),
                 ..
             }) => 0,
+            Self::Made(_) => BOUNDARY,
             Self::Tool(tool) => ROW + tool.bytes(),
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
@@ -131,9 +137,12 @@ impl SavedStep {
         let waits: u64 = self.given.waits.iter().map(waiting).sum();
         let deeds = self.deeds.iter().map(|deed| match deed {
             Deed::Waited(wait) => waiting(wait),
-            Deed::Cancelled { .. } | Deed::Sent { .. } | Deed::Made { .. } | Deed::Ended { .. } => {
-                DEED
-            }
+            Deed::Cancelled { .. }
+            | Deed::Sent { .. }
+            | Deed::Made { .. }
+            | Deed::Ended { .. }
+            | Deed::MadeBoundary { .. }
+            | Deed::DeletedBoundary { .. } => DEED,
         });
         events + waits + deeds.sum::<u64>()
     }

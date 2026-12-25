@@ -205,12 +205,14 @@ fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
     for agent in 0..agents {
         let new = NewAgent {
             id: id(agent),
-            boundary: ROOM,
             code: CODE,
             text: b"wake up".to_vec(),
         };
         let request = request(node.time, agent);
-        let command = Command::MakeAgent(new);
+        let command = Command::MakeAgent {
+            boundary: ROOM,
+            new,
+        };
         node.accept(&Record::Outside { request, command });
         let agent = AgentRef {
             id: id(agent),

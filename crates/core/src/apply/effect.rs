@@ -1,15 +1,15 @@
 //! What a step asked for, one effect after the other.
 
-use crate::agent::{Agent, Deed, Stage, Waiting};
-use crate::boundary::Boundary;
+use crate::agent::{Deed, Stage, Waiting};
+
 use crate::call::{Wait, WaitOn};
 use crate::changes::Changes;
 use crate::error::Breach;
-use crate::event::{Body, Event, Message, Origin, Outgoing, Queued};
+use crate::event::{Body, Event, Outgoing, Queued};
 use crate::ids::{AgentId, AgentRef, CallName, Name, RecordNumber, Time};
-use crate::key::{Key, Part, Section};
+use crate::key::{Key, Part};
 use crate::limits;
-use crate::record::{Effect, NewAgent};
+use crate::record::Effect;
 use crate::rows::read;
 use crate::state;
 use crate::task::{Due, Task};
@@ -51,9 +51,22 @@ impl Changes<'_> {
                 self.send(name, to, text)?;
                 return Ok(Some(Deed::Sent { to }));
             }
-            Effect::Make(new) => {
-                let helper = self.make_helper(agent, new)?;
+            Effect::Make { within, new } => {
+                let helper = self.make_helper(agent, &within, new)?;
                 return Ok(Some(Deed::Made { helper }));
+            }
+            Effect::MakeBoundary {
+                name: own,
+                within,
+                limits,
+            } => {
+                let boundary = self.make_own_boundary(name, own, &within, limits)?;
+                return Ok(Some(Deed::MadeBoundary { boundary }));
+            }
+            Effect::DeleteBoundary { name } => {
+                let boundary = self.own_boundary(agent, &name)?;
+                self.delete_boundary(boundary, self.now)?;
+                return Ok(Some(Deed::DeletedBoundary { boundary }));
             }
             Effect::End { id } => return self.end_helper(agent, id),
         }
@@ -110,42 +123,6 @@ impl Changes<'_> {
         Ok(self.post(name.agent, AgentRef { id: to, birth }, mail)?)
     }
 
-    fn make_helper(&mut self, maker: AgentRef, new: NewAgent) -> Result<AgentRef, Halt> {
-        let chain = self.next_chain(maker)?;
-        let head = state::agent(self, maker)?;
-        if head.helpers >= limits::HELPERS {
-            return Err(Breach::TooManyHelpers.into());
-        }
-        let is_inside = read::<Boundary>(self, &Key::Boundary(new.boundary, Section::Head))?
-            .is_some()
-            && state::levels(self, new.boundary)?
-                .iter()
-                .any(|(level, _)| *level == head.boundary);
-        if !is_inside {
-            return Err(Breach::OutsideBoundary.into());
-        }
-        if self.is_taken(new.id)? {
-            return Err(Breach::AgentExists.into());
-        }
-        if !self.has_program(new.boundary, new.code)? {
-            return Err(Breach::NoProgram.into());
-        }
-        if let Some(level) = self.full_of_agents(new.boundary)? {
-            return Err(Breach::TooManyAgents(level).into());
-        }
-        let helper = self.settle_in(&new, Some(maker))?;
-        self.write(Key::Agent(maker, Part::Helper(helper)), ())?;
-        self.update_agent(maker, |agent: &mut Agent| agent.helpers += 1)?;
-        let message = Message {
-            from: Origin::Agent(maker),
-            body: Body::Text(new.text),
-        };
-        match self.arrive(helper, chain, message)? {
-            Some(level) => Err(Breach::NoRoom(level).into()),
-            None => Ok(helper),
-        }
-    }
-
     /// Ends a helper or the agent itself, after this record. For any other agent nothing happens, so
     /// that nobody can find out this way who else exists.
     fn end_helper(&mut self, agent: AgentRef, id: AgentId) -> Result<Option<Deed>, Halt> {
@@ -171,7 +148,7 @@ impl Changes<'_> {
     }
 
     /// The chain of a message that the open turn sends.
-    fn next_chain(&self, agent: AgentRef) -> Result<u16, Halt> {
+    pub(super) fn next_chain(&self, agent: AgentRef) -> Result<u16, Halt> {
         let chain = self.chain(agent)? + 1;
         if chain > limits::CHAIN {
             return Err(Breach::ChainTooLong.into());

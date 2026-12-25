@@ -1,22 +1,73 @@
-//! Boundaries: a parent, limits, and what is used up of them.
+//! Boundaries: where they are, their limits, and what is used up of them.
 //!
 //! What an agent uses counts in its own boundary and in every one around it.
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{BoundaryId, Money, Time};
+use crate::ids::{AgentId, AgentRef, BoundaryId, Money, Time};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Boundary {
-    /// None for the outermost.
+    /// The nearest boundary around it. None for the outermost.
     pub parent: Option<BoundaryId>,
+    /// The agent that made it, if one did. It is inside that agent.
+    pub maker: Option<AgentRef>,
+    pub life: Life,
+    pub prefix: Prefix,
     pub limits: Limits,
     /// How many agents live in it.
     pub agents: u64,
-    /// What they store, with the room set aside for answers.
+    /// What they and the boundaries themselves store, with the room set aside for answers.
     pub bytes: u64,
     /// By [`Period::ALL`].
     pub spending: [Tally; 3],
+}
+
+/// Whether what is inside may go on. It has to be `Running` at every level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Life {
+    Running,
+    Paused,
+    /// It is being deleted. The rows of its agents are kept until this time.
+    Ending {
+        keep: Time,
+    },
+}
+
+/// How the ids of a boundary's agents begin: with the numbers of a client and of a customer, drawn at
+/// random by whoever makes their boundaries, since the first bits choose the partition. 0 is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Prefix {
+    pub client: u32,
+    pub customer: u32,
+}
+
+impl Prefix {
+    pub const NONE: Self = Self {
+        client: 0,
+        customer: 0,
+    };
+
+    /// Whether a boundary inside one with `outer` may have this one: it can add a number, and never
+    /// change one.
+    pub(crate) fn refines(self, outer: Self) -> bool {
+        let keeps = |inner, outer| outer == 0 || inner == outer;
+        keeps(self.client, outer.client)
+            && keeps(self.customer, outer.customer)
+            && (self.customer == 0 || self.client != 0)
+    }
+
+    pub fn covers(self, agent: AgentId) -> bool {
+        let prefix = u128::from(self.client) << 32 | u128::from(self.customer);
+        agent.0 >> 64 == prefix
+    }
+}
+
+/// What is chosen about a boundary when it is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NewBoundary {
+    pub prefix: Prefix,
+    pub limits: Limits,
 }
 
 /// The largest number is no limit.
@@ -115,10 +166,13 @@ pub struct Short {
 }
 
 impl Boundary {
-    pub(crate) fn new(parent: Option<BoundaryId>, limits: Limits) -> Self {
+    pub(crate) fn new(parent: Option<BoundaryId>, new: NewBoundary) -> Self {
         Self {
             parent,
-            limits,
+            maker: None,
+            life: Life::Running,
+            prefix: new.prefix,
+            limits: new.limits,
             agents: 0,
             bytes: 0,
             spending: Period::ALL.map(|_| Tally {

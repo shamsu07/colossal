@@ -5,7 +5,8 @@
 
 use colossal_core::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Due, EffectId, Key,
-    Name, Part, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time, TurnNumber,
+    Name, Part, Place, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time,
+    TurnNumber,
 };
 
 use crate::partition::Partition;
@@ -126,6 +127,7 @@ enums! {
         1 Program(code),
         2 Text(code),
         3 Tool(name),
+        4 Member(member),
     }
     Part {
         0 Head,
@@ -138,14 +140,19 @@ enums! {
         7 Share(sender),
         8 Outgoing(to, number),
         9 Helper(helper),
-        10 Step(turn, step),
-        11 Failure(turn),
-        12 Reply(turn),
-        13 Value(name),
-        14 List(name),
-        15 Item(name, number),
-        16 ValueDraft(name, step),
-        17 ListDraft(name, step),
+        10 Boundary(name),
+        11 Step(turn, step),
+        12 Failure(turn),
+        13 Reply(turn),
+        14 Value(name),
+        15 List(name),
+        16 Item(name, number),
+        17 ValueDraft(name, step),
+        18 ListDraft(name, step),
+    }
+    Place {
+        0 Boundary(id),
+        1 Agent(agent),
     }
     Sender {
         0 Outside(caller),
@@ -166,9 +173,10 @@ enums! {
         4 Trim(agent, list),
         5 Discard(agent, turn),
         6 End(agent),
-        7 GiveUp(agent, number),
+        7 GiveUp(agent),
         8 DropReply(agent, turn),
-        9 Erase(agent),
+        9 Clear(boundary, first),
+        10 Erase(agent),
     }
 }
 
@@ -213,7 +221,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 12, 15, 17, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 13, 16, 18, 97, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {

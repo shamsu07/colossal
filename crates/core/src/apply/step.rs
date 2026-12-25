@@ -13,6 +13,7 @@ use crate::limits;
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Rows, walk_agent};
 use crate::state;
+use crate::tree;
 
 /// Why a step is not taken in.
 pub(super) enum Halt {
@@ -39,6 +40,9 @@ impl Changes<'_> {
         let head = state::living(self, agent)?;
         if head.held.is_some() {
             return Err(Refusal::Held.into());
+        }
+        if !tree::is_running(self, head.boundary)? {
+            return Err(Refusal::Stopped.into());
         }
         if (step.turn, step.step) != head.next_step() || step.given.code != head.next_code() {
             return Err(Refusal::Stale.into());
@@ -199,7 +203,9 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             | Effect::Receive { .. }
             | Effect::Cancel { .. }
             | Effect::Send { .. }
-            | Effect::Make(_)
+            | Effect::Make { .. }
+            | Effect::MakeBoundary { .. }
+            | Effect::DeleteBoundary { .. }
             | Effect::End { .. } => (limits::VALUE, 0),
         };
         if effect.bytes() > most {

@@ -56,13 +56,13 @@ impl Partition {
             Task::Step(agent) => agent,
             Task::Claim(attempt) | Task::Send(attempt) | Task::Stop(attempt) => &attempt.call.agent,
             Task::Wake(_, due) => match due {
-                Due::Forget(..) => return Self::SHARED,
+                Due::Forget(..) | Due::Clear(..) => return Self::SHARED,
                 Due::Deadline(agent, _)
                 | Due::Deliver(agent, _)
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)
                 | Due::End(agent)
-                | Due::GiveUp(agent, _)
+                | Due::GiveUp(agent)
                 | Due::DropReply(agent, _)
                 | Due::Erase(agent) => agent,
                 Due::Retry(call) => &call.agent,
@@ -84,13 +84,14 @@ impl Partition {
 
     fn of_command(command: &Command) -> Self {
         let agent = match command {
-            Command::MakeBoundary { .. }
-            | Command::SetLimits { .. }
+            Command::Begin(_)
+            | Command::MakeBoundary { .. }
+            | Command::Boundary { .. }
             | Command::AddProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. } => return Self::SHARED,
-            Command::MakeAgent(new) => new.id,
+            Command::MakeAgent { new, .. } => new.id,
             Command::Agent { agent, .. } => agent.id,
             Command::Message { to, .. } => *to,
             Command::Answer { question, .. } => question.agent.id,

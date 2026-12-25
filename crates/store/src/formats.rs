@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use colossal_core::{
-    AgentChange, BadAddress, Body, Breach, CallState, Command, Deed, Due, Effect, Event, Evidence,
-    Fate, Held, HoldCause, Key, Level, NoCall, Origin, Outcome, Part, Period, Price, Reason,
-    Record, Row, Section, Sender, Sending, Stage, StepResult, Task, Term, Time, WaitOn,
+    AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Due, Effect,
+    Event, Evidence, Fate, Held, HoldCause, Key, Level, Life, NoCall, Origin, Outcome, Part,
+    Period, Place, Price, Reason, Record, Row, Section, Sender, Sending, Stage, StepResult, Task,
+    Term, Time, WaitOn, Within,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -151,11 +152,13 @@ fn what_was_stored_once_keeps_its_meaning() {
         in_key::<Part>("Part"),
         in_key::<Task>("Task"),
         in_key::<Due>("Due"),
+        in_key::<Place>("PlaceInKey"),
         in_key::<Sender>("SenderInKey"),
         inner::<Command>("Command"),
         inner::<AgentChange>("AgentChange"),
         inner::<Sender>("Sender"),
         inner::<Body>("Body"),
+        inner::<BoundaryChange>("BoundaryChange"),
         inner::<Breach>("Breach"),
         inner::<CallState>("CallState"),
         inner::<Deed>("Deed"),
@@ -166,6 +169,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<Held>("Held"),
         inner::<HoldCause>("HoldCause"),
         inner::<Level>("Level"),
+        inner::<Life>("Life"),
         inner::<NoCall>("NoCall"),
         inner::<Origin>("Origin"),
         inner::<Outcome>("Outcome"),
@@ -177,6 +181,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<StepResult>("StepResult"),
         inner::<BadAddress>("BadAddress"),
         inner::<Term>("Term"),
+        inner::<Within>("Within"),
         inner::<WaitOn>("WaitOn"),
     ];
     let missing = missing.concat();

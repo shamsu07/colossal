@@ -2,7 +2,8 @@
 
 use colossal_core::testing::Deed;
 use colossal_core::{
-    AgentRef, Attempt, CallName, CallState, Key, Part, Row, Sending, Stage, Task, WaitOn, tasks,
+    AgentRef, Attempt, BoundaryId, CallName, CallState, Key, Life, Part, Row, Section, Sending,
+    Stage, Task, WaitOn, tasks,
 };
 
 use crate::world::World;
@@ -25,6 +26,8 @@ pub(crate) enum Move {
     /// Time goes on to the next thing that is due.
     Tick,
     Resume(AgentRef),
+    /// Someone resumes a boundary.
+    Unpause(BoundaryId),
     /// A frozen gateway ends at last.
     Thaw(Attempt),
 
@@ -53,6 +56,11 @@ impl World {
             .collect();
         for task in tasks(&self.state) {
             match task.unwrap() {
+                Task::Step(agent)
+                | Task::Claim(Attempt {
+                    call: CallName { agent, .. },
+                    ..
+                }) if !self.is_running(agent) => {}
                 Task::Step(agent) if !self.running.contains_key(&agent) => {
                     moves.push(Move::Run(agent));
                 }
@@ -100,6 +108,11 @@ impl World {
                             effect: *effect,
                         }));
                     }
+                }
+                (Key::Boundary(id, Section::Head), Row::Boundary(boundary))
+                    if boundary.life == Life::Paused =>
+                {
+                    moves.push(Move::Unpause(*id));
                 }
                 (Key::Agent(agent, Part::Head), Row::Agent(head)) if head.held.is_some() => {
                     moves.push(Move::Resume(*agent));

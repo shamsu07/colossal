@@ -1,34 +1,22 @@
 //! What boundaries inside each other share, by 3.6 of the design.
 
 use colossal_core::{
-    AgentId, BoundaryId, Breach, Command, Effect, Level, Limits, Millis, Money, NewAgent, Outcome,
-    Period, Reason, Refusal, Sending, Short, limits,
+    AgentId, BoundaryId, Breach, Effect, Level, Limits, Millis, Money, Outcome, Period, Reason,
+    Refusal, Sending, Short,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
-use crate::scripts::{CODE, HOME, ROOM, TOP, call};
+use crate::scripts::{HOME, ROOM, TOP, call, helper, limit, make};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
 
-fn helper(id: u128, boundary: BoundaryId) -> Effect {
-    Effect::Make(NewAgent {
-        id: AgentId(id),
-        boundary,
-        code: CODE,
-        text: b"help".to_vec(),
-    })
-}
-
 /// Agent 1 in `HOME`, and agent 2 in `ROOM`, which is inside.
 fn nested(home: Limits, room: Limits) -> World {
     let mut world = one_agent(home);
-    let limits = room;
+    world.command(limit(ROOM, room)).unwrap();
+    world.command(make(2, ROOM, "help")).unwrap();
     world
-        .command(Command::SetLimits { id: ROOM, limits })
-        .unwrap();
-    world.finishes(1, vec![helper(2, ROOM)]);
-    world.with_message(1, "go on")
 }
 
 fn calls(world: &mut World, id: u128) {
@@ -130,17 +118,11 @@ fn agents_count_in_every_boundary_around_them() {
     let mut world = nested(two, Limits::NONE);
     let counts = [ROOM, HOME, TOP].map(|level| world.boundary(level).agents);
     assert_eq!(counts, [1, 2, 2]);
-    world.finishes(1, vec![helper(3, ROOM)]);
-    let reason = &world.failure(1, 2).unwrap().reason;
+    world.finishes(1, vec![helper(3)]);
+    let reason = &world.failure(1, 1).unwrap().reason;
     assert_eq!(*reason, Reason::Broke(Breach::TooManyAgents(HOME)));
 
-    let new = NewAgent {
-        id: AgentId(3),
-        boundary: ROOM,
-        code: CODE,
-        text: vec![],
-    };
-    let refused = world.command(Command::MakeAgent(new));
+    let refused = world.command(make(3, ROOM, "hello"));
     assert_eq!(refused, Err(Refusal::TooManyAgents(HOME)));
 }
 
@@ -175,33 +157,7 @@ fn a_step_cannot_fill_its_boundary_through_another_agent() {
         text: vec![b'y'; 1_000],
     };
     world.finishes(1, vec![send, set("a", &"z".repeat(1_200))]);
-    let reason = &world.failure(1, 3).unwrap().reason;
+    let reason = &world.failure(1, 2).unwrap().reason;
     let full = Level::Boundary(HOME);
     assert_eq!(*reason, Reason::Broke(Breach::NoRoom(full)));
-}
-
-#[test]
-fn boundaries_keep_their_place_and_are_only_so_deep() {
-    let mut world = one_agent(Limits::NONE);
-    let inside = |id, parent| Command::MakeBoundary {
-        id,
-        parent: Some(parent),
-        limits: Limits::NONE,
-    };
-    assert_eq!(
-        world.command(inside(ROOM, TOP)),
-        Err(Refusal::BoundaryExists)
-    );
-    let missing = BoundaryId(99);
-    let nowhere = inside(BoundaryId(98), missing);
-    assert_eq!(world.command(nowhere), Err(Refusal::NoBoundary));
-    // Three are there, the deepest of which is `ROOM`, the third.
-    let deepest = u64::try_from(limits::DEPTH).unwrap();
-    for id in ROOM.0..deepest {
-        world
-            .command(inside(BoundaryId(id + 1), BoundaryId(id)))
-            .unwrap();
-    }
-    let deeper = inside(BoundaryId(deepest + 1), BoundaryId(deepest));
-    assert_eq!(world.command(deeper), Err(Refusal::TooDeep));
 }

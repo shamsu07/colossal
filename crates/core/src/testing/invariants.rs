@@ -10,6 +10,7 @@ use crate::{
 use super::State;
 use super::programs::check_programs;
 use super::requests::check_requests;
+use super::tree::check_tree;
 
 /// Checks the rows against each other.
 pub fn check(state: &State) {
@@ -38,6 +39,7 @@ pub fn check(state: &State) {
     check_addresses(state);
     check_requests(state);
     check_programs(state);
+    check_tree(state);
     for (key, row) in state {
         if let Some(Place::Boundary(owner)) = key.owner() {
             for level in levels(state, owner) {
@@ -58,7 +60,8 @@ pub fn check(state: &State) {
             | Due::Discard(..)
             | Due::Deliver(..)
             | Due::Trim(..)
-            | Due::GiveUp(..)
+            | Due::GiveUp(_)
+            | Due::Clear(..)
             | Due::Erase(_)
             // `requests` checks these.
             | Due::Forget(..)
@@ -207,8 +210,8 @@ fn check_turn(head: &Agent, rows: &AgentRows<'_>) {
 
 fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
     let events = count(rows, |part| matches!(part, Part::Inbox(_)));
-    if head.stage != Stage::Ended {
-        assert_eq!(head.inbox.events, events, "2: the events of the inbox");
+    assert_eq!(head.inbox.events, events, "2: the events of the inbox");
+    if head.inbox.events > 0 {
         let shares = rows.values().filter_map(|row| match row {
             Row::Share(share) => Some(*share),
             _ => None,
@@ -219,8 +222,12 @@ fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
         });
         assert_eq!(head.inbox.messages, sum.messages, "2: the shares");
         assert_eq!(head.inbox.message_bytes, sum.bytes, "2: the shares' bytes");
-        let helpers = count(rows, |part| matches!(part, Part::Helper(_)));
-        assert_eq!(head.helpers, helpers, "the helpers");
+    }
+    if head.stage != Stage::Ended {
+        let inside = count(rows, |part| {
+            matches!(part, Part::Helper(_) | Part::Boundary(_))
+        });
+        assert_eq!(head.inside, inside, "11: what is inside");
     }
     let open: Vec<_> = waits(rows).collect();
     assert_eq!(usize::try_from(head.waits).unwrap(), open.len(), "2: waits");

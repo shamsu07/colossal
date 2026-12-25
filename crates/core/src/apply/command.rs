@@ -4,10 +4,10 @@ use crate::agent::Held;
 use crate::boundary::Boundary;
 use crate::call::{CallState, Evidence};
 use crate::changes::Changes;
-use crate::command::{AgentChange, Command, Request};
+use crate::command::{AgentChange, BoundaryChange, Command, Request};
 use crate::error::{Refusal, Result};
 use crate::event::Origin;
-use crate::ids::{AgentRef, Attempt};
+use crate::ids::{AgentRef, Attempt, BoundaryId};
 use crate::key::{Key, Section};
 use crate::limits;
 use crate::receipt::{Fate, Receipt};
@@ -20,18 +20,9 @@ impl Changes<'_> {
         let origin = Origin::Outside(request.caller, request.id);
         let mut fate = Fate::Done;
         match command {
-            Command::MakeBoundary { id, parent, limits } => {
-                self.make_boundary(id, Boundary::new(parent, limits))?;
-            }
-            Command::SetLimits { id, limits } => {
-                self.boundary(id)?;
-                self.update(
-                    Key::Boundary(id, Section::Head),
-                    |boundary: &mut Boundary| {
-                        boundary.limits = limits;
-                    },
-                )?;
-            }
+            Command::Begin(new) => self.begin(new)?,
+            Command::MakeBoundary { parent, new } => self.make_boundary(parent, new)?,
+            Command::Boundary { id, change } => self.change_boundary(id, change)?,
             Command::AddProgram {
                 boundary,
                 start,
@@ -44,8 +35,8 @@ impl Changes<'_> {
                 tool,
             } => self.put_tool(boundary, name, tool)?,
             Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
-            Command::MakeAgent(new) => {
-                self.make_agent(origin, new)?;
+            Command::MakeAgent { boundary, new } => {
+                self.make_agent(origin, boundary, new)?;
                 fate = Fate::Waiting;
             }
             Command::Agent { agent, change } => self.change_agent(agent, change)?,
@@ -72,6 +63,22 @@ impl Changes<'_> {
                 Err(Refusal::Repeated(receipt.record).into())
             }
             Some(_) => Err(Refusal::RequestReused.into()),
+        }
+    }
+
+    fn change_boundary(&mut self, id: BoundaryId, change: BoundaryChange) -> Result<()> {
+        self.boundary(id)?;
+        match change {
+            BoundaryChange::Limit(limits) => {
+                let key = Key::Boundary(id, Section::Head);
+                Ok(self.update(key, |boundary: &mut Boundary| boundary.limits = limits)?)
+            }
+            BoundaryChange::Pause => self.pause_boundary(id),
+            BoundaryChange::Resume => self.resume_boundary(id),
+            BoundaryChange::Delete if id == BoundaryId::OUTERMOST => {
+                Err(Refusal::WrongState.into())
+            }
+            BoundaryChange::Delete => Ok(self.delete_boundary(id, self.now)?),
         }
     }
 

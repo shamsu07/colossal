@@ -17,5 +17,6 @@ mod replies;
 mod scripts;
 mod state;
 mod tools;
+mod tree;
 mod turns;
 mod world;

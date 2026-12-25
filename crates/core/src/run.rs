@@ -13,6 +13,7 @@ use crate::ids::{AgentRef, Digest, EffectId, Name, Seed, StepNumber, Time, TurnN
 use crate::key::{Key, Part};
 use crate::rows::{Rows, read, walk_agent};
 use crate::state::{self, Listing};
+use crate::tree;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
@@ -36,11 +37,12 @@ pub struct Input {
     pub waits: Vec<Waiting>,
 }
 
-/// What it takes to run the agent's next step, or None if there is nothing to do or it is held.
+/// What it takes to run the agent's next step, or None if there is nothing to do, or it is held or in a
+/// boundary that is stopped.
 /// `time` is the leader's clock.
 pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Option<Run>> {
     let head = state::living(rows, agent)?;
-    if !head.is_ready() {
+    if !head.is_ready() || !tree::is_running(rows, head.boundary)? {
         return Ok(None);
     }
     let time = read(rows, &Key::Clock)?.map_or(time, |clock: Time| clock.max(time));
@@ -110,7 +112,11 @@ fn after(waits: &[Waiting], deeds: Vec<Deed>) -> Vec<Waiting> {
         match deed {
             Deed::Waited(waiting) => waits.push(waiting),
             Deed::Cancelled { wait } => waits.retain(|waiting| waiting.wait != wait),
-            Deed::Sent { .. } | Deed::Made { .. } | Deed::Ended { .. } => {}
+            Deed::Sent { .. }
+            | Deed::Made { .. }
+            | Deed::Ended { .. }
+            | Deed::MadeBoundary { .. }
+            | Deed::DeletedBoundary { .. } => {}
         }
     }
     waits

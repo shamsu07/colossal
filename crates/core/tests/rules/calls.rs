@@ -6,7 +6,7 @@ use colossal_core::{
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
-use crate::scripts::{HOME, TOP, call};
+use crate::scripts::{HOME, TOP, call, limit};
 use crate::world::World;
 
 const HOUR: Millis = Millis(3_600_000);
@@ -119,9 +119,7 @@ fn a_provider_that_charges_more_than_the_worst_case_uses_up_the_limit() {
     let step = world.step(2, colossal_core::StepResult::Open(vec![too]));
     // Set only now, because the bench checks that no limit is passed.
     let limits = all(13);
-    world
-        .command(Command::SetLimits { id: HOME, limits })
-        .unwrap();
+    world.command(limit(HOME, limits)).unwrap();
     world.apply(Record::Step(step)).unwrap();
     assert_eq!(outcomes(&world.input(2)), [no_money(Period::All)]);
 }

@@ -4,7 +4,7 @@ use crate::ids::{Micros, Millis};
 
 const MB: u64 = 1 << 20;
 
-/// Boundaries inside each other, the outermost included.
+/// Boundaries and agents inside each other, the outermost boundary and the innermost agent included.
 pub const DEPTH: usize = 16;
 
 pub const EVENTS_IN_STEP: usize = 256;
@@ -36,7 +36,8 @@ pub const LISTS_IN_STEP: usize = 1_000;
 /// Open calls, timers and questions. Calls that nobody waits for any more are counted apart, up to
 /// the same number.
 pub const WAITS: u32 = 1_000;
-pub const HELPERS: u32 = 1_000;
+/// Live helpers of an agent, and boundaries that it made.
+pub const INSIDE: u32 = 1_000;
 pub const ANSWER: u64 = 8 * MB;
 /// Answers still owed to an agent.
 pub const OWED: u64 = 64 * MB;
@@ -54,6 +55,8 @@ pub const REQUEST: Millis = Millis(3_600_000);
 pub const HISTORY: Millis = Millis(7 * 86_400_000);
 /// Until something that had no room is tried again.
 pub const NO_ROOM: Millis = Millis(1_000);
+/// Until a call in a boundary that is paused is tried again.
+pub const PAUSED: Millis = Millis(60_000);
 
 /// What one [`Tick`](crate::Record::Tick) does at most, so that no agent's end keeps the others
 /// waiting.

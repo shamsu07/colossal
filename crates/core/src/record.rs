@@ -1,5 +1,6 @@
 //! What the log says: everything that ever changes the state.
 
+use crate::boundary::Limits;
 use crate::tool::Less;
 use serde::{Deserialize, Serialize};
 
@@ -8,8 +9,8 @@ use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CodeVersion, Digest, GatewayId, Micros, Name,
-    RecordNumber, StepNumber, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
+    StepNumber, Time, TurnNumber,
 };
 
 /// A record with its place in the log.
@@ -55,7 +56,6 @@ pub enum Record {
 pub struct NewAgent {
     /// Must be free.
     pub id: AgentId,
-    pub boundary: BoundaryId,
     pub code: CodeVersion,
     /// Its first message.
     #[serde(with = "serde_bytes")]
@@ -112,6 +112,14 @@ pub struct NewCall {
     pub less: Less,
 }
 
+/// Where in itself an agent makes something.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Within {
+    Itself,
+    /// A boundary that it made, by the name it has for it.
+    Boundary(Name),
+}
+
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Effect {
@@ -162,8 +170,21 @@ pub enum Effect {
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
-    /// Makes an agent that ends with this one. Its boundary is this one's or inside it.
-    Make(NewAgent),
+    /// Makes an agent that ends with this one.
+    Make {
+        within: Within,
+        new: NewAgent,
+    },
+    /// Makes a boundary inside this agent, which is deleted when it ends.
+    MakeBoundary {
+        name: Name,
+        within: Within,
+        limits: Limits,
+    },
+    /// Deletes one, with everything inside.
+    DeleteBoundary {
+        name: Name,
+    },
     /// Ends a helper, or the agent itself.
     End {
         id: AgentId,
@@ -178,12 +199,17 @@ impl Effect {
             | Self::Append { item: text, .. }
             | Self::Ask { question: text, .. }
             | Self::Send { text, .. }
-            | Self::Make(NewAgent { text, .. }) => length(text),
+            | Self::Make {
+                new: NewAgent { text, .. },
+                ..
+            } => length(text),
             Self::Delete { .. }
             | Self::Cut { .. }
             | Self::Timer { .. }
             | Self::Receive { .. }
             | Self::Cancel { .. }
+            | Self::MakeBoundary { .. }
+            | Self::DeleteBoundary { .. }
             | Self::End { .. } => 0,
         }
     }
@@ -199,8 +225,10 @@ impl Effect {
             | Self::Ask { tag: name, .. }
             | Self::Timer { tag: name, .. }
             | Self::Receive { tag: name, .. }
-            | Self::Cancel { tag: name } => Some(name),
-            Self::Send { .. } | Self::Make(_) | Self::End { .. } => None,
+            | Self::Cancel { tag: name }
+            | Self::MakeBoundary { name, .. }
+            | Self::DeleteBoundary { name } => Some(name),
+            Self::Send { .. } | Self::Make { .. } | Self::End { .. } => None,
         }
     }
 }

@@ -1,12 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, CodeVersion, Effect, Input, Less, Money, Name, NewAgent, NewCall, Sending, StepResult,
-    Time,
+    AgentId, CodeVersion, Effect, Input, Less, Limits, Money, Name, NewAgent, NewCall, Sending,
+    StepResult, Time, Within,
 };
 
 use super::hash;
-use super::scripts::{CODE, HOME, PROVIDER, ROOM, TOP, done, seen};
+use super::scripts::{CODE, PROVIDER, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -52,6 +52,14 @@ fn any_name(dice: &mut Dice) -> Name {
     dice.pick(&["a", "b", "c"]).into()
 }
 
+/// Mostly the agent itself, since a step fails that names a boundary which isn't there.
+fn any_within(dice: &mut Dice) -> Within {
+    match dice.roll(12) {
+        0 => Within::Boundary(any_name(dice)),
+        _ => Within::Itself,
+    }
+}
+
 fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let size = usize::try_from(dice.roll(300)).unwrap();
     // Texts differ from each other, so that each can be followed.
@@ -59,7 +67,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
     let id = AgentId(dice.roll(ADDRESSES).into());
-    match dice.roll(12) {
+    match dice.roll(16) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -79,13 +87,26 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
             tag: any_name(dice),
         },
         7 => Effect::Send { to: id, text },
-        8 => Effect::Make(NewAgent {
-            id,
-            boundary: dice.pick(&[HOME, HOME, HOME, ROOM, ROOM, ROOM, ROOM, TOP]),
-            code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
-            text,
-        }),
-        9 => Effect::End { id },
+        8 => Effect::Make {
+            within: any_within(dice),
+            new: NewAgent {
+                id,
+                code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+                text,
+            },
+        },
+        10 => Effect::MakeBoundary {
+            name: any_name(dice),
+            within: any_within(dice),
+            limits: Limits {
+                agents: dice.roll(4),
+                ..Limits::NONE
+            },
+        },
+        11 if dice.roll(4) == 0 => Effect::DeleteBoundary {
+            name: any_name(dice),
+        },
+        9 if dice.roll(2) == 0 => Effect::End { id },
         _ => any_wait(input, dice),
     }
 }

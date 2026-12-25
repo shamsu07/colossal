@@ -31,7 +31,8 @@ pub struct Agent {
     pub inbox: Inbox,
     pub waits: u32,
     pub calls: u32,
-    pub helpers: u32,
+    /// Its live helpers and the boundaries it made.
+    pub inside: u32,
     /// Room set aside for answers. It is part of `bytes`.
     pub owed: u64,
     /// The size of all its rows.
@@ -97,7 +98,7 @@ impl Agent {
             inbox: Inbox::default(),
             waits: 0,
             calls: 0,
-            helpers: 0,
+            inside: 0,
             owed: 0,
             bytes: 0,
         }
@@ -199,6 +200,12 @@ pub enum Deed {
     },
     Ended {
         helper: AgentRef,
+    },
+    MadeBoundary {
+        boundary: BoundaryId,
+    },
+    DeletedBoundary {
+        boundary: BoundaryId,
     },
 }
 

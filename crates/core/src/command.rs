@@ -4,7 +4,7 @@
 use crate::tool::Tool;
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::Limits;
+use crate::boundary::{Limits, NewBoundary};
 use crate::call::Evidence;
 use crate::ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
@@ -23,16 +23,16 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
+    /// Makes the outermost boundary. Only the first record can.
+    Begin(NewBoundary),
+    /// The boundary's id follows from the record: [`BoundaryId::made_by`].
     MakeBoundary {
-        id: BoundaryId,
-        /// None for the outermost.
-        parent: Option<BoundaryId>,
-        limits: Limits,
+        parent: BoundaryId,
+        new: NewBoundary,
     },
-    /// Limits below what is used up refuse whatever is new and take nothing back.
-    SetLimits {
+    Boundary {
         id: BoundaryId,
-        limits: Limits,
+        change: BoundaryChange,
     },
 
     /// The record's number becomes the program's version.
@@ -60,7 +60,10 @@ pub enum Command {
         name: Name,
     },
 
-    MakeAgent(NewAgent),
+    MakeAgent {
+        boundary: BoundaryId,
+        new: NewAgent,
+    },
     Agent {
         agent: AgentRef,
         change: AgentChange,
@@ -81,6 +84,19 @@ pub enum Command {
         attempt: Attempt,
         evidence: Evidence,
     },
+}
+
+/// What those around a boundary may do with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BoundaryChange {
+    /// Limits below what is used up refuse whatever is new and take nothing back.
+    Limit(Limits),
+    /// Nothing inside takes a step or makes a call until it is resumed. What went out comes back, and
+    /// messages still arrive.
+    Pause,
+    Resume,
+    /// Ends everything inside and deletes it.
+    Delete,
 }
 
 /// What someone outside may do with an agent.

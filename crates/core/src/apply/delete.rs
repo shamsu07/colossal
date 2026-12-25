@@ -1,0 +1,146 @@
+//! Pausing and deleting a boundary, with everything inside.
+//!
+//! A boundary stops at once, because each step and call looks at every level around it. Deleting what
+//! is inside takes several goes: its agents end, their rows go, and the boundary itself goes last,
+//! when nothing counts in it any more.
+
+use std::io;
+
+use crate::boundary::{Boundary, Life};
+use crate::changes::Changes;
+use crate::error::{Refusal, Result};
+use crate::ids::{AgentRef, BoundaryId, CodeVersion, Name, Place, Time};
+use crate::key::{Key, Part, Section};
+use crate::limits;
+use crate::rows::{Rows, read};
+use crate::state;
+use crate::task::{Due, Task};
+use crate::tree::{self, made_by, members};
+
+use super::make::member;
+
+impl Changes<'_> {
+    pub(super) fn pause_boundary(&mut self, id: BoundaryId) -> Result<()> {
+        self.change_life(id, Life::Running, Life::Paused)
+    }
+
+    pub(super) fn resume_boundary(&mut self, id: BoundaryId) -> Result<()> {
+        self.look_again = true;
+        self.change_life(id, Life::Paused, Life::Running)
+    }
+
+    fn change_life(&mut self, id: BoundaryId, from: Life, to: Life) -> Result<()> {
+        if self.boundary(id)?.life != from {
+            return Err(Refusal::WrongState.into());
+        }
+        Ok(self.set_life(id, to)?)
+    }
+
+    fn set_life(&mut self, id: BoundaryId, life: Life) -> io::Result<()> {
+        let key = Key::Boundary(id, Section::Head);
+        self.update(key, |boundary: &mut Boundary| boundary.life = life)
+    }
+
+    /// Deletes a boundary. The rows of its agents are kept until `keep`.
+    pub(super) fn delete_boundary(&mut self, id: BoundaryId, keep: Time) -> io::Result<()> {
+        let head = tree::boundary(self, id)?;
+        let keep = match head.life {
+            Life::Ending { keep: before } => before.min(keep),
+            Life::Running | Life::Paused => keep,
+        };
+        self.set_life(id, Life::Ending { keep })?;
+        if let Some(maker) = head.maker {
+            self.leave_agent(maker, id)?;
+        }
+        self.clear_later(id, Place::FIRST)
+    }
+
+    /// The name that its maker has for it is free again.
+    fn leave_agent(&mut self, maker: AgentRef, id: BoundaryId) -> io::Result<()> {
+        if state::find_living(self, maker)?.is_none() {
+            return Ok(());
+        }
+        let mut own = made_by(self, maker);
+        let name = own.find(|row| !matches!(row, Ok((_, other)) if *other != id));
+        let name: Option<(Name, BoundaryId)> = name.transpose()?;
+        drop(own);
+        if let Some((name, _)) = name {
+            self.delete(&Key::Agent(maker, Part::Boundary(name)))?;
+            self.update_agent(maker, |agent| agent.inside -= 1)?;
+        }
+        Ok(())
+    }
+
+    fn clear_later(&mut self, id: BoundaryId, first: Place) -> io::Result<()> {
+        self.write(Key::Task(Task::Wake(self.now, Due::Clear(id, first))), ())
+    }
+
+    /// Ends the members of a boundary from this one on, or deletes its own rows if it has none.
+    pub(super) fn clear(&mut self, id: BoundaryId, first: Place) -> io::Result<()> {
+        let head: Option<Boundary> = read(self, &Key::Boundary(id, Section::Head))?;
+        let Some(head) = head else {
+            return Ok(());
+        };
+        let Life::Ending { keep } = head.life else {
+            return Ok(());
+        };
+        let members = members(self, id, first).take(limits::ROWS_AT_ONCE + 1);
+        let mut members: Vec<Place> = members.collect::<io::Result<_>>()?;
+        if members.is_empty() && first == Place::FIRST {
+            return self.remove_boundary(id, &head);
+        }
+        if members.len() > limits::ROWS_AT_ONCE
+            && let Some(next) = members.pop()
+        {
+            self.clear_later(id, next)?;
+        }
+        for member in members {
+            match member {
+                Place::Boundary(inner) => self.delete_boundary(inner, keep)?,
+                Place::Agent(agent) => {
+                    let task = match state::find_living(self, agent)? {
+                        Some(_) => Task::Wake(self.now, Due::End(agent)),
+                        None => Task::Wake(keep, Due::Erase(agent)),
+                    };
+                    self.write(Key::Task(task), ())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_boundary(&mut self, id: BoundaryId, head: &Boundary) -> io::Result<()> {
+        // Before these comes the head.
+        let rest = id.rows_from(Section::Program(CodeVersion(0)));
+        if self.delete_all(&rest, limits::ROWS_AT_ONCE)? == limits::ROWS_AT_ONCE {
+            return self.clear_later(id, Place::FIRST);
+        }
+        self.count_bytes()?;
+        self.delete(&Key::Boundary(id, Section::Head))?;
+        match head.parent {
+            Some(parent) => self.leave_boundary(parent, Place::Boundary(id)),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes away a member whose rows are gone. If its boundary only waited for it, that goes too.
+    pub(super) fn leave_boundary(&mut self, id: BoundaryId, gone: Place) -> io::Result<()> {
+        self.delete(&member(id, gone))?;
+        let is_ending = matches!(tree::boundary(self, id)?.life, Life::Ending { .. });
+        if is_ending && members(self, id, Place::FIRST).next().is_none() {
+            self.clear_later(id, Place::FIRST)?;
+        }
+        Ok(())
+    }
+
+    /// Until when the rows of an agent in `boundary` are kept that ends now.
+    pub(super) fn keep_until(&self, boundary: BoundaryId) -> io::Result<Time> {
+        let mut keep = self.now.after(limits::HISTORY);
+        for (_, level) in state::levels(self, boundary)? {
+            if let Life::Ending { keep: earlier } = level.life {
+                keep = keep.min(earlier);
+            }
+        }
+        Ok(keep)
+    }
+}

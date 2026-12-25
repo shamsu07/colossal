@@ -2,7 +2,8 @@
 
 use crate::{
     AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Less, Limits,
-    Millis, Money, Name, NewCall, Outcome, Price, Sending, StepResult, Time, Tool, ToolKey, limits,
+    Millis, Money, Name, NewBoundary, NewCall, Outcome, Prefix, Price, Sending, StepResult, Time,
+    Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -12,9 +13,9 @@ pub type Script = fn(&[Input]) -> StepResult;
 /// What every call in these scripts may cost, and does.
 pub const PRICE: Money = Money(5);
 /// The outermost boundary, the one in which the agents live, and one inside that.
-pub const TOP: BoundaryId = BoundaryId(1);
-pub const HOME: BoundaryId = BoundaryId(2);
-pub const ROOM: BoundaryId = BoundaryId(3);
+pub const TOP: BoundaryId = BoundaryId::OUTERMOST;
+pub const HOME: BoundaryId = BoundaryId(2 << 10);
+pub const ROOM: BoundaryId = BoundaryId(3 << 10);
 
 /// What agents run in tests, and nothing looks into. The fourth record adds it.
 pub const CODE: CodeVersion = CodeVersion(4);
@@ -24,16 +25,19 @@ const MINUTE: u64 = 60_000;
 /// What the first records of a test do: they make the boundaries, where the limits are those of
 /// `HOME`, and add a program that all may run and a tool for each.
 pub fn groundwork(limits: Limits) -> Vec<Command> {
-    let boundary = |id, parent, limits| Command::MakeBoundary { id, parent, limits };
+    let inside = |parent, limits| Command::MakeBoundary {
+        parent,
+        new: new_boundary(limits),
+    };
     let tool = |boundary| Command::PutTool {
         boundary,
         name: PROVIDER.into(),
         tool: provider(),
     };
     vec![
-        boundary(TOP, None, Limits::NONE),
-        boundary(HOME, Some(TOP), limits),
-        boundary(ROOM, Some(HOME), Limits::NONE),
+        Command::Begin(new_boundary(Limits::NONE)),
+        inside(TOP, limits),
+        inside(HOME, Limits::NONE),
         Command::AddProgram {
             boundary: TOP,
             start: Digest([0; 32]),
@@ -43,6 +47,11 @@ pub fn groundwork(limits: Limits) -> Vec<Command> {
         tool(HOME),
         tool(ROOM),
     ]
+}
+
+pub fn new_boundary(limits: Limits) -> NewBoundary {
+    let prefix = Prefix::NONE;
+    NewBoundary { prefix, limits }
 }
 
 /// The name of the tool that [`call`] uses.

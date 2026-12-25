@@ -2,12 +2,12 @@
 
 use colossal_core::{
     AgentChange, AgentId, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
-    Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult,
-    Time, items, limits, value,
+    Name, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, Time,
+    items, limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
-use crate::scripts::{CODE, HOME, call, done};
+use crate::scripts::{CODE, HOME, call, done, helper};
 use crate::world::World;
 
 fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
@@ -352,19 +352,10 @@ fn an_agent_ends_itself_and_its_helpers_but_nobody_else() {
     assert_eq!(world.living(), [second]);
 }
 
-fn helper() -> NewAgent {
-    NewAgent {
-        id: AgentId(2),
-        boundary: HOME,
-        code: CODE,
-        text: b"help".to_vec(),
-    }
-}
-
 #[test]
 fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
     let mut world = one_agent(Limits::NONE);
-    world.finishes(1, vec![Effect::Make(helper())]);
+    world.finishes(1, vec![helper(2)]);
     let soon = timer(&world, "soon", 1);
     world.opens(2, vec![soon]);
     let agent = world.agent(1);
@@ -376,7 +367,7 @@ fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
 #[test]
 fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     let mut world = one_agent(Limits::NONE);
-    world.finishes(1, vec![Effect::Make(helper())]);
+    world.finishes(1, vec![helper(2)]);
     world.does(2, StepResult::Failed("can't".to_owned()));
     assert!(
         matches!(&world.input(1).events[..], [Event::Message(message)]

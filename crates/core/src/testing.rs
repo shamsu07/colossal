@@ -19,6 +19,7 @@ mod provider;
 mod requests;
 pub mod scripts;
 mod stranger;
+mod tree;
 
 pub use history::{History, check_named_state};
 pub use invariants::{check, levels};

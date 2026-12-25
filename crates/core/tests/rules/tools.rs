@@ -1,13 +1,12 @@
 //! Tools: which one a call goes through, and what it may ask for.
 
 use colossal_core::{
-    AgentId, Command, Effect, GatewayId, Less, Level, Limits, Millis, Money, Name, NewAgent,
-    NewCall, NoCall, Outcome, Part, Price, Record, Refusal, Sending, Task, Term, Time, Tool,
-    ToolKey, find_tool, limits,
+    Command, Effect, GatewayId, Less, Level, Limits, Millis, Money, Name, NewCall, NoCall, Outcome,
+    Part, Price, Record, Refusal, Sending, Task, Term, Time, Tool, ToolKey, find_tool, limits,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
-use crate::scripts::{CODE, HOME, PROVIDER, ROOM, TOP, provider};
+use crate::scripts::{HOME, PROVIDER, ROOM, TOP, limit, make, provider};
 use crate::world::World;
 
 fn at(address: &str) -> Tool {
@@ -261,13 +260,7 @@ fn an_agent_has_no_tool_of_another_boundary() {
         let refused = Outcome::Refused(NoCall::UnknownTool);
         assert_eq!(world.refused(named), refused);
     }
-    let new = NewAgent {
-        id: AgentId(2),
-        boundary: ROOM,
-        code: CODE,
-        text: vec![],
-    };
-    world.command(Command::MakeAgent(new)).unwrap();
+    world.command(make(2, ROOM, "hello")).unwrap();
     world.opens(2, vec![Effect::Call(to(address))]);
     assert!(!world.by_id(2).is_ready());
 }
@@ -315,12 +308,7 @@ fn a_boundary_takes_only_so_many_tools_that_can_be_ones() {
         bytes,
         ..Limits::NONE
     };
-    world
-        .command(Command::SetLimits {
-            id: HOME,
-            limits: tight,
-        })
-        .unwrap();
+    world.command(limit(HOME, tight)).unwrap();
     world.remove_tool("2");
     world.command(put("2", provider())).unwrap();
     world.remove_tool("2");

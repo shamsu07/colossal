@@ -24,8 +24,14 @@ pub enum Error {
 pub enum Refusal {
     #[error("no such boundary")]
     NoBoundary,
-    #[error("the boundary exists")]
-    BoundaryExists,
+    #[error("there is an outermost boundary")]
+    HasBegun,
+    /// Agents' ids begin with the client and customer of their boundary, which one inside keeps.
+    #[error("the numbers of client and customer aren't those of the boundary")]
+    WrongPrefix,
+    /// A boundary around it is paused or being deleted.
+    #[error("the agent's boundary is stopped")]
+    Stopped,
     #[error("boundaries nest too deep")]
     TooDeep,
 
@@ -93,8 +99,8 @@ pub enum Breach {
     AnswerTooLarge,
     #[error("over 1,000 open calls, timers and questions")]
     TooManyWaits,
-    #[error("over 1,000 live helpers")]
-    TooManyHelpers,
+    #[error("over 1,000 live helpers and boundaries")]
+    TooManyInside,
     #[error("no room at {0}")]
     NoRoom(Level),
     #[error("already waiting for a message")]
@@ -107,8 +113,14 @@ pub enum Breach {
     ChainTooLong,
     #[error("the helper's id is taken")]
     AgentExists,
-    #[error("the helper's boundary is not inside its maker's")]
-    OutsideBoundary,
+    #[error("the helper's id is of another client, customer or family")]
+    OtherFamily,
+    #[error("the agent made no boundary with this name")]
+    NoBoundary,
+    #[error("the agent made another boundary with this name")]
+    BoundaryExists,
+    #[error("boundaries and agents nest too deep")]
+    TooDeep,
     #[error("no such program in the helper's boundary or around it")]
     NoProgram,
     #[error("boundary {0} has its number of agents")]

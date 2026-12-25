@@ -21,11 +21,12 @@ use crate::call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, WaitOn
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Outcome, length};
-use crate::ids::{Attempt, CallName, GatewayId, Money, Time};
+use crate::ids::{AgentRef, Attempt, CallName, EffectId, GatewayId, Money, Time};
 use crate::key::{Key, Part};
 use crate::limits;
-use crate::rows::{Rows, read, read_known};
+use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state;
+use crate::tree;
 
 use super::step::Halt;
 
@@ -96,17 +97,23 @@ impl Changes<'_> {
         Ok(found.and_then(|found| found.tool.check(call.terms)))
     }
 
-    /// Sets room and money aside for the next attempt. Without room the call waits, without money it
-    /// ends.
+    /// Sets room and money aside for the next attempt. Without room or in a boundary that is stopped the
+    /// call waits, without money it ends.
     fn attempt(&mut self, name: CallName) -> io::Result<()> {
         let mut call: Call = read_known(self, &row(name))?;
+        let boundary = state::agent(self, name.agent)?.boundary;
+        if !tree::is_running(self, boundary)? {
+            call.state = CallState::Paused {
+                until: self.now.after(limits::PAUSED),
+            };
+            return self.store_call(name, call);
+        }
         if !self.set_room_aside(name, call.terms.room)? {
             call.state = CallState::Paused {
                 until: self.now.after(limits::NO_ROOM),
             };
             return self.store_call(name, call);
         }
-        let boundary = state::agent(self, name.agent)?.boundary;
         if let Some(short) = self.shortage(boundary, call.terms.worst)? {
             return self.end_call(name, Outcome::NoMoney(short));
         }
@@ -125,6 +132,10 @@ impl Changes<'_> {
         let CallState::Ready { since } = call.state else {
             return Err(Refusal::WrongState.into());
         };
+        let boundary = state::agent(self, attempt.call.agent)?.boundary;
+        if !tree::is_running(self, boundary)? {
+            return Err(Refusal::Stopped.into());
+        }
         if let Err(reason) = self.check_tool(attempt.call)? {
             self.pay(attempt.call, &call, Money::ZERO)?;
             return Ok(self.end_call(attempt.call, Outcome::Refused(reason))?);
@@ -194,6 +205,28 @@ impl Changes<'_> {
                 self.store_call(name, call)
             }
         }
+    }
+
+    /// Forgets the calls of an agent that is being deleted of which nobody can tell whether they
+    /// happened. They count as paid, like any attempt that is lost.
+    pub(super) fn give_up_unknown(&mut self, agent: AgentRef) -> io::Result<()> {
+        let parts = Part::Call(EffectId::FIRST)..Part::Request(EffectId::FIRST);
+        let calls = walk_agent(self, agent.rows(parts), |part| {
+            if let Part::Call(effect) = part {
+                Some(effect)
+            } else {
+                None
+            }
+        });
+        let calls: Vec<(EffectId, Call)> = calls.collect::<io::Result<_>>()?;
+        for (effect, call) in calls {
+            if let CallState::Unknown { .. } = call.state {
+                let name = CallName { agent, effect };
+                self.pay(name, &call, call.terms.worst)?;
+                self.remove_call(name)?;
+            }
+        }
+        Ok(())
     }
 
     /// The call that `attempt` is the last attempt of.

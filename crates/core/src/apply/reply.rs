@@ -80,32 +80,28 @@ impl Changes<'_> {
         Ok(requests)
     }
 
-    /// Tells whoever wrote to an agent that ended before it took the message in. A full inbox takes
+    /// Empties the inbox of an agent that ended, and tells whoever wrote to it. A full one takes
     /// several goes.
-    pub(super) fn give_up(&mut self, agent: AgentRef, first: u64) -> io::Result<()> {
-        let parts = Part::Inbox(first)..Part::Event(0);
-        let messages = walk_agent(self, agent.rows(parts), |part| {
+    pub(super) fn give_up(&mut self, agent: AgentRef) -> io::Result<()> {
+        let inbox = Part::Inbox(0)..Part::Event(0);
+        let events = walk_agent(self, agent.rows(inbox), |part| {
             if let Part::Inbox(number) = part {
                 Some(number)
             } else {
                 None
             }
         });
-        let messages: Vec<(u64, Queued)> = messages
+        let events: Vec<(u64, Queued)> = events
             .take(limits::ROWS_AT_ONCE)
             .collect::<io::Result<_>>()?;
-        let requests: Vec<_> = messages
-            .iter()
-            .filter_map(|(_, queued)| queued.event.request())
-            .collect();
-        self.settle_requests(&requests, Fate::PutAside)?;
-        match messages.last() {
-            Some((last, _)) if messages.len() == limits::ROWS_AT_ONCE => {
-                let next = Due::GiveUp(agent, last + 1);
-                self.write(Key::Task(Task::Wake(self.now, next)), ())
-            }
-            Some(_) | None => Ok(()),
+        for (number, queued) in &events {
+            self.settle_requests(queued.event.request().as_slice(), Fate::PutAside)?;
+            self.leave_inbox(agent, *number, &queued.event)?;
         }
+        if events.len() < limits::ROWS_AT_ONCE {
+            return Ok(());
+        }
+        self.write(Key::Task(Task::Wake(self.now, Due::GiveUp(agent))), ())
     }
 
     /// The reply of a turn that everyone has forgotten.

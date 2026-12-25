@@ -140,13 +140,12 @@ fn make(
 ) -> AgentRef {
     let new = NewAgent {
         id: AgentId(id.into()),
-        boundary,
         code: CODE,
         text: vec![b't'; KB],
     };
     let birth = RecordNumber(bare.number + 1);
     let request = request(world, id);
-    let command = Command::MakeAgent(new);
+    let command = Command::MakeAgent { boundary, new };
     times.push(bare.apply(Record::Outside { request, command }));
     AgentRef {
         id: AgentId(id.into()),

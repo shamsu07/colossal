@@ -29,14 +29,31 @@ impl AgentRef {
     };
 }
 
+/// A boundary for as long as it is there. Never used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct BoundaryId(pub u64);
+
+impl BoundaryId {
+    /// The one that all others are inside of.
+    pub const OUTERMOST: Self = Self(0);
+
+    /// The one that this record made, or the `place`th effect of its step.
+    pub fn made_by(record: RecordNumber, place: u16) -> Self {
+        // A step has at most a thousand effects.
+        Self(record.0 << 10 | u64::from(place))
+    }
+}
 
 /// Whose rows, or whose rights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Place {
     Boundary(BoundaryId),
     Agent(AgentRef),
+}
+
+impl Place {
+    /// Not above any other.
+    pub(crate) const FIRST: Self = Self::Boundary(BoundaryId::OUTERMOST);
 }
 
 /// Counts an agent's turns from 1.
