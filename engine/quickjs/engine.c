@@ -19,7 +19,7 @@ IMPORT(fail) _Noreturn void rt_fail(const char *reason, uint32_t len);
 
 // Deep recursion has to end in a RangeError of JavaScript, at the same depth everywhere, long before
 // wasmtime's own stack ends.
-#define STACK_BYTES (512 * 1024)
+#define STACK_BYTES (256 * 1024)
 
 static JSRuntime *runtime;
 static JSContext *context;

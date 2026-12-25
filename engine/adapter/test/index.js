@@ -1,5 +1,6 @@
 import "./async-context.test.js";
 import "./calls.test.js";
+import "./depth.test.js";
 import "./events.test.js";
 import "./http.test.js";
 import "./node.test.js";
