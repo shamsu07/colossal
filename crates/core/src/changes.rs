@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
+use std::ops::Range;
 
 use crate::agent::Agent;
 use crate::boundary::Boundary;
@@ -106,29 +107,16 @@ impl<'a> Changes<'a> {
         self.write(Key::Agent(agent, Part::Head), head)
     }
 
-    /// Deletes an agent's rows from `first` on for as long as they belong, but at most so many, and
-    /// says how many.
-    pub(crate) fn delete_parts(
-        &mut self,
-        agent: AgentRef,
-        first: Part,
-        most: usize,
-        belongs: impl Fn(&Part) -> bool,
-    ) -> io::Result<usize> {
-        let mut keys = Vec::new();
-        for row in self.scan(&Key::Agent(agent, first)).take(most) {
-            let (key, _) = row?;
-            let is_part =
-                matches!(&key, Key::Agent(owner, part) if *owner == agent && belongs(part));
-            if !is_part {
-                break;
-            }
-            keys.push(key);
-        }
-        for key in &keys {
+    /// Deletes the rows with these keys, but at most so many, and says how many.
+    pub(crate) fn delete_all(&mut self, keys: &Range<Key>, most: usize) -> io::Result<usize> {
+        let rows = self.scan(&keys.start..&keys.end).take(most);
+        let found: Vec<Key> = rows
+            .map(|row| row.map(|(key, _)| key))
+            .collect::<io::Result<_>>()?;
+        for key in &found {
             self.delete(key)?;
         }
-        Ok(keys.len())
+        Ok(found.len())
     }
 
     /// Brings the bytes of agents and boundaries up to date with the rows.
@@ -175,10 +163,10 @@ impl Rows for Changes<'_> {
         }
     }
 
-    fn scan(&self, from: &Key) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_> {
-        let written = self.written.range(from..);
+    fn scan(&self, keys: Range<&Key>) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_> {
+        let written = self.written.range::<Key, _>(keys.clone());
         let written = written.map(|(key, row)| (key.clone(), row.clone()));
-        Box::new(merge(self.below.scan(from), written))
+        Box::new(merge(self.below.scan(keys), written))
     }
 
     fn put(&mut self, key: Key, row: Row) -> io::Result<()> {

@@ -69,21 +69,16 @@ impl Changes<'_> {
         for (list, _) in state::list_drafts(self, agent, StepNumber::LAST)? {
             let saved: Option<Span> = read(self, &Key::Agent(agent, Part::List(list.clone())))?;
             let first = Part::Item(list.clone(), saved.unwrap_or_default().end);
-            self.delete_parts(
-                agent,
-                first,
-                usize::MAX,
-                |part| matches!(part, Part::Item(name, _) if *name == list),
-            )?;
+            let items = first..Part::Item(list, u64::MAX);
+            self.delete_all(&agent.rows(items), usize::MAX)?;
         }
         self.delete_drafts(agent)
     }
 
     fn delete_drafts(&mut self, agent: AgentRef) -> io::Result<()> {
+        // These are the last of its rows, with the drafts of lists behind those of values.
         let first = Part::ValueDraft(Name::default(), StepNumber(0));
-        self.delete_parts(agent, first, usize::MAX, |part| {
-            matches!(part, Part::ValueDraft(..) | Part::ListDraft(..))
-        })?;
+        self.delete_all(&agent.rows_from(first), usize::MAX)?;
         Ok(())
     }
 
@@ -93,10 +88,8 @@ impl Changes<'_> {
         let key = Key::Agent(agent, Part::List(list.clone()));
         let span: Option<Span> = read(self, &key)?;
         let Some(span) = span else { return Ok(()) };
-        let first = Part::Item(list.clone(), 0);
-        let deleted = self.delete_parts(agent, first, limits::ROWS_AT_ONCE, |part| {
-            matches!(part, Part::Item(name, number) if *name == list && *number < span.start)
-        })?;
+        let items = Part::Item(list.clone(), 0)..Part::Item(list.clone(), span.start);
+        let deleted = self.delete_all(&agent.rows(items), limits::ROWS_AT_ONCE)?;
         if deleted == limits::ROWS_AT_ONCE {
             return self.write(Key::Task(Task::Wake(self.now, Due::Trim(agent, list))), ());
         }

@@ -133,7 +133,8 @@ impl Changes<'_> {
         if state::agent(self, agent)?.inbox.messages == 0 {
             return Ok(());
         }
-        let first = walk_agent(self, agent, Part::Inbox(0), |part| {
+        let inbox = Part::Inbox(0)..Part::Event(0);
+        let first = walk_agent(self, agent.rows(inbox), |part| {
             if let Part::Inbox(number) = part {
                 Some(number)
             } else {
@@ -218,11 +219,9 @@ impl Changes<'_> {
         to: AgentRef,
         most: usize,
     ) -> io::Result<Vec<(u64, Outgoing)>> {
-        let first = Part::Outgoing(to, 0);
-        walk_agent(self, from, first, |part| {
-            if let Part::Outgoing(receiver, number) = part
-                && receiver == to
-            {
+        let parts = Part::Outgoing(to, 0)..Part::Outgoing(to, u64::MAX);
+        walk_agent(self, from.rows(parts), |part| {
+            if let Part::Outgoing(_, number) = part {
                 Some(number)
             } else {
                 None

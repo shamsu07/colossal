@@ -6,7 +6,8 @@
 use std::io;
 
 use crate::ids::{
-    AgentRef, Attempt, CallName, Caller, EffectId, Name, RequestId, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, CallName, Caller, EffectId, Name, RecordNumber, RequestId, Time,
+    TurnNumber,
 };
 use crate::rows::{Key, Rows, walk};
 
@@ -64,7 +65,7 @@ pub(crate) fn dues(rows: &dyn Rows) -> impl Iterator<Item = io::Result<(Time, Du
 }
 
 fn tasks_from(rows: &dyn Rows, first: Task) -> impl Iterator<Item = io::Result<Task>> {
-    walk(rows, &Key::Task(first), |key| {
+    walk(rows, &Key::Task(first)..&Key::Task(LAST), |key| {
         if let Key::Task(task) = key {
             Some(task)
         } else {
@@ -76,6 +77,15 @@ fn tasks_from(rows: &dyn Rows, first: Task) -> impl Iterator<Item = io::Result<T
 
 /// Not above any other task.
 const FIRST: Task = Task::Step(AgentRef::FIRST);
+
+/// Above any other task, since no agent has this birth.
+const LAST: Task = Task::Wake(
+    Time(u64::MAX),
+    Due::Erase(AgentRef {
+        id: AgentId(u128::MAX),
+        birth: RecordNumber(u64::MAX),
+    }),
+);
 
 /// Not above any other task with a time.
 const FIRST_WAKE: Task = Task::Wake(
