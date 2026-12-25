@@ -1,0 +1,41 @@
+turn {"left":{"money":2500000000,"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{"a":{"b": 1},"é":null},"lists":{"talk":41},"complete":false,"waits":[{"call":"w"},{"ask":"w"},{"receive":"w"},{"timer":"w"}]},"message":{"from":{"caller":"18446744073709551615"},"body":0}}
+turn-of-a-new-agent {"left":{"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{},"lists":{},"complete":true,"waits":[]},"message":{"from":{"caller":"18446744073709551615"},"body":0}}
+json {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":{"ask":[1.50, "\u00e9"]}}}
+words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":"no \"JSON\""}}
+no-words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":"�"}}
+agent {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"body":1}}
+helper-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
+returned {"left":{"money":2500000000,"bytes":1000,"time":900000},"returned":{"to":"000000000000000000000000000000b1"}}
+response {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"status":200,"headers":[["content-type","café"]],"body":"café"}}
+response-bytes {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"status":200,"headers":[["content-type","café"]],"bytes":"/wA="}}
+too-long {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the answer is larger than its room","code":"tooLarge"}}
+too-large {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the answer is larger than its room","code":"tooLarge"}}
+unreadable {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"unreadable bytes","code":"unreadable"}}
+failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it did not happen","code":"failed"}}
+timed-out {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"error":"nothing came before the deadline","code":"timedOut"}}
+unknown {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it went out, and nobody knows what became of it","code":"unknown"}}
+said {"left":{"money":2500000000,"bytes":1000,"time":900000},"ask":{"tag":"the \"boss\"","body":"yes"}}
+received {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"caller":"18446744073709551615"},"body":[1]}}
+received-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
+fired {"left":{"money":2500000000,"bytes":1000,"time":900000},"timer":{"tag":"the \"boss\""}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address is over 8 KB long","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address doesn't start with https:// or http://","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address's host is no plain name in small letters, and no IP address as usually written","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address's port is no plain number from 1 to 65535","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address's path has empty parts, dots as parts, or characters that are encoded wrongly or needlessly","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address has characters after its ? that must be encoded","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the call asks for more than its tool allows: to go out more often","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the call asks for more than its tool allows: to cost more","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the call asks for more than its tool allows: a longer answer","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the call asks for more than its tool allows: more time","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the agent has no tool for this address","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the agent has several tools for this address, and the request names none","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the agent has no tool with this name","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the tool with this name is for another address","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the request can't be read","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the tool doesn't cover the request's address","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"a GET or HEAD request can't have a body","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address belongs to a network that the tool may not reach","code":"refused"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this day","code":"noMoney"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this month","code":"noMoney"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left in all","code":"noMoney"}}

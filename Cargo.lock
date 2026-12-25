@@ -257,6 +257,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "colossal-steps"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "colossal-core",
+ "colossal-gateway",
+ "colossal-worker",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "colossal-store"
 version = "0.1.0"
 dependencies = [

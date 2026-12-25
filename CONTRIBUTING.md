@@ -51,6 +51,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Loading the engine's compiled code, once its hash is right. |
+| `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel, which `src` doesn't use yet: what the engine reads of a run, and the core's record of what a program asked for. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
@@ -86,6 +87,7 @@ Files that aren't in the table say what they own in their first lines.
 `partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
 uses `colossal`. Of those crates `colossal-store`, `colossal-worker` and `colossal-gateway` use
 `colossal-core`, the last two also `colossal-lock`, and `colossal-worker` also `colossal-loader`.
+`colossal-steps` uses `colossal-core`, `colossal-worker` and `colossal-gateway`.
 `agent` doesn't know that the log exists. If a change needs an arrow pointing up, discuss the design first.
 
 ### Principles
