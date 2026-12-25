@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::{AgentRef, Entry, Key, Part, RecordNumber, Row, Rows, Task};
+use colossal_core::{AgentRef, Entry, Key, Limits, Part, RecordNumber, Row, Rows, Task};
 use colossal_store::faults::SimulatedDisk;
-use colossal_store::{Checkpoint, Log, Memory, Received, Store};
+use colossal_store::{Checkpoint, Log, Memory, Received, Store, Sums, Whole};
 
-use crate::stranger::Dice;
+use crate::scripts::world;
+use crate::stranger::{Dice, stranger};
 
 const MEMORY: Memory = Memory {
     changes: 1 << 20,
@@ -60,25 +61,14 @@ impl Node {
     /// Moves to another machine by a copy.
     fn move_by_copy(&mut self, entries: &[Entry]) {
         let disk = SimulatedDisk::default();
-        let store = open(&disk, RecordNumber(0), &[]).unwrap();
-        let copy = self.store.copy().unwrap();
-        let record = copy.record();
-        let mut incoming = store.receive().unwrap();
-        for piece in copy {
-            match incoming.take(&piece.unwrap()).unwrap() {
-                Received::Part(rest) => incoming = *rest,
-                Received::Whole(whole) => {
-                    self.store = store;
-                    self.store.replace(whole).unwrap();
-                    self.disk = disk;
-                    self.trimmed = record;
-                    self.writing = None;
-                    self.catch_up(entries);
-                    return;
-                }
-            }
-        }
-        panic!("a copy ends with its whole");
+        let mut store = open(&disk, RecordNumber(0), &[]).unwrap();
+        let whole = copy(&self.store, &store).unwrap();
+        self.trimmed = whole.record();
+        store.replace(whole).unwrap();
+        self.store = store;
+        self.disk = disk;
+        self.writing = None;
+        self.catch_up(entries);
     }
 
     /// Does something of what a node does between two records, or nothing. Then `rows` have to be
@@ -162,4 +152,69 @@ pub(crate) fn assert_same(found: &dyn Rows, right: &BTreeMap<Key, Row>) {
         let right: Vec<_> = right.scan(&first..&end).map(Result::unwrap).collect();
         assert_eq!(found, right);
     }
+}
+
+/// A log, and the rows that it leads to.
+pub(crate) type History = (Vec<Entry>, BTreeMap<Key, Row>);
+
+/// The log of a world with a bit of everything.
+pub(crate) fn history(records: usize) -> History {
+    let mut dice = Dice(1);
+    let mut world = world(stranger, Limits::NONE);
+    while world.state.entries().len() < records {
+        crate::random::ask(&mut world, dice.roll(u64::MAX), &mut dice);
+        for _ in 0..4 {
+            let moves = world.moves();
+            if !moves.is_empty() {
+                let index = dice.roll(u64::try_from(moves.len()).unwrap());
+                world.make(moves[usize::try_from(index).unwrap()].clone());
+            }
+        }
+    }
+    let mut entries = world.state.entries();
+    entries.truncate(records);
+    let rows = rows_of(&entries);
+    (entries, rows)
+}
+
+pub(crate) fn rows_of(entries: &[Entry]) -> BTreeMap<Key, Row> {
+    let mut rows = BTreeMap::new();
+    for entry in entries {
+        colossal_core::apply(&mut rows, entry.clone()).unwrap();
+    }
+    rows
+}
+
+pub(crate) fn apply(store: &mut Store, entries: &[Entry]) {
+    for entry in entries {
+        store.apply(entry.clone()).unwrap();
+    }
+}
+
+pub(crate) fn checkpoint(store: &mut Store) -> colossal_store::Result<()> {
+    let checkpoint = store.checkpoint()?.unwrap();
+    store.finish(&checkpoint.write()?)
+}
+
+pub(crate) fn last(entries: &[Entry]) -> RecordNumber {
+    entries.last().unwrap().number
+}
+
+/// The sums of a store that only ever applied these records.
+pub(crate) fn sums_of(entries: &[Entry]) -> Sums {
+    let mut calm = open(&SimulatedDisk::default(), RecordNumber(0), entries).unwrap();
+    apply(&mut calm, entries);
+    checkpoint(&mut calm).unwrap();
+    *calm.sums()
+}
+
+pub(crate) fn copy(from: &Store, to: &Store) -> colossal_store::Result<Whole> {
+    let mut incoming = to.receive()?;
+    for piece in from.copy()? {
+        match incoming.take(&piece?)? {
+            Received::Part(rest) => incoming = *rest,
+            Received::Whole(whole) => return Ok(whole),
+        }
+    }
+    panic!("a copy ends with its whole");
 }

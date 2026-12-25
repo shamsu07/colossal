@@ -6,6 +6,7 @@
 mod node;
 mod power;
 mod state;
+mod store;
 
 #[path = "../../../core/tests/rules/boundaries.rs"]
 mod boundaries;

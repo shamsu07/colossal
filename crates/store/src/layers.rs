@@ -68,6 +68,9 @@ fn texts(row: &Row) -> usize {
 }
 
 pub(crate) struct Layers {
+    /// Rows of all layers that were read lately. A transition reads the same few again and again,
+    /// and all of them the same boundaries.
+    near: RefCell<Changes>,
     pub(crate) recent: Changes,
     /// What the checkpoint under way writes.
     pub(crate) writing: Option<Arc<Changes>>,
@@ -80,10 +83,29 @@ pub(crate) struct Layers {
 impl Layers {
     pub(crate) fn new(saved: View) -> Self {
         Self {
+            near: RefCell::default(),
             recent: Changes::default(),
             writing: None,
             saved,
             done: RefCell::new(Key::Clock..Key::Clock),
+        }
+    }
+
+    /// Takes a changed row, or a deletion.
+    fn change(&mut self, key: Key, row: Option<Row>) {
+        let near = self.near.get_mut();
+        if near.rows.contains_key(&key) {
+            near.set(key.clone(), row.clone());
+        }
+        self.recent.set(key, row);
+    }
+
+    fn look_up(&self, key: &Key) -> Result<Option<Row>> {
+        let recent = self.recent.rows.get(key);
+        let writing = self.writing.as_ref();
+        match recent.or_else(|| writing.and_then(|writing| writing.rows.get(key))) {
+            Some(row) => Ok(row.clone()),
+            None => self.saved.get(key),
         }
     }
 
@@ -129,12 +151,18 @@ impl Layers {
 
 impl Rows for Layers {
     fn get(&self, key: &Key) -> io::Result<Option<Row>> {
-        let recent = self.recent.rows.get(key);
-        let writing = self.writing.as_ref();
-        match recent.or_else(|| writing.and_then(|writing| writing.rows.get(key))) {
-            Some(row) => Ok(row.clone()),
-            None => Ok(self.saved.get(key)?),
+        /// A few times what one transition reads.
+        const NEAR: usize = 64 << 10;
+        let mut near = self.near.borrow_mut();
+        if let Some(row) = near.rows.get(key) {
+            return Ok(row.clone());
         }
+        let row = self.look_up(key)?;
+        if near.bytes > NEAR {
+            *near = Changes::default();
+        }
+        near.set(key.clone(), row.clone());
+        Ok(row)
     }
 
     fn scan(&self, keys: Range<&Key>) -> Scan<'_> {
@@ -152,7 +180,7 @@ impl Rows for Layers {
         if done.contains(&key) {
             done.end = key.clone();
         }
-        self.recent.set(key, Some(row));
+        self.change(key, Some(row));
         Ok(())
     }
 
@@ -160,9 +188,53 @@ impl Rows for Layers {
     fn delete(&mut self, key: &Key) -> io::Result<()> {
         if self.recent.rows.contains_key(key) && !self.is_below(key)? {
             self.recent.forget(key);
+            self.near.get_mut().forget(key);
         } else {
-            self.recent.set(key.clone(), None);
+            self.change(key.clone(), None);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use colossal_core::{BoundaryId, RecordNumber, Time};
+    use redb::backends::InMemoryBackend;
+
+    use super::*;
+    use crate::database::{self, Position, Sums, builder};
+
+    fn empty() -> Layers {
+        let backend = InMemoryBackend::new();
+        let database = builder(1 << 20).create_with_backend(backend).unwrap();
+        let transaction = database.begin_write().unwrap();
+        drop(database::rows(&transaction).unwrap());
+        let position = Position {
+            log: 7,
+            record: RecordNumber(0),
+        };
+        database::finish(transaction, position, &Sums::EMPTY).unwrap();
+        Layers::new(View::new(Arc::new(database)).unwrap())
+    }
+
+    #[test]
+    fn a_row_that_went_before_a_checkpoint_never_gets_to_the_disk() {
+        let mut layers = empty();
+        let key = Key::Boundary(BoundaryId(1));
+        layers.put(key.clone(), Time(1).into()).unwrap();
+        layers.delete(&key).unwrap();
+        assert!(layers.recent.rows.is_empty());
+        assert_eq!(layers.recent.bytes, 0);
+        assert_eq!(layers.get(&key).unwrap(), None);
+
+        layers.put(key.clone(), Time(1).into()).unwrap();
+        layers.writing = Some(Arc::new(std::mem::take(&mut layers.recent)));
+        layers.delete(&key).unwrap();
+        assert_eq!(
+            layers.recent.rows.get(&key),
+            Some(&None),
+            "it is on disk soon"
+        );
+        assert_eq!(layers.get(&key).unwrap(), None);
     }
 }

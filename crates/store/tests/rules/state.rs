@@ -65,6 +65,7 @@ impl State {
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "it stands in for the core's")]
 pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Vec<Task>, Error> {
     let right = colossal_core::apply(&mut state.rows, entry.clone());
     // The tests that go through all worlds clone one for each record. Some of those have to do.

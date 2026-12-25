@@ -2,64 +2,17 @@
 //! in or a store opens. The log is always there, as a node's own is, and says the same afterwards.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 
-use colossal_core::{Entry, Key, Limits, RecordNumber, Row};
+use colossal_core::{Entry, RecordNumber};
+use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
-use colossal_store::{Received, Store, Whole};
 
-use crate::node::{assert_same, open};
-use crate::scripts::world;
-use crate::stranger::{Dice, stranger};
+use crate::node::{
+    History, apply, assert_same, checkpoint, copy, history, last, open, rows_of, sums_of,
+};
 
 /// What is tried for each point.
 const SEEDS: u64 = 8;
-
-/// A log, and the rows that it leads to.
-type History = (Vec<Entry>, BTreeMap<Key, Row>);
-
-/// The log of a world with a bit of everything.
-fn history(records: usize) -> History {
-    let mut dice = Dice(1);
-    let mut world = world(stranger, Limits::NONE);
-    while world.state.entries().len() < records {
-        crate::random::ask(&mut world, dice.roll(u64::MAX), &mut dice);
-        for _ in 0..4 {
-            let moves = world.moves();
-            if !moves.is_empty() {
-                let index = dice.roll(u64::try_from(moves.len()).unwrap());
-                world.make(moves[usize::try_from(index).unwrap()].clone());
-            }
-        }
-    }
-    let mut entries = world.state.entries();
-    entries.truncate(records);
-    let rows = rows_of(&entries);
-    (entries, rows)
-}
-
-fn rows_of(entries: &[Entry]) -> BTreeMap<Key, Row> {
-    let mut rows = BTreeMap::new();
-    for entry in entries {
-        colossal_core::apply(&mut rows, entry.clone()).unwrap();
-    }
-    rows
-}
-
-fn apply(store: &mut Store, entries: &[Entry]) {
-    for entry in entries {
-        store.apply(entry.clone()).unwrap();
-    }
-}
-
-fn checkpoint(store: &mut Store) -> colossal_store::Result<()> {
-    let checkpoint = store.checkpoint()?.unwrap();
-    store.finish(&checkpoint.write()?)
-}
-
-fn last(entries: &[Entry]) -> RecordNumber {
-    entries.last().unwrap().number
-}
 
 /// Cuts the power at each operation of `act` in turn, on a disk made by `prepare`. `check` gets what
 /// is left of the disk, and whether `act` had returned before.
@@ -94,24 +47,12 @@ fn check_state(disk: &SimulatedDisk, trimmed: RecordNumber, all: &History) -> Re
     let rest = entries.iter().filter(|entry| entry.number > opened_at);
     apply(&mut store, &rest.cloned().collect::<Vec<_>>());
     assert_same(store.rows(), rows);
-    // The sums hold too, since a copy is only taken if they are those of its rows.
+    // The sums cover rows that should be gone too.
     if store.saved() < store.applied() {
         checkpoint(&mut store).unwrap();
     }
-    let elsewhere = open(&SimulatedDisk::default(), RecordNumber(0), &[]).unwrap();
-    copy(&store, &elsewhere).unwrap();
+    assert_eq!(*store.sums(), sums_of(entries));
     opened_at
-}
-
-fn copy(from: &Store, to: &Store) -> colossal_store::Result<Whole> {
-    let mut incoming = to.receive()?;
-    for piece in from.copy()? {
-        match incoming.take(&piece?)? {
-            Received::Part(rest) => incoming = *rest,
-            Received::Whole(whole) => return Ok(whole),
-        }
-    }
-    panic!("a copy ends with its whole");
 }
 
 #[test]
