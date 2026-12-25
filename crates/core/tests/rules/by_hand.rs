@@ -1,0 +1,164 @@
+//! Worlds in which a test says what each step does, for the rules that need an exact course.
+
+use colossal_core::{
+    Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
+    Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome, Part, Record,
+    Refusal, Row, Seed, Step, StepNumber, StepResult, Task, TurnNumber, next_run, tasks,
+};
+
+use crate::invariants::State;
+use crate::scripts::{booker, world};
+use crate::world::World;
+
+/// A world with one agent, whose id is 1 and which has a message.
+pub(crate) fn one_agent(limits: Limits) -> World {
+    world(booker, limits).with_agent(1, "hello")
+}
+
+impl World {
+    pub(crate) fn agent(&self, id: u128) -> AgentRef {
+        let living = self.living();
+        *living.iter().find(|agent| agent.id == AgentId(id)).unwrap()
+    }
+
+    /// What the next step of an agent would be given.
+    pub(crate) fn input(&self, id: u128) -> Input {
+        let run = next_run(&self.state, self.agent(id), self.time, Seed([0; 32]));
+        run.unwrap().expect("the agent has something to do").next
+    }
+
+    /// What `result` would be saved as, if the agent's next step gave it.
+    pub(crate) fn step(&self, id: u128, result: StepResult) -> Step {
+        let input = self.input(id);
+        Step {
+            agent: input.agent,
+            turn: input.turn,
+            step: input.step,
+            given: input.given,
+            events: u32::try_from(input.events.len()).unwrap(),
+            ran: Micros(1_000),
+            digest: Digest([0; 32]),
+            result,
+        }
+    }
+
+    pub(crate) fn does(&mut self, id: u128, result: StepResult) {
+        let step = self.step(id, result);
+        self.apply(Record::Step(step)).unwrap();
+    }
+
+    pub(crate) fn opens(&mut self, id: u128, effects: Vec<Effect>) {
+        self.does(id, StepResult::Open(effects));
+    }
+
+    pub(crate) fn finishes(&mut self, id: u128, effects: Vec<Effect>) {
+        self.does(id, StepResult::Done(effects));
+    }
+
+    pub(crate) fn passes(&mut self, time: Millis) {
+        self.time = self.time.after(time);
+        self.apply(Record::Tick).unwrap();
+    }
+
+    pub(crate) fn settle(&mut self, attempt: Attempt, evidence: Evidence) -> Result<(), Refusal> {
+        self.apply(Record::Settle { attempt, evidence })
+    }
+
+    pub(crate) fn has_task(&self, wanted: &Task) -> bool {
+        tasks(&self.state).any(|task| task.unwrap() == *wanted)
+    }
+
+    pub(crate) fn by_id(&self, id: u128) -> &Agent {
+        self.head(self.agent(id))
+    }
+
+    pub(crate) fn boundary(&self, id: BoundaryId) -> &Boundary {
+        match self.state.get(&Key::Boundary(id)) {
+            Some(Row::Boundary(boundary)) => boundary,
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+
+    pub(crate) fn failure(&self, id: u128, turn: u64) -> Option<&Failure> {
+        let part = Part::Failure(TurnNumber(turn));
+        match self.state.get(&Key::Agent(self.agent(id), part)) {
+            Some(Row::Failure(failure)) => Some(failure),
+            _ => None,
+        }
+    }
+
+    /// The number of rows of this kind.
+    pub(crate) fn count(&self, is_wanted: fn(&Part) -> bool) -> usize {
+        let parts = self.state.keys().filter_map(|key| match key {
+            Key::Agent(_, part) => Some(part),
+            _ => None,
+        });
+        parts.filter(|part| is_wanted(part)).count()
+    }
+}
+
+/// The first attempt of the call that this effect made.
+pub(crate) fn attempt(world: &World, id: u128, turn: u64, step: u32, place: u16) -> Attempt {
+    Attempt {
+        call: CallName {
+            agent: world.agent(id),
+            effect: EffectId {
+                turn: TurnNumber(turn),
+                step: StepNumber(step),
+                place,
+            },
+        },
+        number: 1,
+    }
+}
+
+pub(crate) fn again(attempt: Attempt) -> Attempt {
+    Attempt {
+        number: attempt.number + 1,
+        ..attempt
+    }
+}
+
+pub(crate) fn answered(cost: u64) -> Evidence {
+    Evidence::Answered {
+        answer: b"yes".to_vec(),
+        cost: Money(cost),
+    }
+}
+
+pub(crate) fn failed(cost: u64) -> Evidence {
+    Evidence::Failed {
+        cost: Money(cost),
+        pause: Millis(0),
+    }
+}
+
+/// How the waits ended that these events tell about.
+pub(crate) fn outcomes(input: &Input) -> Vec<Outcome> {
+    let ends = input.events.iter().filter_map(|event| match event {
+        Event::Resolved { outcome, .. } => Some(outcome.clone()),
+        Event::Message(_) | Event::Returned { .. } => None,
+    });
+    ends.collect()
+}
+
+pub(crate) fn set(name: &str, value: &str) -> Effect {
+    Effect::Set {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+pub(crate) fn append(list: &str, item: &str) -> Effect {
+    Effect::Append {
+        list: list.into(),
+        item: item.into(),
+    }
+}
+
+/// Everything but the time of the last record, which any record moves on.
+pub(crate) fn without_clock(state: &State) -> State {
+    let mut state = state.clone();
+    state.remove(&Key::Clock);
+    state
+}
