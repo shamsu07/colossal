@@ -1,8 +1,7 @@
-//! The real engine, with programs in JavaScript. `COLOSSAL_ENGINE` names the folder where `engine/`
-//! has built `engine.wasm` and `adapter.js`.
+//! The real engine, with programs in JavaScript. `engine/README.md` says how to build it.
 
-use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::fs;
+use std::path::Path;
 
 use colossal_core::Micros;
 use colossal_worker::{Asked, Compiled, Crash, End, Limits, Start, Status, Task, compile};
@@ -27,23 +26,23 @@ agent(async (message, { state }) => {
 
 pub(crate) struct JavaScript {
     pub(crate) world: World,
-    folder: PathBuf,
+}
+
+pub(crate) fn built(file: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/target");
+    fs::read(folder.join(file)).unwrap()
 }
 
 impl JavaScript {
     pub(crate) fn new(processors: usize) -> Self {
-        let folder = PathBuf::from(env::var_os("COLOSSAL_ENGINE").unwrap());
-        let compiled: Compiled = compile(&fs::read(folder.join("engine.wasm")).unwrap()).unwrap();
+        let compiled: Compiled = compile(&built("engine.wasm")).unwrap();
         let world = World::of(&compiled, Path::new(PROGRAM), processors, "{}");
-        Self { world, folder }
-    }
-
-    pub(crate) fn text(&self, file: &str) -> String {
-        fs::read_to_string(self.folder.join(file)).unwrap()
+        Self { world }
     }
 
     pub(crate) fn load(&mut self, program: String) -> Start {
-        let scripts = vec![self.text("adapter.js"), program];
+        let adapter = String::from_utf8(built("adapter.js")).unwrap();
+        let scripts = vec![adapter, program];
         let mut load = job(1, &self.world.blank, Task::Load(scripts));
         load.limits = Limits {
             memory: 256 << 20,
@@ -63,7 +62,7 @@ pub(crate) fn message(body: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs the engine that COLOSSAL_ENGINE names"]
+#[ignore = "needs the engine to be built"]
 fn javascript_that_does_harm_stops_only_itself() {
     let mut js = JavaScript::new(4);
     let program = js.load(PROGRAM_TEXT.to_owned());
@@ -92,7 +91,7 @@ fn javascript_that_does_harm_stops_only_itself() {
 }
 
 #[test]
-#[ignore = "needs the engine that COLOSSAL_ENGINE names"]
+#[ignore = "needs the engine to be built"]
 fn a_turn_in_javascript_goes_on_from_its_saved_answers() {
     let mut js = JavaScript::new(1);
     let program = js.load(PROGRAM_TEXT.to_owned());

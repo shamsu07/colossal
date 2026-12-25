@@ -14,10 +14,11 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::stdio::{stderr, stdin, stdout};
 
 use crate::engine::THREAD_STACK;
-use crate::image::{self, Image};
-use crate::program::Machine;
+use crate::program::{Machine, Outside};
 use crate::turn::{Turn, digest};
-use crate::wire::{self, MAX_REASON, MAX_REQUEST, MAX_START, Reply, Request, invalid};
+use crate::wire::{
+    self, LOG_ROOM, MAX_REASON, MAX_REQUEST, MAX_START, Reply, Request, invalid, log_cost,
+};
 
 /// What a worker may need besides its program's memory: a request, an outcome and its own.
 const OVERHEAD: u64 = (MAX_REQUEST + (64 << 20)) as u64;
@@ -55,29 +56,58 @@ pub fn serve() -> io::Result<()> {
 /// it does once more in [`lock_down`].
 fn grow_stack() -> io::Result<()> {
     let stack = Rlimit {
-        current: Some(THREAD_STACK),
+        current: Some(THREAD_STACK as u64),
         maximum: getrlimit(Resource::Stack).maximum,
     };
     Ok(setrlimit(Resource::Stack, stack)?)
 }
 
-fn run(machine: &Machine, memory: usize, turn: &Turn) -> wasmtime_48::Result<Reply> {
-    let mut program = machine.start(&Image::open(stderr())?, memory)?;
+/// The node, as a program sees it.
+struct Node {
+    /// How much the program may still log.
+    log_room: usize,
+}
+
+impl Outside for Node {
+    fn read(&mut self, what: &str) -> io::Result<Option<String>> {
+        send(&Reply::Read(what.to_owned()))?;
+        match receive()? {
+            Some(Request::State(state)) => Ok(state),
+            Some(Request::Run(_) | Request::Load(_)) => Err(invalid("a task inside another")),
+            // The node is gone, or done with this worker.
+            None => process::exit(0),
+        }
+    }
+
+    fn log(&mut self, line: &str) -> io::Result<()> {
+        let Some(left) = self.log_room.checked_sub(log_cost(line)) else {
+            // Lines after one that was left out would mislead.
+            self.log_room = 0;
+            return Ok(());
+        };
+        self.log_room = left;
+        send(&Reply::Log(line.to_owned()))
+    }
+}
+
+fn run(machine: &Machine<Node>, memory: usize, turn: &Turn) -> wasmtime_48::Result<Reply> {
+    // The node has heard what the past logged.
+    let mut program = machine.start(stderr(), memory, Node { log_room: 0 })?;
     for (step, (input, expected)) in turn.past.iter().enumerate() {
         let outcomes = program.step(input)?;
         if digest(&outcomes) != *expected {
             return Ok(Reply::Diverged { step, outcomes });
         }
     }
-    program.open_log();
+    program.outside().log_room = LOG_ROOM;
     Ok(Reply::Ran(program.step(&turn.next)?))
 }
 
-fn load(machine: &Machine, memory: usize, scripts: &[String]) -> wasmtime_48::Result<Reply> {
-    let mut program = machine.start(&Image::open(stderr())?, memory)?;
-    program.open_log();
+fn load(machine: &Machine<Node>, memory: usize, scripts: &[String]) -> wasmtime_48::Result<Reply> {
+    let node = Node { log_room: LOG_ROOM };
+    let mut program = machine.start(stderr(), memory, node)?;
     program.load(scripts)?;
-    let start = image::save(program.memory(), 0);
+    let start = program.save();
     if start.len() > MAX_START {
         return Err(invalid("a start of over 256 MB").into());
     }
@@ -89,21 +119,6 @@ fn reason(error: &wasmtime_48::Error) -> String {
     let mut reason = error.root_cause().to_string();
     reason.truncate(reason.floor_char_boundary(MAX_REASON));
     reason
-}
-
-/// Asks the node for state, and waits for it.
-pub(crate) fn read_state(what: &str) -> io::Result<Option<String>> {
-    send(&Reply::Read(what.to_owned()))?;
-    match receive()? {
-        Some(Request::State(state)) => Ok(state),
-        Some(Request::Run(_) | Request::Load(_)) => Err(invalid("a task inside another")),
-        // The node is gone, or done with this worker.
-        None => process::exit(0),
-    }
-}
-
-pub(crate) fn send_log(line: String) -> io::Result<()> {
-    send(&Reply::Log(line))
 }
 
 fn send(reply: &Reply) -> io::Result<()> {

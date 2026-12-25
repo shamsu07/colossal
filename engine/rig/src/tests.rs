@@ -26,9 +26,7 @@ fn the_adapter_passes_its_own_tests_and_runs_again_exactly() {
 
 fn adapter_tests() {
     let engine = engine();
-    let start = engine
-        .start(&save(&engine, "adapter-tests").unwrap())
-        .unwrap();
+    let start = Start::new(&save(&engine, "adapter-tests").unwrap()).unwrap();
     let state = State {
         values: BTreeMap::from([("large".into(), r#"["é"]"#.into())]),
         lists: BTreeMap::from([("talk".into(), vec!["1".into(), "2".into(), "3".into()])]),
@@ -69,7 +67,7 @@ fn message(body: Value) -> Event {
 
 /// A turn of an agent with 20 calls open at once.
 fn turn(engine: &Engine) -> (Start, Turn) {
-    let start = engine.start(&save(engine, "ai-sdk").unwrap()).unwrap();
+    let start = Start::new(&save(engine, "ai-sdk").unwrap()).unwrap();
     let plan = Plan {
         open: 20,
         calls: 40,
@@ -176,9 +174,7 @@ fn turn_of(program: &str) -> Turn {
     let engine = engine();
     let adapter = fs::read_to_string(built("adapter.js")).unwrap();
     let script = format!("process.getBuiltinModule('colossal').agent({program})");
-    let start = engine
-        .start(&engine.save(&[&adapter, &script]).unwrap())
-        .unwrap();
+    let start = Start::new(&engine.save(&[&adapter, &script]).unwrap()).unwrap();
     let message = message(json!(null));
     let mut world = World::new(1, Services::new(Plan { open: 0, calls: 0 }));
     let beginning = Beginning {
@@ -260,7 +256,7 @@ fn the_host_hears_once_of_a_timer_and_of_a_call_that_is_no_longer_wanted() {
 #[test]
 fn a_changed_limit_is_noticed_where_the_program_looked_and_only_there() {
     let engine = engine();
-    let start = engine.start(&save(&engine, "budget").unwrap()).unwrap();
+    let start = Start::new(&save(&engine, "budget").unwrap()).unwrap();
     let plan = Plan { open: 2, calls: 10 };
     let tally = trial::run(&engine, &start, plan, 6, 2);
     assert!(tally.differences.is_empty(), "{:?}", tally.differences);

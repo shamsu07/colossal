@@ -12,7 +12,7 @@ use std::{env, fs};
 
 use colossal_worker::Start;
 
-use crate::javascript::{JavaScript, message};
+use crate::javascript::{JavaScript, built, message};
 use crate::world::{World, job, ran, turn};
 
 fn median(mut times: Vec<Duration>) -> Duration {
@@ -50,22 +50,29 @@ fn a_start_and_a_step() {
 }
 
 #[test]
-#[ignore = "a measurement, and needs the engine that COLOSSAL_ENGINE names"]
+#[ignore = "a measurement, and needs the engine to be built"]
 fn a_start_and_a_step_in_javascript() {
     let mut js = JavaScript::new(2);
+    let mut measure = |name: &str, text| {
+        let began = Instant::now();
+        let start = js.load(text);
+        println!("{name}: {:.0?} to load", began.elapsed());
+        measure(name, &mut js.world, &start, &message("hi"));
+    };
+    let one_line = "process.getBuiltinModule('colossal').agent(() => 1)";
+    measure("one line", one_line.to_owned());
     for name in [
-        "hello",
+        "budget",
         "ai-sdk",
         "anthropic",
         "langgraph",
         "openai",
         "deep-research",
     ] {
-        let text = js.text(&format!("{name}.js"));
-        let began = Instant::now();
-        let start = js.load(text);
-        println!("{name}: {:.0?} to load", began.elapsed());
-        measure(name, &mut js.world, &start, &message("hi"));
+        measure(
+            name,
+            String::from_utf8(built(&format!("{name}.js"))).unwrap(),
+        );
     }
 }
 

@@ -49,11 +49,11 @@ cargo test --release -p colossal-lock -p colossal-loader
 COLOSSAL_ROUNDS=1000 cargo test --release -p colossal-worker
 ```
 
-With the engine that `engine/` builds, they also run harmful JavaScript and measure
+Once [the engine is built](../engine/README.md), they also run harmful JavaScript and measure
 [what a worker costs](measurements.md#cost-of-a-worker):
 
 ```bash
-export COLOSSAL_ENGINE=$PWD/engine/target COLOSSAL_WORKERS=2000
+export COLOSSAL_WORKERS=2000
 cargo test --release -p colossal-worker --test pool -- --ignored --nocapture --test-threads 1
 ```
 

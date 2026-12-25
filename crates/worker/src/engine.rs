@@ -4,9 +4,9 @@ use wasmtime_48::Config;
 
 /// JavaScript's own limit has to end a deep recursion first, since that one is the same everywhere.
 const WASM_STACK: usize = 8 << 20;
-/// WebAssembly runs on its thread's stack, so that has to have room for more. If it hadn't, a
-/// program could end its process by recursing.
-pub(crate) const THREAD_STACK: u64 = 4 * WASM_STACK as u64;
+/// The stack for a thread that runs programs. WebAssembly runs on it, so it has room for more: a
+/// program could otherwise end its process by recursing.
+pub const THREAD_STACK: usize = 4 * WASM_STACK;
 
 /// For running what was compiled.
 pub(crate) fn config() -> Config {

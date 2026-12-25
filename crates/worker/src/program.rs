@@ -1,5 +1,11 @@
 //! A running program: the engine's code joined to a memory of its own. Speaks the interface that
 //! `engine/README.md` describes.
+//!
+//! A worker runs programs with this, and so does the rig in `engine/`, in its own process. Nothing
+//! here locks that process down, so a node never runs a customer's program with it.
+
+use std::os::fd::BorrowedFd;
+use std::{fmt, io};
 
 use colossal_loader::Code;
 use rand_chacha::ChaCha20Rng;
@@ -10,41 +16,51 @@ use wasmtime_48::{
 };
 
 use crate::engine::config;
-use crate::image::Image;
-use crate::serve;
+use crate::image::{self, Image};
 use crate::turn::Input;
-use crate::wire::{LOG_ROOM, MAX_OUTCOME, log_cost, texts_size};
+use crate::wire::{MAX_OUTCOME, texts_size};
 
-/// The engine's code, ready to run programs.
-pub(crate) struct Machine {
-    engine: Engine,
-    code: Module,
-    linker: Linker<Host>,
+/// All that a program reaches besides its own memory.
+pub trait Outside: 'static {
+    /// The state that the program asks for, or none if there is none.
+    fn read(&mut self, what: &str) -> io::Result<Option<String>>;
+
+    /// Hears a line for the author of the program.
+    fn log(&mut self, line: &str) -> io::Result<()>;
 }
 
-pub(crate) struct Program {
-    store: Store<Host>,
+/// The engine's code, ready to run programs. The stack of a thread that runs them has to have
+/// [`THREAD_STACK`](crate::THREAD_STACK) bytes.
+pub struct Machine<O> {
+    engine: Engine,
+    code: Module,
+    linker: Linker<Host<O>>,
+}
+
+pub struct Program<O: 'static> {
+    store: Store<Host<O>>,
     instance: Instance,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
 }
 
 /// What the engine's imports work on.
-struct Host {
+struct Host<O> {
+    outside: O,
     limits: StoreLimits,
     time: i64,
     random: ChaCha20Rng,
-    /// How much the program may still log.
-    log_room: usize,
     /// The last state that was read, if the engine had too little room for it. It asks again.
     unread: Option<(String, String)>,
 }
 
-impl Machine {
-    pub(crate) fn new(code: Code) -> Result<Self> {
+impl<O: Outside> Machine<O> {
+    pub fn new(code: Code) -> Result<Self> {
         let engine = Engine::new(&config())?;
         let mut linker = Linker::new(&engine);
-        linker.func_wrap("rt", "now", |caller: Caller<'_, Host>| caller.data().time)?;
+        linker.func_wrap("rt", "now", |caller: Caller<'_, Host<O>>| {
+            caller.data().time
+        })?;
         linker.func_wrap("rt", "random", random)?;
         linker.func_wrap("rt", "read", read)?;
         linker.func_wrap("rt", "log", log)?;
@@ -56,13 +72,14 @@ impl Machine {
         })
     }
 
-    /// A new program that begins with this memory, and may have so many bytes of it.
-    pub(crate) fn start(&self, image: &Image<'_>, memory: usize) -> Result<Program> {
+    /// A new program that begins from the start in this file, and may have so many bytes of memory.
+    pub fn start(&self, start: BorrowedFd<'_>, memory: usize, outside: O) -> Result<Program<O>> {
+        let image = Image::open(start)?;
         let host = Host {
+            outside,
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
             time: 0,
             random: ChaCha20Rng::from_seed([0; 32]),
-            log_room: 0,
             unread: None,
         };
         let mut store = Store::new(&self.engine, host);
@@ -81,15 +98,26 @@ impl Machine {
     }
 }
 
-impl Program {
-    /// From now on the node hears what the program logs.
-    pub(crate) fn open_log(&mut self) {
-        self.store.data_mut().log_room = LOG_ROOM;
+impl<O> fmt::Debug for Machine<O> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Machine").finish_non_exhaustive()
+    }
+}
+
+impl<O> fmt::Debug for Program<O> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Program").finish_non_exhaustive()
+    }
+}
+
+impl<O: Outside> Program<O> {
+    pub fn outside(&mut self) -> &mut O {
+        &mut self.store.data_mut().outside
     }
 
     /// Runs scripts in an engine that has run none. Other steps' time and random numbers are not
     /// theirs: every agent that begins from here sees the same.
-    pub(crate) fn load(&mut self, scripts: &[String]) -> Result<()> {
+    pub fn load(&mut self, scripts: &[String]) -> Result<()> {
         self.instance
             .get_typed_func::<(), ()>(&mut self.store, "_initialize")?
             .call(&mut self.store, ())?;
@@ -104,7 +132,7 @@ impl Program {
     }
 
     /// Hands in the events one by one, and returns what each came to.
-    pub(crate) fn step(&mut self, input: &Input) -> Result<Vec<String>> {
+    pub fn step(&mut self, input: &Input) -> Result<Vec<String>> {
         let host = self.store.data_mut();
         host.time = i64::try_from(input.time.0)?;
         host.random = ChaCha20Rng::from_seed(input.seed.0);
@@ -125,8 +153,13 @@ impl Program {
         Ok(outcomes)
     }
 
-    pub(crate) fn memory(&self) -> &[u8] {
+    pub fn memory(&self) -> &[u8] {
         self.memory.data(&self.store)
+    }
+
+    /// Writes down the memory as it is now, for other programs to begin from.
+    pub fn save(&self) -> Vec<u8> {
+        image::save(self.memory(), 0)
     }
 
     fn put(&mut self, text: &str) -> Result<(u32, u32)> {
@@ -138,7 +171,7 @@ impl Program {
     }
 }
 
-fn random(mut caller: Caller<'_, Host>, ptr: u32, len: u32) -> Result<()> {
+fn random<O: Outside>(mut caller: Caller<'_, Host<O>>, ptr: u32, len: u32) -> Result<()> {
     let (data, host) = memory(&mut caller)?.data_and_store_mut(&mut caller);
     host.random.fill_bytes(part_mut(data, ptr, len)?);
     Ok(())
@@ -146,12 +179,18 @@ fn random(mut caller: Caller<'_, Host>, ptr: u32, len: u32) -> Result<()> {
 
 /// Returns the length of what was asked for, or -1 if there is none. If the room is too small,
 /// nothing is written.
-fn read(mut caller: Caller<'_, Host>, ptr: u32, len: u32, out: u32, room: u32) -> Result<i32> {
+fn read<O: Outside>(
+    mut caller: Caller<'_, Host<O>>,
+    ptr: u32,
+    len: u32,
+    out: u32,
+    room: u32,
+) -> Result<i32> {
     let (data, host) = memory(&mut caller)?.data_and_store_mut(&mut caller);
     let what = str::from_utf8(part(data, ptr.into(), len.into())?)?;
     let state = match host.unread.take() {
         Some((asked, state)) if asked == what => state,
-        Some(_) | None => match serve::read_state(what)? {
+        Some(_) | None => match host.outside.read(what)? {
             Some(state) => state,
             None => return Ok(-1),
         },
@@ -165,28 +204,19 @@ fn read(mut caller: Caller<'_, Host>, ptr: u32, len: u32, out: u32, room: u32) -
     Ok(i32::try_from(len)?)
 }
 
-fn log(mut caller: Caller<'_, Host>, ptr: u32, len: u32) -> Result<()> {
+fn log<O: Outside>(mut caller: Caller<'_, Host<O>>, ptr: u32, len: u32) -> Result<()> {
     let (data, host) = memory(&mut caller)?.data_and_store_mut(&mut caller);
     let line = part(data, ptr.into(), len.into())?;
-    let line = String::from_utf8_lossy(line);
-    match host.log_room.checked_sub(log_cost(&line)) {
-        Some(left) => {
-            host.log_room = left;
-            serve::send_log(line.into_owned())?;
-        }
-        // Lines after one that was left out would mislead.
-        None => host.log_room = 0,
-    }
-    Ok(())
+    Ok(host.outside.log(&String::from_utf8_lossy(line))?)
 }
 
-fn fail(mut caller: Caller<'_, Host>, ptr: u32, len: u32) -> Result<()> {
+fn fail<O: Outside>(mut caller: Caller<'_, Host<O>>, ptr: u32, len: u32) -> Result<()> {
     let data = memory(&mut caller)?.data(&caller);
     let reason = String::from_utf8_lossy(part(data, ptr.into(), len.into())?);
     Err(format_err!("{reason}"))
 }
 
-fn memory(caller: &mut Caller<'_, Host>) -> Result<Memory> {
+fn memory<O>(caller: &mut Caller<'_, Host<O>>) -> Result<Memory> {
     caller
         .get_export("memory")
         .and_then(Extern::into_memory)
