@@ -64,8 +64,7 @@ impl Changes<'_> {
 
     fn take_in(&mut self, step: Step, events: &[(u64, Queued)]) -> Result<(), Halt> {
         let agent = step.agent;
-        self.count_bytes()?;
-        let bytes = state::agent(self, agent)?.bytes;
+        let before = self.usage(agent)?;
         self.begin_step(&step, events)?;
         let first = EffectId {
             turn: step.turn,
@@ -89,12 +88,9 @@ impl Changes<'_> {
             }
             StepResult::Failed(error) => return Err(Halt::Failed(Reason::Threw(cut(error)))),
         }
-        let level = self.crowded(agent, 0)?;
-        match level {
-            Some(level) if state::agent(self, agent)?.bytes > bytes => {
-                Err(Breach::NoRoom(level).into())
-            }
-            _ => Ok(()),
+        match self.overgrown(agent, &before)? {
+            Some(level) => Err(Breach::NoRoom(level).into()),
+            None => Ok(()),
         }
     }
 

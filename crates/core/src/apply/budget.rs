@@ -10,6 +10,13 @@ use crate::limits;
 use crate::rows::Key;
 use crate::state;
 
+/// How full a level is.
+pub(super) struct Usage {
+    level: Level,
+    bytes: u64,
+    limit: u64,
+}
+
 impl Changes<'_> {
     /// The innermost level that has less than `amount` left.
     pub(super) fn shortage(
@@ -55,18 +62,41 @@ impl Changes<'_> {
         Ok(())
     }
 
-    /// The innermost level where `agent` has no room for `more` bytes.
-    pub(super) fn crowded(&mut self, agent: AgentRef, more: u64) -> io::Result<Option<Level>> {
+    /// The bytes in use at each level around `agent`, the innermost first.
+    pub(super) fn usage(&mut self, agent: AgentRef) -> io::Result<Vec<Usage>> {
         self.count_bytes()?;
         let head = state::agent(self, agent)?;
-        if head.bytes.saturating_add(more) > limits::STATE {
-            return Ok(Some(Level::Agent));
-        }
-        for (level, boundary) in state::levels(self, head.boundary)? {
-            if boundary.bytes.saturating_add(more) > boundary.limits.bytes {
-                return Ok(Some(Level::Boundary(level)));
-            }
-        }
-        Ok(None)
+        let mut usage = vec![Usage {
+            level: Level::Agent,
+            bytes: head.bytes,
+            limit: limits::STATE,
+        }];
+        let levels = state::levels(self, head.boundary)?;
+        usage.extend(levels.into_iter().map(|(level, boundary)| Usage {
+            level: Level::Boundary(level),
+            bytes: boundary.bytes,
+            limit: boundary.limits.bytes,
+        }));
+        Ok(usage)
+    }
+
+    /// The innermost level where `agent` has no room for `more` bytes.
+    pub(super) fn crowded(&mut self, agent: AgentRef, more: u64) -> io::Result<Option<Level>> {
+        let mut usage = self.usage(agent)?.into_iter();
+        let crowded = usage.find(|level| level.bytes.saturating_add(more) > level.limit);
+        Ok(crowded.map(|usage| usage.level))
+    }
+
+    /// The innermost level around `agent` that is over its limit and has grown since `before`. What
+    /// is over a limit that was lowered may still shrink.
+    pub(super) fn overgrown(
+        &mut self,
+        agent: AgentRef,
+        before: &[Usage],
+    ) -> io::Result<Option<Level>> {
+        let after = self.usage(agent)?;
+        let mut levels = after.iter().zip(before);
+        let overgrown = levels.find(|(after, before)| after.bytes > after.limit.max(before.bytes));
+        Ok(overgrown.map(|(after, _)| after.level))
     }
 }

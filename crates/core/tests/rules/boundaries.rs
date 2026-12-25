@@ -150,6 +150,27 @@ fn room_is_shared_like_money() {
 }
 
 #[test]
+fn a_step_cannot_fill_its_boundary_through_another_agent() {
+    let small = Limits {
+        bytes: 2_000,
+        ..Limits::NONE
+    };
+    let mut world = nested(small, Limits::NONE);
+    world.finishes(1, vec![]);
+    world.finishes(2, vec![]);
+    // The step uses up a long message, so its own agent is shorter after it than before.
+    let mut world = world.with_message(1, &"x".repeat(1_500));
+    let send = Effect::Send {
+        to: AgentId(2),
+        text: vec![b'y'; 1_000],
+    };
+    world.finishes(1, vec![send, set("a", &"z".repeat(1_200))]);
+    let reason = &world.failure(1, 3).unwrap().reason;
+    let full = Level::Boundary(HOME);
+    assert_eq!(*reason, Reason::Broke(Breach::NoRoom(full)));
+}
+
+#[test]
 fn boundaries_keep_their_place_and_are_only_so_deep() {
     let mut world = one_agent(Limits::NONE);
     let inside = |id, parent| Record::MakeBoundary {
