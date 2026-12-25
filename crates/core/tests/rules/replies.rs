@@ -1,7 +1,7 @@
 //! What someone outside can learn about what they asked for.
 
 use colossal_core::{
-    AgentChange, AgentId, Ask, Breach, Effect, Limits, Part, Reason, Record, Refusal, Reply,
+    AgentChange, AgentId, Breach, Command, Effect, Limits, Part, Reason, Record, Refusal, Reply,
     Request, Sending, StepResult, Time, TurnNumber, limits, reply,
 };
 
@@ -128,7 +128,7 @@ fn a_reply_is_kept_for_an_hour_after_the_turn_however_long_that_took() {
     assert_eq!(world.reply(request), Some(Reply::Waiting));
     let question = attempt(&world, 1, 2, 1, 0).call;
     let text = b"yes".to_vec();
-    world.ask(Ask::Answer { question, text }).unwrap();
+    world.command(Command::Answer { question, text }).unwrap();
     world.does(1, replies("done"));
 
     world.passes(colossal_core::Millis(limits::REQUEST.0 - 1));
@@ -192,7 +192,7 @@ fn a_full_inbox_of_an_agent_that_ends_is_given_up_in_several_goes() {
 fn whatever_is_asked_for_twice_is_heard_once() {
     let (mut world, _) = asked();
     let agent = world.agent(1);
-    let hold = world.asked(Ask::Agent {
+    let hold = world.commanded(Command::Agent {
         agent,
         change: AgentChange::Hold,
     });

@@ -3,9 +3,9 @@
 //! [`apply`] checks a record against the state and carries it out. The files below add the
 //! transitions to [`Changes`], and each kind of row is written in one of them only.
 
-mod ask;
 mod budget;
 mod call;
+mod command;
 mod due;
 mod effect;
 mod end;
@@ -51,7 +51,7 @@ pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Applied> {
 impl Changes<'_> {
     fn apply(&mut self, record: Record) -> Result<()> {
         match record {
-            Record::Outside { request, ask } => self.outside(request, ask),
+            Record::Outside { request, command } => self.outside(request, command),
             Record::Step(step) => self.step(step),
             Record::Hold {
                 agent,

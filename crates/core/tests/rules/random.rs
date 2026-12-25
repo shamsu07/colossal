@@ -1,7 +1,7 @@
 //! Long runs in larger worlds, with faults at random.
 
 use colossal_core::testing::{ADDRESSES, Dice, stranger};
-use colossal_core::{AgentId, Ask, CodeVersion, Limits, Money, NewAgent};
+use colossal_core::{AgentId, CodeVersion, Command, Limits, Money, NewAgent};
 
 use crate::scripts::{HOME, world};
 use crate::world::World;
@@ -21,7 +21,7 @@ fn run(seed: u64, moves: u32) {
     let mut world = world(stranger, TIGHT);
     for turn in 0..moves {
         if dice.roll(8) == 0 {
-            ask(&mut world, u64::from(turn), &mut dice);
+            from_outside(&mut world, u64::from(turn), &mut dice);
         }
         let quiet = world.moves();
         let late = world.late_moves();
@@ -50,22 +50,22 @@ fn run(seed: u64, moves: u32) {
 }
 
 /// Someone outside makes an agent or writes to one, which may be refused.
-pub(crate) fn ask(world: &mut World, nonce: u64, dice: &mut Dice) {
+pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
     let id = AgentId(dice.roll(ADDRESSES).into());
     let text = format!("from outside {nonce}").into_bytes();
-    let ask = if dice.roll(3) == 0 {
+    let command = if dice.roll(3) == 0 {
         let new = NewAgent {
             id,
             boundary: HOME,
             code: CodeVersion(1),
             text,
         };
-        Ask::MakeAgent(new)
+        Command::MakeAgent(new)
     } else {
         let to = id;
-        Ask::Message { to, text }
+        Command::Message { to, text }
     };
-    let _ = world.ask(ask);
+    let _ = world.command(command);
 }
 
 /// `COLOSSAL_SEED=7` runs that seed alone, and `COLOSSAL_SEEDS=200` runs more of them.

@@ -6,14 +6,15 @@
 
 use colossal_core::testing::scripts::done;
 use std::path::Path;
-use std::process::Command;
+use std::process;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, Ask, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits,
-    Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time, next_run,
+    AgentId, AgentRef, BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Entry, Key,
+    Limits, Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time,
+    next_run,
 };
 use colossal_store::{
     Checkpoint, Log, Memory, OwnerCount, Received, Room, Store, Written, decode_record,
@@ -199,12 +200,12 @@ fn request(time: Time, nonce: u64) -> Request {
 fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
     for (id, parent) in [(0, None), (1, Some(0)), (2, Some(1))] {
         let request = request(node.time, u64::MAX - id);
-        let ask = Ask::MakeBoundary {
+        let command = Command::MakeBoundary {
             id: BoundaryId(id),
             parent: parent.map(BoundaryId),
             limits: Limits::NONE,
         };
-        node.accept(&Record::Outside { request, ask });
+        node.accept(&Record::Outside { request, command });
     }
     let mut all = Vec::new();
     for agent in 0..agents {
@@ -215,8 +216,8 @@ fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
             text: b"wake up".to_vec(),
         };
         let request = request(node.time, agent);
-        let ask = Ask::MakeAgent(new);
-        node.accept(&Record::Outside { request, ask });
+        let command = Command::MakeAgent(new);
+        node.accept(&Record::Outside { request, command });
         let agent = AgentRef {
             id: id(agent),
             birth: RecordNumber(node.number),
@@ -248,8 +249,8 @@ fn step(node: &mut Node, agent: AgentRef, effects: Vec<Effect>) {
 fn message(node: &mut Node, agent: AgentRef, nonce: u64) {
     let request = request(node.time, nonce);
     let (to, text) = (agent.id, vec![b'm'; 100]);
-    let ask = Ask::Message { to, text };
-    node.accept(&Record::Outside { request, ask });
+    let command = Command::Message { to, text };
+    node.accept(&Record::Outside { request, command });
 }
 
 #[test]
@@ -361,7 +362,7 @@ fn a_million_sleeping_agents() {
 
 /// Opens the state in a process of its own, which ends without closing it.
 fn open_elsewhere(directory: &Path, last: RecordNumber) -> String {
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "opened", "--nocapture"])
         .env("COLOSSAL_STATE", directory)
         .env("COLOSSAL_LAST", last.0.to_string())
@@ -392,7 +393,9 @@ fn opened() {
 /// The kilobytes of memory that this process has.
 fn resident() -> u64 {
     let id = std::process::id().to_string();
-    let output = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
+    let output = process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &id])
+        .output();
     let output = String::from_utf8(output.unwrap().stdout).unwrap();
     output.trim().parse().unwrap()
 }

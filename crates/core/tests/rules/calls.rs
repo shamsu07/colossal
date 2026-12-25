@@ -1,7 +1,7 @@
 //! Calls and money, by 3.5 and 3.6 of the design.
 
 use colossal_core::{
-    AgentChange, Ask, Boundary, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome,
+    AgentChange, Boundary, Command, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome,
     Period, Record, Refusal, Sending, Short, Task,
 };
 
@@ -119,7 +119,9 @@ fn a_provider_that_charges_more_than_the_worst_case_uses_up_the_limit() {
     let step = world.step(2, colossal_core::StepResult::Open(vec![too]));
     // Set only now, because the bench checks that no limit is passed.
     let limits = all(13);
-    world.ask(Ask::SetLimits { id: HOME, limits }).unwrap();
+    world
+        .command(Command::SetLimits { id: HOME, limits })
+        .unwrap();
     world.apply(Record::Step(step)).unwrap();
     assert_eq!(outcomes(&world.input(2)), [no_money(Period::All)]);
 }
@@ -268,18 +270,18 @@ fn a_late_answer_reaches_nobody_at_the_same_address() {
 fn a_person_settles_only_a_call_that_nobody_else_can_tell_about() {
     let mut world = calling(Limits::NONE, Sending::Once);
     let booking = attempt(&world, 1, 1, 1, 0);
-    let settle = |evidence| Ask::Settle {
+    let settle = |evidence| Command::Settle {
         attempt: booking,
         evidence,
     };
     let refused = Err(Refusal::WrongState);
-    assert_eq!(world.ask(settle(answered(5))), refused);
+    assert_eq!(world.command(settle(answered(5))), refused);
     let gateway = GatewayId(1);
     let attempt = booking;
     world.apply(Record::Claim { attempt, gateway }).unwrap();
-    assert_eq!(world.ask(settle(answered(5))), refused);
+    assert_eq!(world.command(settle(answered(5))), refused);
     world.settle(booking, Evidence::Lost).unwrap();
-    world.ask(settle(answered(5))).unwrap();
+    world.command(settle(answered(5))).unwrap();
     assert_eq!(
         outcomes(&world.input(1)),
         [Outcome::Answered(b"yes".to_vec())]

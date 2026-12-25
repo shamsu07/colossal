@@ -1,10 +1,10 @@
 //! What comes from outside, each request accepted once.
 
 use crate::agent::Held;
-use crate::ask::{AgentChange, Ask, Request};
 use crate::boundary::Boundary;
 use crate::call::{CallState, Evidence};
 use crate::changes::Changes;
+use crate::command::{AgentChange, Command, Request};
 use crate::error::{Refusal, Result};
 use crate::event::Origin;
 use crate::ids::{AgentRef, Attempt};
@@ -14,31 +14,31 @@ use crate::rows::{Key, read};
 use crate::state;
 
 impl Changes<'_> {
-    pub(super) fn outside(&mut self, request: Request, ask: Ask) -> Result<()> {
+    pub(super) fn outside(&mut self, request: Request, command: Command) -> Result<()> {
         self.check_new(request)?;
         let origin = Origin::Outside(request.caller, request.id);
         let mut fate = Fate::Done;
-        match ask {
-            Ask::MakeBoundary { id, parent, limits } => {
+        match command {
+            Command::MakeBoundary { id, parent, limits } => {
                 self.make_boundary(id, Boundary::new(parent, limits))?;
             }
-            Ask::SetLimits { id, limits } => {
+            Command::SetLimits { id, limits } => {
                 self.boundary(id)?;
                 self.update(Key::Boundary(id), |boundary: &mut Boundary| {
                     boundary.limits = limits;
                 })?;
             }
-            Ask::MakeAgent(new) => {
+            Command::MakeAgent(new) => {
                 self.make_agent(origin, new)?;
                 fate = Fate::Waiting;
             }
-            Ask::Agent { agent, change } => self.change_agent(agent, change)?,
-            Ask::Message { to, text } => {
+            Command::Agent { agent, change } => self.change_agent(agent, change)?,
+            Command::Message { to, text } => {
                 self.message(origin, to, text)?;
                 fate = Fate::Waiting;
             }
-            Ask::Answer { question, text } => self.answer(question, text)?,
-            Ask::Settle { attempt, evidence } => self.settle_unknown(attempt, evidence)?,
+            Command::Answer { question, text } => self.answer(question, text)?,
+            Command::Settle { attempt, evidence } => self.settle_unknown(attempt, evidence)?,
         }
         Ok(self.remember(request, fate)?)
     }

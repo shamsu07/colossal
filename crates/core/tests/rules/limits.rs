@@ -1,7 +1,7 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    AgentId, Ask, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Key, Level, Limits,
+    AgentId, Attempt, BoundaryId, Breach, Caller, CodeVersion, Command, Effect, Key, Level, Limits,
     Millis, Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task,
     Terms, Time, limits,
 };
@@ -130,7 +130,7 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
         bytes: 1_000,
         ..Limits::NONE
     };
-    world.apply_unchecked(world.asked(Ask::SetLimits { id: HOME, limits }));
+    world.apply_unchecked(world.commanded(Command::SetLimits { id: HOME, limits }));
     let mut grown = world.clone();
     let step = grown.step(1, done(vec![set("c", &large)]));
     grown.apply_unchecked(Record::Step(step));
@@ -210,7 +210,9 @@ fn a_call_waits_for_room_in_its_boundary() {
     assert!(!world.has_task(&Task::Send(large)));
     let bytes = 5_000;
     let limits = Limits { bytes, ..small };
-    world.ask(Ask::SetLimits { id: HOME, limits }).unwrap();
+    world
+        .command(Command::SetLimits { id: HOME, limits })
+        .unwrap();
     world.passes(limits::NO_ROOM);
     assert!(world.has_task(&Task::Send(large)));
 }
@@ -276,14 +278,17 @@ fn a_person_answers_a_question_once_and_as_long_as_allowed() {
         attempt(&world, 1, 1, 1, 0).call,
         attempt(&world, 1, 1, 1, 1).call,
     );
-    let answer = |question, text: &str| Ask::Answer {
+    let answer = |question, text: &str| Command::Answer {
         question,
         text: text.into(),
     };
-    assert_eq!(world.ask(answer(other, "yes")), Err(Refusal::NoWait));
-    assert_eq!(world.ask(answer(question, "maybe")), Err(Refusal::TooLarge));
-    world.ask(answer(question, "yes")).unwrap();
-    assert_eq!(world.ask(answer(question, "no")), Err(Refusal::NoWait));
+    assert_eq!(world.command(answer(other, "yes")), Err(Refusal::NoWait));
+    assert_eq!(
+        world.command(answer(question, "maybe")),
+        Err(Refusal::TooLarge)
+    );
+    world.command(answer(question, "yes")).unwrap();
+    assert_eq!(world.command(answer(question, "no")), Err(Refusal::NoWait));
     assert_eq!(
         outcomes(&world.input(1)),
         [Outcome::Answered(b"yes".to_vec())]

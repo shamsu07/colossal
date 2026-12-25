@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, Ask, Attempt, BoundaryId, CallName, CodeVersion, Effect, EffectId, Entry,
-    Evidence, Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, CodeVersion, Command, Effect, EffectId,
+    Entry, Evidence, Input, Limits, Millis, Money, NewAgent, Record, RecordNumber, Seed, Sending,
     StepNumber, StepResult, Terms, Time, TurnNumber, next_run,
 };
 
@@ -80,9 +80,9 @@ fn measure(agents: u64) {
     };
     for (id, parent) in [(TOP, None), (HOME, Some(TOP)), (ROOM, Some(HOME))] {
         let limits = Limits::NONE;
-        let ask = Ask::MakeBoundary { id, parent, limits };
+        let command = Command::MakeBoundary { id, parent, limits };
         let request = request(&world, 1_000_000 + id.0);
-        bare.apply(Record::Outside { request, ask });
+        bare.apply(Record::Outside { request, command });
     }
     let names = [
         "make",
@@ -146,8 +146,8 @@ fn make(
     };
     let birth = RecordNumber(bare.number + 1);
     let request = request(world, id);
-    let ask = Ask::MakeAgent(new);
-    times.push(bare.apply(Record::Outside { request, ask }));
+    let command = Command::MakeAgent(new);
+    times.push(bare.apply(Record::Outside { request, command }));
     AgentRef {
         id: AgentId(id.into()),
         birth,

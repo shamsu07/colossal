@@ -27,10 +27,10 @@
 mod address;
 mod agent;
 mod apply;
-mod ask;
 mod boundary;
 mod call;
 mod changes;
+mod command;
 mod error;
 mod event;
 mod ids;
@@ -50,9 +50,9 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use ask::{AgentChange, Ask, Request};
 pub use boundary::{Boundary, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, Wait, WaitOn};
+pub use command::{AgentChange, Command, Request};
 pub use error::{Breach, Error, Level, Refusal, Result};
 pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
 pub use ids::{

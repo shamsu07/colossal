@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use colossal_core::{
-    AgentChange, Ask, Body, Breach, CallState, Deed, Due, Effect, Event, Evidence, Fate, Held,
+    AgentChange, Body, Breach, CallState, Command, Deed, Due, Effect, Event, Evidence, Fate, Held,
     HoldCause, Key, Level, Origin, Outcome, Part, Period, Reason, Record, Row, Sender, Sending,
     Stage, StepResult, Task, Time, WaitOn,
 };
@@ -145,7 +145,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         in_key::<Task>("Task"),
         in_key::<Due>("Due"),
         in_key::<Sender>("SenderInKey"),
-        inner::<Ask>("Ask"),
+        inner::<Command>("Command"),
         inner::<AgentChange>("AgentChange"),
         inner::<Sender>("Sender"),
         inner::<Body>("Body"),

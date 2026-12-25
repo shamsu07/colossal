@@ -5,8 +5,8 @@ use std::hash::Hash;
 
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
-    Agent, AgentChange, AgentRef, Ask, Attempt, BoundaryId, Call, CallName, Caller, Digest, Entry,
-    Error, Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record,
+    Agent, AgentChange, AgentRef, Attempt, BoundaryId, Call, CallName, Caller, Command, Digest,
+    Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record,
     RecordNumber, Refusal, RequestId, Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time,
     next_run, tasks,
 };
@@ -161,7 +161,7 @@ impl World {
             }
             Move::Answer(question) => {
                 let text = b"yes".to_vec();
-                self.offer(self.asked(Ask::Answer { question, text }));
+                self.offer(self.commanded(Command::Answer { question, text }));
             }
             Move::Tick => {
                 self.time = self.time.max(self.next_due().unwrap_or(self.time));
@@ -224,7 +224,7 @@ impl World {
     }
 
     fn offer_change(&mut self, agent: AgentRef, change: AgentChange) {
-        self.offer(self.asked(Ask::Agent { agent, change }));
+        self.offer(self.commanded(Command::Agent { agent, change }));
     }
 
     fn new_leader(&mut self) {

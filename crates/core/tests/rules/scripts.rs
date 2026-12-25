@@ -1,8 +1,8 @@
 //! Worlds with boundaries and agents in them, for the scripts that run there.
 
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Ask, Caller, CodeVersion, Digest, Key, Limits, Money, NewAgent,
-    Record, Refusal, Request, RequestId,
+    AgentChange, AgentId, AgentRef, Caller, CodeVersion, Command, Digest, Key, Limits, Money,
+    NewAgent, Record, Refusal, Request, RequestId,
 };
 
 use crate::world::World;
@@ -20,7 +20,9 @@ pub(crate) fn world(script: Script, limits: Limits) -> World {
         (ROOM, Some(HOME), Limits::NONE),
     ];
     for (id, parent, limits) in boundaries {
-        world.ask(Ask::MakeBoundary { id, parent, limits }).unwrap();
+        world
+            .command(Command::MakeBoundary { id, parent, limits })
+            .unwrap();
     }
     world
 }
@@ -54,28 +56,28 @@ pub(crate) fn message(request: Request, text: Vec<u8>) -> Record {
     let to = AgentId(1);
     Record::Outside {
         request,
-        ask: Ask::Message { to, text },
+        command: Command::Message { to, text },
     }
 }
 
 impl World {
-    /// Someone outside asks for this, under an id that wasn't used yet.
-    pub(crate) fn ask(&mut self, ask: Ask) -> Result<(), Refusal> {
-        self.apply(self.asked(ask))
+    /// Someone outside wants this done, under an id that wasn't used yet.
+    pub(crate) fn command(&mut self, command: Command) -> Result<(), Refusal> {
+        self.apply(self.commanded(command))
     }
 
-    pub(crate) fn asked(&self, ask: Ask) -> Record {
+    pub(crate) fn commanded(&self, command: Command) -> Record {
         let request = (0..u64::MAX)
             .map(|nonce| request(self, nonce))
             .find(|it| !self.state.contains_key(&Key::Request(it.caller, it.id)));
         Record::Outside {
             request: request.expect("numbers don't run out"),
-            ask,
+            command,
         }
     }
 
     pub(crate) fn change(&mut self, agent: AgentRef, change: AgentChange) -> Result<(), Refusal> {
-        self.ask(Ask::Agent { agent, change })
+        self.command(Command::Agent { agent, change })
     }
 
     /// Makes an agent in `HOME` with a first message.
@@ -86,13 +88,13 @@ impl World {
             code: CodeVersion(1),
             text: text.into(),
         };
-        self.ask(Ask::MakeAgent(new)).unwrap();
+        self.command(Command::MakeAgent(new)).unwrap();
         self
     }
 
     pub(crate) fn with_message(mut self, id: u128, text: &str) -> Self {
         let (to, text) = (AgentId(id), text.into());
-        self.ask(Ask::Message { to, text }).unwrap();
+        self.command(Command::Message { to, text }).unwrap();
         self
     }
 }

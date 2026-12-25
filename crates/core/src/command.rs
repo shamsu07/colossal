@@ -1,4 +1,4 @@
-//! What people and programs outside ask for. All of it comes as one kind of record, so that it is
+//! What people and programs outside want done. All of it comes as one kind of record, so that it is
 //! heard once and its right is checked in one place.
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ pub struct Request {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Ask {
+pub enum Command {
     MakeBoundary {
         id: BoundaryId,
         /// None for the outermost.

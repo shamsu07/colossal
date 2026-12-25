@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
-use crate::ask::{Ask, Request};
 use crate::call::{Evidence, Terms};
+use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CodeVersion, Digest, GatewayId, Micros, Name,
@@ -22,10 +22,10 @@ pub struct Entry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Record {
-    /// What someone outside asked for.
+    /// What someone outside wants done.
     Outside {
         request: Request,
-        ask: Ask,
+        command: Command,
     },
 
     Step(Step),
