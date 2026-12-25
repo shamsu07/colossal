@@ -6,7 +6,7 @@
 
 use std::io;
 
-use colossal_core::{Digest, Seed, Time};
+use colossal_core::{Digest, Seed, Time, limits};
 
 use crate::turn::{Input, Turn};
 
@@ -119,7 +119,7 @@ impl Request {
                 let next = body.input()?;
                 Self::Run(Turn { past, next })
             }
-            LOAD => Self::Load(body.texts()?),
+            LOAD => Self::Load(body.texts(MAX_REQUEST)?),
             STATE => Self::State(Some(body.rest_text()?)),
             NO_STATE => Self::State(None),
             _ => return Err(invalid("an unknown kind of request")),
@@ -145,8 +145,9 @@ impl Reply {
         }
     }
 
-    /// Takes the first frame off what a worker has sent, once all of it is there.
-    pub(crate) fn take(received: &mut Vec<u8>) -> io::Result<Option<Self>> {
+    /// Reads the first frame of what a worker has sent, once all of it is there, and says how long
+    /// it is.
+    pub(crate) fn first(received: &[u8]) -> io::Result<Option<(Self, usize)>> {
         let Some((head, rest)) = received.split_first_chunk() else {
             return Ok(None);
         };
@@ -154,9 +155,7 @@ impl Reply {
         let Some(body) = rest.get(..len) else {
             return Ok(None);
         };
-        let reply = Self::decode(kind, body)?;
-        received.drain(..HEAD + len);
-        Ok(Some(reply))
+        Ok(Some((Self::decode(kind, body)?, HEAD + len)))
     }
 
     fn decode(kind: u8, body: &[u8]) -> io::Result<Self> {
@@ -165,10 +164,10 @@ impl Reply {
             READY => Self::Ready,
             READ => Self::Read(body.rest_text()?),
             LOG => Self::Log(body.rest_text()?),
-            RAN => Self::Ran(body.texts()?),
+            RAN => Self::Ran(body.texts(limits::EVENTS_IN_STEP)?),
             DIVERGED => Self::Diverged {
                 step: body.length()?,
-                outcomes: body.texts()?,
+                outcomes: body.texts(limits::EVENTS_IN_STEP)?,
             },
             LOADED => Self::Loaded(body.rest().to_vec()),
             BROKE => Self::Broke(body.rest_text()?),
@@ -271,8 +270,12 @@ impl<'a> Reader<'a> {
         usize::try_from(self.u32()?).map_err(io::Error::other)
     }
 
-    fn texts(&mut self) -> io::Result<Vec<String>> {
+    /// Empty texts take many times the room of their frame, so there may be only so many.
+    fn texts(&mut self, most: usize) -> io::Result<Vec<String>> {
         let count = self.length()?;
+        if count > most {
+            return Err(invalid("a list with too many texts"));
+        }
         let mut texts = Vec::new();
         for _ in 0..count {
             let len = self.length()?;
@@ -285,7 +288,7 @@ impl<'a> Reader<'a> {
         Ok(Input {
             time: Time(u64::from_le_bytes(self.array()?)),
             seed: Seed(self.array()?),
-            events: self.texts()?,
+            events: self.texts(MAX_REQUEST)?,
         })
     }
 
@@ -373,19 +376,20 @@ mod tests {
         for reply in replies {
             let sent = reply.encode();
             received.extend(&sent[..sent.len() - 1]);
-            assert_eq!(Reply::take(&mut received).unwrap(), None);
+            assert_eq!(Reply::first(&received).unwrap(), None);
             received.extend(&sent[sent.len() - 1..]);
-            assert_eq!(Reply::take(&mut received).unwrap(), Some(reply));
+            // What comes behind it is left alone.
+            received.push(0xff);
+            assert_eq!(Reply::first(&received).unwrap(), Some((reply, sent.len())));
+            received.clear();
         }
-        assert!(received.is_empty());
     }
 
     #[test]
     fn a_reply_over_its_limit_is_refused_by_its_first_bytes() {
         for kind in 0..=u8::MAX {
             let len = length(Reply::most(kind) + 1).to_le_bytes();
-            let mut head = [&len[..], &[kind]].concat();
-            assert!(Reply::take(&mut head).is_err());
+            assert!(Reply::first(&[&len[..], &[kind]].concat()).is_err());
         }
     }
 
@@ -399,8 +403,9 @@ mod tests {
         fewer_texts[HEAD] = 0;
         let mut no_text = Reply::Log("x".to_owned()).encode();
         no_text[HEAD] = 0xff;
-        for mut reply in [more_texts, longer_text, fewer_texts, no_text] {
-            assert!(Reply::take(&mut reply).is_err());
+        let many_texts = Reply::Ran(vec![String::new(); limits::EVENTS_IN_STEP + 1]).encode();
+        for reply in [more_texts, longer_text, fewer_texts, no_text, many_texts] {
+            assert!(Reply::first(&reply).is_err());
         }
     }
 }
