@@ -1,5 +1,6 @@
 //! The keys of the rows.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 
 use crate::event::{Sender, length};
@@ -47,6 +48,8 @@ pub enum Part {
     Call(EffectId),
     /// What a call sends, and where.
     Request(EffectId),
+    /// What a person was asked.
+    Question(EffectId),
     Wait(EffectId),
     /// The newest wait with this tag.
     Tag(Name),
@@ -72,16 +75,14 @@ pub enum Part {
     Reply(TurnNumber),
     /// A request whose message the open turn took in.
     Taken(Caller, RequestId),
-    /// What the code of the open turn waits for after its last step.
-    Waits,
     Value(Name),
     List(Name),
     /// The items of a list by number. Those from its span's end on belong to the open turn.
     Item(Name, u64),
-    /// What the open turn made of a value in this step; the last one counts.
-    ValueDraft(Name, StepNumber),
-    /// What the open turn made of a list in this step; the last one counts.
-    ListDraft(Name, StepNumber),
+    /// What the open turn made of a value in this step. The newest one comes first, and counts.
+    ValueDraft(Name, Reverse<StepNumber>),
+    /// The same for a list.
+    ListDraft(Name, Reverse<StepNumber>),
 }
 
 impl Key {
@@ -167,6 +168,7 @@ impl Part {
             Self::Head
             | Self::Call(_)
             | Self::Request(_)
+            | Self::Question(_)
             | Self::Wait(_)
             | Self::Tag(_)
             | Self::Inbox(_)
@@ -179,8 +181,7 @@ impl Part {
             | Self::Step(..)
             | Self::Failure(_)
             | Self::Reply(_)
-            | Self::Taken(..)
-            | Self::Waits => 0,
+            | Self::Taken(..) => 0,
         }
     }
 }

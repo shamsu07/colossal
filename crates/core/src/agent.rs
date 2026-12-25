@@ -71,8 +71,10 @@ pub struct OpenTurn {
     pub ran: Micros,
     /// The bytes of its saved steps.
     pub saved: u64,
-    /// The bytes that they set and appended.
+    /// What they set, appended, deleted and cut: the bytes, and [`limits::ROW`] for each.
     pub written: u64,
+    /// How many requests from outside it has taken in.
+    pub requests: u32,
     /// The longest chain of messages that led to it.
     pub chain: u16,
     /// The wait for the next message, if the code asked for it.
@@ -181,7 +183,7 @@ pub struct Left {
     pub time: Micros,
     /// The bytes that the steps of the turn may still hold.
     pub steps: u64,
-    /// The bytes that the turn may still set and append.
+    /// What the turn may still set and append, each with [`limits::ROW`] on top.
     pub writes: u64,
 }
 

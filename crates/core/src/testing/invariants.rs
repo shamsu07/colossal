@@ -222,13 +222,10 @@ fn check_saved(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>) {
         _ => None,
     });
     let taken: BTreeSet<_> = taken.collect();
-    let waits = rows.get(&Part::Waits);
     let Stage::Open(turn) = head.stage else {
         assert!(taken.is_empty(), "8: requests of a turn that is over");
-        assert_eq!(waits, None, "3: waits of a turn that is over");
         return;
     };
-    assert!(waits.is_some(), "3: what the open turn waits for");
     let mut asked = BTreeSet::new();
     let mut bytes = 0;
     for (part, row) in rows {
@@ -240,6 +237,7 @@ fn check_saved(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>) {
         }
     }
     assert_eq!(taken, asked, "8: whose messages the open turn took in");
+    assert_eq!(usize::try_from(turn.requests).unwrap(), taken.len());
     assert_eq!(turn.saved, bytes, "3: the bytes of the saved steps");
     assert!(turn.saved <= limits::STEPS_IN_TURN && turn.written <= limits::WRITES_IN_TURN);
 }
@@ -273,6 +271,13 @@ fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
     assert_eq!(head.owed, owed, "6: the room set aside");
     let calls: Vec<_> = calls(rows).collect();
     assert_eq!(usize::try_from(head.calls).unwrap(), calls.len(), "calls");
+    let questions = count(rows, |part| matches!(part, Part::Question(_)));
+    let asked = open.iter().filter(|(_, wait)| wait.on == WaitOn::Person);
+    assert_eq!(
+        usize::try_from(questions).unwrap(),
+        asked.count(),
+        "questions"
+    );
     let requests = count(rows, |part| matches!(part, Part::Request(_)));
     assert_eq!(head.calls, requests, "the requests of the calls");
 }
@@ -311,6 +316,12 @@ fn expect_tasks(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>, tasks: &mut
     for (part, wait) in waits(rows) {
         let Part::Wait(effect) = part else { continue };
         tasks.insert(Task::Wake(wait.deadline, Due::Deadline(agent, *effect)));
+        let has_question = rows.contains_key(&Part::Question(*effect));
+        assert_eq!(
+            wait.on == WaitOn::Person,
+            has_question,
+            "a question for its wait"
+        );
         let has_call = rows.contains_key(&Part::Call(*effect));
         assert_eq!(wait.on == WaitOn::Call, has_call, "a call for its wait");
     }

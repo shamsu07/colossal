@@ -122,7 +122,6 @@ impl Changes<'_> {
         if let Some(effect) = turn.receiving {
             self.close_wait(CallName { agent, effect })?;
         }
-        self.delete(&Key::Agent(agent, Part::Waits))?;
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Idle;
             agent.inbox.events += turn.events;

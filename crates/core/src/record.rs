@@ -11,6 +11,7 @@ use crate::ids::{
     AgentId, AgentRef, Attempt, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
     StepNumber, Time, TurnNumber,
 };
+use crate::limits;
 use crate::tool::Less;
 use crate::walls::Lock;
 
@@ -218,13 +219,14 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// The bytes that it sets or appends, which are kept apart until the turn is done.
+    /// What it counts among the writes of its turn, which are kept apart until that is done.
     pub(crate) fn written(&self) -> u64 {
         match self {
-            Self::Set { value: text, .. } | Self::Append { item: text, .. } => length(text),
-            Self::Delete { .. }
-            | Self::Cut { .. }
-            | Self::Call(_)
+            Self::Set { value: text, .. } | Self::Append { item: text, .. } => {
+                limits::ROW + length(text)
+            }
+            Self::Delete { .. } | Self::Cut { .. } => limits::ROW,
+            Self::Call(_)
             | Self::Ask { .. }
             | Self::Timer { .. }
             | Self::Receive { .. }

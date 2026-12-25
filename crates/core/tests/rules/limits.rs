@@ -2,10 +2,10 @@
 
 use colossal_core::{
     Attempt, Breach, Caller, Command, Effect, Key, Less, Level, Limits, Millis, Money, NewCall,
-    Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task, Time, limits,
+    Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
 };
 
-use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
+use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer, without_clock};
 use crate::mail::from;
 use crate::scripts::{HOME, call, done, helper, limit, message, request};
 use crate::world::World;
@@ -333,18 +333,27 @@ fn time_never_goes_back() {
 
 #[test]
 fn a_long_list_is_cut_in_several_goes() {
+    const LEN: usize = 4_500;
     let mut world = one_agent(Limits::NONE);
-    world.finishes(1, (0..350).map(|_| append("a", "x")).collect());
+    for _ in 0..LEN / 900 {
+        let mut effects: Vec<_> = (0..900).map(|_| append("a", "")).collect();
+        effects.push(timer(&world, "soon", 0));
+        let step = world.step(1, StepResult::Open(effects));
+        world.apply_unchecked(Record::Step(step));
+        world.apply_unchecked(Record::Tick);
+    }
+    world.finishes(1, vec![]);
     let mut world = world.with_message(1, "cut");
     let cut = Effect::Cut {
         list: "a".into(),
-        items: 1_000,
+        items: 10_000,
     };
     world.finishes(1, vec![cut]);
     let items = |world: &World| world.count(|part| matches!(part, Part::Item(..)));
-    assert_eq!(items(&world), 250);
+    let most = limits::BYTES_AT_ONCE / limits::ROW;
+    assert!(items(&world) > 0 && items(&world) >= LEN - usize::try_from(most).unwrap());
     let mut world = world.with_message(1, "look");
-    assert!(world.input(1).lists.first.is_empty());
+    assert!(world.input(1).start.unwrap().lists.first.is_empty());
     // What is added in the meantime stays.
     world.finishes(1, vec![append("a", "new")]);
     world.passes(Millis(0));

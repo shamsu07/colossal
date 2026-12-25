@@ -150,7 +150,7 @@ impl Changes<'_> {
             let Some((number, mail)) = self.outgoing(from, to, 1)?.pop() else {
                 return Ok(());
             };
-            if self.removed >= limits::BYTES_AT_ONCE || !self.hand_over(from, to, mail)? {
+            if self.effort >= limits::BYTES_AT_ONCE || !self.hand_over(from, to, mail)? {
                 break;
             }
             self.delete(&Key::Agent(from, Part::Outgoing(to, number)))?;

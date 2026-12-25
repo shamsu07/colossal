@@ -8,7 +8,7 @@ use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
-use colossal_core::{Key, Row, Rows, WaitOn, merge};
+use colossal_core::{Key, Row, Rows, merge};
 
 use crate::Result;
 use crate::database::{Found, View};
@@ -58,10 +58,7 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
 fn texts(row: &Row) -> usize {
     let bytes = match row {
         // It counts the room for its answer, which isn't there yet.
-        Row::Wait(wait) => match &wait.on {
-            WaitOn::Person(question) => return question.len(),
-            WaitOn::Call | WaitOn::Message | WaitOn::Timer => 0,
-        },
+        Row::Wait(wait) => return wait.tag.0.len(),
         other => other.bytes(),
     };
     usize::try_from(bytes).unwrap_or(usize::MAX)

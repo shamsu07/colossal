@@ -3,6 +3,8 @@
 //! Numbers are big-endian, a variant is the number of its place, and a name ends with a mark that
 //! sorts before anything a longer name could go on with. The core's scans rely on this order.
 
+use std::cmp::Reverse;
+
 use colossal_core::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Door, Due, EffectId,
     Key, Name, Part, Place, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time,
@@ -117,6 +119,18 @@ structs! {
     RequestId { made, nonce }
 }
 
+/// The later step comes first.
+impl Ordered for Reverse<StepNumber> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (!self.0.0).put(out);
+    }
+
+    fn take(bytes: &mut &[u8]) -> Option<Self> {
+        let number: u32 = Ordered::take(bytes)?;
+        Some(Self(StepNumber(!number)))
+    }
+}
+
 enums! {
     Key {
         0 Clock,
@@ -138,21 +152,21 @@ enums! {
         0 Head,
         1 Call(effect),
         2 Request(effect),
-        3 Wait(effect),
-        4 Tag(name),
-        5 Inbox(number),
-        6 Late(number),
-        7 Event(turn, number),
-        8 Share(sender),
-        9 Outgoing(to, number),
-        10 Helper(helper),
-        11 Boundary(name),
-        12 Door(member, door),
-        13 Step(turn, step),
-        14 Failure(turn),
-        15 Reply(turn),
-        16 Taken(caller, id),
-        17 Waits,
+        3 Question(effect),
+        4 Wait(effect),
+        5 Tag(name),
+        6 Inbox(number),
+        7 Late(number),
+        8 Event(turn, number),
+        9 Share(sender),
+        10 Outgoing(to, number),
+        11 Helper(helper),
+        12 Boundary(name),
+        13 Door(member, door),
+        14 Step(turn, step),
+        15 Failure(turn),
+        16 Reply(turn),
+        17 Taken(caller, id),
         18 Value(name),
         19 List(name),
         20 Item(name, number),

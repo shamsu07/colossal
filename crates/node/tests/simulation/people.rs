@@ -281,7 +281,7 @@ fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option
             let change = AgentChange::Resume;
             Some(Command::Agent { agent, change })
         }
-        (Part::Wait(effect), Row::Wait(wait)) if matches!(wait.on, WaitOn::Person(_)) => {
+        (Part::Wait(effect), Row::Wait(wait)) if wait.on == WaitOn::Person => {
             let effect = *effect;
             let question = CallName { agent, effect };
             let text = b"yes".to_vec();

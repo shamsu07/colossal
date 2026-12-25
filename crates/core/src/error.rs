@@ -113,6 +113,8 @@ pub enum Breach {
     TurnTooLong,
     #[error("the steps of the turn hold over 48 MB")]
     TurnTooLarge,
+    #[error("over 10,000 requests from outside in a turn")]
+    TooManyRequests,
     #[error("the turn sets and appends over 16 MB")]
     WritesTooMuch,
     #[error("the turn replaces or deletes values of over 16 MB")]

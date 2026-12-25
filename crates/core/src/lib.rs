@@ -31,6 +31,8 @@
 //!     is paused or being deleted.
 //! 12. A message arrives only if every wall between its sender and its receiver is open for it at that
 //!     moment. The sender can't tell a shut wall from an address where nobody lives.
+//! 13. A record takes a bounded time, since all agents of a node wait for it: what a turn holds has
+//!     limits, and what goes with an agent or a boundary goes in several records.
 
 mod address;
 mod agent;
@@ -80,7 +82,7 @@ pub use record::{
     Effect, Entry, HoldCause, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, Within,
 };
 pub use rows::{Row, Rows, merge};
-pub use run::{Input, Run, next_input, next_run};
+pub use run::{Input, Run, Start, next_input, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

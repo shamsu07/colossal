@@ -32,7 +32,9 @@ impl Changes<'_> {
                 question,
                 room,
             } => {
-                let on = (WaitOn::Person(question), room);
+                let key = Key::Agent(agent, Part::Question(name.effect));
+                self.write(key, question)?;
+                let on = (WaitOn::Person, room);
                 return self.wait_for(name, tag, deadline, on).map(Some);
             }
             Effect::Timer { tag, at } => {

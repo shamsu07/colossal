@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use colossal_core::{
     AgentChange, Breach, Effect, Entry, Evidence, Key, Limits, Millis, Money, Part, Reason, Record,
-    RecordNumber, Row, Rows, Seed, Sending, StepResult, apply, limits, next_input,
+    RecordNumber, Row, Rows, Seed, Sending, Stage, StepResult, apply, limits, next_input,
 };
 
 use crate::by_hand::{attempt, one_agent, set, timer};
@@ -78,7 +78,7 @@ fn a_long_turn_is_not_read_to_go_on_or_to_end() {
     let agent = world.agent(1);
     let watched = Watched::new(&world);
     let input = next_input(&watched, agent, world.time, Seed([0; 32]));
-    assert_eq!(input.unwrap().unwrap().waits, []);
+    assert_eq!(input.unwrap().unwrap().events.len(), 1);
     assert_eq!(watched.steps_read(), 0);
 
     let mut watched = Watched::new(&world);
@@ -192,8 +192,30 @@ fn a_tick_stops_after_so_many_bytes() {
     while values(&world) > 0 {
         let before = values(&world);
         world.apply_unchecked(Record::Tick);
-        assert!(before - values(&world) <= 15);
+        assert!(before - values(&world) <= 8);
         ticks += 1;
     }
-    assert_eq!(ticks, 2);
+    assert_eq!(ticks, 3);
+}
+
+/// One agent's row can't tell how many it took in, but the turn counts them.
+#[test]
+fn a_turn_takes_in_only_so_many_requests() {
+    let mut world = one_agent(Limits::NONE);
+    let soon = timer(&world, "soon", 0);
+    world.opens(1, vec![soon.clone()]);
+    world.passes(Millis(0));
+    let head = Key::Agent(world.agent(1), Part::Head);
+    let Some(Row::Agent(agent)) = world.state.get_mut(&head) else {
+        panic!("no agent");
+    };
+    let Stage::Open(turn) = &mut agent.stage else {
+        panic!("no open turn");
+    };
+    assert_eq!(turn.requests, 1);
+    turn.requests = limits::REQUESTS_IN_TURN + 1;
+    let step = world.step(1, StepResult::Open(vec![soon]));
+    world.apply_unchecked(Record::Step(step));
+    let reason = &world.failure(1, 1).unwrap().reason;
+    assert_eq!(*reason, Reason::Broke(Breach::TooManyRequests));
 }

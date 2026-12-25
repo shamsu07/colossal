@@ -102,7 +102,7 @@ impl World {
                     }
                 }
                 (Key::Agent(agent, Part::Wait(effect)), Row::Wait(wait)) => {
-                    if matches!(wait.on, WaitOn::Person(_)) {
+                    if matches!(wait.on, WaitOn::Person) {
                         moves.push(Move::Answer(CallName {
                             agent: *agent,
                             effect: *effect,

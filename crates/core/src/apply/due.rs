@@ -24,7 +24,7 @@ impl Changes<'_> {
             }
             left -= due.len();
             for (time, due) in due {
-                if self.removed >= limits::BYTES_AT_ONCE {
+                if self.effort >= limits::BYTES_AT_ONCE {
                     return Ok(());
                 }
                 let task = Key::Task(Task::Wake(time, due.clone()));

@@ -113,14 +113,14 @@ A part that isn't in the first release names the step of section 9 that brings i
 The kernel knows one thing about an agent's code: a step takes an input and returns effects, and says whether the turn
 is `open`, `done` or `failed`. Everything about languages and frameworks sits above that line.
 
-The **input** is the time, a random seed, the step's number, the code's version, the new events, the small named
-values, the lengths of the lists, what the agent waits for, and what is left of its limits. During the step the code
-may also read more of its own state. Whatever the code can see is saved with the step or follows from what is saved;
+The **input** is the time, a random seed, the step's number, the code's version, the new events and what is left of its
+limits. The first step of a turn also gets the small named values, the lengths of the lists and what the agent waits
+for; after that the code knows what it did itself. During the step the code may also read more of its own state. Whatever the code can see is saved with the step or follows from what is saved;
 otherwise a turn that runs again could take another path. The **effects** are:
 
 | Effect | What it does |
 |---|---|
-| `set`, `delete` | Stores a named value of up to 1 MB. Small values, 64 KB in total, come along with every step |
+| `set`, `delete` | Stores a named value of up to 1 MB. Small values, 64 KB in total, come along with a turn's first step |
 | `append`, `cut` | Adds to the end of a list, or cuts its front off. A conversation is a list |
 | `call`, `cancel` | Asks a model or a tool for something, under a tag, and says how often it may go out (3.5) |
 | `send`, `publish` | A message to another agent; a piece of text for whoever is watching, which isn't saved |
@@ -194,7 +194,7 @@ turn. The outermost boundary may raise the limit to 10 seconds.
 | Answer to a call | 1 MB | 8 MB | | One sender's share of an inbox | a quarter; more waits with the sender |
 | Inbox | 10,000 or 16 MB | same | | A request's id is remembered for | an hour; an older one is refused |
 | Answers still owed to an agent | 64 MB | 256 MB | | What the steps of an open turn hold | 48 MB |
-| | | | | What a turn sets and appends, and as much replaced | 16 MB |
+| | | | | What a turn sets and appends, with 2 KB on top for each | 16 MB, and as much replaced |
 
 A program's start has a limit of its own because two of the five strangers' agents load a tokenizer that takes 127 MB
 by itself (m). All runs of a program in one worker share the pages of its start that they don't write to.

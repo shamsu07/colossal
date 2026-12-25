@@ -70,6 +70,9 @@ impl Changes<'_> {
         let wait: Wait = read_known(self, &row(name))?;
         self.delete(&row(name))?;
         self.delete(&deadline(name, &wait))?;
+        if wait.on == WaitOn::Person {
+            self.delete(&Key::Agent(name.agent, Part::Question(name.effect)))?;
+        }
         let tag = Key::Agent(name.agent, Part::Tag(wait.tag.clone()));
         if read(self, &tag)? == Some(name.effect) {
             self.delete(&tag)?;
@@ -99,7 +102,7 @@ impl Changes<'_> {
     pub(super) fn drop_wait(&mut self, name: CallName) -> io::Result<()> {
         match self.close_wait(name)?.on {
             WaitOn::Call => self.abandon(name),
-            WaitOn::Person(_) | WaitOn::Message | WaitOn::Timer => Ok(()),
+            WaitOn::Person | WaitOn::Message | WaitOn::Timer => Ok(()),
         }
     }
 
@@ -108,7 +111,7 @@ impl Changes<'_> {
         let wait: Wait = read_known(self, &row(name))?;
         match wait.on {
             WaitOn::Timer => self.resolve(name, Outcome::Fired),
-            WaitOn::Person(_) | WaitOn::Message => self.resolve(name, Outcome::TimedOut),
+            WaitOn::Person | WaitOn::Message => self.resolve(name, Outcome::TimedOut),
             WaitOn::Call => {
                 let call: Call =
                     read_known(self, &Key::Agent(name.agent, Part::Call(name.effect)))?;
@@ -128,8 +131,8 @@ impl Changes<'_> {
     pub(super) fn answer(&mut self, question: CallName, text: Vec<u8>) -> Result<()> {
         let wait: Wait = read(self, &row(question))?.ok_or(Refusal::NoWait)?;
         match wait.on {
-            WaitOn::Person(_) if length(&text) > wait.room => Err(Refusal::TooLarge.into()),
-            WaitOn::Person(_) => Ok(self.resolve(question, Outcome::Answered(text))?),
+            WaitOn::Person if length(&text) > wait.room => Err(Refusal::TooLarge.into()),
+            WaitOn::Person => Ok(self.resolve(question, Outcome::Answered(text))?),
             WaitOn::Call | WaitOn::Message | WaitOn::Timer => Err(Refusal::NoWait.into()),
         }
     }

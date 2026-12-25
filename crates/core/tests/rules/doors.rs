@@ -156,6 +156,17 @@ fn agents_of_two_clients_need_seven_yeses() {
 }
 
 #[test]
+fn a_door_between_two_opens_one_way() {
+    let mut world = shut().with_agent(2, "hello");
+    let across = |from, to| Door::Between { from, to };
+    let (one, two) = (world.place(1), world.place(2));
+    world.command(unlock(HOME, across(one, two))).unwrap();
+    assert_eq!(world.wall(1, 2), None);
+    let (at, door) = (Place::Boundary(HOME), across(two, one));
+    assert_eq!(world.wall(2, 1), Some(Wall { at, door }));
+}
+
+#[test]
 fn a_door_for_one_neighbour_is_shut_for_another() {
     let mut world = shut();
     world = world.with_agent(2, "hello");

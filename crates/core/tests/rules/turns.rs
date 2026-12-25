@@ -49,10 +49,12 @@ fn each_step_sees_the_writes_before_it_and_nobody_else_does_until_the_turn_is_do
     );
 
     world.passes(Millis(60_000));
-    let input = world.input(1);
-    assert_eq!(input.values.first, [(Name::from("a"), b"2".to_vec())]);
-    assert_eq!(input.lists.first, [(Name::from("talk"), 1)]);
+    assert_eq!(world.input(1).start, None, "the code knows its own writes");
     world.finishes(1, vec![]);
+    let world = world.with_message(1, "next");
+    let start = world.input(1).start.unwrap();
+    assert_eq!(start.values.first, [(Name::from("a"), b"2".to_vec())]);
+    assert_eq!(start.lists.first, [(Name::from("talk"), 1)]);
     let first = StepNumber(1);
     let saved = value(&world.state, agent, &"a".into(), first).unwrap();
     assert_eq!(saved, Some(b"2".to_vec()));
@@ -75,9 +77,9 @@ fn a_failed_turn_leaves_the_state_and_keeps_what_it_did() {
     assert_eq!(failure.events.len(), 1);
     assert_eq!(world.count(|part| matches!(part, Part::Step(..))), 1);
     let mut world = world.with_message(1, "third");
-    let input = world.input(1);
-    assert_eq!(input.values.first, [(Name::from("a"), b"0".to_vec())]);
-    assert_eq!(input.lists.first, [(Name::from("talk"), 1)]);
+    let start = world.input(1).start.unwrap();
+    assert_eq!(start.values.first, [(Name::from("a"), b"0".to_vec())]);
+    assert_eq!(start.lists.first, [(Name::from("talk"), 1)]);
     world.finishes(1, vec![]);
 
     world.passes(limits::HISTORY);
@@ -166,9 +168,9 @@ fn the_code_is_shown_the_waits_of_earlier_turns_as_they_were_when_the_turn_began
     let seed = first.given.seed;
     let run = colossal_core::next_run(&world.state, agent, world.time, seed);
     let run = run.unwrap().unwrap();
-    assert_eq!(first.waits.len(), 1);
+    assert_eq!(first.given.waits.len(), 1);
     assert_eq!(run.past[0].0, first);
-    assert_eq!(run.next.waits, first.waits);
+    assert_eq!(run.next.given.waits, []);
 }
 
 #[test]

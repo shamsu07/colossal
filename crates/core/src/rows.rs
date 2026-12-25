@@ -84,7 +84,6 @@ rows! {
     Share(Share),
     Outgoing(Outgoing),
     Step(SavedStep),
-    Waits(Vec<Waiting>),
     Failure(Failure),
     #[serde(with = "serde_bytes")]
     Bytes(Vec<u8>),
@@ -110,7 +109,6 @@ impl Row {
             | Self::Call(_)
             | Self::Effect(_)
             | Self::Share(_)
-            | Self::Waits(_)
             | Self::Mark(())
             | Self::Outgoing(Outgoing {
                 body: Body::HelperFailed(_),

@@ -12,7 +12,6 @@ use crate::key::{Key, Part};
 use crate::limits;
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Row, Rows, walk_agent};
-use crate::run::{end_waits, waits_after, waits_before};
 use crate::state;
 use crate::tree;
 
@@ -79,15 +78,10 @@ impl Changes<'_> {
         match step.result {
             StepResult::Open(effects) => {
                 let events: Vec<_> = events.iter().map(|(_, it)| it.event.clone()).collect();
-                let mut waits = waits_before(self, agent, step.step, &step.given)?;
-                end_waits(&mut waits, &events);
-                let deeds = self.carry_out(agent, first, effects)?;
-                let waits = waits_after(waits, &deeds);
-                self.write(Key::Agent(agent, Part::Waits), waits)?;
                 let saved = SavedStep {
                     given: step.given,
                     events,
-                    deeds,
+                    deeds: self.carry_out(agent, first, effects)?,
                     digest: step.digest,
                 };
                 self.save(agent, (step.turn, step.step), saved)?;
@@ -121,6 +115,7 @@ impl Changes<'_> {
                     ran: Micros(0),
                     saved: 0,
                     written: 0,
+                    requests: 0,
                     chain: 0,
                     receiving: None,
                 },
@@ -140,11 +135,16 @@ impl Changes<'_> {
         (turn, step): (TurnNumber, StepNumber),
         saved: SavedStep,
     ) -> io::Result<()> {
+        let mut requests = 0;
         for (caller, id) in saved.events.iter().filter_map(Event::request) {
             self.write(Key::Agent(agent, Part::Taken(caller, id)), ())?;
+            requests += 1;
         }
         let (key, row) = (Key::Agent(agent, Part::Step(turn, step)), Row::from(saved));
-        self.update_turn(agent, |turn| turn.saved += key.bytes(&row))?;
+        self.update_turn(agent, |turn| {
+            turn.requests += requests;
+            turn.saved += key.bytes(&row);
+        })?;
         self.write(key, row)
     }
 
@@ -197,6 +197,9 @@ impl Changes<'_> {
         }
         if turn.saved > limits::STEPS_IN_TURN {
             return Err(Breach::TurnTooLarge.into());
+        }
+        if turn.requests > limits::REQUESTS_IN_TURN {
+            return Err(Breach::TooManyRequests.into());
         }
         let first = EffectId::first_of(head.turn);
         let parts = Part::Wait(first)..Part::Tag(Name::default());

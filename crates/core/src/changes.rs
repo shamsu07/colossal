@@ -30,8 +30,8 @@ pub(crate) struct Changes<'a> {
     written: Written,
     /// By how much the rows of each grew and shrank since [`count_bytes`](Self::count_bytes).
     uncounted: BTreeMap<Place, Growth>,
-    /// The bytes of the rows that are deleted or replaced.
-    pub(crate) removed: u64,
+    /// What was deleted and replaced so far: the bytes, and [`limits::ROW`] for each row.
+    pub(crate) effort: u64,
     /// The number of the record.
     pub(crate) number: RecordNumber,
     pub(crate) now: Time,
@@ -65,7 +65,7 @@ impl<'a> Changes<'a> {
             below,
             written: BTreeMap::new(),
             uncounted: BTreeMap::new(),
-            removed: 0,
+            effort: 0,
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
             look_again: false,
@@ -139,31 +139,38 @@ impl<'a> Changes<'a> {
         self.write(Key::Agent(agent, Part::Head), head)
     }
 
-    /// Deletes the first rows with these keys, as many as one go may.
+    /// Deletes rows with these keys until the record has deleted as much as it may in passing.
     pub(crate) fn delete_some(&mut self, keys: &Range<Key>) -> io::Result<Rest> {
-        let mut found = Vec::new();
-        let mut bytes = 0;
-        let mut rest = Rest::Nothing;
-        for row in self.scan(&keys.start..&keys.end) {
-            let (key, row) = row?;
-            let size = key.bytes(&row);
-            found.push((key, size));
-            bytes += size;
-            if found.len() == limits::ROWS_AT_ONCE || bytes >= limits::BYTES_AT_ONCE {
-                rest = Rest::Something;
-                break;
-            }
-        }
-        for (key, size) in found {
-            self.count(&key, 0, size);
-            self.written.insert(key, None);
-        }
-        Ok(rest)
+        self.delete_until(limits::BYTES_AT_ONCE, keys)
     }
 
     pub(crate) fn delete_all(&mut self, keys: &Range<Key>) -> io::Result<()> {
-        while self.delete_some(keys)? == Rest::Something {}
-        Ok(())
+        self.delete_until(u64::MAX, keys).map(drop)
+    }
+
+    fn delete_until(&mut self, most: u64, keys: &Range<Key>) -> io::Result<Rest> {
+        let mut effort = self.effort;
+        let mut found = Vec::new();
+        let mut rows = self.scan(&keys.start..&keys.end);
+        let rest = loop {
+            if effort >= most {
+                break Rest::Something;
+            }
+            let Some(row) = rows.next() else {
+                break Rest::Nothing;
+            };
+            let (key, row) = row?;
+            let bytes = key.bytes(&row);
+            effort += limits::ROW + bytes;
+            found.push((key, bytes));
+        };
+        drop(rows);
+        self.effort = effort;
+        for (key, bytes) in found {
+            self.count(&key, 0, bytes);
+            self.written.insert(key, None);
+        }
+        Ok(rest)
     }
 
     /// Deletes rows of one owner that hold so many bytes together, without reading them.
@@ -206,6 +213,9 @@ impl<'a> Changes<'a> {
         if key.owner().is_some() {
             let before = self.get(&key)?.map_or(0, |row| key.bytes(&row));
             self.count(&key, row.as_ref().map_or(0, |row| key.bytes(row)), before);
+            if before > 0 {
+                self.effort += limits::ROW + before;
+            }
         }
         self.written.insert(key, row);
         Ok(())
@@ -216,7 +226,6 @@ impl<'a> Changes<'a> {
             let growth = self.uncounted.entry(place).or_default();
             growth.added += added;
             growth.removed += removed;
-            self.removed += removed;
         }
     }
 }
