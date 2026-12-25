@@ -195,6 +195,7 @@ dependencies = [
 name = "colossal-core"
 version = "0.1.0"
 dependencies = [
+ "colossal-core",
  "serde",
  "serde_bytes",
  "thiserror 2.0.21",

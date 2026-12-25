@@ -4,13 +4,13 @@ use std::iter;
 use std::sync::mpsc::channel;
 use std::thread;
 
+use colossal_core::testing::stranger;
 use colossal_core::{AgentId, Limits, Record, RecordNumber};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Error, Log, Memory, Received, Room, Store};
 
 use crate::node::{apply, assert_same, checkpoint, copy, history, last, open, sums_of};
 use crate::scripts::{request, world};
-use crate::stranger::stranger;
 
 const PLENTY: Memory = Memory {
     changes: 1 << 30,

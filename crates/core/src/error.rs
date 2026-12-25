@@ -20,7 +20,7 @@ pub enum Error {
     Rows(#[from] io::Error),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 pub enum Refusal {
     #[error("no such boundary")]
     NoBoundary,

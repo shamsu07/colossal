@@ -55,6 +55,12 @@ pub fn tasks(rows: &dyn Rows) -> impl Iterator<Item = io::Result<Task>> {
     tasks_from(rows, FIRST)
 }
 
+/// When the next [`Tick`](crate::Record::Tick) has something to do.
+pub fn next_wake(rows: &dyn Rows) -> io::Result<Option<Time>> {
+    let first = dues(rows).next().transpose()?;
+    Ok(first.map(|(time, _)| time))
+}
+
 /// What happens at a time, in this order.
 pub(crate) fn dues(rows: &dyn Rows) -> impl Iterator<Item = io::Result<(Time, Due)>> {
     tasks_from(rows, FIRST_WAKE).map_while(|task| match task {

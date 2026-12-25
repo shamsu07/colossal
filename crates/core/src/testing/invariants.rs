@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use colossal_core::{
+use crate::{
     Agent, AgentRef, Boundary, BoundaryId, Call, Due, Key, Money, Name, Part, Period, Row, Share,
     Span, Stage, Task, Wait, WaitOn,
 };
 
-use crate::state::State;
+use super::State;
 
 /// Checks the rows against each other.
-pub(crate) fn check(state: &State) {
+pub fn check(state: &State) {
     let mut sums: BTreeMap<BoundaryId, Sums> = BTreeMap::new();
     let mut tasks = BTreeSet::new();
     let dues: BTreeSet<&Due> = state.keys().filter_map(due).collect();
@@ -39,7 +39,7 @@ pub(crate) fn check(state: &State) {
                 check_boundary(*id, boundary, &sums.remove(id).unwrap_or_default());
             }
             (Key::Request(caller, id), _) => {
-                let expires = id.made.after(colossal_core::limits::REQUEST);
+                let expires = id.made.after(crate::limits::REQUEST);
                 tasks.insert(Task::Wake(expires, Due::Forget(*caller, *id)));
             }
             _ => {}
@@ -150,7 +150,7 @@ fn size(part: &Part, row: &Row) -> u64 {
     }
 }
 
-pub(crate) fn levels(state: &State, boundary: BoundaryId) -> Vec<BoundaryId> {
+pub fn levels(state: &State, boundary: BoundaryId) -> Vec<BoundaryId> {
     let mut levels = vec![boundary];
     while let Some(Row::Boundary(boundary)) = state.get(&Key::Boundary(levels[levels.len() - 1])) {
         match boundary.parent {
@@ -264,11 +264,11 @@ fn expect_tasks(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>, tasks: &mut
     for (part, call) in calls(rows) {
         let Part::Call(effect) = part else { continue };
         let effect = *effect;
-        tasks.extend(call.task(colossal_core::CallName { agent, effect }));
+        tasks.extend(call.task(crate::CallName { agent, effect }));
         let is_wanted = rows.contains_key(&Part::Wait(effect));
         assert_eq!(call.wanted, is_wanted, "2: a call without its wait");
         assert!(
-            call.terms.sending != colossal_core::Sending::Once || call.attempt <= 1,
+            call.terms.sending != crate::Sending::Once || call.attempt <= 1,
             "5: a `once` call with a second attempt"
         );
     }

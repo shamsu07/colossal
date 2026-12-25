@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use colossal_core::testing::{Dice, stranger};
 use colossal_core::{AgentRef, Entry, Key, Limits, Part, RecordNumber, Row, Rows, Task};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Log, Memory, Received, Store, Sums, Whole};
 
 use crate::scripts::world;
-use crate::stranger::{Dice, stranger};
 
 const MEMORY: Memory = Memory {
     changes: 1 << 20,
