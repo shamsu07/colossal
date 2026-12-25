@@ -31,7 +31,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Key> {
         .ok_or(Error::Damaged("key"))
 }
 
-trait Ordered: Sized {
+pub(crate) trait Ordered: Sized {
     fn put(&self, out: &mut Vec<u8>);
 
     /// Takes one off the front, or returns None if there is none.

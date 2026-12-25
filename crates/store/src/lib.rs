@@ -25,6 +25,8 @@ mod envelope;
 mod error;
 #[cfg(feature = "faults")]
 pub mod faults;
+#[cfg(test)]
+mod formats;
 mod key;
 mod layers;
 mod partition;

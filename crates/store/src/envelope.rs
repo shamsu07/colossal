@@ -13,7 +13,7 @@
 //!
 //! The content is in [postcard](https://postcard.jamesmunns.com)'s format, where a variant is the
 //! number of its place and a struct is its fields. So any change to a type that is stored needs a
-//! new version, and `tests/formats.rs` notices one that was forgotten.
+//! new version, and `formats.rs` notices one that was forgotten.
 
 use colossal_core::{Record, Row, Time};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
