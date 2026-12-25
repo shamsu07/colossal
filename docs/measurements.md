@@ -399,6 +399,34 @@ To run it:
 cargo test --release -p colossal-store --test cost -- --ignored --nocapture --test-threads 1
 ```
 
+## Cost of a worker
+
+A worker of the new kernel (`crates/worker`) runs JavaScript in one engine that all of them share, on
+wasmtime 48. "New" is from handing the pool a job to its answer when a process has to start for it, and
+"kept" when its worker is there already. Each is the median, of 50 and of 500 runs. The agents are those
+in `engine/`, and the step only takes a message in.
+
+| | Program | Start on disk | To make the start | New | Kept |
+|---|---|---|---|---|---|
+| The engine of the tests | none | 4 KiB | | 8.9 ms | 0.03 ms |
+| One line | 1 KB | 2.8 MiB | 35 ms | 9.7 ms | 0.3 ms |
+| Vercel AI SDK | 1.0 MB | 10.9 MiB | 95 ms | 10.4 ms | 0.9 ms |
+| Anthropic SDK | 1.1 MB | 12.9 MiB | 109 ms | 11.5 ms | 1.6 ms |
+| LangGraph.js | 2.3 MB | 26.0 MiB | 218 ms | 13.8 ms | 3.7 ms |
+| OpenAI Agents SDK | 2.4 MB | 29.1 MiB | 256 ms | 12.1 ms | 2.2 ms |
+| Deep research | 6.0 MB | 133 MiB | 955 ms | 22.9 ms | 10.7 ms |
+
+- **A new worker is slow here because of macOS:** `sandbox-exec` takes 5.5 ms to start even
+  `/usr/bin/true`, and the program starts twice. Linux locks a worker down without either. We stop if a start
+  takes over 2 ms there.
+- **A step copies its start**, which is most of its time with a large one. To map it instead, wasmtime
+  would have to compile what a customer made.
+- 2,000 idle workers had 2.8 MiB each in memory, counting what they share in each of them. What is a worker's own
+  was 1.5 MiB, in pages of 16 KiB. On Linux the limit is 1 MiB.
+- The program is 1.7 MB on macOS and 1.3 MB on Linux (arm64, static, stripped), without the compiler.
+
+[Linux checks](linux-checks.md#the-new-worker) has the commands.
+
 ## Faults and recovery
 
 | Check | How to run it |
