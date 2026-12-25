@@ -19,6 +19,15 @@ fn receive(world: &World, tag: &str) -> Effect {
     }
 }
 
+fn ask(world: &World, room: u64) -> Effect {
+    Effect::Ask {
+        tag: "ask".into(),
+        deadline: Time(world.time.0 + 60_000),
+        question: vec![],
+        room,
+    }
+}
+
 fn call_with_room(world: &World, tag: &str, room: u64) -> Effect {
     Effect::Call {
         tag: tag.into(),
@@ -57,6 +66,11 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
             vec![call_with_room(&world, "a", limits::ANSWER + 1)],
             Breach::AnswerTooLarge,
         ),
+        (
+            vec![ask(&world, limits::ANSWER + 1)],
+            Breach::AnswerTooLarge,
+        ),
+        (vec![ask(&world, u64::MAX)], Breach::AnswerTooLarge),
         (
             vec![receive(&world, "a"), receive(&world, "b")],
             Breach::AlreadyReceiving,

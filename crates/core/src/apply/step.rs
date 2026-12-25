@@ -190,13 +190,25 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
         {
             return Err(Breach::NameTooLong);
         }
-        match effect {
-            Effect::Call { terms, .. } if terms.room > limits::ANSWER => {
-                return Err(Breach::AnswerTooLarge);
-            }
-            Effect::Call { .. } => {}
-            _ if effect.bytes() > limits::VALUE => return Err(Breach::TooLarge),
-            _ => {}
+        let (most, room) = match effect {
+            Effect::Call { terms, .. } => (limits::EFFECT_BYTES_IN_STEP, terms.room),
+            Effect::Ask { room, .. } => (limits::VALUE, *room),
+            Effect::Set { .. }
+            | Effect::Delete { .. }
+            | Effect::Append { .. }
+            | Effect::Cut { .. }
+            | Effect::Timer { .. }
+            | Effect::Receive { .. }
+            | Effect::Cancel { .. }
+            | Effect::Send { .. }
+            | Effect::Make(_)
+            | Effect::End { .. } => (limits::VALUE, 0),
+        };
+        if effect.bytes() > most {
+            return Err(Breach::TooLarge);
+        }
+        if room > limits::ANSWER {
+            return Err(Breach::AnswerTooLarge);
         }
     }
     Ok(())
