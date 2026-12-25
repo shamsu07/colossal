@@ -1,7 +1,7 @@
 //! What a step gets and gives.
 
 use colossal_core::{Effect, Micros, Seed, Time};
-use colossal_worker::{Asked, End, Input, Status, Task, Turn, digest};
+use colossal_worker::{Asked, Crash, Done, End, Input, Status, Task, Turn, digest};
 
 use crate::world::{FIRST, SECOND, World, input, job, ran, start, turn};
 
@@ -70,6 +70,32 @@ fn time_and_random_numbers_come_from_the_step() {
     assert!(seeds.iter().any(|digest| *digest != seeds[0]));
 }
 
+/// The tags of the cancels that a step asked for.
+fn tags(done: Done) -> Vec<String> {
+    let asked = ran(done).outcome.asked.into_iter();
+    asked
+        .map(|asked| match asked {
+            Asked::Effect(Effect::Cancel { tag }) => tag.0,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_program_gets_no_more_memory_than_its_limit() {
+    let mut world = World::new(1);
+    let mut job = job(1, &world.blank, turn(&[], &["m"; 6]));
+    // It begins with less than one of them.
+    job.limits.memory = 5 << 20;
+    assert_eq!(tags(world.run(job)), ["1", "1", "1", "1", "0", "0"]);
+}
+
+#[test]
+fn every_processor_makes_the_same_nan() {
+    let mut world = World::new(1);
+    assert_eq!(tags(world.step(1, turn(&[], &["N"]))), ["1"]);
+}
+
 #[test]
 fn a_program_reads_its_state_through_the_node() {
     let mut world = World::new(1);
@@ -123,6 +149,22 @@ fn a_turn_over_the_limit_is_refused_without_a_try() {
         next,
     });
     let done = world.step(1, task);
-    assert!(matches!(done.end, End::Crashed(_)));
-    assert_eq!(done.ran, Micros(0));
+    assert!(matches!(done.end, End::Crashed(Crash::TooLarge)));
+}
+
+#[test]
+fn state_over_the_limit_ends_the_step() {
+    let mut world = World::new(1);
+    let state = "x".repeat((64 << 20) + 1);
+    world.state.insert("big".to_owned(), state);
+    let done = world.step(1, turn(&[], &["rbig"]));
+    assert!(matches!(done.end, End::Crashed(Crash::TooLarge)));
+}
+
+#[test]
+fn a_step_pays_only_for_itself() {
+    let mut world = World::new(1);
+    let long = world.step(1, turn(&[], &["b"])).ran;
+    let short = world.step(1, turn(&[], &["c"])).ran;
+    assert!(short.0 < long.0 / 2, "{short:?} after {long:?}");
 }

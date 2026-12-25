@@ -329,6 +329,10 @@ impl Worker {
     }
 }
 
+fn garbage(error: &io::Error) -> Crash {
+    Crash::Garbage(error.to_string())
+}
+
 #[cfg(test)]
 impl Worker {
     /// A worker that has had work and waits for more.
@@ -340,6 +344,99 @@ impl Worker {
     }
 }
 
-fn garbage(error: &io::Error) -> Crash {
-    Crash::Garbage(error.to_string())
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::super::tests::job;
+    use super::*;
+
+    #[test]
+    fn a_worker_that_spoke_while_it_was_idle_gets_no_more_work() {
+        let now = Instant::now();
+        let job = job(1);
+        let work = || Work::new(Purpose::Probe, job.clone(), now);
+        for (said, is_kept) in [(&b""[..], true), (b"x", false)] {
+            let (process, mut other_end) = Process::silent();
+            other_end.write_all(said).unwrap();
+            let mut worker = Worker {
+                owner: Owner::of(&job),
+                process,
+                born: now,
+                stage: Stage::Idle { since: now },
+            };
+            assert_eq!(worker.give(work(), now).is_ok(), is_kept);
+        }
+    }
+
+    /// An idle worker of a process that does nothing.
+    fn idle(born: Instant, since: Instant) -> Worker {
+        Worker {
+            owner: Owner::of(&job(1)),
+            process: Process::silent().0,
+            born,
+            stage: Stage::Idle { since },
+        }
+    }
+
+    #[test]
+    fn a_worker_that_is_never_idle_for_long_ends_after_an_hour() {
+        let born = Instant::now();
+        let late = born + LIFE.saturating_sub(TICK);
+        let worker = idle(born, late);
+        assert_eq!(worker.due(), late + TICK);
+        assert!(!worker.is_spent(late));
+        assert!(worker.is_spent(late + TICK));
+    }
+
+    #[test]
+    fn the_time_to_read_state_counts() {
+        let now = Instant::now();
+        let mut work = Work::new(Purpose::Probe, job(1), now);
+        let nap = Duration::from_millis(20);
+        work.read("name", &mut |_, _| {
+            std::thread::sleep(nap);
+            None
+        })
+        .unwrap();
+        assert!(work.reading >= nap);
+        // More than the process can have used since.
+        let before = LIFE;
+        let used = idle(now, now).used(&work, before).unwrap();
+        assert_eq!(used, work.reading);
+    }
+
+    #[test]
+    fn an_answer_that_fits_no_task_of_ours_is_garbage() {
+        let work = Work::new(Purpose::Probe, job(1), Instant::now());
+        let open = r#"{"status":"open","effects":[]}"#.to_owned();
+        assert!(work.end(Reply::Ran(vec![open.clone()])).is_ok());
+        for reply in [
+            Reply::Ran(Vec::new()),
+            Reply::Ran(vec![open.clone(), open]),
+            // There is no past.
+            Reply::Diverged {
+                step: 0,
+                outcomes: Vec::new(),
+            },
+            Reply::Loaded(Vec::new()),
+        ] {
+            assert!(matches!(work.end(reply), Err(Crash::Garbage(_))));
+        }
+    }
+
+    #[test]
+    fn a_task_ends_by_its_time_or_by_its_silence() {
+        let now = Instant::now();
+        let job = job(1);
+        let limit = job.time();
+        let work = Work::new(Purpose::Probe, job, now);
+        // On Linux a worker that sleeps uses no time.
+        assert_eq!(work.next_due(Duration::ZERO, now).unwrap(), now + limit);
+        let late = now + SILENCE;
+        assert_eq!(work.next_due(limit / 2, late).unwrap(), late + limit / 2);
+        assert!(matches!(work.next_due(limit, late), Err(Crash::OverTime)));
+        let silent = work.next_due(limit / 2, late + limit);
+        assert!(matches!(silent, Err(Crash::Silent)));
+    }
 }

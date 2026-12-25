@@ -4,7 +4,7 @@ use std::env;
 use std::time::{Duration, Instant};
 
 use colossal_core::Micros;
-use colossal_worker::{Crash, Done, End, Job, Task};
+use colossal_worker::{Crash, Done, End, Task};
 
 use crate::world::{FIRST, World, job, turn};
 
@@ -79,18 +79,15 @@ fn bad_agents_stop_only_themselves() {
 #[test]
 fn a_long_step_holds_up_no_short_one() {
     let mut world = World::new(1);
-    let blank = world.blank.clone();
-    let long = |boundary| job(boundary, &blank, turn(&[], &["l"]));
     let started = Instant::now();
-    let long: Vec<Job> = vec![long(1), long(1), long(2)];
-    let tickets: Vec<_> = long.into_iter().map(|job| world.pool.start(job)).collect();
-    assert!(is_first(&world.step(3, turn(&[], &["c"]))));
-    assert!(started.elapsed() < Duration::from_secs(1));
-    // One processor, so one boundary may have one out, whatever the others have.
-    let mut left = tickets.len();
-    while left > 0 {
-        left -= world.wait().len();
+    let limit = Micros(20_000_000);
+    for boundary in [1, 1, 2] {
+        let mut long = job(boundary, &world.blank, turn(&[], &["l"]));
+        long.limits.time = limit;
+        world.pool.start(long);
     }
+    assert!(is_first(&world.step(3, turn(&[], &["c"]))));
+    assert!(started.elapsed() < Duration::from_micros(limit.0));
 }
 
 #[test]

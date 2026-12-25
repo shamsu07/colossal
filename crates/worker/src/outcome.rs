@@ -324,6 +324,15 @@ mod tests {
     }
 
     #[test]
+    fn the_events_of_a_step_share_the_limit_on_effects() {
+        let delete = r#"{"delete":{"name":"a"}}"#;
+        let effects = vec![delete; limits::EFFECTS_IN_STEP].join(",");
+        let event = format!(r#"{{"status":"open","effects":[{effects}]}}"#);
+        let ran = Ran::parse(&[event.clone(), event]).unwrap();
+        assert_eq!(ran.outcome.asked.len(), limits::EFFECTS_IN_STEP + 1);
+    }
+
+    #[test]
     fn too_many_effects_are_seen_but_not_kept() {
         let most = limits::EFFECTS_IN_STEP;
         let cancels = |count| vec![r#"{"cancel":{"tag":1}}"#; count].join(",");

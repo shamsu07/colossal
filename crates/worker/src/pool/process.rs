@@ -207,15 +207,13 @@ impl Clock {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
+impl Process {
     /// A process of the system that never reads or writes, and the other end of its connection.
-    fn process() -> (Process, UnixStream) {
+    pub(super) fn silent() -> (Self, UnixStream) {
         let (node, worker) = UnixStream::pair().unwrap();
         node.set_nonblocking(true).unwrap();
         let child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let process = Process {
+        let process = Self {
             clock: Clock::of(&child).unwrap(),
             child,
             node,
@@ -226,10 +224,15 @@ mod tests {
         };
         (process, worker)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn replies_come_one_by_one_and_leave_no_buffer() {
-        let (mut process, mut worker) = process();
+        let (mut process, mut worker) = Process::silent();
         let last = Reply::Read("b".to_owned());
         let half = last.encode();
         let (half, rest) = half.split_at(3);
@@ -252,7 +255,7 @@ mod tests {
 
     #[test]
     fn many_small_replies_take_little_time() {
-        let (mut process, _worker) = process();
+        let (mut process, _worker) = Process::silent();
         let frame = Reply::Read(String::new()).encode();
         process.received = frame.repeat(200_000);
         let began = std::time::Instant::now();

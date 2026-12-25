@@ -86,3 +86,23 @@ fn put(memory: &mut Vec<u8>, kind: &DataKind<'_>, data: &[u8]) -> Result<()> {
     memory[start..end].copy_from_slice(data);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_compiled(sum: &str) -> bool {
+        let engine = format!(
+            r#"(module (import "env" "memory" (memory 1))
+                (func (param v128 v128 v128) (result v128)
+                    local.get 0 local.get 1 {sum}))"#
+        );
+        compile(&wat::parse_str(engine).unwrap()).is_ok()
+    }
+
+    #[test]
+    fn an_engine_whose_sums_depend_on_the_processor_is_refused() {
+        assert!(is_compiled("f32x4.add"));
+        assert!(!is_compiled("local.get 2 f32x4.relaxed_madd"));
+    }
+}

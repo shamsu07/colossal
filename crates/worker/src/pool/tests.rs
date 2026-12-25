@@ -12,7 +12,7 @@ use crate::turn::Input;
 const NO_STATE: fn(Ticket, &str) -> Option<String> = |_, _| None;
 const SECOND: Duration = Duration::from_secs(1);
 
-fn job(boundary: u64) -> Job {
+pub(super) fn job(boundary: u64) -> Job {
     let next = Input {
         time: Time(0),
         seed: Seed([0; 32]),
@@ -102,6 +102,19 @@ fn a_probe_runs_every_ten_seconds_and_in_a_new_worker() {
     assert_eq!(pool.next_probe, now + PROBE_EVERY);
     pool.pump_at(now + SECOND, NO_STATE);
     assert_eq!(pool.busy().count(), 1);
+}
+
+#[test]
+fn a_second_try_gets_a_new_worker() {
+    let now = Instant::now();
+    let mut pool = pool("/bin/sleep", now + LIFE);
+    let program = pool.setup.program.clone();
+    let resting = Worker::resting(&program, &pool.setup.code, &job(1), now);
+    pool.workers.push(resting);
+    pool.launch(Purpose::Again(Ticket(1)), job(1), now);
+    assert_eq!(pool.workers.len(), 2);
+    pool.launch(Purpose::First(Ticket(2)), job(1), now);
+    assert_eq!(pool.workers.len(), 2);
 }
 
 #[test]

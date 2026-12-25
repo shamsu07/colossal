@@ -94,6 +94,26 @@
         (memory.fill (i32.mul (local.get $at) (i32.const 65536)) (i32.const 1)
           (i32.const 1048576))
         (br $again))))
+    ;; m: tags with 1 if it gets another MiB, and otherwise with 0.
+    (if (call $is (local.get $ptr) (i32.const 109))
+      (then
+        (i32.store8 (i32.const 301) (i32.add (i32.const 48)
+          (i32.ne (memory.grow (i32.const 16)) (i32.const -1))))
+        (return (call $text (i32.const 256) (i32.const 50)))))
+    ;; N: tags with 1 if a NaN with extra bits comes out of a sum without them.
+    (if (call $is (local.get $ptr) (i32.const 78))
+      (then
+        (i64.store (i32.const 768) (i64.const 0x7ff8000000000123))
+        (i32.store8 (i32.const 301) (i32.add (i32.const 48) (i64.eq (i64.const 0x7ff8000000000000)
+          (i64.reinterpret_f64 (f64.add (f64.load (i32.const 768)) (f64.const 1))))))
+        (return (call $text (i32.const 256) (i32.const 50)))))
+    ;; b: is busy for a while.
+    (if (call $is (local.get $ptr) (i32.const 98))
+      (then
+        (loop $again
+          (local.set $at (i32.add (local.get $at) (i32.const 1)))
+          (br_if $again (i32.lt_u (local.get $at) (i32.const 200000000))))
+        (return (call $text (i32.const 256) (i32.const 50)))))
     ;; d: recurses without end.
     (if (call $is (local.get $ptr) (i32.const 100))
       (then (return (call $recurse (i64.const 0)))))
