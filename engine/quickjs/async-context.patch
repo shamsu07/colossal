@@ -1,0 +1,145 @@
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1357,6 +1357,9 @@
+ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
++/* A job runs in the async context that then(), await or JS_EnqueueJob saw. */
++JS_EXTERN JSValue JS_GetAsyncContext(JSContext *ctx);
++JS_EXTERN void JS_SetAsyncContext(JSContext *ctx, JSValueConst value);
+ 
+ /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
+ typedef struct JSSABTab {
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -9454,6 +9454,9 @@
+ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
++/* A job runs in the async context that then(), await or JS_EnqueueJob saw. */
++JS_EXTERN JSValue JS_GetAsyncContext(JSContext *ctx);
++JS_EXTERN void JS_SetAsyncContext(JSContext *ctx, JSValueConst value);
+ 
+ /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
+ typedef struct JSSABTab {
+@@ -10083,6 +10086,8 @@
+     void *dynamic_code_hooks_opaque;
+ 
+     struct list_head job_list; /* list of JSJobEntry.link */
++    /* what AsyncLocalStorage carries from a job to the jobs it causes */
++    JSValue async_context;
+ 
+     bool module_normalize_has_attr;
+     union {
+@@ -10763,6 +10768,7 @@
+     struct list_head link;
+     JSContext *ctx;
+     JSJobFunc *job_func;
++    JSValue async_context;
+     int argc;
+     JSValue argv[];
+ } JSJobEntry;
+@@ -10933,6 +10939,7 @@
+     struct list_head link; /* not used in promise_reaction_job */
+     JSValue resolving_funcs[2];
+     JSValue handler;
++    JSValue async_context; /* of the caller of then() or await */
+ } JSPromiseReactionData;
+ 
+ enum {
+@@ -14562,6 +14569,7 @@
+     JS_UpdateStackTop(rt);
+ 
+     rt->current_exception = JS_UNINITIALIZED;
++    rt->async_context = JS_UNDEFINED;
+ 
+     return rt;
+  fail:
+@@ -14787,6 +14795,7 @@
+         return -1;
+     e->ctx = ctx;
+     e->job_func = job_func;
++    e->async_context = js_dup(rt->async_context);
+     e->argc = argc;
+     for(i = 0; i < argc; i++) {
+         e->argv[i] = js_dup(argv[i]);
+@@ -14808,6 +14817,18 @@
+     return NULL;
+ }
+ 
++JSValue JS_GetAsyncContext(JSContext *ctx)
++{
++    return js_dup(ctx->rt->async_context);
++}
++
++void JS_SetAsyncContext(JSContext *ctx, JSValueConst value)
++{
++    JSValue old = ctx->rt->async_context;
++    ctx->rt->async_context = js_dup(value);
++    JS_FreeValue(ctx, old);
++}
++
+ /* return < 0 if exception, 0 if no job pending, 1 if a job was
+    executed successfully. the context of the job is stored in '*pctx' */
+ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
+@@ -14826,7 +14847,11 @@
+     e = list_entry(rt->job_list.next, JSJobEntry, link);
+     list_del(&e->link);
+     ctx = e->ctx;
++    JSValue async_context = rt->async_context;
++    rt->async_context = e->async_context;
+     res = e->job_func(e->ctx, e->argc, vc(e->argv));
++    JS_FreeValue(ctx, rt->async_context);
++    rt->async_context = async_context;
+     for(i = 0; i < e->argc; i++)
+         JS_FreeValue(ctx, e->argv[i]);
+     if (JS_IsException(res))
+@@ -14931,11 +14956,13 @@
+ 
+     rt->in_free = true;
+     JS_FreeValueRT(rt, rt->current_exception);
++    JS_FreeValueRT(rt, rt->async_context);
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
+         for(i = 0; i < e->argc; i++)
+             JS_FreeValueRT(rt, e->argv[i]);
++        JS_FreeValueRT(rt, e->async_context);
+         js_free_rt(rt, e);
+     }
+     init_list_head(&rt->job_list);
+@@ -70018,6 +70045,7 @@
+     JS_FreeValueRT(rt, rd->resolving_funcs[0]);
+     JS_FreeValueRT(rt, rd->resolving_funcs[1]);
+     JS_FreeValueRT(rt, rd->handler);
++    JS_FreeValueRT(rt, rd->async_context);
+     js_free_rt(rt, rd);
+ }
+ 
+@@ -70132,7 +70160,10 @@
+         args[2] = rd->handler;
+         args[3] = js_bool(is_reject);
+         args[4] = value;
++        JSValue async_context = ctx->rt->async_context;
++        ctx->rt->async_context = rd->async_context;
+         JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        ctx->rt->async_context = async_context;
+         list_del(&rd->link);
+         promise_reaction_data_free(ctx->rt, rd);
+     }
+@@ -70341,6 +70372,7 @@
+             JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
+             JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
+             JS_MarkValue(rt, rd->handler, mark_func);
++            JS_MarkValue(rt, rd->async_context, mark_func);
+         }
+     }
+     JS_MarkValue(rt, s->promise_result, mark_func);
+@@ -70936,6 +70968,7 @@
+         if (!JS_IsFunction(ctx, handler))
+             handler = JS_UNDEFINED;
+         rd->handler = js_dup(handler);
++        rd->async_context = js_dup(ctx->rt->async_context);
+         rd_array[i] = rd;
+     }
+ 
