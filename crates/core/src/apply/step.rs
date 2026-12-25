@@ -7,7 +7,7 @@ use crate::call::Wait;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::Queued;
-use crate::ids::{AgentRef, CallName, EffectId, Micros};
+use crate::ids::{AgentRef, CallName, EffectId, Micros, Name};
 use crate::limits;
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Key, Part, Rows, walk_agent};
@@ -146,9 +146,8 @@ impl Changes<'_> {
             return Err(Breach::TurnTooLong.into());
         }
         let first = EffectId::first_of(head.turn);
-        let waits = walk_agent::<_, Wait, _>(self, agent, Part::Wait(first), |part| {
-            matches!(part, Part::Wait(_)).then_some(())
-        });
+        let parts = Part::Wait(first)..Part::Tag(Name::default());
+        let waits = walk_agent::<_, Wait, _>(self, agent.rows(parts), |_| Some(()));
         if turn.events == 0 && waits.take(1).count() == 0 {
             return Err(Breach::NeverWakes.into());
         }

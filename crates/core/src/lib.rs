@@ -52,7 +52,7 @@ pub use ids::{
     TurnNumber,
 };
 pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Request, Step, StepResult};
-pub use rows::{Key, Part, Receipt, Row, Rows};
+pub use rows::{Key, Part, Receipt, Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, tasks};

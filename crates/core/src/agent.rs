@@ -1,5 +1,7 @@
 //! What is kept of an agent, but for its values, waits and calls.
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::Breach;
 use crate::event::Event;
 use crate::ids::{
@@ -7,7 +9,7 @@ use crate::ids::{
     StepNumber, Time, TurnNumber,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Agent {
     pub boundary: BoundaryId,
     /// The agent that made it as its helper.
@@ -35,7 +37,7 @@ pub struct Agent {
     pub bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Inbox {
     pub events: u32,
     /// How many of the events are messages. Only these are limited, since answers have had room set
@@ -44,7 +46,7 @@ pub struct Inbox {
     pub message_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Stage {
     /// No turn is open.
     Idle,
@@ -53,7 +55,7 @@ pub enum Stage {
     Ended,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OpenTurn {
     pub code: CodeVersion,
     /// The last step accepted.
@@ -69,7 +71,7 @@ pub struct OpenTurn {
 }
 
 /// Why an agent takes no steps until someone resumes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Held {
     ByPerson,
     FailedTurns,
@@ -120,7 +122,7 @@ impl Agent {
 }
 
 /// What the code could see in a step that doesn't follow from the rows, or only did at that moment.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Given {
     pub code: CodeVersion,
     pub time: Time,
@@ -132,14 +134,14 @@ pub struct Given {
 }
 
 /// An open wait, as the code sees it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Waiting {
     pub wait: EffectId,
     pub tag: Name,
 }
 
 /// What was left of an agent's limits when a step began.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Left {
     /// At the level and in the period with the least.
     pub money: Money,
@@ -151,7 +153,7 @@ pub struct Left {
 
 /// A step of an open or a failed turn. With the state and the writes of the steps before, it gives a
 /// fresh copy of the code exactly what the step was given.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SavedStep {
     pub given: Given,
     pub events: Vec<Event>,
@@ -161,7 +163,7 @@ pub struct SavedStep {
 }
 
 /// What a step did, except for its writes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Deed {
     /// Called, asked, set a timer, or asked for the next message.
     Waited(Waiting),
@@ -180,14 +182,14 @@ pub enum Deed {
 }
 
 /// A turn that was put aside. Its steps are kept beside it, and say what it did before.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Failure {
     pub reason: Reason,
     /// What the failed step was working on.
     pub events: Vec<Event>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Reason {
     /// The code's own error, cut to [`limits::REASON`](crate::limits::REASON).
     Threw(String),
@@ -197,7 +199,7 @@ pub enum Reason {
 }
 
 /// A list's items are numbered as they are added and keep their numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Span {
     /// The first item that wasn't cut off.
     pub start: u64,

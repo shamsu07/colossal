@@ -10,15 +10,26 @@ use crate::state;
 use crate::task::{Due, Task, dues};
 
 impl Changes<'_> {
-    /// Does what is due, the earliest first.
+    /// Does what is due, the earliest first. What becomes due meanwhile comes after that.
     pub(super) fn tick(&mut self) -> io::Result<()> {
-        for _ in 0..limits::DUE_IN_TICK {
-            let first = dues(self).next().transpose()?;
-            let Some((time, due)) = first.filter(|(time, _)| *time <= self.now) else {
+        let mut left = limits::DUE_IN_TICK;
+        while left > 0 {
+            // Looking for the first one again and again would take longer than doing them.
+            let now = self.now;
+            let due = dues(self).take_while(|due| !matches!(due, Ok((time, _)) if *time > now));
+            let due: Vec<_> = due.take(left).collect::<io::Result<_>>()?;
+            if due.is_empty() {
                 break;
-            };
-            self.delete(&Key::Task(Task::Wake(time, due.clone())))?;
-            self.fall_due(due)?;
+            }
+            left -= due.len();
+            for (time, due) in due {
+                let task = Key::Task(Task::Wake(time, due.clone()));
+                // An earlier one may have made it needless.
+                if self.get(&task)?.is_some() {
+                    self.delete(&task)?;
+                    self.fall_due(due)?;
+                }
+            }
         }
         Ok(())
     }

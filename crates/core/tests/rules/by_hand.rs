@@ -4,11 +4,11 @@ use colossal_core::{
     Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
     Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
     Part, Record, RecordNumber, Refusal, Row, Seed, Step, StepNumber, StepResult, Task, TurnNumber,
-    apply, next_run, tasks,
+    next_run, tasks,
 };
 
-use crate::invariants::State;
 use crate::scripts::{booker, world};
+use crate::state::{State, apply};
 use crate::world::World;
 
 /// A world with one agent, whose id is 1 and which has a message.
@@ -41,12 +41,15 @@ impl World {
 
     pub(crate) fn try_unchecked(&mut self, record: Record) -> Result<(), Refusal> {
         let entry = Entry {
-            number: RecordNumber(u64::MAX),
+            number: RecordNumber(self.records + 1),
             time: self.time,
             record,
         };
         match apply(&mut self.state, entry) {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.records += 1;
+                Ok(())
+            }
             Err(Error::Refused(refusal)) => Err(refusal),
             Err(error) => panic!("{error}"),
         }

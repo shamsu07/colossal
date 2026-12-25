@@ -48,6 +48,7 @@ record the same confirmation from the contributor in the review.
 | `colossal`, in `src` | A node, its agents and their processes, in the modules below, and the two programs. |
 | `colossal-core`, in `crates/core` | The rules of agents, turns, calls and money, as one state machine without I/O. |
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
+| `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
 | Module | Owns |
@@ -80,8 +81,8 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
-uses `colossal`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
-discuss the design first.
+uses `colossal`. Of those crates only `colossal-store` uses another one, `colossal-core`. `agent`
+doesn't know that the log exists. If a change needs an arrow pointing up, discuss the design first.
 
 ### Principles
 
@@ -190,8 +191,8 @@ Write for a reader who knows Rust and has the design open.
   messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
   safety after every tick and liveness once the faults stop. A failure names its seed:
   `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
-- For `colossal-log`, `runtime`, `agent`, `worker` and `node`, break the code on purpose once
-  and check that a test catches it.
+- For `colossal-log`, `colossal-store`, `runtime`, `agent`, `worker` and `node`, break the code on
+  purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
   `cargo test --release --test runtime load::load -- --ignored --exact --nocapture` runs the load
   test. Update `docs/measurements.md` when the numbers move.

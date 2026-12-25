@@ -362,6 +362,43 @@ To run it (it needs Go 1.24 or later):
 cargo test --release cost -- --ignored --nocapture
 ```
 
+## State of the new kernel
+
+`colossal-core` and `colossal-store` together, on one thread, with neither a log nor a network: each
+record is encoded, read back and applied, and a second thread writes checkpoints. 100,000 agents in
+three nested boundaries, messages of 100 bytes, 1 GiB for changes and 1 GiB for redb's cache. The
+ranges are three runs.
+
+| | Each second | Encode and read back | Read what the step is given | Apply | Checkpoints, on their own thread |
+|---|---:|---:|---:|---:|---:|
+| Messages alone | 120,000–138,000 | 0.3–0.4 µs | | 6.8–7.8 µs | 5.7–7.5 µs |
+| Messages, each with the step it sets off | 52,000–55,000 of both | 0.6–0.7 µs | 3.8–4.1 µs | 13.6–14.4 µs | 1.9–2.5 µs |
+| Steps that take ten messages | 31,000–32,000 | 0.5 µs | 7.2–7.6 µs | 23.1–24.3 µs | 14.1–15.0 µs |
+| Requests forgotten after an hour | 361,000, in one run | | | 2.3 µs | |
+
+- **Applying is mostly looking up rows.** In a profile of messages with their steps, 28% of it read
+  rows, half of that from redb. 14% put changed rows into the tree in memory, 12% deleted rows, and
+  9% went through ranges of them. Comparing keys, spread over all of these, was 22%.
+- **Memory for changes decides what a checkpoint costs.** With 256 MiB for changes and as much for
+  the cache, a million messages took 20 checkpoints and 12–18 µs of the second thread each, and the
+  first thread waited for it: 53,000–76,000 a second, while the Mac was building other things.
+
+A million agents that sleep after their first step, with their requests forgotten:
+
+| | |
+|---|---|
+| On disk, in a fresh copy | 142 bytes each |
+| On disk, in the file that grew | 1,140 bytes each: redb doubles a file as it grows, and keeps the room of what is gone |
+| Sent for a copy | 86 bytes each, and 1.8–2.3 s for all of them |
+| Time to open | 3–6 ms, and 6–13 ms after a crash |
+| Memory after opening | 1.1 MiB |
+
+To run it:
+
+```sh
+cargo test --release -p colossal-store --test cost -- --ignored --nocapture --test-threads 1
+```
+
 ## Faults and recovery
 
 | Check | How to run it |

@@ -6,13 +6,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error, Evidence,
     GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber, Refusal,
-    Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, apply, next_run, tasks,
+    Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, next_run, tasks,
 };
 
 use crate::history::{self, History};
-use crate::invariants::{self, State};
+use crate::invariants;
 use crate::moves::Move;
 use crate::provider::{Deed, Provider};
+use crate::state::{State, apply};
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
 /// when its turn runs again shows whether the inputs were the same.
@@ -24,7 +25,7 @@ pub(crate) struct World {
     pub(crate) time: Time,
     pub(crate) provider: Provider,
     script: Script,
-    records: u64,
+    pub(crate) records: u64,
     /// The gateway of the leader. A new leader has a new one.
     gateway: GatewayId,
     /// Steps that ran and aren't saved.

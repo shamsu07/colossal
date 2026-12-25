@@ -6,7 +6,7 @@ use crate::agent::{Failure, Held, Reason, Stage};
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::{Body, Outgoing, Queued};
-use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
+use crate::ids::{AgentRef, CallName, TurnNumber};
 use crate::limits;
 use crate::record::HoldCause;
 use crate::rows::{Key, Part, Rows, walk_agent};
@@ -97,7 +97,8 @@ impl Changes<'_> {
         if let Some(effect) = turn.receiving {
             self.close_wait(CallName { agent, effect })?;
         }
-        let events = walk_agent(self, agent, Part::Event(0), |part| {
+        let parts = Part::Event(0)..Part::Event(u64::MAX);
+        let events = walk_agent(self, agent.rows(parts), |part| {
             if let Part::Event(number) = part {
                 Some(number)
             } else {
@@ -130,13 +131,7 @@ impl Changes<'_> {
         turn: TurnNumber,
         most: usize,
     ) -> io::Result<usize> {
-        let first = Part::Step(turn, StepNumber(0));
-        self.delete_parts(
-            agent,
-            first,
-            most,
-            |part| matches!(part, Part::Step(of, _) if *of == turn),
-        )
+        self.delete_all(&agent.rows(Part::steps(turn)), most)
     }
 
     pub(super) fn hold(&mut self, agent: AgentRef, cause: HoldCause) -> Result<()> {

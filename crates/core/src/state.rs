@@ -72,20 +72,17 @@ pub(crate) fn next_events(
     agent: AgentRef,
     head: &Agent,
 ) -> io::Result<Vec<(u64, Queued)>> {
-    let (from, most) = match head.stage {
-        Stage::Open(_) => (Part::Event(0), limits::EVENTS_IN_STEP),
-        Stage::Idle | Stage::Ended if head.alone > 0 => (Part::Inbox(0), 1),
-        Stage::Idle | Stage::Ended => (Part::Inbox(0), limits::EVENTS_IN_STEP),
+    let inbox = Part::Inbox(0)..Part::Event(0);
+    let (parts, most) = match head.stage {
+        Stage::Open(_) => (
+            Part::Event(0)..Part::Event(u64::MAX),
+            limits::EVENTS_IN_STEP,
+        ),
+        Stage::Idle | Stage::Ended if head.alone > 0 => (inbox, 1),
+        Stage::Idle | Stage::Ended => (inbox, limits::EVENTS_IN_STEP),
     };
-    let is_open = matches!(from, Part::Event(_));
-    let queue = walk_agent(rows, agent, from, move |part| {
-        if let Part::Event(number) = part
-            && is_open
-        {
-            Some(number)
-        } else if let Part::Inbox(number) = part
-            && !is_open
-        {
+    let queue = walk_agent(rows, agent.rows(parts), |part| {
+        if let Part::Event(number) | Part::Inbox(number) = part {
             Some(number)
         } else {
             None
@@ -112,16 +109,8 @@ pub fn value(
     step: StepNumber,
 ) -> io::Result<Option<Vec<u8>>> {
     let first = Part::ValueDraft(name.clone(), StepNumber(0));
-    let drafts = walk_agent(rows, agent, first, |part| {
-        if let Part::ValueDraft(draft, by) = part
-            && draft == *name
-            && by < step
-        {
-            Some(())
-        } else {
-            None
-        }
-    });
+    let end = Part::ValueDraft(name.clone(), step);
+    let drafts = walk_agent(rows, agent.rows(first..end), |_| Some(()));
     match drafts.last().transpose()? {
         Some(((), draft)) => Ok(draft),
         None => read(rows, &Key::Agent(agent, Part::Value(name.clone()))),
@@ -136,16 +125,8 @@ pub(crate) fn span(
     step: StepNumber,
 ) -> io::Result<Span> {
     let first = Part::ListDraft(list.clone(), StepNumber(0));
-    let drafts = walk_agent(rows, agent, first, |part| {
-        if let Part::ListDraft(draft, by) = part
-            && draft == *list
-            && by < step
-        {
-            Some(())
-        } else {
-            None
-        }
-    });
+    let end = Part::ListDraft(list.clone(), step);
+    let drafts = walk_agent(rows, agent.rows(first..end), |_| Some(()));
     if let Some(((), span)) = drafts.last().transpose()? {
         return Ok(span);
     }
@@ -164,19 +145,11 @@ pub fn items(
 ) -> io::Result<Vec<Vec<u8>>> {
     let span = span(rows, agent, list, step)?;
     let end = span.end.min(span.start.saturating_add(places.end));
-    let first = Part::Item(list.clone(), span.start.saturating_add(places.start));
-    walk_agent(rows, agent, first, |part| {
-        if let Part::Item(name, number) = part
-            && name == *list
-            && number < end
-        {
-            Some(())
-        } else {
-            None
-        }
-    })
-    .map(|item| item.map(|((), item)| item))
-    .collect()
+    let start = end.min(span.start.saturating_add(places.start));
+    let items = Part::Item(list.clone(), start)..Part::Item(list.clone(), end);
+    walk_agent(rows, agent.rows(items), |_| Some(()))
+        .map(|item| item.map(|((), item)| item))
+        .collect()
 }
 
 /// The start of an agent's values or lists, by name.
@@ -193,7 +166,8 @@ pub(crate) fn values(
     agent: AgentRef,
     step: StepNumber,
 ) -> io::Result<Listing<Vec<u8>>> {
-    let saved = walk_agent(rows, agent, Part::Value(Name::default()), |part| {
+    let parts = Part::Value(Name::default())..Part::List(Name::default());
+    let saved = walk_agent(rows, agent.rows(parts), |part| {
         if let Part::Value(name) = part {
             Some(name)
         } else {
@@ -214,7 +188,8 @@ pub(crate) fn lists(
     agent: AgentRef,
     step: StepNumber,
 ) -> io::Result<Listing<u64>> {
-    let saved = walk_agent(rows, agent, Part::List(Name::default()), |part| {
+    let parts = Part::List(Name::default())..Part::Item(Name::default(), 0);
+    let saved = walk_agent(rows, agent.rows(parts), |part| {
         if let Part::List(name) = part {
             Some(name)
         } else {
@@ -242,7 +217,8 @@ pub(crate) fn value_drafts(
     step: StepNumber,
 ) -> io::Result<BTreeMap<Name, Option<Vec<u8>>>> {
     let first = Part::ValueDraft(Name::default(), StepNumber(0));
-    let drafts = walk_agent(rows, agent, first, |part| {
+    let end = Part::ListDraft(Name::default(), StepNumber(0));
+    let drafts = walk_agent(rows, agent.rows(first..end), |part| {
         if let Part::ValueDraft(name, by) = part {
             Some((name, by))
         } else {
@@ -259,7 +235,7 @@ pub(crate) fn list_drafts(
     step: StepNumber,
 ) -> io::Result<BTreeMap<Name, Span>> {
     let first = Part::ListDraft(Name::default(), StepNumber(0));
-    let drafts = walk_agent(rows, agent, first, |part| {
+    let drafts = walk_agent(rows, agent.rows_from(first), |part| {
         if let Part::ListDraft(name, by) = part {
             Some((name, by))
         } else {

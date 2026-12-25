@@ -3,6 +3,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, Deed, Failure, SavedStep, Span, Waiting};
 use crate::boundary::Boundary;
@@ -19,8 +22,9 @@ use crate::task::Task;
 pub trait Rows {
     fn get(&self, key: &Key) -> io::Result<Option<Row>>;
 
-    /// The rows from `from` on, in the order of their keys.
-    fn scan(&self, from: &Key) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_>;
+    /// The rows with these keys, in their order. The range begins and ends within the rows of one
+    /// address, or within the tasks.
+    fn scan(&self, keys: Range<&Key>) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_>;
 
     fn put(&mut self, key: Key, row: Row) -> io::Result<()>;
 
@@ -74,7 +78,7 @@ pub enum Part {
 }
 
 /// The proof that a request was accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Receipt {
     pub record: RecordNumber,
     pub digest: Digest,
@@ -85,10 +89,10 @@ pub(crate) const ROW: u64 = 64;
 
 /// Declares the kinds of rows, and turns each kind's content into a row and back.
 macro_rules! rows {
-    ($($(#[$doc:meta])* $kind:ident($content:ty),)*) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    ($($(#[$note:meta])* $kind:ident($content:ty),)*) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Row {
-            $($(#[$doc])* $kind($content),)*
+            $($(#[$note])* $kind($content),)*
         }
 
         $(
@@ -126,8 +130,10 @@ rows! {
     Outgoing(Outgoing),
     Step(SavedStep),
     Failure(Failure),
+    #[serde(with = "serde_bytes")]
     Bytes(Vec<u8>),
     /// None is a deletion.
+    #[serde(with = "serde_bytes")]
     Draft(Option<Vec<u8>>),
     Span(Span),
     /// The key says it all.
@@ -181,7 +187,27 @@ impl SavedStep {
     }
 }
 
+impl AgentRef {
+    pub(crate) fn rows(self, parts: Range<Part>) -> Range<Key> {
+        Key::Agent(self, parts.start)..Key::Agent(self, parts.end)
+    }
+
+    /// All its rows from this one on.
+    pub(crate) fn rows_from(self, first: Part) -> Range<Key> {
+        let next = Self {
+            birth: RecordNumber(self.birth.0 + 1),
+            ..self
+        };
+        Key::Agent(self, first)..Key::Agent(next, Part::Head)
+    }
+}
+
 impl Part {
+    /// The steps of one turn.
+    pub(crate) fn steps(turn: TurnNumber) -> Range<Self> {
+        Self::Step(turn, StepNumber(0))..Self::Step(turn.next(), StepNumber(0))
+    }
+
     /// What the row's key counts towards its agent's bytes.
     pub fn bytes(&self) -> u64 {
         match self {
@@ -212,8 +238,8 @@ impl Rows for BTreeMap<Key, Row> {
         Ok(self.get(key).cloned())
     }
 
-    fn scan(&self, from: &Key) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_> {
-        let rows = self.range(from..);
+    fn scan(&self, keys: Range<&Key>) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_> {
+        let rows = self.range::<Key, _>(keys);
         Box::new(rows.map(|(key, row)| Ok((key.clone(), row.clone()))))
     }
 
@@ -247,24 +273,24 @@ where
     read(rows, key)?.ok_or_else(|| damaged(&format!("{key:?} is missing")))
 }
 
-/// The rows from `from` on for as long as `pick` finds in their keys what it wants.
+/// The rows with these keys, for as long as `pick` finds in a key what it wants.
 pub(crate) fn walk<'a, K, T, F>(
     rows: &'a dyn Rows,
-    from: &Key,
+    keys: Range<&Key>,
     pick: F,
 ) -> impl Iterator<Item = io::Result<(K, T)>> + use<'a, K, T, F>
 where
     T: TryFrom<Row, Error = io::Error>,
     F: Fn(Key) -> Option<K>,
 {
-    rows.scan(from).map_while(move |row| match row {
+    rows.scan(keys).map_while(move |row| match row {
         Ok((key, row)) => pick(key).map(|picked| Ok((picked, T::try_from(row)?))),
         Err(error) => Some(Err(error)),
     })
 }
 
 /// Rows with changes on top, where None deletes. Both are in the order of their keys.
-pub(crate) fn merge<K: Ord, V>(
+pub fn merge<K: Ord, V>(
     rows: impl Iterator<Item = io::Result<(K, V)>>,
     changes: impl Iterator<Item = (K, Option<V>)>,
 ) -> impl Iterator<Item = io::Result<(K, V)>> {
@@ -291,21 +317,18 @@ pub(crate) fn merge<K: Ord, V>(
     })
 }
 
-/// As [`walk`], within the rows of `agent`.
+/// As [`walk`], within the rows of one agent.
 pub(crate) fn walk_agent<K, T, F>(
     rows: &dyn Rows,
-    agent: AgentRef,
-    from: Part,
+    keys: Range<Key>,
     pick: F,
 ) -> impl Iterator<Item = io::Result<(K, T)>>
 where
     T: TryFrom<Row, Error = io::Error>,
     F: Fn(Part) -> Option<K>,
 {
-    walk(rows, &Key::Agent(agent, from), move |key| {
-        if let Key::Agent(owner, part) = key
-            && owner == agent
-        {
+    walk(rows, &keys.start..&keys.end, move |key| {
+        if let Key::Agent(_, part) = key {
             pick(part)
         } else {
             None

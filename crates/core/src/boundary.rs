@@ -2,9 +2,11 @@
 //!
 //! What an agent uses counts in its own boundary and in every one around it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::ids::{BoundaryId, Money, Time};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Boundary {
     /// None for the outermost.
     pub parent: Option<BoundaryId>,
@@ -18,7 +20,7 @@ pub struct Boundary {
 }
 
 /// The largest number is no limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Limits {
     pub day: Money,
     pub month: Money,
@@ -46,7 +48,7 @@ impl Limits {
 }
 
 /// The time that a limit on money is for. Days and months are those of UTC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Period {
     Day,
     Month,
@@ -78,7 +80,7 @@ fn month(days_since_1970: u64) -> u64 {
 
 /// The money of one period. An attempt counts in the period in which its money was set aside, also
 /// if it is settled in a later one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tally {
     pub number: u64,
     pub spent: Money,
@@ -106,7 +108,7 @@ impl Tally {
 }
 
 /// A level that has too little money left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Short {
     pub level: BoundaryId,
     pub period: Period,

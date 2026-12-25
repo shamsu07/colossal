@@ -9,7 +9,7 @@ use crate::agent::{Deed, Given, SavedStep, Stage, Waiting};
 use crate::call::Wait;
 use crate::error::Result;
 use crate::event::Event;
-use crate::ids::{AgentRef, Digest, EffectId, Seed, StepNumber, Time, TurnNumber};
+use crate::ids::{AgentRef, Digest, EffectId, Name, Seed, StepNumber, Time, TurnNumber};
 use crate::rows::{Key, Part, Rows, read, walk_agent};
 use crate::state::{self, Listing};
 
@@ -120,10 +120,8 @@ fn saved_steps(
     agent: AgentRef,
     turn: TurnNumber,
 ) -> impl Iterator<Item = io::Result<(StepNumber, SavedStep)>> {
-    walk_agent(rows, agent, Part::Step(turn, StepNumber(0)), move |part| {
-        if let Part::Step(of, step) = part
-            && of == turn
-        {
+    walk_agent(rows, agent.rows(Part::steps(turn)), |part| {
+        if let Part::Step(_, step) = part {
             Some(step)
         } else {
             None
@@ -132,7 +130,8 @@ fn saved_steps(
 }
 
 fn open_waits(rows: &dyn Rows, agent: AgentRef) -> io::Result<Vec<Waiting>> {
-    let waits = walk_agent(rows, agent, Part::Wait(EffectId::FIRST), |part| {
+    let parts = Part::Wait(EffectId::FIRST)..Part::Tag(Name::default());
+    let waits = walk_agent(rows, agent.rows(parts), |part| {
         if let Part::Wait(wait) = part {
             Some(wait)
         } else {

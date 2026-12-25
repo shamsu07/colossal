@@ -7,7 +7,7 @@ use crate::agent::{Agent, Stage};
 use crate::boundary::Boundary;
 use crate::call::Wait;
 use crate::changes::Changes;
-use crate::ids::{AgentRef, CallName, EffectId, Millis};
+use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, TurnNumber};
 use crate::limits;
 use crate::rows::{Key, Part, Rows, read, walk_agent};
 use crate::state;
@@ -20,7 +20,8 @@ impl Changes<'_> {
     /// Ends a living agent.
     pub(super) fn end(&mut self, agent: AgentRef) -> io::Result<()> {
         let head = state::agent(self, agent)?;
-        let waits = walk_agent(self, agent, Part::Wait(EffectId::FIRST), |part| {
+        let parts = Part::Wait(EffectId::FIRST)..Part::Tag(Name::default());
+        let waits = walk_agent(self, agent.rows(parts), |part| {
             if let Part::Wait(effect) = part {
                 Some(effect)
             } else {
@@ -54,7 +55,8 @@ impl Changes<'_> {
     }
 
     fn helpers(&self, agent: AgentRef) -> io::Result<Vec<AgentRef>> {
-        walk_agent(self, agent, Part::Helper(AgentRef::FIRST), |part| {
+        let parts = Part::Helper(AgentRef::FIRST)..Part::steps(TurnNumber(0)).start;
+        walk_agent(self, agent.rows(parts), |part| {
             if let Part::Helper(helper) = part {
                 Some(helper)
             } else {
@@ -77,8 +79,8 @@ impl Changes<'_> {
     /// Deletes the rows of an ended agent, in several goes, and at last its head.
     pub(super) fn erase(&mut self, agent: AgentRef) -> io::Result<()> {
         // Before these come the head and the calls.
-        let first = Part::Wait(EffectId::FIRST);
-        let deleted = self.delete_parts(agent, first, limits::ROWS_AT_ONCE, |_| true)?;
+        let rest = agent.rows_from(Part::Wait(EffectId::FIRST));
+        let deleted = self.delete_all(&rest, limits::ROWS_AT_ONCE)?;
         let again = if deleted == limits::ROWS_AT_ONCE {
             self.now
         } else if state::agent(self, agent)?.calls > 0 {
