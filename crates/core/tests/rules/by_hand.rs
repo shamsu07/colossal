@@ -29,17 +29,7 @@ impl World {
 
     /// What `result` would be saved as, if the agent's next step gave it.
     pub(crate) fn step(&self, id: u128, result: StepResult) -> Step {
-        let input = self.input(id);
-        Step {
-            agent: input.agent,
-            turn: input.turn,
-            step: input.step,
-            given: input.given,
-            events: u32::try_from(input.events.len()).unwrap(),
-            ran: Micros(1_000),
-            digest: Digest([0; 32]),
-            result,
-        }
+        step_of(self.input(id), result)
     }
 
     pub(crate) fn does(&mut self, id: u128, result: StepResult) {
@@ -94,6 +84,19 @@ impl World {
             _ => None,
         });
         parts.filter(|part| is_wanted(part)).count()
+    }
+}
+
+pub(crate) fn step_of(input: Input, result: StepResult) -> Step {
+    Step {
+        agent: input.agent,
+        turn: input.turn,
+        step: input.step,
+        given: input.given,
+        events: u32::try_from(input.events.len()).unwrap(),
+        ran: Micros(1_000),
+        digest: Digest([0; 32]),
+        result,
     }
 }
 

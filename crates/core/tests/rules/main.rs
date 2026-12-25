@@ -5,6 +5,7 @@
 
 mod by_hand;
 mod calls;
+mod cost;
 mod explore;
 mod history;
 mod invariants;
