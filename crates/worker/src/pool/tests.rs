@@ -108,11 +108,11 @@ fn a_probe_runs_every_ten_seconds_and_in_a_new_worker() {
 fn a_worker_that_never_gets_ready_is_given_up() {
     let now = Instant::now();
     let mut pool = pool("/bin/sleep", now + LIFE);
-    pool.start(job(1));
-    assert!(pool.due() <= now + SILENCE + SECOND);
+    pool.start_at(now, job(1));
+    assert_eq!(pool.due(), now + SILENCE);
     assert!(pool.pump_at(now, NO_STATE).is_empty());
-    assert!(pool.pump_at(now + SILENCE + SECOND, NO_STATE).is_empty());
-    let done = pool.pump_at(now + 2 * (SILENCE + SECOND), NO_STATE);
+    assert!(pool.pump_at(now + SILENCE, NO_STATE).is_empty());
+    let done = pool.pump_at(now + 2 * SILENCE, NO_STATE);
     assert!(matches!(
         done[..],
         [Done {
@@ -146,7 +146,7 @@ fn the_worker_that_was_idle_for_longest_makes_room() {
         let worker = Worker::resting(&program, &pool.setup.code, &job(boundary), since);
         pool.workers.push(worker);
     }
-    pool.start(job(5));
+    pool.start_at(now, job(5));
     let left = pool.workers.iter().filter_map(Worker::idle_since);
     let mut left: Vec<_> = left.collect();
     left.sort();
@@ -159,10 +159,10 @@ fn a_task_that_takes_long_gives_way_but_not_without_end() {
     let now = Instant::now();
     let mut pool = pool("/bin/sleep", now + LIFE);
     for boundary in 1..=12 {
-        pool.start(job(boundary));
+        pool.start_at(now, job(boundary));
     }
     assert_eq!(pool.busy().count(), 2);
-    let mut later = Instant::now();
+    let mut later = now;
     for busy in [4, 6, 8, 8] {
         later += GIVES_WAY;
         pool.pump_at(later, NO_STATE);
@@ -175,9 +175,8 @@ fn a_boundary_gets_no_more_than_the_processors() {
     let now = Instant::now();
     let mut pool = pool("/bin/sleep", now + LIFE);
     for _ in 0..6 {
-        pool.start(job(1));
+        pool.start_at(now, job(1));
     }
-    let later = Instant::now() + GIVES_WAY;
-    pool.pump_at(later, NO_STATE);
+    pool.pump_at(now + GIVES_WAY, NO_STATE);
     assert_eq!(pool.busy().count(), 2);
 }

@@ -8,19 +8,31 @@ const WASM_STACK: usize = 8 << 20;
 /// program could end its process by recursing.
 pub(crate) const THREAD_STACK: u64 = 4 * WASM_STACK as u64;
 
+/// For running what was compiled.
 pub(crate) fn config() -> Config {
     let mut config = Config::new();
     config
-        // Without these two, programs could tell processors apart.
-        .cranelift_nan_canonicalization(true)
-        .wasm_relaxed_simd(false)
         .async_stack_size(WASM_STACK)
         .max_wasm_stack(WASM_STACK)
+        // Without this, programs could tell processors apart.
+        .wasm_relaxed_simd(false)
         // Nobody reads the engine's own stack traces, and they take a fifth of the compiled code.
         .wasm_backtrace_max_frames(None)
         .native_unwind_info(false)
         .generate_address_map(false)
         // The other way takes a thread, which a worker doesn't have.
         .macos_use_mach_ports(false);
+    #[cfg(feature = "compiler")]
+    config.enable_compiler(false);
+    config
+}
+
+#[cfg(feature = "compiler")]
+pub(crate) fn compiler_config() -> Config {
+    let mut config = config();
+    config
+        .enable_compiler(true)
+        // Programs could tell processors apart by these as well.
+        .cranelift_nan_canonicalization(true);
     config
 }

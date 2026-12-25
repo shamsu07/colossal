@@ -34,14 +34,13 @@ pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
     seccompiler::apply_filter(&filter).map_err(io::Error::other)
 }
 
-/// All that a worker calls while it runs steps. `docs/linux-checks.md` says how to find out.
+/// All that a worker calls once it is locked down. It has one thread, so it never waits for a lock.
+/// `docs/linux-checks.md` says how to find these calls.
 fn engine() -> io::Result<Calls> {
     let mut calls: Calls = [
         libc::SYS_brk,
         libc::SYS_exit_group,
-        libc::SYS_futex,
         libc::SYS_getrandom,
-        libc::SYS_madvise,
         libc::SYS_mremap,
         libc::SYS_munmap,
         libc::SYS_rt_sigreturn,

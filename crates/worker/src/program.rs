@@ -42,11 +42,7 @@ struct Host {
 
 impl Machine {
     pub(crate) fn new(code: Code) -> Result<Self> {
-        let mut config = config();
-        // It is there if other crates of the same build want it.
-        #[cfg(feature = "compiler")]
-        config.enable_compiler(false);
-        let engine = Engine::new(&config)?;
+        let engine = Engine::new(&config())?;
         let mut linker = Linker::new(&engine);
         linker.func_wrap("rt", "now", |caller: Caller<'_, Host>| caller.data().time)?;
         linker.func_wrap("rt", "random", random)?;

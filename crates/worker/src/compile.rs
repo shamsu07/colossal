@@ -4,7 +4,7 @@ use wasm_encoder::{Module, RawSection};
 use wasmparser::{DataKind, Operator, Parser, Payload};
 use wasmtime_48::{Engine, Result, bail, format_err};
 
-use crate::engine::config;
+use crate::engine::compiler_config;
 use crate::image;
 
 /// What workers need of the engine.
@@ -21,7 +21,7 @@ pub struct Compiled {
 pub fn compile(engine: &[u8]) -> Result<Compiled> {
     let parts = split(engine)?;
     Ok(Compiled {
-        code: Engine::new(&config())?.precompile_module(&parts.code)?,
+        code: Engine::new(&compiler_config())?.precompile_module(&parts.code)?,
         blank: image::save(&parts.memory, parts.pages),
     })
 }

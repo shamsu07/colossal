@@ -203,11 +203,15 @@ impl Pool {
 
     /// Runs the job at once if there is room, and otherwise when its boundary's turn comes.
     pub fn start(&mut self, job: Job) -> Ticket {
+        self.start_at(Instant::now(), job)
+    }
+
+    fn start_at(&mut self, now: Instant, job: Job) -> Ticket {
         self.tickets += 1;
         let ticket = Ticket(self.tickets);
         if job.fits() {
             self.queue.push(job.boundary, (ticket, job));
-            self.dispatch(Instant::now());
+            self.dispatch(now);
         } else {
             self.finish(ticket, End::Crashed(Crash::TooLarge));
         }
