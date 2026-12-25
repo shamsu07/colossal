@@ -14,6 +14,7 @@ use crate::agents::{self, CALM};
 use crate::cluster::Shared;
 use crate::gateways::Gateways;
 use crate::people;
+use crate::truth::Truth;
 
 const WORKERS: usize = 3;
 const WRITERS: usize = 3;
@@ -114,8 +115,14 @@ impl Machine {
             }
         };
         node.set_time(self.clock(shared.now));
-        shared.truth.compare(node.rows(), node.applied());
         self.life = Life::Runs(Box::new(node));
+        self.compare(&shared.truth);
+    }
+
+    pub(crate) fn compare(&self, truth: &Truth) {
+        if let Life::Runs(node) = &self.life {
+            truth.compare(node.rows(), node.applied(), self.is_failing);
+        }
     }
 
     pub(crate) fn stop(&mut self, end: End, until: u64, shared: &mut Shared) {
@@ -306,7 +313,9 @@ impl Machine {
             }
             Action::Settled(caller, request) => {
                 // A machine that was behind for long may have forgotten it since.
-                if let Some((_, reply)) = reply(node.rows(), caller, request).unwrap() {
+                let reply = reply(node.rows(), caller, request);
+                assert!(reply.is_ok() || self.is_failing, "{reply:?}");
+                if let Ok(Some((_, reply))) = reply {
                     assert_ne!(reply, Reply::Waiting, "{request:?}");
                     *shared.seen.entry("settled").or_default() += 1;
                 }

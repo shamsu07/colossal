@@ -130,9 +130,7 @@ impl Cluster {
 
     fn compare(&mut self) {
         for machine in &mut self.machines {
-            if let Some(node) = machine.node() {
-                self.shared.truth.compare(node.rows(), node.applied());
-            }
+            machine.compare(&self.shared.truth);
         }
     }
 

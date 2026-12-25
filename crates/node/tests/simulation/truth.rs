@@ -158,10 +158,19 @@ impl Truth {
         }
     }
 
-    /// Compares a machine's rows with those that its last record leads to.
-    pub(crate) fn compare(&self, rows: &dyn Rows, applied: RecordNumber) {
-        if let Some(state) = self.states.get(&applied) {
-            assert_same(rows, state);
+    /// Compares a machine's rows with those that its last record leads to. If its disk is failing,
+    /// what can't be read is left out.
+    pub(crate) fn compare(&self, rows: &dyn Rows, applied: RecordNumber, is_failing: bool) {
+        let Some(state) = self.states.get(&applied) else {
+            return;
+        };
+        if !is_failing {
+            return assert_same(rows, state);
+        }
+        for (key, row) in &**state {
+            if let Ok(found) = rows.get(key) {
+                assert_eq!(found.as_ref(), Some(row), "{key:?}");
+            }
         }
     }
 
