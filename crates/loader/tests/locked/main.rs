@@ -15,7 +15,11 @@ use std::process::{self, Command};
 use std::{env, fs};
 
 use colossal_lock::{Sandbox, lock_down};
+#[cfg(target_os = "linux")]
+use rustix::mm::ProtFlags;
 use rustix::process::{Pid, Signal, kill_process};
+#[cfg(target_os = "linux")]
+use rustix::stdio::{stderr, stdout};
 use wasmtime_48::Engine;
 
 #[cfg(target_os = "linux")]
@@ -70,7 +74,7 @@ const ATTEMPTS: [(&str, Attempt); 7] = [
 
 /// What only the lock on Linux promises.
 #[cfg(target_os = "linux")]
-const LINUX_ATTEMPTS: [(&str, Attempt); 11] = [
+const LINUX_ATTEMPTS: [(&str, Attempt); 13] = [
     ("start a thread", |_| {
         std::thread::Builder::new().spawn(|| ()).is_ok()
     }),
@@ -91,7 +95,13 @@ const LINUX_ATTEMPTS: [(&str, Attempt); 11] = [
         rustix::fs::memfd_create("x", rustix::fs::MemfdFlags::empty()).is_ok()
     }),
     ("read the file that all workers share", |_| {
-        rustix::io::read(rustix::stdio::stdout(), &mut [0; 1]).is_ok()
+        rustix::io::read(stdout(), &mut [0; 1]).is_ok()
+    }),
+    ("map the file that all workers share", |_| {
+        memory::from_file(stdout(), ProtFlags::READ | ProtFlags::WRITE)
+    }),
+    ("make its start machine code", |_| {
+        memory::from_file(stderr(), ProtFlags::READ | ProtFlags::EXEC)
     }),
     ("change its limits", |_| {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -117,12 +127,14 @@ fn main() {
     let _socket = UnixListener::bind(folder.path().join("socket")).unwrap();
     let network = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = network.local_addr().unwrap().to_string();
+    let secret = || File::open(folder.path().join("secret")).unwrap();
     let run = |name, lock| {
         Command::new(env::current_exe().unwrap())
             .args([name, lock])
             .args([folder.path().to_str().unwrap(), &address])
-            // One of the attempts reads it.
-            .stdout(File::open(folder.path().join("secret")).unwrap())
+            // A worker has the engine's code there, and its start.
+            .stdout(secret())
+            .stderr(secret())
             .status()
             .unwrap()
     };

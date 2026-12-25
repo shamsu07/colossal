@@ -91,10 +91,11 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 1. **Split.** The host takes the data and the start function out of the engine's module, and makes a memory of
    that data. An engine that kept them would write over the memory of a saved start.
 2. **Save a start.** In a copy of that memory it calls `_initialize`, then `load` with the adapter, then
-   `load` with the program's text. It writes down the parts of the memory that aren't zero, and where they
-   go. No code is compiled for a program.
-3. **Run.** Each turn gets a new memory with a copy of the start, and the engine's code joined to it. The
-   host hands in one event at a time with `step` and gets back what the step came to.
+   `load` with the program's text. The memory as it is then, byte for byte, is the start's file. No code
+   is compiled for a program.
+3. **Run.** Each turn gets a new memory, which is that file, mapped so that what the turn writes stays its
+   own. The engine's code is joined to it. The host hands in one event at a time with `step` and gets back
+   what the step came to.
 
 | The engine exports | |
 |---|---|

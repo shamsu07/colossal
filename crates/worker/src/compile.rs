@@ -5,7 +5,6 @@ use wasmparser::{DataKind, Operator, Parser, Payload};
 use wasmtime_48::{Engine, Result, bail, format_err};
 
 use crate::engine::compiler_config;
-use crate::image;
 
 /// What workers need of the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,14 +21,13 @@ pub fn compile(engine: &[u8]) -> Result<Compiled> {
     let parts = split(engine)?;
     Ok(Compiled {
         code: Engine::new(&compiler_config())?.precompile_module(&parts.code)?,
-        blank: image::save(&parts.memory, parts.pages),
+        blank: parts.memory,
     })
 }
 
 struct Parts {
     code: Vec<u8>,
     memory: Vec<u8>,
-    pages: u32,
 }
 
 /// Takes the data that the linker put into the engine out of it, and makes the memory which that
@@ -38,7 +36,7 @@ struct Parts {
 fn split(engine: &[u8]) -> Result<Parts> {
     let mut code = Module::new();
     let mut memory = Vec::new();
-    let mut pages = None;
+    let mut size = None;
     for payload in Parser::new(0).parse_all(engine) {
         let payload = payload?;
         match &payload {
@@ -53,7 +51,7 @@ fn split(engine: &[u8]) -> Result<Parts> {
             Payload::ImportSection(imports) => {
                 for import in imports.clone().into_imports() {
                     if let wasmparser::TypeRef::Memory(memory) = import?.ty {
-                        pages = Some(u32::try_from(memory.initial)?);
+                        size = Some(usize::try_from(memory.initial)? * 65536);
                     }
                 }
             }
@@ -64,10 +62,14 @@ fn split(engine: &[u8]) -> Result<Parts> {
             code.section(&RawSection { id, data });
         }
     }
+    let size = size.ok_or_else(|| format_err!("the engine imports no memory"))?;
+    if memory.len() > size {
+        bail!("the engine has data outside of its memory");
+    }
+    memory.resize(size, 0);
     Ok(Parts {
         code: code.finish(),
         memory,
-        pages: pages.ok_or_else(|| format_err!("the engine imports no memory"))?,
     })
 }
 

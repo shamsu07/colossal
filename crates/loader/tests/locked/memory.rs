@@ -1,14 +1,15 @@
 //! Ways to hold more memory than the limit allows, each of which the kernel counts in its own way
-//! or not at all.
+//! or not at all, and to map files that aren't for that.
 
 #![expect(unsafe_code, reason = "there is no safe way to ask for such memory")]
 
 use std::ffi::c_void;
+use std::os::fd::BorrowedFd;
 use std::ptr;
 
 use rustix::io::Result;
 use rustix::mm::{
-    MapFlags, MprotectFlags, MremapFlags, ProtFlags, mmap_anonymous, mprotect, mremap,
+    MapFlags, MprotectFlags, MremapFlags, ProtFlags, mmap, mmap_anonymous, mprotect, mremap,
 };
 
 use crate::MEMORY;
@@ -64,5 +65,13 @@ pub(crate) fn far_apart() -> bool {
             let byte = unsafe { start.cast::<u8>().add(table << 21).read_volatile() };
             byte == 0
         })
+    })
+}
+
+pub(crate) fn from_file(file: BorrowedFd<'_>, access: ProtFlags) -> bool {
+    map(PAGE, WRITABLE, MapFlags::PRIVATE).is_ok_and(|place| {
+        let flags = MapFlags::PRIVATE | MapFlags::FIXED;
+        // SAFETY: nothing else knows this memory.
+        unsafe { mmap(place, PAGE, access, flags, file, 0) }.is_ok()
     })
 }

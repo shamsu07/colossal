@@ -1,9 +1,10 @@
-//! Loading the engine's compiled code. wasmtime runs such code as it is, so a file that somebody
-//! else wrote could do anything, and this crate holds the only `unsafe` of the workspace.
+//! What a worker maps from files: the engine's compiled code, and the memory that a program begins
+//! with. Neither can be done in safe Rust, so this crate holds the only `unsafe` of the workspace.
 //!
-//! The node opens the file with [`Code::open`], which checks its hash, and hands it to each worker
-//! that it starts. A worker doesn't check again: that alone would take longer than a worker may
-//! take to start.
+//! wasmtime runs compiled code as it is, so a file that somebody else wrote could do anything. The
+//! node opens it with [`Code::open`], which checks its hash, and hands it to each worker that it
+//! starts. A worker doesn't check again: that alone would take longer than a worker may take to
+//! start. A [`Start`] is made by a customer's code, but is only ever data.
 
 use std::fs::File;
 use std::io;
@@ -11,7 +12,11 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use wasmtime_48::{Engine, Module};
+use wasmtime_48::{Config, Engine, Module};
+
+mod start;
+
+pub use start::Start;
 
 /// The engine's compiled code, in a file that had the right hash. On Linux nobody can change it any
 /// more: it is a sealed copy in memory, which all workers share.
@@ -48,14 +53,28 @@ impl Code {
     }
 
     /// Maps the code. Fails if another version of wasmtime compiled it, or for another processor or
-    /// with other settings than `engine` has.
+    /// with other settings.
     #[expect(unsafe_code, reason = "there is no safe way to load compiled code")]
-    pub fn load(self, engine: &Engine) -> wasmtime_48::Result<Module> {
+    pub fn load(self, mut config: Config) -> wasmtime_48::Result<Loaded> {
+        // This is the default. Without it, a memory could be on the heap, where `Loaded::memory`
+        // would map a file over what isn't the memory's.
+        config.signals_based_traps(true);
+        let engine = Engine::new(&config)?;
         // SAFETY: the file is what our own compiler wrote. `open` compared its hash, and
         // `inherited` takes it from the process that did. It doesn't change while it is mapped: on
         // Linux it is sealed, and elsewhere, where Colossal is only developed, nothing writes to
         // it.
-        unsafe { Module::deserialize_open_file(engine, self.0) }
+        unsafe { Module::deserialize_open_file(&engine, self.0) }.map(Loaded)
+    }
+}
+
+/// The engine's code, mapped, in a wasmtime that maps memories too.
+#[derive(Debug)]
+pub struct Loaded(Module);
+
+impl Loaded {
+    pub fn module(&self) -> &Module {
+        &self.0
     }
 }
 

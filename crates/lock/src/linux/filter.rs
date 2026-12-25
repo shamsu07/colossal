@@ -69,16 +69,22 @@ fn engine() -> io::Result<Calls> {
     .into();
     calls.insert(libc::SYS_read, on(STDIN)?);
     calls.insert(libc::SYS_write, on(STDIN)?);
-    calls.insert(libc::SYS_pread64, on(STDERR)?);
-    let no_code = compare(2, only(WRITABLE), 0)?;
-    let own = compare(
-        3,
-        only(libc::MAP_NORESERVE),
-        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-    )?;
-    calls.insert(libc::SYS_mmap, rule(vec![no_code, own])?);
-    let writable = compare(2, SeccompCmpOp::Eq, WRITABLE)?;
-    calls.insert(libc::SYS_mprotect, rule(vec![writable])?);
+    let empty = rule(vec![
+        compare(2, only(WRITABLE), 0)?,
+        compare(
+            3,
+            only(libc::MAP_NORESERVE),
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+        )?,
+    ])?;
+    let writable = || compare(2, SeccompCmpOp::Eq, WRITABLE);
+    let start = rule(vec![
+        writable()?,
+        compare(3, SeccompCmpOp::Eq, libc::MAP_PRIVATE | libc::MAP_FIXED)?,
+        compare(4, SeccompCmpOp::Eq, STDERR)?,
+    ])?;
+    calls.insert(libc::SYS_mmap, [empty, start].concat());
+    calls.insert(libc::SYS_mprotect, rule(vec![writable()?])?);
     Ok(calls)
 }
 
