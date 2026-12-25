@@ -107,7 +107,11 @@ impl Cluster {
                             self.answers += 1;
                         }
                         Action::Do(chore) => node.did(chore.run()),
-                        other => panic!("nobody asked for {other:?}"),
+                        Action::Settled(..) => {}
+                        Action::Forget(_)
+                        | Action::Claim(_)
+                        | Action::Call(_)
+                        | Action::Stop(_) => panic!("nobody asked for {action:?}"),
                     }
                 }
                 while let Some(batch) = node.take_batch().unwrap() {
