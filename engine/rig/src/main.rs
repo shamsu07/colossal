@@ -35,7 +35,7 @@ fn run() -> Result<()> {
     let threads = thread::available_parallelism()?.get();
     let engine = Engine::new(&fs::read(built("engine.wasm"))?)?;
     println!(
-        "agent, calls open, turns, events, most open, failed, differences, limits noticed, hash"
+        "agent, calls open, turns, events, most open, failed, differences, limits noticed, again, hash"
     );
     for name in arguments {
         let start = timed_start(&engine, &name)?;
@@ -43,13 +43,14 @@ fn run() -> Result<()> {
             let plan = Plan { open, calls };
             let tally = trial::run(&engine, &start, plan, turns, threads);
             println!(
-                "{name}, {open}, {}, {}, {}, {}, {}, {}, {}",
+                "{name}, {open}, {}, {}, {}, {}, {}, {}, {:.1?}, {}",
                 tally.turns,
                 tally.events,
                 tally.most_open,
                 tally.failed.len(),
                 tally.differences.len(),
                 tally.limits_noticed,
+                tally.again / u32::try_from(turns)?,
                 tally.hash(),
             );
             for example in tally.failed.iter().chain(&tally.differences).take(2) {

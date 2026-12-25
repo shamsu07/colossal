@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -26,6 +27,8 @@ pub(crate) struct Tally {
     pub(crate) differences: Vec<String>,
     /// Turns in which a changed limit was seen by the program, and so noticed.
     pub(crate) limits_noticed: u64,
+    /// How long it took to run the turns again from beginning to end.
+    pub(crate) again: Duration,
     /// Over all turns in order, to compare one version of wasmtime with another.
     outcomes: BTreeMap<u64, [u8; 32]>,
 }
@@ -47,6 +50,7 @@ impl Tally {
         self.failed.extend(other.failed);
         self.differences.extend(other.differences);
         self.limits_noticed += other.limits_noticed;
+        self.again += other.again;
         self.outcomes.extend(other.outcomes);
     }
 }
@@ -103,6 +107,9 @@ fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally)
     if let Some(difference) = turn::compare(&kept, &again) {
         return Err(difference.into());
     }
+    let begun = Instant::now();
+    turn::run_again(&mut beginning.program()?, &kept.saved)?.map_or(Ok(()), Err)?;
+    tally.again += begun.elapsed();
     tally.limits_noticed += u64::from(change_a_limit(beginning, seed, &kept)?);
 
     let outcomes = kept.saved.iter().fold(Sha256::new(), |hash, saved| {
