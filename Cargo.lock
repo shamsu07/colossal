@@ -227,6 +227,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "colossal-store"
+version = "0.1.0"
+dependencies = [
+ "colossal-core",
+ "colossal-store",
+ "crc32fast",
+ "postcard",
+ "redb",
+ "serde",
+ "serde_bytes",
+ "tempfile",
+ "thiserror 2.0.21",
+ "twox-hash",
+]
+
+[[package]]
 name = "cpp_demangle"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1483,6 +1499,12 @@ dependencies = [
  "httpdate",
  "log",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"

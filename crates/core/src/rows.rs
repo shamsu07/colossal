@@ -290,7 +290,7 @@ where
 }
 
 /// Rows with changes on top, where None deletes. Both are in the order of their keys.
-pub(crate) fn merge<K: Ord, V>(
+pub fn merge<K: Ord, V>(
     rows: impl Iterator<Item = io::Result<(K, V)>>,
     changes: impl Iterator<Item = (K, Option<V>)>,
 ) -> impl Iterator<Item = io::Result<(K, V)>> {

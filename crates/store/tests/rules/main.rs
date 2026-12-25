@@ -1,0 +1,41 @@
+//! The core's own tests on the state on disk: the same worlds, with crashes and copies in between.
+//! Beside them, power cuts at every point.
+
+#![expect(clippy::unwrap_used, reason = "tests may unwrap")]
+
+mod node;
+mod power;
+mod state;
+
+#[path = "../../../core/tests/rules/boundaries.rs"]
+mod boundaries;
+#[path = "../../../core/tests/rules/by_hand.rs"]
+mod by_hand;
+#[path = "../../../core/tests/rules/calls.rs"]
+mod calls;
+#[path = "../../../core/tests/rules/cost.rs"]
+mod cost;
+#[path = "../../../core/tests/rules/explore.rs"]
+mod explore;
+#[path = "../../../core/tests/rules/history.rs"]
+mod history;
+#[path = "../../../core/tests/rules/invariants.rs"]
+mod invariants;
+#[path = "../../../core/tests/rules/limits.rs"]
+mod limits;
+#[path = "../../../core/tests/rules/mail.rs"]
+mod mail;
+#[path = "../../../core/tests/rules/moves.rs"]
+mod moves;
+#[path = "../../../core/tests/rules/provider.rs"]
+mod provider;
+#[path = "../../../core/tests/rules/random.rs"]
+mod random;
+#[path = "../../../core/tests/rules/scripts.rs"]
+mod scripts;
+#[path = "../../../core/tests/rules/stranger.rs"]
+mod stranger;
+#[path = "../../../core/tests/rules/turns.rs"]
+mod turns;
+#[path = "../../../core/tests/rules/world.rs"]
+mod world;
