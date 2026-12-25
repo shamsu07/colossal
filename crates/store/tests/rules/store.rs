@@ -189,3 +189,28 @@ fn a_real_disk_takes_checkpoints_while_records_are_applied() {
     let other = Store::open(directories[1].path(), after, PLENTY).unwrap();
     assert_eq!(other.sums(), store.sums());
 }
+
+#[test]
+fn a_store_that_missed_something_takes_no_more_records() {
+    let (entries, _) = history(60);
+    let is_over = |store: &mut Store| {
+        assert!(store.apply(entries[59].clone()).is_err());
+        assert!(matches!(store.checkpoint(), Err(Error::Failed)));
+    };
+    let mut store = open(&SimulatedDisk::default(), RecordNumber(0), &entries).unwrap();
+    apply(&mut store, &entries[..30]);
+    assert!(store.apply(entries[29].clone()).is_err(), "it came twice");
+    is_over(&mut store);
+
+    let disk = SimulatedDisk::default();
+    let mut store = open(&disk, RecordNumber(0), &entries).unwrap();
+    apply(&mut store, &entries[..30]);
+    checkpoint(&mut store).unwrap();
+    drop(store);
+    // It has nothing in its cache yet.
+    let mut store = open(&disk, RecordNumber(0), &entries).unwrap();
+    disk.cut_power_after(disk.operations());
+    let mut rest = entries[30..59].iter();
+    assert!(rest.any(|entry| store.apply(entry.clone()).is_err()));
+    is_over(&mut store);
+}
