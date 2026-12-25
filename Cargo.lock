@@ -238,6 +238,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "colossal-node"
+version = "0.1.0"
+dependencies = [
+ "colossal-core",
+ "colossal-log",
+ "colossal-node",
+ "colossal-store",
+ "postcard",
+ "prost",
+ "raft",
+ "rand_chacha 0.10.0",
+ "serde",
+ "serde_bytes",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "colossal-store"
 version = "0.1.0"
 dependencies = [

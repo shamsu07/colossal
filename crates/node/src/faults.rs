@@ -1,0 +1,55 @@
+//! For tests: a node whose disk can lose its power at any point.
+
+use std::mem;
+use std::path::Path;
+
+use colossal_core::Entry;
+use colossal_store::Store;
+use colossal_store::faults::SimulatedDisk;
+
+use crate::chore::{Chore, Kind};
+use crate::node::{Config, Node};
+use crate::{Error, Result};
+
+impl Node {
+    /// As [`Node::open`], with the state on a simulated disk. The log is in the directory all the
+    /// same.
+    pub fn open_simulated(directory: &Path, disk: &SimulatedDisk, config: Config) -> Result<Self> {
+        let memory = config.memory;
+        Self::open_with(directory, config, |log| {
+            Store::open_simulated(disk, log, memory)
+        })
+    }
+
+    /// The entries that were applied since the last call.
+    pub fn take_history(&mut self) -> Vec<Entry> {
+        mem::take(&mut self.state.history)
+    }
+
+    /// Checks what always holds for a leader's work.
+    pub fn check(&self) -> Result<()> {
+        let work = self.lead.as_ref().and_then(|lead| lead.work.as_ref());
+        Ok(work.map_or(Ok(()), |work| work.check(self.rows()))?)
+    }
+}
+
+impl Chore {
+    /// Does what a power cut may leave of a batch for the journal: those sectors that `is_kept`
+    /// says. Of any other chore, nothing is done.
+    pub fn lose_power(self, is_kept: impl FnMut() -> bool) -> Result<()> {
+        match self.0 {
+            Kind::Append(_, append) => append.tear(is_kept).map_err(Error::from),
+            Kind::Rewrite(..)
+            | Kind::Extend(_)
+            | Kind::Checkpoint(..)
+            | Kind::Free(..)
+            | Kind::Read(..)
+            | Kind::Take(..) => Ok(()),
+        }
+    }
+
+    /// Whether it is a batch for the journal.
+    pub fn is_batch(&self) -> bool {
+        matches!(self.0, Kind::Append(..) | Kind::Rewrite(..))
+    }
+}
