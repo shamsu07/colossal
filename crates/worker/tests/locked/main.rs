@@ -1,6 +1,6 @@
-//! Tries to break each promise of the lock from inside a process that is locked down as a worker is.
-//! Started with an attempt's name, this program makes it, and otherwise it runs all of them. Each is
-//! also made without the lock, where it has to succeed: otherwise it would prove nothing.
+//! Tries to break each promise of the lock from inside a process that is locked down as a worker
+//! is. Started with an attempt's name, this program makes it, and otherwise it runs all of them.
+//! Each is also made without the lock, where it has to succeed: otherwise it would prove nothing.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 

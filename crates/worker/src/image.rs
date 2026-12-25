@@ -10,6 +10,8 @@ use rustix::io::pread;
 
 use crate::wire::{Reader, invalid};
 
+/// The most memory that a program may begin with.
+pub(crate) const MOST_MEMORY: usize = 256 << 20;
 const PAGE: usize = 65536;
 /// Zeros are left out in pieces of this size, the system's page.
 const PIECE: usize = 4096;
@@ -71,6 +73,9 @@ impl<'a> Image<'a> {
         let mut head = Reader(&head);
         let pages = head.u32()?;
         let count = head.length()?;
+        if usize::try_from(pages).map_err(io::Error::other)? > MOST_MEMORY / PAGE {
+            return Err(invalid("a start of over 256 MB"));
+        }
         if count > MOST_PARTS {
             return Err(invalid("a start in too many parts"));
         }
@@ -153,6 +158,10 @@ mod tests {
         let far = file(&far);
         let far = Image::open(far.as_fd()).unwrap();
         assert!(far.copy_to(&mut vec![0; PAGE]).is_err());
+
+        let mut large = image.clone();
+        large[..4].copy_from_slice(&number(MOST_MEMORY / PAGE + 1).to_le_bytes());
+        assert!(Image::open(file(&large).as_fd()).is_err());
 
         let mut many = image;
         many[4..8].copy_from_slice(&u32::MAX.to_le_bytes());

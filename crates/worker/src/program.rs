@@ -72,19 +72,23 @@ impl<O: Outside> Machine<O> {
         })
     }
 
-    /// A new program that begins from the start in this file, and may have so many bytes of memory.
+    /// A new program that begins from the start in this file, and may have so many bytes of memory
+    /// on top of it.
     pub fn start(&self, start: BorrowedFd<'_>, memory: usize, outside: O) -> Result<Program<O>> {
         let image = Image::open(start)?;
+        let ty = MemoryType::new(image.pages, None);
+        let begins_with = usize::try_from(ty.minimum() * ty.page_size())?;
+        let most = begins_with.saturating_add(memory);
         let host = Host {
             outside,
-            limits: StoreLimitsBuilder::new().memory_size(memory).build(),
+            limits: StoreLimitsBuilder::new().memory_size(most).build(),
             time: 0,
             random: ChaCha20Rng::from_seed([0; 32]),
             unread: None,
         };
         let mut store = Store::new(&self.engine, host);
         store.limiter(|host| &mut host.limits);
-        let memory = Memory::new(&mut store, MemoryType::new(image.pages, None))?;
+        let memory = Memory::new(&mut store, ty)?;
         image.copy_to(memory.data_mut(&mut store))?;
         let mut linker = self.linker.clone();
         linker.define(&store, "env", "memory", memory)?;

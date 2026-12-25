@@ -122,8 +122,8 @@ fn an_agent_that_begins_with_much_memory_fits() {
     let mut js = JavaScript::new(1);
     let text = String::from_utf8(built("deep-research.js")).unwrap();
     let program = js.load(text);
-    let mut step = job(1, &program, turn(&[], &[&message("why?")]));
-    step.limits.memory = 256 << 20;
+    // The limit is far below that, since it counts what the program adds.
+    let step = job(1, &program, turn(&[], &[&message("why?")]));
     let asked = ran(js.world.run(step)).outcome.asked;
     assert!(!asked.is_empty());
 }

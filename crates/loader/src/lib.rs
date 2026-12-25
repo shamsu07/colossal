@@ -2,8 +2,8 @@
 //! else wrote could do anything, and this crate holds the only `unsafe` of the workspace.
 //!
 //! The node opens the file with [`Code::open`], which checks its hash, and hands it to each worker
-//! that it starts. A worker doesn't check again: that alone would take longer than a worker may take
-//! to start.
+//! that it starts. A worker doesn't check again: that alone would take longer than a worker may
+//! take to start.
 
 use std::fs::File;
 use std::io;
@@ -51,9 +51,10 @@ impl Code {
     /// with other settings than `engine` has.
     #[expect(unsafe_code, reason = "there is no safe way to load compiled code")]
     pub fn load(self, engine: &Engine) -> wasmtime_48::Result<Module> {
-        // SAFETY: the file is what our own compiler wrote. `open` compared its hash, and `inherited`
-        // takes it from the process that did. It doesn't change while it is mapped: on Linux it is
-        // sealed, and elsewhere, where Colossal is only developed, nothing writes to it.
+        // SAFETY: the file is what our own compiler wrote. `open` compared its hash, and
+        // `inherited` takes it from the process that did. It doesn't change while it is mapped: on
+        // Linux it is sealed, and elsewhere, where Colossal is only developed, nothing writes to
+        // it.
         unsafe { Module::deserialize_open_file(engine, self.0) }
     }
 }

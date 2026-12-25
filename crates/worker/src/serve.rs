@@ -14,19 +14,20 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::stdio::{stderr, stdin, stdout};
 
 use crate::engine::THREAD_STACK;
+use crate::image::MOST_MEMORY;
 use crate::program::{Machine, Outside};
 use crate::turn::{Turn, digest};
 use crate::wire::{
     self, LOG_ROOM, MAX_REASON, MAX_REQUEST, MAX_START, Reply, Request, invalid, log_cost,
 };
 
-/// What a worker may need besides its program's memory: a request, an outcome and its own.
-const OVERHEAD: u64 = (MAX_REQUEST + (64 << 20)) as u64;
-/// A program's memory, and two copies of it on their way to the node when it becomes a start.
-const COPIES: u64 = 3;
+/// What a worker may need besides what its program adds to its start: that start, a request, an
+/// outcome and its own. When a program becomes a start, its memory is free again before that is
+/// sent.
+const OVERHEAD: u64 = (MAX_START + MAX_REQUEST + (64 << 20)) as u64;
 
 /// Runs this process as a worker, until the node closes the connection. Its one argument is the
-/// memory that a program may have, in bytes.
+/// memory that a program may have on top of its start, in bytes.
 pub fn serve() -> io::Result<()> {
     let memory: u64 = env::args()
         .nth(1)
@@ -36,7 +37,7 @@ pub fn serve() -> io::Result<()> {
     let code = Code::inherited(stdout().try_clone_to_owned()?)?;
     let machine = Machine::new(code).map_err(io::Error::other)?;
     lock_down(Sandbox::Engine {
-        memory: memory.saturating_mul(COPIES).saturating_add(OVERHEAD),
+        memory: memory.saturating_add(OVERHEAD),
     })?;
     send(&Reply::Ready)?;
     let memory = usize::try_from(memory).map_err(io::Error::other)?;
@@ -107,11 +108,10 @@ fn load(machine: &Machine<Node>, memory: usize, scripts: &[String]) -> wasmtime_
     let node = Node { log_room: LOG_ROOM };
     let mut program = machine.start(stderr(), memory, node)?;
     program.load(scripts)?;
-    let start = program.save();
-    if start.len() > MAX_START {
+    if program.memory().len() > MOST_MEMORY {
         return Err(invalid("a start of over 256 MB").into());
     }
-    Ok(Reply::Loaded(start))
+    Ok(Reply::Loaded(program.save()))
 }
 
 /// What went wrong, without the engine's own functions that were running.

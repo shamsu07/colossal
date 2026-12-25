@@ -77,8 +77,8 @@ fn restrict_files(sandbox: Sandbox) -> io::Result<()> {
 fn flush_between_trust_domains() {
     // Against reading another tenant's memory by timing: a branch predictor barrier whenever the
     // kernel switches to or from the process, no speculative store bypass, and, where the host
-    // allows it, an L1D flush when the process leaves a core. The kernel refuses where the CPU isn't
-    // affected or the host has decided for every process, and either is fine.
+    // allows it, an L1D flush when the process leaves a core. The kernel refuses where the CPU
+    // isn't affected or the host has decided for every process, and either is fine.
     let _ = process::control_speculative_feature(
         Feature::IndirectBranchSpeculation,
         Control::FORCE_DISABLE,

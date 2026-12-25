@@ -85,8 +85,8 @@ fn tags(done: Done) -> Vec<String> {
 fn a_program_gets_no_more_memory_than_its_limit() {
     let mut world = World::new(1);
     let mut job = job(1, &world.blank, turn(&[], &["m"; 6]));
-    // It begins with less than one of them.
-    job.limits.memory = 5 << 20;
+    // What it begins with isn't counted.
+    job.limits.memory = 4 << 20;
     assert_eq!(tags(world.run(job)), ["1", "1", "1", "1", "0", "0"]);
 }
 

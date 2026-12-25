@@ -238,8 +238,8 @@ impl Worker {
         }
     }
 
-    /// Hears what the worker says and looks at its time. Returns its work once that has ended. If it
-    /// was answered the worker is idle, and otherwise of no more use.
+    /// Hears what the worker says and looks at its time. Returns its work once that has ended. If
+    /// it was answered the worker is idle, and otherwise of no more use.
     pub(super) fn advance(&mut self, now: Instant, read: Read<'_>) -> Option<(Box<Work>, Finish)> {
         match mem::replace(&mut self.stage, Stage::Idle { since: now }) {
             Stage::Idle { since } => {

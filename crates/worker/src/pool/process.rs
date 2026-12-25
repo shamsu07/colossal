@@ -1,5 +1,5 @@
-//! A worker's process, as the node sees it: a connection that is never waited for, and the time that
-//! the process has used.
+//! A worker's process, as the node sees it: a connection that is never waited for, and the time
+//! that the process has used.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -37,7 +37,8 @@ pub(super) enum Connection {
 }
 
 impl Process {
-    /// `memory` is what a program may have. The process gets nothing else of the node's.
+    /// `memory` is what a program may have on top of its start. The process gets nothing else of
+    /// the node's.
     pub(super) fn start(
         program: &Path,
         code: &Code,
@@ -64,8 +65,9 @@ impl Process {
         })
     }
 
-    /// Sends as much of the frame as the connection takes now, and the rest with [`Self::exchange`].
-    /// Fails if the process has said more than it was asked, since it has to wait for this first.
+    /// Sends as much of the frame as the connection takes now, and the rest with
+    /// [`Self::exchange`]. Fails if the process has said more than it was asked, since it has to
+    /// wait for this first.
     pub(super) fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         if !self.unsent.is_empty() || !self.received.is_empty() {
             return Err(invalid("a worker that talks while it should wait"));
@@ -163,8 +165,8 @@ impl Drop for Process {
     }
 }
 
-/// Counts a process's time from outside, where its code can't change it. The count of a process that
-/// is running can be behind by a tick of the system's clock, a few milliseconds.
+/// Counts a process's time from outside, where its code can't change it. The count of a process
+/// that is running can be behind by a tick of the system's clock, a few milliseconds.
 #[cfg(target_os = "linux")]
 struct Clock(File);
 
@@ -188,8 +190,8 @@ impl Clock {
     }
 }
 
-/// There is no safe way to ask macOS, where Colossal is only developed, so this is the time that has
-/// passed.
+/// There is no safe way to ask macOS, where Colossal is only developed, so this is the time that
+/// has passed.
 #[cfg(not(target_os = "linux"))]
 struct Clock(std::time::Instant);
 

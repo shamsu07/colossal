@@ -8,14 +8,15 @@ use std::io;
 
 use colossal_core::{Digest, Seed, Time, limits};
 
+use crate::image::MOST_MEMORY;
 use crate::turn::{Input, Turn};
 
 /// A turn with all its events, or the scripts of a program.
 pub(crate) const MAX_REQUEST: usize = 64 << 20;
 /// What a step came to: 8 MB of effects, as JSON.
 pub(crate) const MAX_OUTCOME: usize = 16 << 20;
-/// The largest memory that the design gives a program, and where its parts go.
-pub(crate) const MAX_START: usize = 257 << 20;
+/// All that a program may begin with, and where its parts go.
+pub(crate) const MAX_START: usize = MOST_MEMORY + (1 << 20);
 /// A name of 256 bytes, as JSON.
 const MAX_QUESTION: usize = 4 << 10;
 /// What a step may log. A worker leaves out the rest.

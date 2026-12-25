@@ -1,8 +1,8 @@
 //! The node's side: which worker runs what, and what happens when one dies.
 //!
 //! - A worker works for one boundary and one start, and is never given to another.
-//! - A task whose worker dies or passes a limit runs once more, in a new worker. If that one goes the
-//!   same way, the pool says so and goes on.
+//! - A task whose worker dies or passes a limit runs once more, in a new worker. If that one goes
+//!   the same way, the pool says so and goes on.
 //! - Nothing here waits. The caller polls [`Pool::poll_fds`] until [`Pool::due`], and then calls
 //!   [`Pool::pump`].
 
@@ -79,7 +79,7 @@ pub struct Job {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The memory of the program, in bytes.
+    /// What the program may have on top of the memory that it begins with, in bytes.
     pub memory: u64,
     /// Processor time for the whole task, so for running the turn again as well.
     pub time: Micros,
@@ -242,8 +242,8 @@ impl Pool {
     }
 
     /// Hears what the workers have to say, ends those that passed a limit, and starts what has room
-    /// now. `read` gives the state that a program asks for, as `engine/README.md` describes, or none
-    /// if there is none. Its time counts as the program's.
+    /// now. `read` gives the state that a program asks for, as `engine/README.md` describes, or
+    /// none if there is none. Its time counts as the program's.
     pub fn pump(&mut self, read: impl FnMut(Ticket, &str) -> Option<String>) -> Vec<Done> {
         self.pump_at(Instant::now(), read)
     }

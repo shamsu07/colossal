@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 
+/// The most that a step may have on top of its program's start.
 const MAX_MEMORY: usize = 256 << 20;
 
 /// The engine, compiled once for all programs.

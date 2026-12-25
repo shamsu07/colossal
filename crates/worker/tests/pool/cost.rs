@@ -26,8 +26,7 @@ fn measure(name: &str, world: &mut World, start: &Start, event: &str) {
     let mut time = |is_new: bool, count| {
         let times = (0..count).map(|_| {
             boundary += u64::from(is_new);
-            let mut job = job(boundary, start, turn(&[], &[event]));
-            job.limits.memory = 256 << 20;
+            let job = job(boundary, start, turn(&[], &[event]));
             let began = Instant::now();
             let done = world.run(job);
             let took = began.elapsed();

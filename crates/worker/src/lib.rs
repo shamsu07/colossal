@@ -2,11 +2,12 @@
 //!
 //! The code runs in processes of its own. Each is started for one boundary and one start, which is
 //! the memory that a customer's program begins with, and locks itself down before it reads any of
-//! it. It gets a whole turn, runs one step of it, and keeps nothing. The node's side is the [`Pool`]:
-//! it shares the processors between the boundaries, ends what passes a limit, and never waits.
+//! it. It gets a whole turn, runs one step of it, and keeps nothing. The node's side is the
+//! [`Pool`]: it shares the processors between the boundaries, ends what passes a limit, and never
+//! waits.
 //!
-//! What a program is made of and how the engine is spoken to is in `engine/README.md`. The rig there
-//! runs [`Program`]s without a worker, to look into them.
+//! What a program is made of and how the engine is spoken to is in `engine/README.md`. The rig
+//! there runs [`Program`]s without a worker, to look into them.
 
 mod engine;
 mod image;
