@@ -125,14 +125,7 @@ impl Engine {
             let (ptr, len) = put(&mut store, &alloc, memory, script)?;
             load.call(&mut store, (ptr, len)).map_err(cause)?;
         }
-        // Between calls the stack is empty, and it lies at the front of the memory.
-        let stack = instance
-            .get_global(&mut store, "__stack_pointer")
-            .and_then(|global| global.get(&mut store).i32())
-            .ok_or("the engine doesn't export its stack pointer")?;
-        let mut bytes = memory.data(&store).to_vec();
-        bytes[..usize::try_from(stack)?].fill(0);
-        image::wrap(&bytes, 0)
+        image::wrap(memory.data(&store), 0)
     }
 
     pub(crate) fn start(&self, saved: &[u8]) -> Result<Start> {

@@ -60,7 +60,7 @@ impl World {
         for effect in effects {
             match effect {
                 Effect::Call(call) => self.answer(call)?,
-                Effect::Cancel { tag } => self.cancel(*tag),
+                Effect::Cancel { tag } => self.cancel(*tag)?,
                 Effect::Timer { at } => self.wake = *at,
                 Effect::Set {} | Effect::Delete {} | Effect::Append {} | Effect::Cut {} => {}
             }
@@ -119,12 +119,17 @@ impl World {
     }
 
     /// Half of the answers to cancelled calls were on their way already.
-    fn cancel(&mut self, tag: u64) {
+    fn cancel(&mut self, tag: u64) -> Result<()> {
+        let is_open = |coming: &Coming| coming.tag == tag && !coming.is_cancelled;
+        if !self.coming.iter().any(is_open) {
+            return Err(format!("the program cancels call {tag}, which isn't open").into());
+        }
         if self.random.next_u32().is_multiple_of(2) {
             self.coming.retain(|coming| coming.tag != tag);
         }
         for coming in &mut self.coming {
             coming.is_cancelled |= coming.tag == tag;
         }
+        Ok(())
     }
 }

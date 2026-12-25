@@ -30,6 +30,13 @@ test("a callback runs in the context in which then() was called, not in that of 
   equal(await seen, "then");
 });
 
+test("a timer runs in the context in which it was set", async () => {
+  const seen = await new Promise((resolve) => {
+    storage.run("set", () => setTimeout(() => resolve(storage.getStore()), 2));
+  });
+  equal(seen, "set");
+});
+
 test("async generators and thenables keep the store of who uses them", async () => {
   async function* numbers() {
     yield storage.getStore();

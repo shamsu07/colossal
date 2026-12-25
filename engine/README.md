@@ -31,8 +31,8 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 1. **Split.** The host takes the data and the start function out of the engine's module, and makes a memory of
    that data. An engine that kept them would write over the memory of a saved start.
 2. **Save a start.** In a copy of that memory it calls `_initialize`, then `load` with the adapter, then
-   `load` with the program's text. It clears the stack, which is all below `__stack_pointer`, and wraps the
-   memory in a module that has nothing else and exports it. No code is compiled for a program.
+   `load` with the program's text. It wraps the memory in a module that has nothing else and exports it. No
+   code is compiled for a program.
 3. **Run.** Each turn gets a fresh instance of the start's memory, and the engine's code joined to it. The
    host hands in one event at a time with `step` and gets back what the step came to.
 
@@ -41,7 +41,7 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 | `alloc(len) -> ptr` | Room for a text. `load` and `step` free it |
 | `load(ptr, len)` | Runs a script. Only while a start is made |
 | `step(ptr, len) -> ptr << 32 \| len` | Takes an event, and returns the outcome. It stays there until the next step |
-| `memory`, `__stack_pointer`, `_initialize()` | |
+| `memory`, `_initialize()` | |
 
 | The engine imports | |
 |---|---|
@@ -75,7 +75,7 @@ program asked for them.
 | Effect | |
 |---|---|
 | `{"call": {"tag", "method", "url", "headers", "body"}}` | The tags count the turn's calls from 1 |
-| `{"cancel": {"tag"}}` | An answer that still comes is ignored |
+| `{"cancel": {"tag"}}` | Only of an open call. An answer that still comes is ignored |
 | `{"timer": {"at"}}` | Wake the program at this time. There is one such time: a new one replaces the last, and null takes it back |
 | `{"set": {"name", "value"}}`, `{"delete": {"name"}}` | |
 | `{"append": {"name", "items"}}`, `{"cut": {"name", "count"}}` | |

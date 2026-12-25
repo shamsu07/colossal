@@ -56,7 +56,7 @@ pub(crate) struct Outcome {
     pub(crate) shown: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub(crate) enum Status {
     Open,

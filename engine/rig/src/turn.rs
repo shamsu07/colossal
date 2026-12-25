@@ -27,7 +27,7 @@ pub(crate) enum Waiting {
     ThrownAway,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Turn {
     pub(crate) saved: Vec<Saved>,
     pub(crate) status: Status,

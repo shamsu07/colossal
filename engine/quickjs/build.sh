@@ -41,5 +41,5 @@ patch -s -d "$out/quickjs" -p1 < async-context.patch
 # The memory comes from outside, so that a saved start is nothing but memory.
 "$out/wasi-sdk/bin/clang" --target=wasm32-wasip1 -mexec-model=reactor -O2 -DNDEBUG -D_GNU_SOURCE \
     -I "$out/quickjs" -o "$out/engine.wasm" engine.c no_wasi.c "$out/quickjs/quickjs-amalgam.c" \
-    -Wl,--import-memory,--export-memory,--stack-first,-z,stack-size=1048576,--export=__stack_pointer,--strip-debug
+    -Wl,--import-memory,--export-memory,--stack-first,-z,stack-size=1048576,--strip-debug
 ls -l "$out/engine.wasm"

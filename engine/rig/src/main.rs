@@ -32,7 +32,7 @@ fn run() -> Result<()> {
     let mut arguments = env::args().skip(1);
     let turns = arguments.next().ok_or("how many turns?")?.parse()?;
     let calls = arguments.next().ok_or("how many calls a turn?")?.parse()?;
-    let threads = thread::available_parallelism()?.get().div_ceil(2);
+    let threads = thread::available_parallelism()?.get();
     let engine = Engine::new(&fs::read(built("engine.wasm"))?)?;
     println!(
         "agent, calls open, turns, events, most open, failed, differences, limits noticed, hash"
