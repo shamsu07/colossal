@@ -57,6 +57,15 @@ fn money_that_is_set_aside_inside_is_missing_outside() {
 }
 
 #[test]
+fn money_that_is_set_aside_outside_is_missing_inside() {
+    let mut world = nested(money(5), Limits::NONE);
+    calls(&mut world, 1);
+    assert_eq!(world.boundary(ROOM).spending[2].held, Money(0));
+    calls(&mut world, 2);
+    assert_eq!(outcomes(&world.input(2)), no_money(HOME, Period::All));
+}
+
+#[test]
 fn an_inner_limit_leaves_the_rest_to_those_outside() {
     let mut world = nested(money(10), money(4));
     calls(&mut world, 2);
