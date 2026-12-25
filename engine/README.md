@@ -24,6 +24,59 @@ cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 
 The patch makes `AsyncLocalStorage` possible. JavaScript can't see what goes on in an `await`, so the engine
 hands one value on from each job to the jobs that it causes.
 
+## What the rig found
+
+A turn runs three times: once its program stays in memory, once it is thrown away at every wait and run again
+from the saved answers, and once it is shown a limit other than the one that was saved. Every request, effect,
+result and log line has to be the same, and in the end the whole memory too. Answers come in a random order. One
+answer in 12 takes a minute, providers refuse 1 request in 16, and agents cancel some calls and give up on others.
+
+| Agent | Source | Lines changed | Turns | Events | Most calls open | Differences |
+|---|---|---|---|---|---|---|
+| Vercel AI SDK 7.1 | [ours](rig/agents/ai-sdk.js) | 0 | 2,000 | 100,459 | 34 | 0 |
+| Anthropic SDK 1.25 | [ours](rig/agents/anthropic.js) | 0 | 2,000 | 100,338 | 34 | 0 |
+| LangGraph.js 1.8 | [ours](rig/agents/langgraph.js) | 0 | 2,000 | 99,909 | 34 | 0 |
+| OpenAI Agents SDK 0.25 | [ours](rig/agents/openai.js) | 0 | 2,000 | 100,009 | 33 | 0 |
+| By hand, remembers what was left of its limits | [ours](rig/agents/budget.js) | 0 | 2,000 | 82,318 | 32 | 0 |
+| Deep research, on AI SDK 4 and Firecrawl | [dzhng/deep-research](https://github.com/dzhng/deep-research), MIT | 0 | 2,000 | 46,069 | 20 | 0 |
+| ResearchPilot, on AI SDK 6 and Firecrawl | [ajayerumeni/researchpilot](https://github.com/ajayerumeni/researchpilot), MIT | 0 | 300 | 41,683 | 6 | 0 |
+| Research bot, on the OpenAI Agents SDK | [openai/openai-agents-js](https://github.com/openai/openai-agents-js), MIT | 0 | 2,000 | 20,000 | 20 | 0 |
+| ReAct agent, on LangChain | [langchain-ai/react-agent-js](https://github.com/langchain-ai/react-agent-js), MIT | [2](rig/strangers/react-agent/changes.patch) | 2,000 | 23,328 | 1 | 0 |
+| Flight booking, on the Anthropic SDK 0.91 | [TelivityAI/otaip](https://github.com/TelivityAI/otaip), Apache-2.0 | [6](rig/strangers/book-flight/changes.patch) | 2,000 | 64,716 | 1 | 0 |
+
+Half of the turns had 2 calls open at once and half 20, where the agent allows it: ResearchPilot opens 6, and the
+last two wait for each call. ResearchPilot takes about 140 events a turn, so it ran fewer. In 4 of its turns it
+gave up, since planning hit its own time limit. The commits are in [sources.json](rig/strangers/sources.json).
+Each stranger also has an `agent.js` and a `keys.js`, 8 to 17 lines together, in place of its own command line
+and environment.
+
+Nothing differed, on wasmtime 51 and 48 alike, and both came to the same outcomes. A changed limit was noticed
+in the step in which the program looked at it. If it never looked, nothing it did could depend on it.
+
+| Framework | Where it may run |
+|---|---|
+| AI SDK 4, 6 and 7 | Inside |
+| Anthropic SDK | Inside. Its tool runner keeps the conversation with the provider, and sends all of it again once that is gone |
+| LangGraph.js, LangChain | Inside. A model named by a text, as in `"anthropic:..."`, has to be made with `new` instead |
+| OpenAI Agents SDK | Inside. Its own sandboxes and MCP servers over stdio need an operating system, and its realtime voice a socket: those belong outside |
+
+What it costs, on an Apple M5 Pro with wasmtime 51, which compiles the engine in 0.4 s:
+
+| Program | Its start | Made in | Loaded in | Begun in | A whole turn again |
+|---|---|---|---|---|---|
+| One line | 2.8 MiB | 17 ms | 0.7 ms | 0.2 ms | |
+| By hand, with zod | 5.5 MiB | 37 ms | 1.2 ms | 0.3 ms | 5 ms, 42 events |
+| Vercel AI SDK | 10.9 MiB | 66 ms | 2.5 ms | 0.6 ms | 38 to 56 ms, 50 events |
+| Anthropic SDK | 12.9 MiB | 73 ms | 2.8 ms | 0.7 ms | 12 to 18 ms, 50 events |
+| LangGraph.js | 26.0 MiB | 148 ms | 7.5 ms | 2 ms | 34 to 56 ms, 51 events |
+| OpenAI Agents SDK | 29.1 MiB | 188 ms | 6.9 ms | 2 ms | 38 to 62 ms, 51 events |
+| Deep research | 133 MiB | 567 ms | 37 ms | 8 ms | 33 to 74 ms, 15 to 36 events |
+| ResearchPilot | 139 MiB | 650 ms | 38 ms | 9 ms | 152 to 177 ms, 125 to 152 events |
+
+A start is made once for each deployment and loaded once by each worker. macOS copies its memory whenever a
+program begins, so that column should be lower on Linux, which isn't measured. Deep research and ResearchPilot
+load the tokenizer `js-tiktoken`, which takes 127 MiB by itself.
+
 ## The interface
 
 The host compiles `engine.wasm` once. A program is then nothing but memory.
