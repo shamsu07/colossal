@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use colossal_core::testing::scripts::{HOME, TOP, booker};
 use colossal_core::{
-    AgentId, Caller, CodeVersion, Digest, Key, Limits, Micros, Money, NewAgent, Record,
+    AgentId, Attempt, Caller, CodeVersion, Digest, Key, Limits, Micros, Money, NewAgent, Record,
     RecordNumber, Refusal, Request, RequestId, Row, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
@@ -13,6 +13,7 @@ use super::*;
 use crate::action::Errand;
 
 const NOW: Time = Time(1_798_329_540_000);
+const DAY: u64 = 24 * 60 * 60 * 1_000;
 
 const ANSWERED: Evidence = Evidence::Answered {
     answer: Vec::new(),
@@ -110,6 +111,18 @@ impl Machines {
 
     /// Makes the boundaries and an agent that books something, up to the call for that.
     fn begin(&mut self) -> Errand {
+        let attempt = self.begin_claim();
+        let gateway = self.node(1).name_gateway();
+        self.node(1).claim(attempt, gateway);
+        self.settle();
+        let Some((NodeId(1), Action::Call(errand))) = self.wanted.pop() else {
+            panic!("no call to send");
+        };
+        errand
+    }
+
+    /// The same, up to the choice of a gateway.
+    fn begin_claim(&mut self) -> Attempt {
         for (id, parent) in [(TOP, None), (HOME, Some(TOP))] {
             let limits = Limits::NONE;
             let record = Record::MakeBoundary { id, parent, limits };
@@ -128,13 +141,7 @@ impl Machines {
         let Some((NodeId(1), Action::Claim(attempt))) = self.wanted.pop() else {
             panic!("no call to claim");
         };
-        let gateway = self.node(1).name_gateway();
-        self.node(1).claim(attempt, gateway);
-        self.settle();
-        let Some((NodeId(1), Action::Call(errand))) = self.wanted.pop() else {
-            panic!("no call to send");
-        };
-        errand
+        attempt
     }
 
     /// Gives the lead to this machine.
@@ -265,6 +272,34 @@ fn a_gateway_that_ended_is_gone_for_the_next_leader() {
 }
 
 #[test]
+fn a_gateway_isnt_gone_while_the_log_lacks_what_it_said() {
+    let mut machines = Machines::new(3);
+    let errand = machines.begin();
+    let gateway = errand.gateway.unwrap();
+    machines.hand_over(2);
+    let node = machines.node(1);
+    node.settled(errand.attempt, ANSWERED);
+    // The network loses the message that says so.
+    node.take_actions().unwrap();
+    node.gateway_ended(gateway);
+    node.receive(NodeId(2), Message(Word::IsGone(gateway)));
+    let actions = node.take_actions().unwrap();
+    assert!(actions.is_empty(), "{actions:?}");
+}
+
+#[test]
+fn a_call_that_is_claimed_after_its_deadline_stays_here() {
+    let mut machines = Machines::new(1);
+    let attempt = machines.begin_claim();
+    let gateway = machines.node(1).name_gateway();
+    machines.node(1).claim(attempt, gateway);
+    machines.node(1).set_time(Time(NOW.0 + 7 * DAY));
+    machines.settle();
+    assert!(machines.wanted.is_empty(), "{:?}", machines.wanted);
+    assert!(!machines.has_call(1));
+}
+
+#[test]
 fn an_answer_from_anyone_but_the_leader_is_ignored() {
     let mut machines = Machines::new(3);
     machines.submit(2, agent(1));
@@ -332,25 +367,23 @@ fn a_node_whose_disk_fails_has_to_be_opened_again() {
     let (directory, disk) = (TempDir::new().unwrap(), SimulatedDisk::default());
     let config = || config(NodeId(1), &[NodeId(1)].into(), 0);
     let mut node = Node::open_simulated(directory.path(), &disk, config()).unwrap();
-    let error = loop {
+    let mut go_on = || -> Result<()> {
         node.tick();
         node.submit(Asker(1), Submission::try_from(agent(1)).unwrap());
-        let actions = match node.take_actions() {
-            Ok(actions) => actions,
-            Err(error) => break error,
-        };
+        let actions = node.take_actions()?;
         let chores = actions.into_iter().filter_map(|action| match action {
             Action::Do(chore) => Some(chore),
             _ => None,
         });
-        let batch = node.take_batch().unwrap();
-        for chore in batch.into_iter().chain(chores) {
+        for chore in node.take_batch()?.into_iter().chain(chores) {
             if chore.name() == "Checkpoint" {
                 disk.cut_power_after(disk.operations());
             }
             node.did(chore.run());
         }
+        Ok(())
     };
+    let error = (0..100).find_map(|_| go_on().err()).unwrap();
     assert!(matches!(error, Error::Store(_)), "{error}");
     assert!(matches!(node.take_actions(), Err(Error::Stopped)));
     assert!(matches!(node.take_batch(), Err(Error::Stopped)));
