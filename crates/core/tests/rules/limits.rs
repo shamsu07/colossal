@@ -1,9 +1,9 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    AgentId, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Level, Limits, Millis,
-    Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Sending, StepResult, Task,
-    Terms, Time, limits,
+    AgentId, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Key, Level, Limits, Millis,
+    Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, StepResult,
+    Task, Terms, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
@@ -73,6 +73,10 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
         ),
         (vec![ask(&world, u64::MAX)], Breach::AnswerTooLarge),
         (
+            (0..9).map(|_| ask(&world, limits::ANSWER)).collect(),
+            Breach::NoRoom(Level::Agent),
+        ),
+        (
             vec![receive(&world, "a"), receive(&world, "b")],
             Breach::AlreadyReceiving,
         ),
@@ -140,6 +144,37 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
 }
 
 #[test]
+fn an_agent_has_only_so_much_state() {
+    let mut world = one_agent(Limits::NONE);
+    let agent = world.agent(1);
+    // As if it had as much already, which would take a while to write.
+    let head = world.state.get_mut(&Key::Agent(agent, Part::Head));
+    let Some(Row::Agent(head)) = head else {
+        panic!("{agent} has no head");
+    };
+    head.bytes = limits::STATE - 1_000;
+    let step = world.step(1, StepResult::Done(vec![set("a", &"x".repeat(2_000))]));
+    world.apply_unchecked(Record::Step(step));
+    let reason = &world.failure(1, 1).unwrap().reason;
+    assert_eq!(*reason, Reason::Broke(Breach::NoRoom(Level::Agent)));
+}
+
+#[test]
+fn a_record_of_time_does_only_so_much() {
+    let mut world = one_agent(Limits::NONE);
+    let timers = (0..150).map(|number| Effect::Timer {
+        tag: number.to_string().as_str().into(),
+        at: world.time,
+    });
+    let timers = timers.collect();
+    world.finishes(1, timers);
+    world.passes(Millis(0));
+    assert_eq!(world.by_id(1).waits, 50);
+    world.passes(Millis(0));
+    assert_eq!(world.by_id(1).waits, 0);
+}
+
+#[test]
 fn a_call_without_room_waits_until_there_is_some() {
     let mut world = one_agent(Limits::NONE);
     let calls = (0..9).map(|number| {
@@ -158,6 +193,26 @@ fn a_call_without_room_waits_until_there_is_some() {
         .unwrap();
     world.passes(limits::NO_ROOM);
     assert!(world.has_task(&Task::Send(ninth)));
+}
+
+#[test]
+fn a_call_waits_for_room_in_its_boundary() {
+    let small = Limits {
+        bytes: 3_000,
+        ..Limits::NONE
+    };
+    let mut world = one_agent(small);
+    world.finishes(1, vec![set("a", &"x".repeat(2_000))]);
+    let mut world = world.with_message(1, "go on");
+    let large = call_with_room(&world, "large", 2_000);
+    world.opens(1, vec![large]);
+    let large = attempt(&world, 1, 2, 1, 0);
+    assert!(!world.has_task(&Task::Send(large)));
+    let bytes = 5_000;
+    let limits = Limits { bytes, ..small };
+    world.apply(Record::SetLimits { id: HOME, limits }).unwrap();
+    world.passes(limits::NO_ROOM);
+    assert!(world.has_task(&Task::Send(large)));
 }
 
 #[test]
@@ -259,6 +314,9 @@ fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     let mut other = once;
     other.digest.0[0] ^= 1;
     assert_eq!(world.apply(message(other)), Err(Refusal::RequestReused));
+    let mut early = once;
+    early.id.made = Time(world.time.0 + limits::REQUEST.0 + 1);
+    assert_eq!(world.apply(message(early)), Err(Refusal::RequestExpired));
     let elsewhere = Request {
         caller: Caller(2),
         ..once

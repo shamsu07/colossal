@@ -32,6 +32,7 @@ pub(crate) fn check(state: &State) {
             sums.calls.extend(calls(&rows).map(|(_, call)| *call));
         }
     }
+    check_addresses(state);
     for (key, row) in state {
         match (key, row) {
             (Key::Boundary(id), Row::Boundary(boundary)) => {
@@ -54,6 +55,23 @@ pub(crate) fn check(state: &State) {
         _ => None,
     });
     assert_eq!(found.collect::<BTreeSet<_>>(), tasks, "7: the tasks");
+}
+
+fn check_addresses(state: &State) {
+    let living = state.iter().filter_map(|(key, row)| match (key, row) {
+        (Key::Agent(agent, Part::Head), Row::Agent(head)) if head.stage != Stage::Ended => {
+            Some((agent.id, agent.birth))
+        }
+        _ => None,
+    });
+    let addresses = state.iter().filter_map(|(key, row)| match (key, row) {
+        (Key::Address(id), Row::Birth(birth)) => Some((*id, *birth)),
+        _ => None,
+    });
+    assert!(
+        living.eq(addresses),
+        "1: addresses and living agents differ"
+    );
 }
 
 fn due(key: &Key) -> Option<&Due> {

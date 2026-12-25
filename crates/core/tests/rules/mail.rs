@@ -45,6 +45,19 @@ fn one_sender_fills_only_its_share_of_an_inbox() {
 }
 
 #[test]
+fn a_message_from_outside_is_only_so_long() {
+    let mut world = one_agent(Limits::NONE);
+    let message = |size| Record::Message {
+        request: request(&world, 5),
+        to: AgentId(1),
+        text: vec![b'x'; size],
+    };
+    let (long, longest) = (message(MB + 1), message(MB));
+    assert_eq!(world.apply(long), Err(Refusal::TooLarge));
+    world.apply(longest).unwrap();
+}
+
+#[test]
 fn an_inbox_takes_so_many_messages_and_so_many_from_one_sender() {
     let mut world = one_agent(Limits::NONE);
     let message = |request| Record::Message {
@@ -98,7 +111,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     world.finishes(2, vec![]);
     let large = |text: &str| Effect::Send {
         to: AgentId(2),
-        text: format!("{text}{}", "x".repeat(MB - 1)).into_bytes(),
+        text: format!("{text}{}", "x".repeat(900_000)).into_bytes(),
     };
     world.finishes(
         1,
@@ -108,6 +121,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
             .map(large)
             .collect(),
     );
+    // Four fit into the share of a sender. This one would too, but must not overtake the fifth.
     let small = Effect::Send {
         to: AgentId(2),
         text: b"f".to_vec(),

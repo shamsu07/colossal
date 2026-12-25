@@ -8,8 +8,8 @@
 //!
 //! What always holds, after every record:
 //!
-//! 1. An agent has at most one open turn. An open turn has an event for its next step, or an open
-//!    wait of its own that will end.
+//! 1. An address is that of one living agent, and every living agent has its own. An agent has at
+//!    most one open turn, with an event for its next step or an open wait that will end.
 //! 2. A wait ends once, with one event. An event is used by one step, and by a turn that is done at
 //!    most once.
 //! 3. Named state changes only when a turn is done. A failed turn leaves its calls, their costs and

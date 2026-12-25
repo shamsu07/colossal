@@ -116,6 +116,36 @@ fn messages_wait_for_the_next_turn_unless_the_code_asks_for_one() {
 }
 
 #[test]
+fn a_message_goes_to_the_open_turn_that_waits_for_one() {
+    let mut world = one_agent(Limits::NONE);
+    let receive = Effect::Receive {
+        tag: "more".into(),
+        deadline: world.time.after(Millis(600_000)),
+    };
+    world.opens(1, vec![receive]);
+    let world = world.with_message(1, "second");
+    let input = world.input(1);
+    assert_eq!((input.turn.0, input.step.0), (1, 2));
+    assert!(matches!(&outcomes(&input)[..], [Outcome::Received(_)]));
+}
+
+#[test]
+fn a_wait_for_a_message_ends_with_its_turn() {
+    let mut world = one_agent(Limits::NONE);
+    let receive = Effect::Receive {
+        tag: "more".into(),
+        deadline: world.time.after(Millis(600_000)),
+    };
+    let soon = timer(&world, "soon", 1);
+    world.opens(1, vec![receive, soon]);
+    world.passes(Millis(60_000));
+    world.finishes(1, vec![]);
+    assert_eq!(world.by_id(1).waits, 0);
+    let world = world.with_message(1, "second");
+    assert!(matches!(&world.input(1).events[..], [Event::Message(_)]));
+}
+
+#[test]
 fn an_answer_to_a_turn_that_is_over_begins_another() {
     let mut world = one_agent(Limits::NONE);
     let ask = call("model", Sending::Repeat, world.time);
@@ -181,6 +211,9 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
     let agent = world.agent(1);
     world.apply(Record::Resume { agent }).unwrap();
     assert_eq!(world.input(1).events.len(), 1);
+    // It starts to count anew.
+    world.does(1, StepResult::Failed("no".to_owned()));
+    assert_eq!(world.by_id(1).held, None);
 }
 
 #[test]
@@ -192,8 +225,11 @@ fn a_step_that_ends_its_worker_is_held_with_its_event() {
         agent,
         cause: HoldCause::Crashed { turn, step },
     };
-    let later = crash(step.turn, StepNumber(2));
-    assert_eq!(world.apply(later), Err(Refusal::Stale));
+    let (turn, later) = (step.turn, StepNumber(2));
+    assert_eq!(world.apply(crash(turn, later)), Err(Refusal::Stale));
+    let cause = HoldCause::Diverged { turn, step: later };
+    let diverged = Record::Hold { agent, cause };
+    assert_eq!(world.apply(diverged), Err(Refusal::Stale));
     world.apply(crash(step.turn, step.step)).unwrap();
     assert_eq!(world.apply(Record::Step(step)), Err(Refusal::Held));
     assert_eq!(world.by_id(1).inbox.events, 1);
@@ -281,6 +317,20 @@ fn a_turn_that_takes_too_long_to_run_again_fails() {
     world.apply(Record::Step(step)).unwrap();
     let reason = &world.failure(1, 1).unwrap().reason;
     assert_eq!(*reason, Reason::Broke(Breach::TurnTooLong));
+}
+
+#[test]
+fn an_agent_ends_itself_and_its_helpers_but_nobody_else() {
+    let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    let end = |id| Effect::End { id: AgentId(id) };
+    let (first, second) = (world.agent(1), world.agent(2));
+    world.finishes(1, vec![end(2), end(3)]);
+    world.passes(Millis(0));
+    assert_eq!(world.living(), [first, second]);
+    let mut world = world.with_message(1, "go");
+    world.finishes(1, vec![end(1)]);
+    world.passes(Millis(0));
+    assert_eq!(world.living(), [second]);
 }
 
 #[test]
