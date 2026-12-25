@@ -26,6 +26,8 @@ use crate::{Error, Result};
 mod chores;
 mod cluster;
 mod course;
+#[cfg(test)]
+mod tests;
 
 /// How many ticks pass before a machine asks or says again what may have been lost on the way.
 const REPEAT: u64 = 10;

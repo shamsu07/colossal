@@ -72,9 +72,13 @@ impl Cluster {
             },
             pace: 0,
         };
-        while !cluster.shared.people.have_begun() {
+        for _ in 0..PATIENCE {
+            if cluster.shared.people.have_begun() {
+                break;
+            }
             cluster.step();
         }
+        assert!(cluster.shared.people.have_begun(), "nothing begins");
         cluster.shared.has_begun = true;
         cluster.choose_faults();
         cluster
