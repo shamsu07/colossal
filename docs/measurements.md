@@ -399,6 +399,29 @@ To run it:
 cargo test --release -p colossal-store --test cost -- --ignored --nocapture --test-threads 1
 ```
 
+### Three nodes in one process
+
+`colossal-node` three times on one thread, which does the work of all three, carries their encoded
+messages and writes their journals without waiting for the disk. 10,000 agents get messages of 100
+bytes, and each message sets off a step that keeps 100 bytes. A message and a step's result are a record
+each. The ranges are three runs, while other programs took one or two of the 15 cores.
+
+| Messages at once | Records each second | The leader takes in a committed record | It looks up a step's job |
+|---:|---:|---:|---:|
+| 1 | 13,300–15,500 | 7.2–8.7 µs | 2.1–2.5 µs |
+| 10 | 34,800–44,600 | 5.9–7.0 µs | 1.9–2.3 µs |
+| 100 | 37,700–51,400 | 5.9–7.9 µs | 2.0–2.7 µs |
+| 1,000 | 43,200–49,900 | 6.2–7.3 µs | 2.2–2.4 µs |
+
+- **From a committed message to its job, a leader takes about 10 µs.** Taking the record in means applying
+  it, answering whoever sent it, noting what it sets off and passing on Raft's messages.
+- **This is a ceiling for the kernel's own work, not a rate of a cluster.** Disks, a network and workers
+  come on top, and three machines share out what one thread did here.
+
+```sh
+cargo test --release -p colossal-node --test cost -- --ignored --nocapture
+```
+
 ## Cost of a worker
 
 A worker of the new kernel (`crates/worker`) runs JavaScript in one engine that all of them share, on
