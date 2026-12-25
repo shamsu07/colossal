@@ -130,7 +130,7 @@ impl Pool {
     /// Has the call made by this gateway and no other. If it is gone, the call surely never leaves.
     pub fn send(&mut self, gateway: GatewayId, call: Call) {
         let mut gateways = self.gateways.iter_mut();
-        match gateways.find(|other| other.id == gateway && other.stage != Stage::Ending) {
+        match gateways.find(|other| other.id == gateway) {
             Some(gateway) => {
                 gateway.waiting.push_back(call);
                 gateway.dispatch();

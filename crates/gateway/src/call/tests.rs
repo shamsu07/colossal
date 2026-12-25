@@ -210,13 +210,13 @@ fn an_answer_over_the_calls_room_is_cut_off_and_costs_the_most() {
 
 #[test]
 fn no_answer_holds_the_key() {
-    // It says all that it heard, a few bytes at a time.
+    // It says all that it heard, a few bytes at a time, and at the end what could be a key.
     let provider = Provider::new(|request, stream| {
         let key = request.split_once("Bearer ").unwrap().1;
         let key = key.split_once("\r\n").unwrap().0;
         let head = format!("HTTP/1.1 200 {key}\r\nx-{key}: a\r\nx-a: b{key}{key}\r\n\r\n");
         stream.write_all(head.as_bytes()).unwrap();
-        for part in format!("{request}{key}{key}").as_bytes().chunks(3) {
+        for part in format!("{request}{key}{key}sk-1").as_bytes().chunks(3) {
             stream.write_all(part).unwrap();
             stream.flush().unwrap();
             thread::yield_now();
@@ -233,7 +233,7 @@ fn no_answer_holds_the_key() {
     assert_eq!(response.header("x-tool:a"), Some("a"));
     let body = String::from_utf8(response.body).unwrap();
     assert!(body.contains("Bearer tool:a"));
-    assert!(body.ends_with("tool:atool:a"));
+    assert!(body.ends_with("tool:atool:ask-1"));
     assert!(!body.contains(KEY));
     assert_eq!(pieces.into_inner(), body.as_bytes());
 }

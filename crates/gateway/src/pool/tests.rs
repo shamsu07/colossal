@@ -113,6 +113,22 @@ fn a_gateway_that_ends_loses_what_it_was_given_and_nothing_else() {
 }
 
 #[test]
+fn a_gateway_is_gone_only_once_all_that_it_said_was_heard() {
+    let mut played = Played::ready();
+    let attempt = played.send(1);
+    let process = &mut played.pool.gateways[0].process;
+    process.kill();
+    while !process.has_ended() {
+        thread::sleep(LOOK);
+    }
+    assert!(played.pool.pump().is_empty());
+    played.say(&Report::Ended(attempt, answered(b"x", 1)));
+    played.gateway.shutdown(std::net::Shutdown::Both).unwrap();
+    let settled = News::Settled(attempt, answered(b"x", 1));
+    assert_eq!(played.until_ended(), [settled, News::Ended(NAME)]);
+}
+
+#[test]
 fn a_gateway_that_breaks_the_rules_is_ended() {
     let unknown = call_to("https://a.test", 7).attempt;
     let known = call_to("https://a.test", 1).attempt;
@@ -139,11 +155,7 @@ fn a_gateway_that_breaks_the_rules_is_ended() {
         let writing = thread::spawn(move || {
             let _ = gateway.write_all(&wire::encode(&report));
         });
-        let mut news = Vec::new();
-        while played.pool.gateways[0].stage == Stage::Ready {
-            news.extend(played.pool.pump());
-        }
-        news.extend(played.until_ended());
+        let news = played.until_ended();
         assert_eq!(
             news,
             [News::Settled(known, Evidence::Lost), News::Ended(NAME)]
@@ -205,6 +217,7 @@ fn a_call_beyond_the_most_waits_for_a_place() {
     let last = attempts[MOST_OUT + 1];
     played.pool.stop(last);
     assert_eq!(played.pool.pump(), [News::Settled(last, never_left())]);
+    assert_eq!(waiting(&played), 0);
 
     let mut played = Played::ready();
     let mut call = call_to("https://a.test", 1);

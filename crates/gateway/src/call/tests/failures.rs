@@ -7,6 +7,9 @@ use colossal_core::testing::Dice;
 
 use super::*;
 
+/// What the calls here have in all. Most fail long before.
+const WHOLE: Duration = Duration::from_secs(10);
+
 /// A provider that says this once it has the request, and then nothing more.
 fn stalling(answer: &'static str) -> Provider {
     Provider::new(move |_, stream| {
@@ -75,8 +78,10 @@ fn a_request_without_a_whole_answer_is_lost() {
         "HTTP/1.1 200 x\r\ncontent-length: 5\r\n\r\nhell",
         "HTTP/1.1 200 x\r\n\r\nno end",
     ] {
+        let began = Instant::now();
         let evidence = make(&call(stalling(answer).address));
         assert_eq!(evidence, Evidence::Lost, "{answer}");
+        assert!(began.elapsed() < WHOLE / 2, "{answer}");
     }
     let deaf = Provider::raw(|_, stream| {
         thread::sleep(Duration::from_secs(2));
@@ -115,8 +120,10 @@ fn a_stopped_call_ends_its_connection_and_is_lost() {
         let mut call = call(provider.address);
         call.patience.silence = Duration::from_mins(1);
         let stop = Stop::default();
+        let began = Instant::now();
         let evidence = caller().make(&call, &stop, |_| stop.stop()).0;
         assert_eq!(evidence, Evidence::Lost, "{head:?}");
+        assert!(began.elapsed() < WHOLE / 2, "{head:?}");
         assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(0));
     }
 }

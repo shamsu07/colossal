@@ -123,8 +123,10 @@ fn a_stopped_call_ends_its_connection() {
     let attempt = call.attempt;
     pool.send(NAME, call);
     assert!(matches!(&*wait(&mut pool), [News::Piece(_)]));
+    let stopped = Instant::now();
     pool.stop(attempt);
     assert_eq!(wait(&mut pool), [News::Settled(attempt, Evidence::Lost)]);
+    assert!(stopped.elapsed() < Duration::from_secs(5));
     ended.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
