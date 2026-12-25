@@ -1,4 +1,4 @@
-//! Worker processes, which run agents' code apart from the node (L1-D7).
+//! Worker processes, which run agents' code apart from the node.
 //!
 //! A node starts workers from the `colossal-worker` program, each for one tenant, and sends each
 //! one step at a time over its stdin and stdout, with no more steps out than there are cores.
@@ -23,13 +23,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{fmt, mem, thread};
 
+use colossal_lock::{Sandbox, lock_down};
 use rustix::event::{self, PollFd, Timespec};
 use rustix::io::Errno;
 
 use crate::agent::{Answer, Event, Job, Response, Status, Template, TenantId};
 use crate::child::Child;
 use crate::record::{Reader, read_frame, write_frame};
-use crate::sandbox::{Sandbox, lock_down};
 use crate::{Error, Result};
 
 #[cfg(test)]

@@ -5,10 +5,10 @@ mod overlap;
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 
+use colossal_log::history;
 use raft::eraftpb::{ConfState, Entry, Message, Snapshot, SnapshotMetadata};
 
 use super::*;
-use crate::journal::history;
 use crate::record::{RequestId, put_bytes, write_frame};
 use crate::testing::COUNTER;
 use crate::{AgentId, Cluster, Partition, Template, TenantId};
@@ -114,6 +114,7 @@ fn install(index: u64) -> Message {
 }
 
 #[test]
+#[expect(clippy::cognitive_complexity, reason = "step 3 replaces this")]
 fn quorum_and_client_traffic_continue_during_a_stalled_sync() {
     let dir = tempfile::tempdir().unwrap();
     let mut nodes = crate::node::tests::elected_nodes(dir.path());
@@ -215,6 +216,7 @@ fn a_sync_error_stops_the_node_without_an_acknowledgement() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn one_backlogged_follower_does_not_block_another_on_the_same_socket() {
     let dir = tempfile::tempdir().unwrap();
     let cluster = Cluster {
@@ -374,7 +376,7 @@ fn a_partition_goes_on_while_its_checkpoint_syncs() {
         let mut through = 0;
         let history = history(&journal, node.cluster.depth, 0, |entry| {
             through = entry.index;
-            Ok(())
+            Ok::<_, Error>(())
         });
         assert_eq!(history.unwrap().gap, None);
         through

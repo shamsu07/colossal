@@ -63,6 +63,7 @@ fn wait_for_state(client: &mut Client, agent: AgentId, key: &str, value: &str) {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_call_whose_answer_is_lost_goes_out_once_and_waits_for_an_operator() {
     // It acts on every call, then hangs up.
     let acted = Arc::new(AtomicUsize::new(0));

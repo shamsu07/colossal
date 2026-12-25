@@ -221,6 +221,7 @@ impl Client {
 
     /// Fails with [`Error::NotServing`] if no leader answers in time, or [`Error::OutcomeUnknown`]
     /// if one may have taken a write without saying so.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     fn request(&mut self, partition: Partition, request: &Request) -> Result<Reply> {
         if self.tls.is_none() {
             require_loopback(&self.cluster.nodes)?;

@@ -34,7 +34,7 @@ the earlier steps and continues from the recorded result, even after a restart.
 > [!IMPORTANT]
 > **Colossal is experimental.** The [changelog](CHANGELOG.md) says what each release does and what
 > is missing. We reserve `1.0.0` for the first production-ready one, and the
-> [roadmap](docs/roadmap.md#before-production) lists what it still needs.
+> [roadmap](docs/roadmap.md#ready-for-production) lists what it still needs.
 
 ## Quickstart
 
@@ -151,7 +151,7 @@ single partition, or run a `Node` and use a `Client` over TCP. External connecti
 
 | Goal | Guide |
 | --- | --- |
-| See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Architecture and design goals](docs/design/architecture.md) |
+| See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Design of 0.2.0](docs/design/kernel.md) · [Boundaries](docs/design/boundaries.md) |
 | Configure a cluster | [Peer identity and tenant access](docs/transport.md) · [Resource limits](docs/limits.md) |
 | Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/semantics.md#offline-replay) |
 | Evaluate performance and failure recovery | [Measurements](docs/measurements.md) · [Linux test procedure](docs/linux-checks.md) |

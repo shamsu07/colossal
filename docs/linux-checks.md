@@ -1,6 +1,6 @@
-# Linux v1 checks
+# Linux checks
 
-The [runner](../scripts/v1-linux.sh) executes on the current host only. Use three
+The [runner](../scripts/linux-checks.sh) executes on the current host only. Use three
 disposable Linux machines with independent durable storage and a private network.
 Use a fourth load host or place the client on node 3 and keep it online throughout
 the crash drill. Use the same placement across trials. Separate IP addresses
@@ -21,7 +21,7 @@ network description below.
 
 ## Supported kernels
 
-v1 supports Linux 6.8 and later on x86-64, with Landlock and seccomp enabled. `landlock` must be in
+Colossal supports Linux 6.8 and later on x86-64, with Landlock and seccomp enabled. `landlock` must be in
 `/sys/kernel/security/lsm`. A worker that can't lock itself down stops its node. The programs in a
 release also need glibc 2.39 or later, as in Ubuntu 24.04 and Debian 13.
 
@@ -49,7 +49,7 @@ export RUN=d0-trial1 DEPTH=0 TENANTS=1
 export COLOSSAL_LOAD_NODES=192.0.2.10:9000,192.0.2.11:9000,192.0.2.12:9000
 export COLOSSAL_TEST_NETWORK='10 GbE on one switch, load client on node 3'
 export COLOSSAL_SEEDS=20
-scripts/v1-linux.sh preflight "$RUN"
+scripts/linux-checks.sh preflight "$RUN"
 ```
 
 Preflight records hostname, boot time, CPU, memory, kernel, filesystem, storage
@@ -70,7 +70,7 @@ foreground. Preserve the same ID, keys, topology and storage for recovery.
 
 ```bash
 export NODE_ID=1 COLOSSAL_NODE_TLS=target/tls/node
-scripts/v1-linux.sh start "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
+scripts/linux-checks.sh start "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
 ```
 
 On the load host, in a shell with the same trial environment, run the following
@@ -79,7 +79,7 @@ timed batches. The harness verifies the sequences, counts and final values.
 
 ```bash
 export COLOSSAL_LOAD_TLS=target/tls/client-1
-scripts/v1-linux.sh load "$RUN" "$DEPTH" "$TENANTS"
+scripts/linux-checks.sh load "$RUN" "$DEPTH" "$TENANTS"
 ```
 
 ## Matrix and sustained load
@@ -98,7 +98,7 @@ reports verified inputs per second and time after the acknowledgements.
 This interval includes reporting, drain, quorum reads and, for the final
 batch, syncing the client's count manifest. For a combined rate, divide
 total timed inputs by total seconds through verification. Compare
-against G3.2 in the design. For separate warm-connection trials, set
+against the [targets](measurements.md#commit-latency). For separate warm-connection trials, set
 `COLOSSAL_LOAD_WARM=1` on the client and label those results.
 
 Events are 10 to 13 bytes. Set `COLOSSAL_LOAD_BYTES` on the client, up to 1048576,
@@ -114,7 +114,7 @@ A steady stream without intervening drains needs one longer batch.
 ```bash
 export COLOSSAL_LOAD_TLS=target/tls/client-1,target/tls/client-2
 export COLOSSAL_LOAD_CLIENTS=64 COLOSSAL_LOAD_SECONDS=60 COLOSSAL_LOAD_ROUNDS=10
-scripts/v1-linux.sh load "$RUN" "$DEPTH" "$TENANTS"
+scripts/linux-checks.sh load "$RUN" "$DEPTH" "$TENANTS"
 ```
 
 ## Memory under load
@@ -166,7 +166,7 @@ for earlier batches and local application. It excludes network round trips,
 request decoding, admission checks and delivery of the reply. Retry hits can
 share an earlier commit. `committed` counts timed receipts, with ambiguous
 outcomes counted separately under `unknown`. The four `le_*us` fields count
-committed receipts at or below each design threshold. Sum each field over the
+committed receipts at or below each target. Sum each field over the
 same windows and nodes before dividing by the total committed count. For
 example, a cloud trial needs at least 50% within 1,500 µs and 99% within 4,000 µs.
 Use this diagnostic alongside the uninstrumented client percentiles. Keep
@@ -186,7 +186,7 @@ Use a separate fresh trial. Keep a timestamped operator log of host identity,
 quorum availability, fault injection, fencing, restart and verification.
 The runner never controls power or replaces a disk.
 
-1. Keep the client's `target/v1-linux/$RUN/client` on storage independent of
+1. Keep the client's `target/linux-checks/$RUN/client` on storage independent of
    the victim. After the final batch the harness syncs a manifest of all 1,000
    counts, including idle agents, before its final quorum verification. Wait for
    `load` to finish and check that `counts` and `counts.sha256` exist. Stop
@@ -198,7 +198,7 @@ The runner never controls power or replaces a disk.
 3. Run the following on the client while the machine is down.
 
    ```bash
-   scripts/v1-linux.sh verify "$RUN" "$DEPTH" "$TENANTS"
+   scripts/linux-checks.sh verify "$RUN" "$DEPTH" "$TENANTS"
    ```
 
 4. Bring back the same machine and disk. Confirm there is no second process
@@ -207,7 +207,7 @@ The runner never controls power or replaces a disk.
    the original trial directory and skip preflight on the recovered node.
 
    ```bash
-   scripts/v1-linux.sh restart "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
+   scripts/linux-checks.sh restart "$RUN" "$NODE_ID" "$DEPTH" "$TENANTS"
    ```
 
    Compare the start and restart boot times in `node-$NODE_ID.log` with the
@@ -225,7 +225,7 @@ does not establish recovery. A successful later verification does not erase
 an earlier timeout. This drill tests recovery with the original disk. Exercise
 [backup restoration](storage.md) separately for permanent disk loss.
 
-Archive each host's logs from `target/v1-linux/$RUN` with the operator timeline.
+Archive each host's logs from `target/linux-checks/$RUN` with the operator timeline.
 Include the client topology, counts, checksums and every verification log.
 Exclude private keys, data directories and sensitive host details from public
 reports. Report all trials, including failures and placement differences.

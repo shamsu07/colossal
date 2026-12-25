@@ -37,6 +37,7 @@ fn openssl(root: &Path, args: &str) {
     );
 }
 
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 pub(super) fn certificates(root: &Path) {
     fs::write(
         root.join("test.cnf"),
@@ -157,6 +158,7 @@ fn only_loopback_can_use_the_unauthenticated_transport() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn authenticated_nodes_restrict_tenants_and_scope_retries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

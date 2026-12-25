@@ -135,6 +135,7 @@ impl Runtime {
     /// further messages for that tenant's agents until there is room for them, so that they
     /// wait instead of bouncing. A sender that holds messages asks for the room every
     /// [`Runtime::resend`].
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub fn deliver(&mut self, mail: Mail) -> Result<()> {
         self.check_serving()?;
         if mail.to() != self.partition {

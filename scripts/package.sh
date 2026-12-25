@@ -26,7 +26,7 @@ cp licenses/Apache-2.0.txt "$licenses"
 # Rust's library is in the programs, and in that agent.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$licenses/rust-library.html"
 
-cargo tree --locked --target "$target" --edges normal --prefix none --format '{p}|{l}' |
+cargo tree --package colossal --locked --target "$target" --edges normal --prefix none --format '{p}|{l}' |
     sed -E 's/ \(\*\)$//; s/ v([^ |]+)[^|]*/-\1/' | sort -u | grep -v '^colossal-' >"$licenses/crates.txt"
 while IFS='|' read -r crate license; do
     cd "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate"

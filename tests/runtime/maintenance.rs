@@ -95,6 +95,7 @@ fn a_backup_keeps_every_store_archive_and_retry_key() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_node_without_its_oldest_history_recovers_but_cannot_replay() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");

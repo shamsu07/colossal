@@ -85,7 +85,7 @@ pub(crate) enum Record {
     Channel(ChannelRecord),
 }
 
-/// Names one input from outside the cluster, so that sending it again takes it once (L4-D6).
+/// Names one input from outside the cluster, so that sending it again takes it once.
 /// Random, so clients need not coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u128);
@@ -290,6 +290,7 @@ impl Batch {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "step 3 replaces this")]
     pub(crate) fn append_refused(
         &mut self,
         from: Partition,

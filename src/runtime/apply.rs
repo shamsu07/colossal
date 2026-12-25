@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::mem;
 
+use colossal_log::Filled;
+
 use super::requests::{Requests, digest_of};
 use super::{Checkpoint, Receipt, Release, Runtime, Usage};
 use crate::agent::{Agent, AgentId, Event, Response, State, Step, envelope};
@@ -21,6 +23,7 @@ impl Runtime {
     /// A deposed leader first discards what it ran ahead of the log, and starts again from its
     /// snapshot. So does a replica whose leader sent a snapshot in place of entries it lacked. A
     /// new leader releases pending calls without responses or reconciliation markers.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn catch_up(&mut self) -> Result<()> {
         let mut committed = self.replica.advance();
         // A peer snapshot replaces the log. Never advance the store past a snapshot that
@@ -97,16 +100,16 @@ impl Runtime {
         self.replica.fill_snapshots(|data| {
             let metadata = record::metadata_len(data)?;
             if metadata > record::MAX_SNAPSHOT {
-                return Err(Error::Busy);
+                return Ok(Filled::TooLarge);
             }
             if self.streaming {
                 data.truncate(metadata);
             } else if metadata == data.len()
                 && !store.each(|id, state| record::append_snapshot_state(data, id, &state))?
             {
-                return Err(Error::Busy);
+                return Ok(Filled::TooLarge);
             }
-            Ok(())
+            Ok::<_, Error>(Filled::Whole)
         })?;
         self.compact()
     }
@@ -165,7 +168,7 @@ impl Runtime {
 
     /// The state as records that rebuild it, without the agents' state, which the store holds,
     /// and without what only a leader knows. The checkpoint adds the retry window, whose size would
-    /// hold up commits here. An open invocation keeps its steps, so it replays as before (L2-D5).
+    /// hold up commits here. An open invocation keeps its steps, so it replays as before.
     /// Agents go in order of id, so that a snapshot of the same state is the same bytes on every
     /// replica.
     fn snapshot(&self) -> Batch {
@@ -253,6 +256,7 @@ impl Runtime {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub(super) fn apply(&mut self, record: Record) {
         match record {
             Record::Binding(id, tenant, revision) => {

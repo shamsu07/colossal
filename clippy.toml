@@ -1,2 +1,8 @@
 # Names the docs use as words, not code. ".." keeps Clippy's own list.
 doc-valid-idents = ["ChaCha20", "TiKV", ".."]
+
+# The limits in CONTRIBUTING.md.
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+cognitive-complexity-threshold = 20
+allow-unwrap-in-tests = true

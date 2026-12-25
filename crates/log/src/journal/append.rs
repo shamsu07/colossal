@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::Result;
 
-pub(crate) struct Append {
+#[derive(Debug)]
+pub struct Append {
     pub(super) path: PathBuf,
     pub(super) at: u64,
     /// Where its frames end. Zeros fill the rest of the last page.
@@ -22,7 +23,7 @@ pub(crate) struct Append {
 
 impl Append {
     /// Returns once the batch is durable. The ones before it may not be.
-    pub(crate) fn write(&mut self) -> Result<()> {
+    pub fn write(&mut self) -> Result<()> {
         let start = Instant::now();
         // Linux reports a failed write once to each open file. Threads that shared one could take
         // each other's failures, and a lost batch would pass for durable.

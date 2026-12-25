@@ -1,7 +1,7 @@
 # Colossal
 
-The design lives in [docs/design/architecture.md](docs/design/architecture.md). We build toward
-it in small, working increments, stage by stage along [docs/roadmap.md](docs/roadmap.md).
+The design lives in [docs/design/kernel.md](docs/design/kernel.md). We build toward it in small,
+working increments, step by step along [docs/roadmap.md](docs/roadmap.md).
 
 How we write code is in CONTRIBUTING.md, imported here. It is the one source of truth: if a rule
 there gets in the way of good work, propose changing the rule rather than breaking it.

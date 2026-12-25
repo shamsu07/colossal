@@ -1,8 +1,9 @@
-use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
 use std::path::Path;
 
+use colossal_log::Write;
+use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
+
 use super::*;
-use crate::journal::Write;
 use crate::node::writer;
 use crate::store::Store;
 use crate::{Cluster, State};
@@ -70,16 +71,8 @@ fn interrupted_streams_never_splice_peers_or_publish_partial_rows() {
     let mut source = Store::open(&dir.path().join("source"), 8, 0, 0, 0).unwrap();
     let state = State::from([("é".into(), "v".repeat(CHUNK * 2))]);
     source.write(31, vec![(AgentId(9), state.clone())]);
-    let mut sender = sender(&mut source);
+    let frames = frames(sender(&mut source));
     let mut receiver = Incoming::default();
-    let mut frames = Vec::new();
-    loop {
-        let (block, done) = sender.next().unwrap();
-        frames.push(block);
-        if done {
-            break;
-        }
-    }
     assert_eq!(frames.len(), 5);
     let receive = |rx: &mut Incoming, id, i: usize| rx.receive(id, &frames[i], &node, None);
     assert!(receive(&mut receiver, 1, 0).unwrap().is_none());
@@ -95,32 +88,18 @@ fn interrupted_streams_never_splice_peers_or_publish_partial_rows() {
     let mut node = node;
     let runtime = node.partitions.get_mut(&partition).unwrap();
     runtime.receive_staged(message, stage).unwrap();
-    assert!(
-        runtime
-            .store()
-            .unwrap()
-            .state(AgentId(9))
-            .unwrap()
-            .is_empty()
-    );
+    let installed = |node: &Node| {
+        let store = node.partitions[&partition].store().unwrap();
+        store.state(AgentId(9)).unwrap()
+    };
     assert!(runtime.take_messages().is_empty(), "ack before durability");
     // A second transfer in the same poll must not replace the pending checkpoint.
-    assert!(
-        receiver
-            .receive(3, &frames[0], &node, None)
-            .unwrap()
-            .is_none()
-    );
+    let second = receiver.receive(3, &frames[0], &node, None);
+    assert!(second.unwrap().is_none());
     assert!(receiver.0.is_none());
+    assert!(installed(&node).is_empty());
     node.propose().unwrap();
-    assert_eq!(
-        node.partitions[&partition]
-            .store()
-            .unwrap()
-            .state(AgentId(9))
-            .unwrap(),
-        state
-    );
+    assert_eq!(installed(&node), state);
     assert!(!node.take_messages().is_empty());
     // A stale snapshot after sync cannot erase already installed rows either.
     let runtime = node.partitions.get_mut(&partition).unwrap();
@@ -133,15 +112,19 @@ fn interrupted_streams_never_splice_peers_or_publish_partial_rows() {
         end(&journal) < CHUNK as u64,
         "the rows are in the store alone"
     );
-    let node = open(dir.path());
-    assert_eq!(
-        node.partitions[&partition]
-            .store()
-            .unwrap()
-            .state(AgentId(9))
-            .unwrap(),
-        state
-    );
+    assert_eq!(installed(&open(dir.path())), state);
+}
+
+/// All that `sender` sends.
+fn frames(mut sender: Outgoing) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    loop {
+        let (block, done) = sender.next().unwrap();
+        frames.push(block);
+        if done {
+            return frames;
+        }
+    }
 }
 
 /// Where the journal's last frame ends, and its zeros begin.

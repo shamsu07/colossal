@@ -6,11 +6,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+use colossal_log::Inspection;
+use colossal_log::archive::{directory, segments};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 
-use crate::journal::Inspection;
-use crate::journal::archive::{directory, segments};
 use crate::node::MAX_DEPTH;
 use crate::{Error, Result, record, store};
 

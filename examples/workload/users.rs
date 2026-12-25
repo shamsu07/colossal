@@ -181,6 +181,7 @@ fn seat(kind: &Kind, speed: f64, client: &mut Client) -> Result<Vec<Vec<Seat>>> 
 }
 
 /// Plays the users of `seats` until it is time to stop, and then waits for the last answers.
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn play(
     kind: &Kind,
     mut client: Client,

@@ -5,7 +5,7 @@
 //! lost, repeated or reordered. `server` is that caller over TCP, and tests drive it over a
 //! simulated network.
 //!
-//! Each partition's group elects its leader as its clock runs (see `replica`), and Raft's
+//! Each partition's group elects its leader as its clock runs (see `colossal_log`), and Raft's
 //! heartbeats repair lost messages. Sending what is unacknowledged again every `RESEND` ticks
 //! repairs lost mail.
 //!
@@ -14,7 +14,7 @@
 //! the nodes they prefer, as Kafka does with preferred replicas.
 //!
 //! The partitions share one journal, so that one sync makes durable what all of them wrote since
-//! the last (L2-D2). [`Node::propose`] syncs, once the caller has handed the node what arrived: the
+//! the last. [`Node::propose`] syncs, once the caller has handed the node what arrived: the
 //! more that arrives between syncs, the more each one carries, as in a group commit.
 
 use std::collections::BTreeMap;
@@ -24,10 +24,10 @@ use std::path::Path;
 use std::time::Instant;
 use std::{fmt, fs, mem};
 
+use colossal_log::{Journal, Next};
 use raft::raw_node::is_local_msg;
 
 use crate::agent::{AgentId, Answer, Call, Job, State, Template, TenantId};
-use crate::journal::{Journal, Next};
 use crate::partition::{Mail, Partition};
 use crate::runtime::Runtime;
 use crate::worker::Room;
@@ -187,6 +187,7 @@ impl Node {
 
     /// Takes `request`, which arrived on `connection`, a number of the caller's that replies to it
     /// go back to.
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     pub fn receive(&mut self, connection: u64, request: Request) -> Result<()> {
         self.check_running()?;
         match request {

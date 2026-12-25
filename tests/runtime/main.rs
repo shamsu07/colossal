@@ -1,5 +1,7 @@
 //! The runtime through its public API, with agents running in real worker processes.
 
+#![expect(clippy::unwrap_used, reason = "tests may unwrap")]
+
 mod admission;
 mod auth;
 mod calls;

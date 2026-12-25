@@ -6,13 +6,13 @@
 //! needs, and tracing any process outside the sandbox. Seccomp denies creating `io_uring` rings,
 //! whose operations would get past seccomp, and acting on another process: signalling it, or
 //! changing its limits or scheduling. It denies a worker every socket, and a gateway all but IP
-//! ones, which keeps it from the host's Unix sockets. The process also asks the kernel for L1-D7's
-//! flushes between trust domains, where the CPU needs them. On macOS, the process starts itself
+//! ones, which keeps it from the host's Unix sockets. The process also asks the kernel to
+//! flush what the CPU remembers when it switches between tenants, where the CPU needs that. On macOS, the process starts itself
 //! again under `sandbox-exec`, with a profile that denies all but starting it, and for a gateway,
 //! connecting out over IP and asking the system's resolver. A process that can't lock down doesn't
 //! run.
 
-use crate::Result;
+use std::io;
 
 /// What a locked-down process may still do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,15 +36,14 @@ const RESOLVER: [&str; 5] = [
 
 /// Locks this process down. Call it before reading any untrusted input.
 #[cfg(target_os = "linux")]
-pub fn lock_down(sandbox: Sandbox) -> Result<()> {
+pub fn lock_down(sandbox: Sandbox) -> io::Result<()> {
     restrict_files(sandbox)?;
     flush_between_trust_domains();
     filter_system_calls(sandbox)
 }
 
 #[cfg(target_os = "linux")]
-fn restrict_files(sandbox: Sandbox) -> Result<()> {
-    use std::io;
+fn restrict_files(sandbox: Sandbox) -> io::Result<()> {
     use std::path::Path;
 
     use landlock::{
@@ -76,7 +75,7 @@ fn flush_between_trust_domains() {
         self, SpeculationFeature as Feature, SpeculationFeatureControl as Control,
     };
 
-    // L1-D7's flushes between trust domains: a branch predictor barrier whenever the kernel
+    // Against reading another tenant's memory by timing: a branch predictor barrier whenever the kernel
     // switches to or from the process, no speculative store bypass, and, where the host allows
     // it, an L1D flush when the process leaves a core. The kernel refuses where the CPU isn't
     // affected or the host has decided for every process, and either is fine.
@@ -95,7 +94,7 @@ fn flush_between_trust_domains() {
 }
 
 #[cfg(target_os = "linux")]
-fn filter_system_calls(sandbox: Sandbox) -> Result<()> {
+fn filter_system_calls(sandbox: Sandbox) -> io::Result<()> {
     use std::collections::BTreeMap;
     use std::{env, io};
 
@@ -154,7 +153,7 @@ fn filter_system_calls(sandbox: Sandbox) -> Result<()> {
 
 /// Locks this process down. Call it before reading any untrusted input.
 #[cfg(target_os = "macos")]
-pub fn lock_down(sandbox: Sandbox) -> Result<()> {
+pub fn lock_down(sandbox: Sandbox) -> io::Result<()> {
     use std::ffi::OsString;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
@@ -200,11 +199,14 @@ pub fn lock_down(sandbox: Sandbox) -> Result<()> {
         .env_clear()
         .env(LOCKED, "1")
         .exec();
-    Err(err.into())
+    Err(err)
 }
 
 /// Locks this process down. Call it before reading any untrusted input.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn lock_down(_: Sandbox) -> Result<()> {
-    Err(crate::Error::Unsupported("sandboxes on this platform"))
+pub fn lock_down(_: Sandbox) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "sandboxes on this platform are not supported yet",
+    ))
 }

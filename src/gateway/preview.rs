@@ -1,4 +1,4 @@
-//! What a call has received of its reply so far, for clients that watch an answer grow (L5-D9). It
+//! What a call has received of its reply so far, for clients that watch an answer grow. It
 //! is neither journaled nor replicated and may never commit, so agents never see it.
 
 use std::io::{self, Read};

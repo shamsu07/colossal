@@ -17,7 +17,7 @@ use super::{BASE, COMPACT, ENTRY, FORMAT, FORMAT_WITHOUT_GAPS, MARK, RESTORE, ST
 use crate::{Error, Result};
 
 /// Where one group's live frames are.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Group {
     /// The last entry the snapshot covers.
     pub(super) covered: u64,
@@ -111,15 +111,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
     let metadata = next_frame(&mut rest)?.ok_or_else(short)?;
     let header = &bytes[..bytes.len() - rest.len()];
     let has_gaps = metadata.starts_with(FORMAT);
-    let metadata = metadata
-        .strip_prefix(FORMAT)
-        .or_else(|| metadata.strip_prefix(FORMAT_WITHOUT_GAPS))
-        .ok_or(Error::Unsupported("older journal formats"))?;
-    let (id, layout) = metadata.split_first_chunk().ok_or_else(short)?;
-    let id = u128::from_le_bytes(*id);
-    if layout.len() < 26 || !(layout.len() - 18).is_multiple_of(8) || layout[1] > 1 {
-        return Err(short());
-    }
+    let (id, layout) = split_metadata(metadata)?;
     let mut marked = false;
     loop {
         let start = bytes.len() - rest.len();
@@ -135,13 +127,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
                 start
             };
             let torn = is_torn(bytes, next, id, marked)?;
-            for (saved, group) in groups.values() {
-                if saved.state.commit > group.covered + group.entries.len() as u64 {
-                    return Err(Error::Corrupt(
-                        "journal: commit beyond the last entry".into(),
-                    ));
-                }
-            }
+            check_commits(&groups)?;
             return Ok(Parsed {
                 id,
                 layout,
@@ -163,40 +149,76 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>> {
         }
         let (id, body) = body.split_first_chunk().ok_or_else(short)?;
         let (saved, group) = groups.entry(u64::from_le_bytes(*id)).or_default();
-        match kind {
-            ENTRY => {
-                let entry: Entry = decode(body)?;
-                group.entry(entry.index, span)?;
-                saved.entries.truncate(group.entries.len() - 1);
-                saved.entries.push(entry);
+        read_back(saved, group, span, kind, body)?;
+    }
+}
+
+/// The journal's id, and the layout that its header binds it to.
+fn split_metadata(metadata: &[u8]) -> Result<(u128, &[u8])> {
+    let metadata = metadata
+        .strip_prefix(FORMAT)
+        .or_else(|| metadata.strip_prefix(FORMAT_WITHOUT_GAPS))
+        .ok_or(Error::Unsupported("older journal formats"))?;
+    let (id, layout) = metadata.split_first_chunk().ok_or_else(short)?;
+    if layout.len() < 26 || !(layout.len() - 18).is_multiple_of(8) || layout[1] > 1 {
+        return Err(short());
+    }
+    Ok((u128::from_le_bytes(*id), layout))
+}
+
+/// Does to a group what writing the frame at `span` did.
+fn read_back(
+    saved: &mut Saved,
+    group: &mut Group,
+    span: Span,
+    kind: u8,
+    body: &[u8],
+) -> Result<()> {
+    match kind {
+        ENTRY => {
+            let entry: Entry = decode(body)?;
+            group.entry(entry.index, span)?;
+            saved.entries.truncate(group.entries.len() - 1);
+            saved.entries.push(entry);
+        }
+        STATE => {
+            saved.state = decode(body)?;
+            group.state = Some(span);
+        }
+        COMPACT | RESTORE | BASE => {
+            let snapshot: Snapshot = decode(body)?;
+            let index = snapshot.get_metadata().index;
+            if index == u64::MAX {
+                return Err(Error::Corrupt("journal: invalid snapshot index".into()));
             }
-            STATE => {
-                saved.state = decode(body)?;
-                group.state = Some(span);
-            }
-            COMPACT | RESTORE | BASE => {
-                let snapshot: Snapshot = decode(body)?;
-                let index = snapshot.get_metadata().index;
-                if index == u64::MAX {
-                    return Err(Error::Corrupt("journal: invalid snapshot index".into()));
+            if kind == COMPACT {
+                let covered = group.compact(index, span)?;
+                saved.entries.drain(..covered);
+            } else {
+                group.restore(index, span);
+                if kind == BASE {
+                    group.minimum = index;
                 }
-                if kind == COMPACT {
-                    let covered = group.compact(index, span)?;
-                    saved.entries.drain(..covered);
-                } else {
-                    group.restore(index, span);
-                    if kind == BASE {
-                        group.minimum = index;
-                    }
-                    saved.entries.clear();
-                }
-                // Older files hold the data of a compaction's snapshot too.
-                saved.stored = kind != RESTORE && snapshot.data.is_empty();
-                saved.snapshot = snapshot;
+                saved.entries.clear();
             }
-            _ => return Err(Error::Corrupt(format!("journal: frame of kind {kind}"))),
+            // Older files hold the data of a compaction's snapshot too.
+            saved.stored = kind != RESTORE && snapshot.data.is_empty();
+            saved.snapshot = snapshot;
+        }
+        _ => return Err(Error::Corrupt(format!("journal: frame of kind {kind}"))),
+    }
+    Ok(())
+}
+
+fn check_commits(groups: &BTreeMap<u64, (Saved, Group)>) -> Result<()> {
+    for (saved, group) in groups.values() {
+        if saved.state.commit > group.covered + group.entries.len() as u64 {
+            return Err(Error::Corrupt(
+                "journal: commit beyond the last entry".into(),
+            ));
         }
     }
+    Ok(())
 }
 
 pub(super) fn short() -> Error {

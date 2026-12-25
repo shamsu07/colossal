@@ -74,108 +74,196 @@ fn recovery_uses_the_durable_log_term_without_committing_the_tail() {
 #[test]
 fn random_faults_never_change_a_committed_entry() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut nodes, mut disks) = (BTreeMap::new(), BTreeMap::new());
-    for id in MEMBERS {
-        let (replica, disk) = open(dir.path(), id, &[]);
-        nodes.insert(id, replica);
-        disks.insert(id, disk);
-    }
-    let mut network = Vec::new();
+    let mut group = Faulty::open(dir.path());
     let seed =
         std::env::var("COLOSSAL_SEED").map_or(0, |value| value.parse().expect("numeric seed"));
     let mut random = ChaCha20Rng::seed_from_u64(seed);
     let mut pick = |n: usize| random.next_u32() as usize % n;
-    let mut committed = Vec::new();
-    let mut leaders = BTreeMap::new();
-    let mut cut = None;
-    let mut stalled = None;
+    for step in 0..3_000 {
+        group.step(step, &mut pick);
+        group.check();
+    }
+    let count = group.committed.len();
+    assert!(count > 10, "seed {seed} committed only {count} entries");
 
-    for step in 0..3_000_u32 {
+    group.settle();
+    group.check();
+    for node in group.nodes.values() {
+        let covered = usize::try_from(node.snapshot().0).unwrap();
+        assert_eq!(after_snapshot(node), group.committed[covered..]);
+    }
+}
+
+/// Starts a fault at node `id`, or ends the one there is.
+fn toggle(fault: &mut Option<u64>, id: u64) {
+    *fault = if fault.is_some() { None } else { Some(id) };
+}
+
+/// Three nodes that crash and stall, on a network that loses, repeats and reorders messages.
+struct Faulty<'a> {
+    dir: &'a Path,
+    nodes: Nodes,
+    disks: Disks,
+    network: Vec<Message>,
+    committed: Vec<Entry>,
+    /// Who led each term.
+    leaders: BTreeMap<u64, u64>,
+    /// The node cut off from the others.
+    cut: Option<u64>,
+    /// The node whose disk stalls, so that what it writes meanwhile isn't durable.
+    stalled: Option<u64>,
+}
+
+impl<'a> Faulty<'a> {
+    fn open(dir: &'a Path) -> Self {
+        let mut group = Self {
+            dir,
+            nodes: Nodes::new(),
+            disks: Disks::new(),
+            network: Vec::new(),
+            committed: Vec::new(),
+            leaders: BTreeMap::new(),
+            cut: None,
+            stalled: None,
+        };
+        for id in MEMBERS {
+            group.start(id);
+        }
+        group
+    }
+
+    /// Starts a node from its journal, without what it hadn't written.
+    fn start(&mut self, id: u64) {
+        self.disks.remove(&id);
+        let (replica, disk) = open(self.dir, id, &self.committed);
+        self.nodes.insert(id, replica);
+        self.disks.insert(id, disk);
+    }
+
+    fn step(&mut self, step: u32, pick: &mut impl FnMut(usize) -> usize) {
         let id = MEMBERS[pick(3)];
-        let node = nodes.get_mut(&id).unwrap();
+        let node = self.nodes.get_mut(&id).unwrap();
         match pick(40) {
             0 => node.campaign().unwrap(),
             1 => node.tick(),
             2..=7 if node.is_leader() => {
                 node.propose(step.to_le_bytes().to_vec()).unwrap();
             }
-            // The node crashes, losing what it hadn't written, and restarts from its journal.
-            8 => {
-                disks.remove(&id);
-                let (replica, disk) = open(dir.path(), id, &committed);
-                nodes.insert(id, replica);
-                disks.insert(id, disk);
-            }
+            8 => self.start(id),
             // The node snapshots what it has applied, and trims its log behind it.
             9 if node.applied() > node.snapshot().0 => {
                 let applied = node.applied();
-                let state = built(&committed[..usize::try_from(applied).unwrap()]);
+                let state = built(&self.committed[..usize::try_from(applied).unwrap()]);
                 node.cover(applied);
                 node.compact(applied, state).unwrap();
             }
-            // A node is cut off from the others for a while, or rejoins them.
-            10 => cut = if cut.is_some() { None } else { Some(id) },
-            // A node's disk stalls for a while, and what it writes meanwhile isn't durable.
-            11 => stalled = if stalled.is_some() { None } else { Some(id) },
-            // Messages arrive in any order. Some are lost, and some arrive twice.
-            _ if !network.is_empty() => {
-                let message: Message = network.swap_remove(pick(network.len()));
-                if pick(10) == 0 {
-                    network.push(message.clone());
-                }
-                let reachable = ![message.from, message.to].contains(&cut.unwrap_or(0));
-                if reachable && pick(10) != 0 {
-                    nodes
-                        .get_mut(&message.to)
-                        .unwrap()
-                        .receive(message)
-                        .unwrap();
-                }
-            }
+            10 => toggle(&mut self.cut, id),
+            11 => toggle(&mut self.stalled, id),
+            _ if !self.network.is_empty() => self.deliver_one(pick),
             _ => {}
         }
-        advance(&mut nodes, &mut disks, &mut network, stalled);
-        check(&nodes, &disks, &mut committed, &mut leaders);
+        advance(
+            &mut self.nodes,
+            &mut self.disks,
+            &mut self.network,
+            self.stalled,
+        );
     }
-    assert!(
-        committed.len() > 10,
-        "seed {seed} committed only {} entries",
-        committed.len()
-    );
 
-    // Once the faults stop, the clocks run until a node leads the latest term, and it brings
-    // every node up to date.
-    let latest_leader = |nodes: &BTreeMap<u64, Replica>| {
-        let latest = nodes.values().map(Replica::term).max();
-        let leader = nodes.iter().find(|(_, node)| node.is_leader());
-        leader
-            .filter(|(_, node)| Some(node.term()) == latest)
-            .map(|(&id, _)| id)
-    };
-    let mut ticks = 0;
-    let leader = loop {
-        if let Some(leader) = latest_leader(&nodes) {
-            break leader;
+    /// Messages arrive in any order. Some are lost, and some arrive twice.
+    fn deliver_one(&mut self, pick: &mut impl FnMut(usize) -> usize) {
+        let message = self.network.swap_remove(pick(self.network.len()));
+        if pick(10) == 0 {
+            self.network.push(message.clone());
         }
-        ticks += 1;
-        assert!(ticks < 1_000, "no leader after {ticks} ticks");
-        for node in nodes.values_mut() {
-            node.tick();
+        let reachable = ![message.from, message.to].contains(&self.cut.unwrap_or(0));
+        if reachable && pick(10) != 0 {
+            let node = self.nodes.get_mut(&message.to).unwrap();
+            node.receive(message).unwrap();
         }
-        deliver_all(&mut nodes, &mut disks, &mut network);
-    };
-    let proposer = nodes.get_mut(&leader).unwrap();
-    proposer.propose(b"last".to_vec()).unwrap();
-    deliver_all(&mut nodes, &mut disks, &mut network);
-    // A follower that lost what the leader last sent it waits for a heartbeat.
-    for _ in 0..10 {
-        nodes.get_mut(&leader).unwrap().tick();
-        deliver_all(&mut nodes, &mut disks, &mut network);
     }
-    check(&nodes, &disks, &mut committed, &mut leaders);
-    for node in nodes.values() {
-        let covered = usize::try_from(node.snapshot().0).unwrap();
-        assert_eq!(after_snapshot(node), committed[covered..]);
+
+    /// Once the faults stop, the clocks run until a node leads the latest term, and it brings
+    /// every node up to date.
+    fn settle(&mut self) {
+        let mut ticks = 0;
+        let leader = loop {
+            if let Some(leader) = self.latest_leader() {
+                break leader;
+            }
+            ticks += 1;
+            assert!(ticks < 1_000, "no leader after {ticks} ticks");
+            for node in self.nodes.values_mut() {
+                node.tick();
+            }
+            self.deliver_all();
+        };
+        let proposer = self.nodes.get_mut(&leader).unwrap();
+        proposer.propose(b"last".to_vec()).unwrap();
+        self.deliver_all();
+        // A follower that lost what the leader last sent it waits for a heartbeat.
+        for _ in 0..10 {
+            self.nodes.get_mut(&leader).unwrap().tick();
+            self.deliver_all();
+        }
+    }
+
+    fn latest_leader(&self) -> Option<u64> {
+        let latest = self.nodes.values().map(Replica::term).max();
+        let mut nodes = self.nodes.iter();
+        let (&id, leader) = nodes.find(|(_, node)| node.is_leader())?;
+        (Some(leader.term()) == latest).then_some(id)
+    }
+
+    fn deliver_all(&mut self) {
+        advance(&mut self.nodes, &mut self.disks, &mut self.network, None);
+        while let Some(message) = self.network.pop() {
+            let node = self.nodes.get_mut(&message.to).unwrap();
+            node.receive(message).unwrap();
+            advance(&mut self.nodes, &mut self.disks, &mut self.network, None);
+        }
+    }
+
+    /// Raft's safety rules: one leader per term, agreement on every committed entry, and a
+    /// majority holding each one on disk, in its log or in a snapshot of what it built.
+    fn check(&mut self) {
+        let committed = &mut self.committed;
+        for (&id, node) in &self.nodes {
+            let raft = &node.node.raft;
+            if node.is_leader() {
+                let term = raft.term;
+                assert_eq!(
+                    *self.leaders.entry(term).or_insert(id),
+                    id,
+                    "two leaders in {term}"
+                );
+            }
+            let (covered, state) = node.snapshot();
+            let covered = usize::try_from(covered).unwrap();
+            assert!(
+                covered <= committed.len(),
+                "node {id} snapshots the unknown"
+            );
+            assert_eq!(state, built(&committed[..covered]), "node {id}'s snapshot");
+            let log = after_snapshot(node);
+            let commit = usize::try_from(node.commit_index()).unwrap();
+            let known = &log[..commit - covered];
+            let shared = commit.min(committed.len());
+            let disagrees = known[..shared - covered] != committed[covered..shared];
+            assert!(!disagrees, "node {id} disagrees");
+            if commit > committed.len() {
+                committed.extend_from_slice(&known[committed.len() - covered..]);
+            }
+        }
+        for (i, entry) in committed.iter().enumerate() {
+            let holders = self.disks.values().filter(
+                |Disk {
+                     log: (covered, log),
+                     ..
+                 }| { i < *covered || log.get(i - covered) == Some(entry) },
+            );
+            assert!(holders.count() >= 2, "entry {} is on too few disks", i + 1);
+        }
     }
 }
 
@@ -226,6 +314,45 @@ fn a_leader_keeps_what_a_follower_needs_after_its_snapshot() {
             assert_eq!(leader.node.store().freed.0, leader.applied() - 3);
         }
     }
+}
+
+#[test]
+fn a_snapshot_too_large_to_send_stays_here_and_is_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut nodes, mut disks) = elected(dir.path());
+    let mut follower = nodes.remove(&3).unwrap();
+    compact(&mut nodes, &mut disks, 2);
+    let mut leader = nodes.remove(&1).unwrap();
+    // Returns how many snapshots there were to fill, and how many of them went out.
+    let mut offer = |filled| {
+        let (mut offered, mut sent) = (0, 0);
+        for _ in 0..5 {
+            leader.tick();
+            leader.advance();
+            let fill = |_: &mut Vec<u8>| {
+                offered += 1;
+                Ok::<_, Error>(filled)
+            };
+            leader.fill_snapshots(fill).unwrap();
+            for message in leader.take_messages(false) {
+                if message.msg_type() == MessageType::MsgSnapshot {
+                    sent += 1;
+                } else if message.to == 3 {
+                    follower.receive(message).unwrap();
+                }
+            }
+            follower.advance();
+            for answer in follower.take_messages(false) {
+                leader.receive(answer).unwrap();
+            }
+        }
+        (offered, sent)
+    };
+    let (offered, sent) = offer(Filled::TooLarge);
+    assert!(offered > 1, "offered {offered} times");
+    assert_eq!(sent, 0);
+    let (offered, sent) = offer(Filled::Whole);
+    assert!(sent > 0 && sent == offered, "sent {sent} of {offered}");
 }
 
 #[test]
@@ -332,12 +459,7 @@ fn after_snapshot(node: &Replica) -> Vec<Entry> {
 }
 
 /// Advances every node, and persists what each wrote, except node `stalled`.
-fn advance(
-    nodes: &mut BTreeMap<u64, Replica>,
-    disks: &mut BTreeMap<u64, Disk>,
-    network: &mut Vec<Message>,
-    stalled: Option<u64>,
-) {
+fn advance(nodes: &mut Nodes, disks: &mut Disks, network: &mut Vec<Message>, stalled: Option<u64>) {
     for (id, node) in nodes.iter_mut() {
         node.advance();
         let writes = if stalled == Some(*id) {
@@ -354,69 +476,8 @@ fn advance(
             node.persisted();
             node.advance();
         }
-        node.fill_snapshots(|_| Ok(())).unwrap();
-        network.extend(node.take_messages(false));
-    }
-}
-
-fn deliver_all(
-    nodes: &mut BTreeMap<u64, Replica>,
-    disks: &mut BTreeMap<u64, Disk>,
-    network: &mut Vec<Message>,
-) {
-    advance(nodes, disks, network, None);
-    while let Some(message) = network.pop() {
-        nodes
-            .get_mut(&message.to)
-            .unwrap()
-            .receive(message)
+        node.fill_snapshots(|_| Ok::<_, Error>(Filled::Whole))
             .unwrap();
-        advance(nodes, disks, network, None);
-    }
-}
-
-/// Raft's safety rules: one leader per term, agreement on every committed entry, and a
-/// majority holding each one on disk, in its log or in a snapshot of what it built.
-fn check(
-    nodes: &BTreeMap<u64, Replica>,
-    disks: &BTreeMap<u64, Disk>,
-    committed: &mut Vec<Entry>,
-    leaders: &mut BTreeMap<u64, u64>,
-) {
-    for (&id, node) in nodes {
-        let raft = &node.node.raft;
-        if node.is_leader() {
-            let term = raft.term;
-            assert_eq!(
-                *leaders.entry(term).or_insert(id),
-                id,
-                "two leaders in {term}"
-            );
-        }
-        let (covered, state) = node.snapshot();
-        let covered = usize::try_from(covered).unwrap();
-        assert!(
-            covered <= committed.len(),
-            "node {id} snapshots the unknown"
-        );
-        assert_eq!(state, built(&committed[..covered]), "node {id}'s snapshot");
-        let log = after_snapshot(node);
-        let commit = usize::try_from(node.commit_index()).unwrap();
-        let known = &log[..commit - covered];
-        let shared = commit.min(committed.len());
-        let disagrees = known[..shared - covered] != committed[covered..shared];
-        assert!(!disagrees, "node {id} disagrees");
-        if commit > committed.len() {
-            committed.extend_from_slice(&known[committed.len() - covered..]);
-        }
-    }
-    for (i, entry) in committed.iter().enumerate() {
-        let holders = disks.values().filter(
-            |Disk {
-                 log: (covered, log),
-                 ..
-             }| { i < *covered || log.get(i - covered) == Some(entry) },
-        );
-        assert!(holders.count() >= 2, "entry {} is on too few disks", i + 1);
+        network.extend(node.take_messages(false));
     }
 }

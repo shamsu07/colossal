@@ -111,6 +111,7 @@ struct Client {
 }
 
 impl Simulation {
+    #[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
     fn new(seed: u64) -> Self {
         let mut random = ChaCha20Rng::seed_from_u64(seed);
         let faults = Faults {

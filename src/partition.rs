@@ -1,4 +1,4 @@
-//! How agents are spread over Raft groups (L3), and what the groups send each other. No I/O.
+//! How agents are spread over Raft groups, and what the groups send each other. No I/O.
 //!
 //! An agent's partition is the top bits of a fixed hash of its id, so every node places it alike.
 

@@ -8,7 +8,7 @@ use crate::agent::{Job, TenantId};
 
 /// The next step comes from the tenant that has used the least core time.
 //
-// L6-D5 asks for deficit round-robin, which needs a step's cost before it runs. A step's cost is
+// Deficit round-robin needs a step's cost before it runs. A step's cost is
 // known only once it answers, so this is start-time fair queuing (Goyal, Vin and Cheng, 1996),
 // which charges afterwards and is as fair. Linux's CFS orders tasks the same way, and
 // CockroachDB's admission queues order tenants by what they have used.

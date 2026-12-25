@@ -13,7 +13,8 @@ use crate::{Error, Result};
 /// How many zeros go to the disk at once. More would hold up the commits beside them for longer.
 const PIECE: usize = 256 << 10;
 
-pub(crate) struct Next {
+#[derive(Debug)]
+pub struct Next {
     pub(super) path: PathBuf,
     /// Opened by the first piece.
     pub(super) file: Option<Locked>,
@@ -30,7 +31,7 @@ impl Next {
     }
 
     /// Writes and syncs one more piece. Nothing that a crash left in the file outlives the first.
-    pub(crate) fn extend(&mut self) -> Result<()> {
+    pub fn extend(&mut self) -> Result<()> {
         let file = match &mut self.file {
             Some(file) => file,
             file => file.insert(create(&self.path)?),
@@ -39,7 +40,7 @@ impl Next {
         Ok(())
     }
 
-    pub(crate) fn is_ready(&self) -> bool {
+    pub fn is_ready(&self) -> bool {
         self.len >= MIN_REWRITE
     }
 }

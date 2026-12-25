@@ -225,7 +225,7 @@ fn a_step_journals_its_event_once() {
     runtime.send(AgentId(1), &event).unwrap();
     amount_call(&mut runtime, AgentId(1));
 
-    // G2.1 applies to the bytes the step appends, excluding file creation and the election.
+    // Only the bytes the step appends count, not file creation and the election.
     let bytes = fs::metadata(&path).unwrap().len() - before;
     let budget = event.len() + b"amount".len() + 256;
     assert!(bytes <= budget as u64, "{bytes} bytes");

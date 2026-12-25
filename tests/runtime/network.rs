@@ -35,6 +35,7 @@ fn exchange(nodes: &mut BTreeMap<u64, Node>, drop_appends: bool) {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_read_needs_a_fresh_quorum_and_excludes_speculative_writes() {
     let dir = tempfile::tempdir().unwrap();
     let agent = AgentId(1);
@@ -156,6 +157,7 @@ fn multiblock_snapshot(cold: bool) {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn restoring_all_voters_preserves_authenticated_retries_and_mail() {
     let relay = AgentId(1);
     let counter = elsewhere(relay);

@@ -1,24 +1,25 @@
 //! Running a partition's history again, offline, to check that each step it journaled reproduces
-//! bit-exactly (L7-D1, G7.2).
+//! bit-exactly.
 //!
 //! An agent's state at the start of an invocation is a pure function of the log, so a step needs
 //! nothing beyond its agent's code that the history doesn't hold. Replay applies the history from
 //! its first entry, as a follower applies the log, and runs each step again in a worker: from the
 //! same state, event, earlier steps, time and seed, on the same fuel. Its outcome, held to the
-//! same rules, must be the one journaled. A step that differs is reported, not fatal (L7-D1): it
-//! points at an agent that isn't deterministic, an engine that changed, or a fault (L2-D3).
+//! same rules, must be the one journaled. A step that differs is reported, not fatal: it
+//! points at an agent that isn't deterministic, an engine that changed, or a fault.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use colossal_log::history;
+
 use super::Usage;
 use super::apply::apply;
 use super::requests::{Requests, digest_of};
 use crate::agent::{
-    Agent, AgentId, CallId, Event, Output, Response, State, Status, Template, TenantId,
+    Agent, AgentId, CallId, Event, Output, Ran, Response, State, Status, Template, TenantId,
 };
-use crate::journal;
 use crate::partition::Partition;
 use crate::record::{self, AgentRecord, Record, Settled};
 use crate::worker::Workers;
@@ -102,92 +103,155 @@ pub fn replay(
         let agent = Agent::new(*id, *tenant, template.clone());
         (*id, (agent, State::new()))
     });
-    let mut agents: HashMap<_, _> = agents.collect();
-    let mut requests = Requests::default();
-    // Only admission needs these.
-    let (mut backlog, mut usage) = (0, Usage::default());
-    let mut replay = Replay::default();
-    let mut bindings = HashMap::new();
-    let history = journal::history(path, partition.depth, partition.prefix, |entry| {
+    let mut replayer = Replayer {
+        agents: agents.collect(),
+        bindings: HashMap::new(),
+        requests: Requests::default(),
+        backlog: 0,
+        usage: Usage::default(),
+        workers,
+        found: Replay::default(),
+    };
+    let history = history(path, partition.depth, partition.prefix, |entry| {
         for record in record::decode(&entry.data)? {
-            let (id, record) = match record {
-                Record::Agent(id, record) => (id, record),
-                Record::Binding(id, tenant, revision) => {
-                    bindings.insert(id, (tenant, revision));
-                    continue;
-                }
-                Record::Received { agent, event, .. } => (agent, AgentRecord::Event(event)),
-                Record::Input {
-                    request,
-                    agent,
-                    event,
-                } => {
-                    if !requests.take(request, digest_of(agent, &event), None) {
-                        continue;
-                    }
-                    (agent, AgentRecord::Event(Event::Message(event)))
-                }
-                Record::Request {
-                    request,
-                    digest,
-                    handle,
-                } => {
-                    requests.take(request, digest, handle);
-                    continue;
-                }
-                Record::Sent { .. }
-                | Record::Refused { .. }
-                | Record::Acked { .. }
-                | Record::Channel(_) => continue,
-            };
-            let Some((agent, state)) = agents.get_mut(&id) else {
-                continue;
-            };
-            if let AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) = &record {
-                let idle =
-                    || Error::Corrupt(format!("journal: entry {} runs an idle agent", entry.index));
-                let step = agent.restore(ran.clone()).ok_or_else(idle)?;
-                let job = agent.redo(&step, state.clone()).ok_or_else(idle)?;
-                let replayed = if bindings.get(&id) == Some(&agent.binding()) {
-                    replay.steps += 1;
-                    match workers.run(job) {
-                        Ok(answer) => Some(agent.judge(answer)),
-                        Err(Error::Diverged(_)) => None,
-                        Err(err) => return Err(err),
-                    }
-                } else {
-                    None
-                };
-                if replayed.as_ref().is_none_or(|(status, outputs)| {
-                    (*status, outputs) != (step.status, &step.outputs)
-                }) {
-                    replay.diverged.push(Divergence {
-                        agent: id,
-                        index: entry.index,
-                        journaled: (step.status, step.outputs),
-                        replayed,
-                    });
-                }
+            if let Some((id, record)) = replayer.address(record) {
+                replayer.apply(entry.index, id, record)?;
             }
-            if let AgentRecord::Settled(Settled { by, time, response }) = &record
-                && let Some(call) = agent.open_call()
-            {
-                replay.settled.push(Settlement {
-                    agent: id,
-                    index: entry.index,
-                    call,
-                    by: *by,
-                    time: *time,
-                    response: response.clone(),
-                });
-            }
-            state.extend(apply(agent, record, &mut backlog, &mut usage));
         }
-        replay.entries += 1;
-        Ok(())
+        replayer.found.entries += 1;
+        Ok::<_, Error>(())
     })?;
-    replay.gap = history.gap;
-    replay.committed = history.committed;
-    replay.last = history.last;
-    Ok(replay)
+    Ok(Replay {
+        gap: history.gap,
+        committed: history.committed,
+        last: history.last,
+        ..replayer.found
+    })
+}
+
+/// The agents as the history so far left them.
+struct Replayer<'a> {
+    agents: HashMap<AgentId, (Agent, State)>,
+    /// Whose code each agent runs, and which revision of it.
+    bindings: HashMap<AgentId, (TenantId, [u8; 32])>,
+    requests: Requests,
+    /// Only admission needs these two.
+    backlog: usize,
+    usage: Usage,
+    workers: &'a mut Workers,
+    found: Replay,
+}
+
+impl Replayer<'_> {
+    /// The agent that a record is about and what happens to it, if anything does.
+    fn address(&mut self, record: Record) -> Option<(AgentId, AgentRecord)> {
+        match record {
+            Record::Agent(id, record) => Some((id, record)),
+            Record::Binding(id, tenant, revision) => {
+                self.bindings.insert(id, (tenant, revision));
+                None
+            }
+            Record::Received { agent, event, .. } => Some((agent, AgentRecord::Event(event))),
+            Record::Input {
+                request,
+                agent,
+                event,
+            } => {
+                let is_new = self.requests.take(request, digest_of(agent, &event), None);
+                is_new.then_some((agent, AgentRecord::Event(Event::Message(event))))
+            }
+            Record::Request {
+                request,
+                digest,
+                handle,
+            } => {
+                self.requests.take(request, digest, handle);
+                None
+            }
+            Record::Sent { .. }
+            | Record::Refused { .. }
+            | Record::Acked { .. }
+            | Record::Channel(_) => None,
+        }
+    }
+
+    /// Applies what entry `index` holds for agent `id`, and first runs a step again.
+    fn apply(&mut self, index: u64, id: AgentId, record: AgentRecord) -> Result<()> {
+        if let AgentRecord::Ran(ran) | AgentRecord::Rejected(ran) = &record {
+            self.run_again(index, id, ran)?;
+        }
+        let Some((agent, state)) = self.agents.get_mut(&id) else {
+            return Ok(());
+        };
+        if let AgentRecord::Settled(Settled { by, time, response }) = &record
+            && let Some(call) = agent.open_call()
+        {
+            self.found.settled.push(Settlement {
+                agent: id,
+                index,
+                call,
+                by: *by,
+                time: *time,
+                response: response.clone(),
+            });
+        }
+        state.extend(apply(agent, record, &mut self.backlog, &mut self.usage));
+        Ok(())
+    }
+
+    fn run_again(&mut self, index: u64, id: AgentId, ran: &Ran) -> Result<()> {
+        let Some((agent, state)) = self.agents.get(&id) else {
+            return Ok(());
+        };
+        let idle = || Error::Corrupt(format!("journal: entry {index} runs an idle agent"));
+        let step = agent.restore(ran.clone()).ok_or_else(idle)?;
+        let job = agent.redo(&step, state.clone()).ok_or_else(idle)?;
+        let mut replayed = None;
+        if self.bindings.get(&id) == Some(&agent.binding()) {
+            self.found.steps += 1;
+            match self.workers.run(job) {
+                Ok(answer) => replayed = Some(agent.judge(answer)),
+                Err(Error::Diverged(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        let journaled = (step.status, step.outputs);
+        if replayed.as_ref() != Some(&journaled) {
+            self.found.diverged.push(Divergence {
+                agent: id,
+                index,
+                journaled,
+                replayed,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::RequestId;
+
+    #[test]
+    fn an_input_that_was_journaled_twice_happens_once() {
+        let mut workers = Workers::new(Path::new("never started"));
+        let mut replayer = Replayer {
+            agents: HashMap::new(),
+            bindings: HashMap::new(),
+            requests: Requests::default(),
+            backlog: 0,
+            usage: Usage::default(),
+            workers: &mut workers,
+            found: Replay::default(),
+        };
+        let input = |request| Record::Input {
+            request: RequestId(request),
+            agent: AgentId(1),
+            event: b"increment".to_vec(),
+        };
+        assert!(replayer.address(input(1)).is_some());
+        assert!(replayer.address(input(1)).is_none());
+        assert!(replayer.address(input(2)).is_some());
+    }
 }

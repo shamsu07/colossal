@@ -28,6 +28,7 @@ fn watch(client: &mut Client, agent: AgentId, stream: u64, from: u64) -> Preview
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "step 3 replaces this")]
 fn a_client_watches_a_reply_arrive_and_start_over() {
     let (quiet, watched) = (AgentId(1), AgentId(2));
     let program = asker();

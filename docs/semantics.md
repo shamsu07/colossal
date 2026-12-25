@@ -1,8 +1,8 @@
 # How a cluster behaves
 
 What an operator or a client's author can rely on: when a send is durable, what a retry does, what
-an external call promises, and how a node recovers. The [architecture](design/architecture.md) says
-why, and the [limits](limits.md) give the budgets.
+an external call promises, and how a node recovers. The [limits](limits.md) give
+the budgets, and the [design](design/kernel.md) says what the next release changes.
 
 ## Partitions and delivery
 
