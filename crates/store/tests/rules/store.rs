@@ -228,8 +228,14 @@ fn a_store_that_missed_something_takes_no_more_records() {
     apply(&mut store, &entries[..30]);
     checkpoint(&mut store).unwrap();
     drop(store);
-    // It has nothing in its cache yet.
-    let mut store = open(&disk, RecordNumber(0), &entries).unwrap();
+    let log = Log {
+        id: 7,
+        trimmed: RecordNumber(0),
+        last: last(&entries),
+    };
+    // Without a cache it has to read from the disk.
+    let memory = Memory { cache: 0, ..PLENTY };
+    let mut store = Store::open_simulated(&disk, log, memory).unwrap();
     disk.cut_power_after(disk.operations());
     let mut rest = entries[30..59].iter();
     assert!(rest.any(|entry| store.apply(entry.clone()).is_err()));

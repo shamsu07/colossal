@@ -29,7 +29,7 @@ pub struct Log {
 pub struct Memory {
     /// For what changed since the last checkpoint, and in the one under way.
     pub changes: usize,
-    /// For pages of the file.
+    /// For pages of the file, and as much again while a copy comes in.
     pub cache: usize,
 }
 
