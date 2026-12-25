@@ -9,6 +9,7 @@ use crate::call::Wait;
 use crate::changes::Changes;
 use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, TurnNumber};
 use crate::limits;
+use crate::receipt::Fate;
 use crate::rows::{Key, Part, Rows, read, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
@@ -32,6 +33,12 @@ impl Changes<'_> {
         for (effect, _) in waits {
             self.drop_wait(CallName { agent, effect })?;
         }
+        if let Stage::Open(_) = head.stage {
+            let requests = self.requests_of(agent, head.turn)?;
+            self.settle_requests(&requests, Fate::PutAside)?;
+            self.close_turn(agent)?;
+        }
+        self.give_up(agent, 0)?;
         for helper in self.helpers(agent)? {
             self.delete(&Key::Agent(agent, Part::Helper(helper)))?;
             self.write(Key::Task(Task::Wake(self.now, Due::End(helper))), ())?;

@@ -8,7 +8,7 @@ use colossal_core::{
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    HOME, ROOM, Script, TOP, booker, call, picky, racer, talker, thinker,
+    HOME, ROOM, Script, TOP, booker, call, done, picky, racer, talker, thinker,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.

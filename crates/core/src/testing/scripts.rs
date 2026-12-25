@@ -18,6 +18,14 @@ pub const ROOM: BoundaryId = BoundaryId(3);
 
 const MINUTE: u64 = 60_000;
 
+/// Ends the turn with these effects, and a reply that tells how many there are.
+pub fn done(effects: Vec<Effect>) -> StepResult {
+    StepResult::Done {
+        reply: format!("done with {}", effects.len()).into_bytes(),
+        effects,
+    }
+}
+
 pub fn call(tag: &str, sending: Sending, now: Time) -> Effect {
     Effect::Call {
         tag: tag.into(),
@@ -83,7 +91,7 @@ fn one_call(inputs: &[Input], sending: Sending) -> StepResult {
         effects.push(call("it", sending, input.given.time));
         return StepResult::Open(effects);
     }
-    StepResult::Done(effects)
+    done(effects)
 }
 
 /// Asks two at once, takes the first answer and cancels the other. Then it leaves a timer behind,
@@ -93,7 +101,7 @@ pub fn racer(inputs: &[Input]) -> StepResult {
     let mut effects = seen(input);
     note_ends(input, &mut effects);
     if !is_asked(&inputs[0]) {
-        return StepResult::Done(effects);
+        return done(effects);
     }
     if inputs.len() == 1 {
         effects.push(call("quick", Sending::Repeat, input.given.time));
@@ -105,7 +113,7 @@ pub fn racer(inputs: &[Input]) -> StepResult {
         tag: "later".into(),
         at: Time(input.given.time.0 + MINUTE),
     });
-    StepResult::Done(effects)
+    done(effects)
 }
 
 /// Agent 1 asks agent 2 and waits for its reply inside the turn. Agent 2 replies.
@@ -121,11 +129,11 @@ pub fn talker(inputs: &[Input]) -> StepResult {
             to: AgentId(1),
             text: format!("reply {}", input.turn.0).into_bytes(),
         });
-        return StepResult::Done(effects);
+        return done(effects);
     }
     let from_outside = inputs[0].events.iter().any(|event| {
         matches!(event, Event::Message(message)
-            if matches!(message.from, crate::Sender::Outside(_)))
+            if matches!(message.from, crate::Origin::Outside(..)))
     });
     if inputs.len() == 1 && from_outside {
         effects.push(Effect::Send {
@@ -142,7 +150,7 @@ pub fn talker(inputs: &[Input]) -> StepResult {
         name: "answered".into(),
         value: received.to_string().into_bytes(),
     });
-    StepResult::Done(effects)
+    done(effects)
 }
 
 /// Fails on any message that says so.
@@ -154,5 +162,5 @@ pub fn picky(inputs: &[Input]) -> StepResult {
     if effects.iter().any(is_bad) {
         return StepResult::Failed("a bad message".to_owned());
     }
-    StepResult::Done(effects)
+    done(effects)
 }

@@ -10,8 +10,10 @@ use std::mem;
 use std::ops::Range;
 
 use crate::agent::Agent;
+use crate::apply::Applied;
 use crate::boundary::Boundary;
 use crate::ids::{AgentRef, RecordNumber, Time};
+use crate::receipt::Fate;
 use crate::rows::{Key, Part, Row, Rows, merge, read, read_known};
 use crate::state;
 use crate::task::Task;
@@ -58,20 +60,22 @@ impl<'a> Changes<'a> {
         Ok(changes)
     }
 
-    /// What to write, and which tasks are among it.
-    pub(crate) fn finish(mut self) -> io::Result<(Written, Vec<Task>)> {
+    /// What to write, and what the leader has to know of it.
+    pub(crate) fn finish(mut self) -> io::Result<(Written, Applied)> {
         self.count_bytes()?;
-        let tasks = self.written.iter().filter_map(|(key, row)| {
-            if let Key::Task(task) = key
-                && row.is_some()
-            {
-                Some(task.clone())
-            } else {
-                None
+        let mut applied = Applied::default();
+        for (key, row) in &self.written {
+            match (key, row) {
+                (Key::Task(task), Some(_)) => applied.tasks.push(task.clone()),
+                (Key::Request(caller, id), Some(Row::Receipt(receipt)))
+                    if receipt.fate != Fate::Waiting =>
+                {
+                    applied.settled.push((*caller, *id));
+                }
+                _ => {}
             }
-        });
-        let tasks = tasks.collect();
-        Ok((self.written, tasks))
+        }
+        Ok((self.written, applied))
     }
 
     pub(crate) fn write(&mut self, key: Key, content: impl Into<Row>) -> io::Result<()> {

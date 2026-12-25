@@ -5,7 +5,7 @@ use crate::boundary::Boundary;
 use crate::call::{Wait, WaitOn};
 use crate::changes::Changes;
 use crate::error::Breach;
-use crate::event::{Body, Event, Message, Outgoing, Queued, Sender};
+use crate::event::{Body, Event, Message, Origin, Outgoing, Queued};
 use crate::ids::{AgentId, AgentRef, CallName, Name, RecordNumber, Time};
 use crate::limits;
 use crate::record::{Effect, NewAgent};
@@ -141,7 +141,7 @@ impl Changes<'_> {
         self.write(Key::Agent(maker, Part::Helper(helper)), ())?;
         self.update_agent(maker, |agent: &mut Agent| agent.helpers += 1)?;
         let message = Message {
-            from: Sender::Agent(maker),
+            from: Origin::Agent(maker),
             body: Body::Text(new.text),
         };
         match self.arrive(helper, chain, message)? {

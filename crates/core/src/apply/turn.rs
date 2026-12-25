@@ -8,6 +8,7 @@ use crate::error::{Refusal, Result};
 use crate::event::{Body, Outgoing, Queued};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::limits;
+use crate::receipt::Fate;
 use crate::record::HoldCause;
 use crate::rows::{Key, Part, Rows, walk_agent};
 use crate::state;
@@ -16,9 +17,18 @@ use crate::task::{Due, Task};
 use super::step::longest_chain;
 
 impl Changes<'_> {
-    pub(super) fn finish_turn(&mut self, agent: AgentRef) -> io::Result<()> {
+    /// The turn is done with the step that had these events.
+    pub(super) fn finish_turn(
+        &mut self,
+        agent: AgentRef,
+        events: &[(u64, Queued)],
+        reply: Vec<u8>,
+    ) -> io::Result<()> {
         self.publish(agent)?;
         let turn = state::agent(self, agent)?.turn;
+        let mut requests = self.requests_of(agent, turn)?;
+        requests.extend(events.iter().filter_map(|(_, it)| it.event.request()));
+        self.reply((agent, turn), &requests, reply)?;
         self.delete_steps(agent, turn, usize::MAX)?;
         self.close_turn(agent)?;
         self.update_agent(agent, |agent| agent.failed = 0)
@@ -65,12 +75,22 @@ impl Changes<'_> {
         let head = state::agent(self, agent)?;
         let mut chain = longest_chain(&events);
         self.take(agent, &events)?;
+        let mut requests: Vec<_> = events
+            .iter()
+            .filter_map(|(_, it)| it.event.request())
+            .collect();
         if let Stage::Open(open) = head.stage {
+            requests.extend(self.requests_of(agent, turn)?);
             chain = chain.max(open.chain);
             self.unwrite(agent)?;
             self.close_turn(agent)?;
         }
         self.update_agent(agent, |agent| agent.turn = turn)?;
+        let fate = match reason {
+            Reason::Ended => Fate::PutAside,
+            Reason::Threw(_) | Reason::Broke(_) => Fate::Failed(agent, turn),
+        };
+        self.settle_requests(&requests, fate)?;
         let events = events.into_iter().map(|(_, it)| it.event).collect();
         let failure = Failure { reason, events };
         self.write(Key::Agent(agent, Part::Failure(turn)), failure)?;
@@ -90,7 +110,7 @@ impl Changes<'_> {
 
     /// Closes the open turn. Events that it hasn't seen go to the next one, and what it waits for
     /// goes on, but for its wait for a message.
-    fn close_turn(&mut self, agent: AgentRef) -> io::Result<()> {
+    pub(super) fn close_turn(&mut self, agent: AgentRef) -> io::Result<()> {
         let Stage::Open(turn) = state::agent(self, agent)?.stage else {
             return Ok(());
         };

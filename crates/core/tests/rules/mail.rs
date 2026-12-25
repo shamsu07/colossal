@@ -126,6 +126,8 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
         world.passes(limits::NO_ROOM);
     }
     assert_eq!(heard, b"abcdef");
+    // The replies to those outside go last.
+    world.passes(limits::REQUEST);
     assert_eq!(world.by_id(1).bytes, 0);
 }
 

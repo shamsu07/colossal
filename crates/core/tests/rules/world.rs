@@ -5,9 +5,10 @@ use std::hash::Hash;
 
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
-    Agent, AgentChange, AgentRef, Ask, Attempt, BoundaryId, Call, CallName, Digest, Entry, Error,
-    Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record, RecordNumber,
-    Refusal, Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time, next_run, tasks,
+    Agent, AgentChange, AgentRef, Ask, Attempt, BoundaryId, Call, CallName, Caller, Digest, Entry,
+    Error, Evidence, GatewayId, HoldCause, Input, Key, Micros, Millis, Money, Part, Record,
+    RecordNumber, Refusal, RequestId, Row, Run, Seed, Stage, Step, StepResult, Task, Terms, Time,
+    next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -29,6 +30,8 @@ pub(crate) struct World {
     /// Those of earlier leaders that seemed dead and weren't.
     pub(crate) frozen: BTreeMap<Attempt, Flight>,
     last: Option<Record>,
+    /// The requests that the last record settled.
+    pub(crate) settled: Vec<(Caller, RequestId)>,
     history: History,
 }
 
@@ -54,6 +57,7 @@ impl World {
             flights: BTreeMap::new(),
             frozen: BTreeMap::new(),
             last: None,
+            settled: Vec::new(),
             history: History::default(),
         }
     }
@@ -62,6 +66,7 @@ impl World {
     pub(crate) fn key(&self) -> u64 {
         hash(&Self {
             records: 0,
+            settled: Vec::new(),
             ..self.clone()
         })
     }
@@ -74,8 +79,8 @@ impl World {
             time: self.time,
             record: record.clone(),
         };
-        let tasks = match apply(&mut self.state, entry) {
-            Ok(tasks) => tasks,
+        let applied = match apply(&mut self.state, entry) {
+            Ok(applied) => applied,
             Err(Error::Refused(refusal)) => {
                 assert_eq!(self.state, before, "{record:?} was refused");
                 return Err(refusal);
@@ -87,11 +92,12 @@ impl World {
         check_named_state(&before, &self.state, &record);
         self.history.note(&before, &self.state);
         self.check_ledger();
-        for task in tasks {
+        for task in applied.tasks {
             assert!(self.state.contains_key(&Key::Task(task.clone())));
             self.take(&task);
         }
         self.last = Some(record);
+        self.settled = applied.settled;
         Ok(())
     }
 

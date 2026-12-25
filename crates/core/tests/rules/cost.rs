@@ -9,7 +9,7 @@ use colossal_core::{
 };
 
 use crate::by_hand::step_of;
-use crate::scripts::{HOME, ROOM, TOP, request};
+use crate::scripts::{HOME, ROOM, TOP, done, request};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -72,7 +72,7 @@ fn call(now: Time) -> Effect {
 
 /// Every agent has a turn of two steps with a model call between them, and 20 values.
 fn measure(agents: u64) {
-    let world = World::new(|_| StepResult::Done(vec![]));
+    let world = World::new(|_| done(vec![]));
     let mut bare = Bare {
         state: State::new(),
         number: 0,
@@ -120,7 +120,7 @@ fn measure(agents: u64) {
             .push(bare.apply(Record::Settle { attempt, evidence }));
         let (input, took) = bare.input(agent);
         times[4].1.push(took);
-        let step = step_of(input, StepResult::Done(vec![set(0), append()]));
+        let step = step_of(input, done(vec![set(0), append()]));
         times[5].1.push(bare.apply(Record::Step(step)));
     }
     println!("{agents} agents, {} rows", bare.state.len());

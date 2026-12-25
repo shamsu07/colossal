@@ -2,13 +2,13 @@
 
 use colossal_core::{
     AgentId, Ask, Attempt, BoundaryId, Breach, Caller, CodeVersion, Effect, Key, Level, Limits,
-    Millis, Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending,
-    StepResult, Task, Terms, Time, limits,
+    Millis, Money, NewAgent, Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, Task,
+    Terms, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, without_clock};
 use crate::mail::from;
-use crate::scripts::{HOME, call, message, request};
+use crate::scripts::{HOME, call, done, message, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -83,7 +83,7 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
     ];
     for (effects, breach) in cases {
         let mut world = world.clone();
-        let step = world.step(1, StepResult::Done(effects));
+        let step = world.step(1, done(effects));
         world.apply(Record::Step(step)).unwrap();
         let failure = world.failure(1, 1);
         let reason = &failure.unwrap_or_else(|| panic!("no {breach:?}")).reason;
@@ -132,12 +132,12 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
     };
     world.apply_unchecked(world.asked(Ask::SetLimits { id: HOME, limits }));
     let mut grown = world.clone();
-    let step = grown.step(1, StepResult::Done(vec![set("c", &large)]));
+    let step = grown.step(1, done(vec![set("c", &large)]));
     grown.apply_unchecked(Record::Step(step));
     assert!(grown.failure(1, 2).is_some());
 
     let delete = Effect::Delete { name: "a".into() };
-    let step = world.step(1, StepResult::Done(vec![delete]));
+    let step = world.step(1, done(vec![delete]));
     world.apply_unchecked(Record::Step(step));
     assert_eq!(world.failure(1, 2), None);
     assert!((1_000..2_000).contains(&world.boundary(HOME).bytes));
@@ -153,7 +153,7 @@ fn an_agent_has_only_so_much_state() {
         panic!("{agent} has no head");
     };
     head.bytes = limits::STATE - 1_000;
-    let step = world.step(1, StepResult::Done(vec![set("a", &"x".repeat(2_000))]));
+    let step = world.step(1, done(vec![set("a", &"x".repeat(2_000))]));
     world.apply_unchecked(Record::Step(step));
     let reason = &world.failure(1, 1).unwrap().reason;
     assert_eq!(*reason, Reason::Broke(Breach::NoRoom(Level::Agent)));
@@ -258,10 +258,10 @@ fn an_agent_has_so_many_helpers() {
         })
     };
     let helpers = (0..limits::HELPERS).map(|id| helper(id + 2)).collect();
-    let step = world.step(1, StepResult::Done(helpers));
+    let step = world.step(1, done(helpers));
     world.apply_unchecked(Record::Step(step));
     world.apply_unchecked(message(request(&world, 5), vec![]));
-    let step = world.step(1, StepResult::Done(vec![helper(9_999)]));
+    let step = world.step(1, done(vec![helper(9_999)]));
     world.apply_unchecked(Record::Step(step));
     let reason = &world.failure(1, 2).unwrap().reason;
     assert_eq!(*reason, Reason::Broke(Breach::TooManyHelpers));
@@ -315,6 +315,7 @@ fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     assert_eq!(without_clock(&world.state), before);
     world.apply(told(elsewhere)).unwrap();
 
+    world.finishes(1, vec![]);
     world.passes(limits::REQUEST);
     assert_eq!(world.apply(told(once)), Err(Refusal::RequestExpired));
     let receipts = world

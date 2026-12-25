@@ -6,8 +6,8 @@ use crate::agent::Agent;
 use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
-use crate::event::{Body, Message, Sender, length};
-use crate::ids::{AgentId, AgentRef, BoundaryId, Caller, RecordNumber};
+use crate::event::{Body, Message, Origin, length};
+use crate::ids::{AgentId, AgentRef, BoundaryId, RecordNumber};
 use crate::limits;
 use crate::record::NewAgent;
 use crate::rows::{Key, Part, read};
@@ -27,7 +27,7 @@ impl Changes<'_> {
         Ok(self.write(Key::Boundary(id), boundary)?)
     }
 
-    pub(super) fn make_agent(&mut self, caller: Caller, new: NewAgent) -> Result<()> {
+    pub(super) fn make_agent(&mut self, from: Origin, new: NewAgent) -> Result<()> {
         self.boundary(new.boundary)?;
         if self.is_taken(new.id)? {
             return Err(Refusal::AgentExists.into());
@@ -36,25 +36,20 @@ impl Changes<'_> {
             return Err(Refusal::TooManyAgents(level).into());
         }
         let agent = self.settle_in(&new, None)?;
-        self.arrive_from_outside(agent, caller, new.text)
+        self.arrive_from_outside(agent, from, new.text)
     }
 
-    pub(super) fn message(&mut self, caller: Caller, to: AgentId, text: Vec<u8>) -> Result<()> {
+    pub(super) fn message(&mut self, from: Origin, to: AgentId, text: Vec<u8>) -> Result<()> {
         let birth: RecordNumber = read(self, &Key::Address(to))?.ok_or(Refusal::NoAgent)?;
-        self.arrive_from_outside(AgentRef { id: to, birth }, caller, text)
+        self.arrive_from_outside(AgentRef { id: to, birth }, from, text)
     }
 
-    fn arrive_from_outside(
-        &mut self,
-        agent: AgentRef,
-        caller: Caller,
-        text: Vec<u8>,
-    ) -> Result<()> {
+    fn arrive_from_outside(&mut self, agent: AgentRef, from: Origin, text: Vec<u8>) -> Result<()> {
         if length(&text) > limits::VALUE {
             return Err(Refusal::TooLarge.into());
         }
         let message = Message {
-            from: Sender::Outside(caller),
+            from,
             body: Body::Text(text),
         };
         match self.arrive(agent, 0, message)? {

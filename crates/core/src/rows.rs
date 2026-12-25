@@ -12,9 +12,10 @@ use crate::boundary::Boundary;
 use crate::call::{Call, Wait};
 use crate::event::{Body, Event, Outgoing, Queued, Sender, Share, length};
 use crate::ids::{
-    AgentId, AgentRef, BoundaryId, Caller, Digest, EffectId, Name, RecordNumber, RequestId,
-    StepNumber, Time, TurnNumber,
+    AgentId, AgentRef, BoundaryId, Caller, EffectId, Name, RecordNumber, RequestId, StepNumber,
+    Time, TurnNumber,
 };
+use crate::receipt::Receipt;
 use crate::task::Task;
 
 /// Where the state is kept. A store that fails returns the error, and never an answer that it isn't
@@ -67,6 +68,8 @@ pub enum Part {
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),
+    /// What a turn that is done said to those outside.
+    Reply(TurnNumber),
     Value(Name),
     List(Name),
     /// The items of a list by number. Those from its span's end on belong to the open turn.
@@ -75,13 +78,6 @@ pub enum Part {
     ValueDraft(Name, StepNumber),
     /// What the open turn made of a list in this step; the last one counts.
     ListDraft(Name, StepNumber),
-}
-
-/// The proof that a request was accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Receipt {
-    pub record: RecordNumber,
-    pub digest: Digest,
 }
 
 /// What a row counts for its key and its fields of fixed size.
@@ -227,7 +223,8 @@ impl Part {
             | Self::Outgoing(..)
             | Self::Helper(_)
             | Self::Step(..)
-            | Self::Failure(_) => 0,
+            | Self::Failure(_)
+            | Self::Reply(_) => 0,
         }
     }
 }

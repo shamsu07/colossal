@@ -4,6 +4,7 @@
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
+use colossal_core::testing::scripts::done;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,8 +13,7 @@ use std::time::{Duration, Instant};
 
 use colossal_core::{
     AgentId, AgentRef, Ask, BoundaryId, Caller, CodeVersion, Digest, Effect, Entry, Key, Limits,
-    Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, StepResult, Task, Time,
-    next_run,
+    Micros, NewAgent, Record, RecordNumber, Request, RequestId, Seed, Step, Task, Time, next_run,
 };
 use colossal_store::{
     Checkpoint, Log, Memory, OwnerCount, Received, Room, Store, Written, decode_record,
@@ -104,11 +104,11 @@ impl Node {
             record,
         };
         let decoded = Instant::now();
-        let tasks = self.store.apply(entry).unwrap();
+        let applied = self.store.apply(entry).unwrap();
         self.spent.encode += encoded - start;
         self.spent.decode += decoded - encoded;
         self.spent.apply += decoded.elapsed();
-        tasks
+        applied.tasks
     }
 
     fn make_room(&mut self) {
@@ -241,7 +241,7 @@ fn step(node: &mut Node, agent: AgentRef, effects: Vec<Effect>) {
         events: u32::try_from(input.events.len()).unwrap(),
         ran: Micros(100),
         digest: Digest([7; 32]),
-        result: StepResult::Done(effects),
+        result: done(effects),
     }));
 }
 

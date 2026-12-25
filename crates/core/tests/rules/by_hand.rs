@@ -7,7 +7,7 @@ use colossal_core::{
     next_run, tasks,
 };
 
-use crate::scripts::{booker, world};
+use crate::scripts::{booker, done, world};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -65,7 +65,7 @@ impl World {
     }
 
     pub(crate) fn finishes(&mut self, id: u128, effects: Vec<Effect>) {
-        self.does(id, StepResult::Done(effects));
+        self.does(id, done(effects));
     }
 
     pub(crate) fn passes(&mut self, time: Millis) {

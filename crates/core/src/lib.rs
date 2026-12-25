@@ -21,6 +21,8 @@
 //! 6. The bytes of an agent are those of its rows, with the room set aside for answers. Those of a
 //!    boundary are the sum of its agents'. Both are within their limits, unless a limit was lowered.
 //! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
+//! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
+//!    settled once.
 
 mod address;
 mod agent;
@@ -33,6 +35,7 @@ mod error;
 mod event;
 mod ids;
 pub mod limits;
+mod receipt;
 mod record;
 mod rows;
 mod run;
@@ -46,19 +49,20 @@ pub use agent::{
     Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
     Waiting,
 };
-pub use apply::apply;
+pub use apply::{Applied, apply};
 pub use ask::{AgentChange, Ask, Request};
 pub use boundary::{Boundary, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, Wait, WaitOn};
 pub use error::{Breach, Error, Level, Refusal, Result};
-pub use event::{Body, Event, Message, Outcome, Outgoing, Queued, Sender, Share};
+pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
 pub use ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, EffectId,
     GatewayId, Micros, Millis, Money, Name, RecordNumber, RequestId, Seed, StepNumber, Time,
     TurnNumber,
 };
+pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{Effect, Entry, HoldCause, NewAgent, Record, Step, StepResult};
-pub use rows::{Key, Part, Receipt, Row, Rows, merge};
+pub use rows::{Key, Part, Row, Rows, merge};
 pub use run::{Input, Run, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};

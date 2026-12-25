@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use colossal_core::{Entry, RecordNumber, Rows, Task};
+use colossal_core::{Applied, Entry, RecordNumber, Rows};
 use redb::Database;
 
 use crate::copy::{Incoming, Outgoing, Whole};
@@ -104,7 +104,7 @@ impl Store {
     }
 
     /// Applies the log's next record, as [`colossal_core::apply`] does. Numbers may have gaps.
-    pub fn apply(&mut self, entry: Entry) -> colossal_core::Result<Vec<Task>> {
+    pub fn apply(&mut self, entry: Entry) -> colossal_core::Result<Applied> {
         if self.has_failed {
             return Err(io::Error::from(Error::Failed).into());
         }

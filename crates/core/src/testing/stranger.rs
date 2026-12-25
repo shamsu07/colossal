@@ -5,7 +5,7 @@ use crate::{
 };
 
 use super::hash;
-use super::scripts::{HOME, ROOM, TOP, seen};
+use super::scripts::{HOME, ROOM, TOP, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -44,7 +44,7 @@ pub fn stranger(inputs: &[Input]) -> StepResult {
         effects.push(any_wait(input, &mut dice));
         return StepResult::Open(effects);
     }
-    StepResult::Done(effects)
+    done(effects)
 }
 
 fn any_name(dice: &mut Dice) -> Name {

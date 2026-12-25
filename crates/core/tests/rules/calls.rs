@@ -263,3 +263,25 @@ fn a_late_answer_reaches_nobody_at_the_same_address() {
     assert_eq!(counts(world.boundary(HOME), 2), (5, 5));
     world.passes(HOUR);
 }
+
+#[test]
+fn a_person_settles_only_a_call_that_nobody_else_can_tell_about() {
+    let mut world = calling(Limits::NONE, Sending::Once);
+    let booking = attempt(&world, 1, 1, 1, 0);
+    let settle = |evidence| Ask::Settle {
+        attempt: booking,
+        evidence,
+    };
+    let refused = Err(Refusal::WrongState);
+    assert_eq!(world.ask(settle(answered(5))), refused);
+    let gateway = GatewayId(1);
+    let attempt = booking;
+    world.apply(Record::Claim { attempt, gateway }).unwrap();
+    assert_eq!(world.ask(settle(answered(5))), refused);
+    world.settle(booking, Evidence::Lost).unwrap();
+    world.ask(settle(answered(5))).unwrap();
+    assert_eq!(
+        outcomes(&world.input(1)),
+        [Outcome::Answered(b"yes".to_vec())]
+    );
+}

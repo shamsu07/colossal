@@ -80,8 +80,12 @@ pub enum StepResult {
     /// The turn goes on when something it waits for ends.
     Open(Vec<Effect>),
     /// The turn's writes count from now on. What it still waits for goes on, and comes to a later
-    /// turn.
-    Done(Vec<Effect>),
+    /// turn. The reply is for those outside whose messages the turn took in.
+    Done {
+        effects: Vec<Effect>,
+        #[serde(with = "serde_bytes")]
+        reply: Vec<u8>,
+    },
     /// The code threw this error.
     Failed(String),
 }

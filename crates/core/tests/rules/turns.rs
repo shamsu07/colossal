@@ -7,7 +7,7 @@ use colossal_core::{
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
-use crate::scripts::{HOME, call};
+use crate::scripts::{HOME, call, done};
 use crate::world::World;
 
 fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
@@ -232,7 +232,7 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
 #[test]
 fn a_step_that_ends_its_worker_is_held_with_its_event() {
     let mut world = one_agent(Limits::NONE);
-    let step = world.step(1, StepResult::Done(vec![]));
+    let step = world.step(1, done(vec![]));
     let agent = step.agent;
     let crash = |turn, step| Record::Hold {
         agent,
@@ -257,7 +257,7 @@ fn a_step_that_ends_its_worker_is_held_with_its_event() {
 #[test]
 fn a_step_uses_up_only_events_that_it_was_given() {
     let mut world = one_agent(Limits::NONE).with_message(1, "second");
-    let step = world.step(1, StepResult::Done(vec![]));
+    let step = world.step(1, done(vec![]));
     for events in [0, 3] {
         let step = Step {
             events,
@@ -279,7 +279,7 @@ fn a_turn_ends_on_the_code_that_it_began_with() {
     world.change(agent, AgentChange::Upgrade(code)).unwrap();
     let ask = attempt(&world, 1, 1, 1, 2);
     world.settle(ask, answered(5)).unwrap();
-    let mut wrong = world.step(1, StepResult::Done(vec![]));
+    let mut wrong = world.step(1, done(vec![]));
     assert_eq!(wrong.given.code, CodeVersion(1));
     wrong.given.code = code;
     assert_eq!(world.apply(Record::Step(wrong)), Err(Refusal::Stale));
@@ -308,7 +308,7 @@ impl World {
     /// Saves the answer and returns the record of a step that worked on it.
     fn step_after_answer(&mut self, attempt: colossal_core::Attempt) -> Record {
         self.settle(attempt, answered(5)).unwrap();
-        Record::Step(self.step(1, StepResult::Done(vec![])))
+        Record::Step(self.step(1, done(vec![])))
     }
 }
 

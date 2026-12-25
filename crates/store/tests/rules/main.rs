@@ -26,6 +26,8 @@ mod mail;
 mod moves;
 #[path = "../../../core/tests/rules/random.rs"]
 mod random;
+#[path = "../../../core/tests/rules/replies.rs"]
+mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
 #[path = "../../../core/tests/rules/turns.rs"]

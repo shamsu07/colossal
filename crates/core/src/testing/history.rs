@@ -58,7 +58,7 @@ impl History {
 /// Only a turn that is done, or a cleaning up after it, changes named state.
 pub fn check_named_state(before: &State, after: &State, record: &Record) {
     let may_change = match record {
-        Record::Step(step) => matches!(step.result, StepResult::Done(_)),
+        Record::Step(step) => matches!(step.result, StepResult::Done { .. }),
         Record::Tick => true,
         _ => false,
     };

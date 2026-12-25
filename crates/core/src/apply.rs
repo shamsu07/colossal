@@ -12,29 +12,40 @@ mod end;
 mod mail;
 mod make;
 mod named;
+mod reply;
 mod step;
 mod turn;
 mod wait;
 
 use crate::changes::Changes;
 use crate::error::Result;
+use crate::ids::{Caller, RequestId};
 use crate::record::{Entry, Record};
 use crate::rows::Rows;
 use crate::task::Task;
 
-/// Applies a saved record and returns the tasks that it made or renewed. A leader that gets the same
-/// [`Task::Step`] twice runs the step once.
-pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Vec<Task>> {
+/// What a leader has to know about a record that was applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The tasks that it made or renewed. A leader that gets the same [`Task::Step`] twice runs the
+    /// step once.
+    pub tasks: Vec<Task>,
+    /// The requests that it settled, whose callers may be waiting for the [`reply`](crate::reply()).
+    pub settled: Vec<(Caller, RequestId)>,
+}
+
+/// Applies a saved record.
+pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Applied> {
     let mut changes = Changes::new(rows, entry.number, entry.time)?;
     changes.apply(entry.record)?;
-    let (written, tasks) = changes.finish()?;
+    let (written, applied) = changes.finish()?;
     for (key, row) in written {
         match row {
             Some(row) => rows.put(key, row)?,
             None => rows.delete(&key)?,
         }
     }
-    Ok(tasks)
+    Ok(applied)
 }
 
 impl Changes<'_> {

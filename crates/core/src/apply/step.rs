@@ -6,7 +6,7 @@ use crate::agent::{Deed, OpenTurn, Reason, SavedStep, Stage};
 use crate::call::Wait;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
-use crate::event::Queued;
+use crate::event::{Queued, length};
 use crate::ids::{AgentRef, CallName, EffectId, Micros, Name};
 use crate::limits;
 use crate::record::{Effect, Step, StepResult};
@@ -82,9 +82,12 @@ impl Changes<'_> {
                 self.write(Key::Agent(agent, Part::Step(step.turn, step.step)), saved)?;
                 self.check_open(agent)?;
             }
-            StepResult::Done(effects) => {
+            StepResult::Done { effects, reply } => {
+                if length(&reply) > limits::VALUE {
+                    return Err(Breach::TooLarge.into());
+                }
                 self.carry_out(agent, first, effects)?;
-                self.finish_turn(agent)?;
+                self.finish_turn(agent, events, reply)?;
             }
             StepResult::Failed(error) => return Err(Halt::Failed(Reason::Threw(cut(error)))),
         }

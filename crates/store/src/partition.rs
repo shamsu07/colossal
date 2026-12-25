@@ -62,6 +62,8 @@ impl Partition {
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)
                 | Due::End(agent)
+                | Due::GiveUp(agent, _)
+                | Due::DropReply(agent, _)
                 | Due::Erase(agent) => agent,
                 Due::Retry(call) => &call.agent,
             },

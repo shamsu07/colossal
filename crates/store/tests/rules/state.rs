@@ -11,7 +11,7 @@ use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
 
 use colossal_core::testing::hash;
-use colossal_core::{Entry, Error, Key, Row, Rows, Task};
+use colossal_core::{Applied, Entry, Error, Key, Row, Rows};
 
 use crate::node::Node;
 
@@ -66,7 +66,7 @@ impl State {
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "it stands in for the core's")]
-pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Vec<Task>, Error> {
+pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Applied, Error> {
     let right = colossal_core::apply(&mut state.rows, entry.clone());
     // The tests that go through all worlds clone one for each record. Some of those have to do.
     if matches!(state.follower, Follower::None)

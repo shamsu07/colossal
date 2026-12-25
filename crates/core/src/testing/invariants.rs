@@ -8,6 +8,7 @@ use crate::{
 };
 
 use super::State;
+use super::requests::check_requests;
 
 /// Checks the rows against each other.
 pub fn check(state: &State) {
@@ -33,23 +34,25 @@ pub fn check(state: &State) {
         }
     }
     check_addresses(state);
+    check_requests(state);
     for (key, row) in state {
-        match (key, row) {
-            (Key::Boundary(id), Row::Boundary(boundary)) => {
-                check_boundary(*id, boundary, &sums.remove(id).unwrap_or_default());
-            }
-            (Key::Request(caller, id), _) => {
-                let expires = id.made.after(crate::limits::REQUEST);
-                tasks.insert(Task::Wake(expires, Due::Forget(*caller, *id)));
-            }
-            _ => {}
+        if let (Key::Boundary(id), Row::Boundary(boundary)) = (key, row) {
+            check_boundary(*id, boundary, &sums.remove(id).unwrap_or_default());
         }
     }
     let found = state.keys().filter_map(|key| match key {
         // These may outlast what they are for, and find nothing then.
         Key::Task(Task::Wake(
             _,
-            Due::End(_) | Due::Discard(..) | Due::Deliver(..) | Due::Trim(..) | Due::Erase(_),
+            Due::End(_)
+            | Due::Discard(..)
+            | Due::Deliver(..)
+            | Due::Trim(..)
+            | Due::GiveUp(..)
+            | Due::Erase(_)
+            // `requests` checks these.
+            | Due::Forget(..)
+            | Due::DropReply(..),
         )) => None,
         Key::Task(task) => Some(task.clone()),
         _ => None,

@@ -46,6 +46,8 @@ impl Changes<'_> {
                 Some(_) => self.end(agent),
                 None => Ok(()),
             },
+            Due::GiveUp(agent, first) => self.give_up(agent, first),
+            Due::DropReply(agent, turn) => self.drop_reply(agent, turn),
             Due::Erase(agent) => self.erase(agent),
         }
     }

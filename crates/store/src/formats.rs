@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use colossal_core::{
-    AgentChange, Ask, Body, Breach, CallState, Deed, Due, Effect, Event, Evidence, Held, HoldCause,
-    Key, Level, Outcome, Part, Period, Reason, Record, Row, Sender, Sending, Stage, StepResult,
-    Task, Time, WaitOn,
+    AgentChange, Ask, Body, Breach, CallState, Deed, Due, Effect, Event, Evidence, Fate, Held,
+    HoldCause, Key, Level, Origin, Outcome, Part, Period, Reason, Record, Row, Sender, Sending,
+    Stage, StepResult, Task, Time, WaitOn,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -155,9 +155,11 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<Effect>("Effect"),
         inner::<Event>("Event"),
         inner::<Evidence>("Evidence"),
+        inner::<Fate>("Fate"),
         inner::<Held>("Held"),
         inner::<HoldCause>("HoldCause"),
         inner::<Level>("Level"),
+        inner::<Origin>("Origin"),
         inner::<Outcome>("Outcome"),
         inner::<Period>("Period"),
         inner::<Reason>("Reason"),
