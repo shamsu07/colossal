@@ -1,8 +1,6 @@
 //! What many open calls take.
 
-use std::process::{self, Command};
 use std::sync::{Arc, Barrier};
-use std::thread;
 
 use colossal_gateway::Patience;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -13,27 +11,17 @@ const CALLS: u16 = 1_000;
 
 /// The gateway's memory in KiB and its threads.
 fn gateway() -> (u64, usize) {
-    let list = |args: &[&str]| {
-        let output = Command::new("ps").args(args).output().unwrap();
-        String::from_utf8(output.stdout).unwrap()
+    let [id] = &*gateways() else {
+        panic!("other tests run as well");
     };
-    let own = process::id().to_string();
-    let processes = list(&["-axo", "pid=,ppid=,rss=,comm="]);
-    let mut lines = processes.lines().map(|line| line.split_whitespace());
-    let (id, memory) = lines
-        .find_map(|mut line| {
-            let (id, parent, memory) = (line.next()?, line.next()?, line.next()?);
-            let is_ours = parent == own && line.next()?.ends_with("gateway");
-            is_ours.then(|| (id.to_owned(), memory.parse().unwrap()))
-        })
-        .unwrap();
+    let memory = ps(&["-o", "rss=", "-p", id]);
     // A line for each thread, and on macOS one with titles.
     let threads = if cfg!(target_os = "linux") {
-        list(&["-Lo", "lwp=", "-p", &id]).lines().count()
+        ps(&["-Lo", "lwp=", "-p", id]).lines().count()
     } else {
-        list(&["-M", "-p", &id]).lines().count() - 1
+        ps(&["-M", "-p", id]).lines().count() - 1
     };
-    (memory, threads)
+    (memory.trim().parse().unwrap(), threads)
 }
 
 /// Lets this process have a connection for each call as well.
@@ -44,16 +32,6 @@ fn open_more_files() {
         ..files
     };
     setrlimit(Resource::Nofile, more).unwrap();
-}
-
-/// A pool whose gateway is there, so that what comes next for it is its end after a minute.
-fn ready_pool() -> Pool {
-    let mut pool = pool(Duration::from_mins(1));
-    while pool.due() < Some(Instant::now() + Duration::from_secs(30)) {
-        pool.pump();
-        thread::sleep(Duration::from_millis(5));
-    }
-    pool
 }
 
 #[test]

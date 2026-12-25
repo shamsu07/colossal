@@ -2,8 +2,11 @@
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
+use std::fs;
 use std::io::{Read, Write};
+use std::process::{self, Command};
 use std::sync::{Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId};
@@ -23,6 +26,34 @@ fn pool(idle: Duration) -> Pool {
     });
     assert_eq!(pool.gateway(OWNER, || NAME).unwrap(), NAME);
     pool
+}
+
+/// A pool whose gateway is there, so that what comes next for it is its end after a minute.
+fn ready_pool() -> Pool {
+    let mut pool = pool(Duration::from_mins(1));
+    while pool.due() < Some(Instant::now() + Duration::from_secs(30)) {
+        pool.pump();
+        thread::sleep(Duration::from_millis(5));
+    }
+    pool
+}
+
+fn ps(args: &[&str]) -> String {
+    let output = Command::new("ps").args(args).output().unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The numbers of the processes that the tests have started.
+fn gateways() -> Vec<String> {
+    let own = process::id().to_string();
+    let processes = ps(&["-axo", "pid=,ppid=,comm="]);
+    let lines = processes.lines().map(|line| line.split_whitespace());
+    let ids = lines.filter_map(|mut line| {
+        let (id, parent) = (line.next()?, line.next()?);
+        let is_ours = parent == own && line.next()?.ends_with("gateway");
+        is_ours.then(|| id.to_owned())
+    });
+    ids.collect()
 }
 
 /// Waits as a node does, for the next news.
@@ -88,6 +119,21 @@ fn a_gateway_makes_its_owners_calls_and_never_tells_the_key() {
     assert!(!holds_key(&pieces));
     let (_, heard) = provider.heard().remove(0);
     assert!(holds_key(heard.as_bytes()));
+}
+
+/// What the lock keeps a gateway from is tested with the lock.
+#[test]
+fn a_gateway_is_locked_down_when_it_is_ready() {
+    let _pool = ready_pool();
+    let is_locked = |id: &String| {
+        if cfg!(target_os = "linux") {
+            let status = fs::read_to_string(format!("/proc/{id}/status"));
+            status.is_ok_and(|status| status.contains("Seccomp:\t2"))
+        } else {
+            ps(&["eww", "-o", "command=", "-p", id]).contains("COLOSSAL_LOCKED=1")
+        }
+    };
+    assert!(gateways().iter().any(is_locked));
 }
 
 #[test]
