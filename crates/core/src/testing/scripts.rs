@@ -26,6 +26,12 @@ const MINUTE: u64 = 60_000;
 /// `HOME`, and add a program that all may run and a tool for each. The agents in `HOME` may write to
 /// each other.
 pub fn groundwork(limits: Limits) -> Vec<Command> {
+    groundwork_in(limits, HOME, ROOM)
+}
+
+/// The same in a log with other records too, so that the boundaries get other ids. The second and the
+/// third command make them.
+pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<Command> {
     let inside = |parent, limits| Command::MakeBoundary {
         parent,
         new: new_boundary(limits),
@@ -38,17 +44,17 @@ pub fn groundwork(limits: Limits) -> Vec<Command> {
     vec![
         Command::Begin(new_boundary(Limits::NONE)),
         inside(TOP, limits),
-        inside(HOME, Limits::NONE),
+        inside(home, Limits::NONE),
         Command::AddProgram {
             boundary: TOP,
             start: Digest([0; 32]),
             text: b"a program".to_vec(),
         },
         tool(TOP),
-        tool(HOME),
-        tool(ROOM),
+        tool(home),
+        tool(room),
         Command::Boundary {
-            id: HOME,
+            id: home,
             change: BoundaryChange::Lock {
                 door: Door::Among,
                 lock: Lock::Open,

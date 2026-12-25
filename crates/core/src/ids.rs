@@ -38,9 +38,9 @@ impl BoundaryId {
     pub const OUTERMOST: Self = Self(0);
 
     /// The one that this record made, or the `place`th effect of its step.
-    pub fn made_by(record: RecordNumber, place: u16) -> Self {
+    pub const fn made_by(record: RecordNumber, place: u16) -> Self {
         // A step has at most a thousand effects.
-        Self(record.0 << 10 | u64::from(place))
+        Self(record.0 << 10 | place as u64)
     }
 }
 

@@ -53,7 +53,7 @@ pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Boundary> 
 
 /// Whether agents in `boundary` take steps and make calls. One boundary that is paused or being
 /// deleted stops everything inside.
-pub(crate) fn is_running(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<bool> {
+pub fn is_running(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<bool> {
     let levels = state::levels(rows, boundary)?;
     Ok(levels.iter().all(|(_, it)| it.life == Life::Running))
 }

@@ -28,11 +28,13 @@
       unreachable)
     (local.get $ptr))
 
-  ;; Keeps the script. One that begins with "!" throws.
+  ;; Keeps the script. One that begins with "!" throws, and one with "+" takes 256 MiB.
   (func (export "load") (param $ptr i32) (param $len i32)
     (if (i32.eqz (i32.load (i32.const 8))) (then unreachable))
     (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 33))
       (then (call $fail (local.get $ptr) (local.get $len))))
+    (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 43))
+      (then (drop (memory.grow (i32.const 4096)))))
     (memory.copy (i32.const 1024) (local.get $ptr) (local.get $len))
     (i32.store (i32.const 4) (local.get $len)))
 

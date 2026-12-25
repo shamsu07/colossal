@@ -50,7 +50,9 @@ record the same confirmation from the contributor in the review.
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
-| `colossal-loader`, in `crates/loader` | Loading the engine's compiled code, once its hash is right. |
+| `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
+| `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
+| `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
 | Module | Owns |
@@ -83,8 +85,11 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
-uses `colossal`. Of those crates only `colossal-store` uses another one, `colossal-core`. `agent`
-doesn't know that the log exists. If a change needs an arrow pointing up, discuss the design first.
+uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
+`colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
+`colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
+`colossal-loader`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
+discuss the design first.
 
 ### Principles
 
@@ -125,8 +130,8 @@ We avoid, until a real need shows up:
   waits, and a node syncs its journal on a few writer threads and its checkpoints on another, so
   that its loop and other commits go on meanwhile.
 - Macros where a function works.
-- `unsafe` in the host's crates, where it is forbidden. The one exception is the call in `crates/loader`
-  that loads compiled code. Guests use it only at the FFI boundary.
+- `unsafe` in the host's crates, where it is forbidden. The one exception is `crates/loader`, with a call that
+  maps compiled code and one that maps a program's memory. Guests use it only at the FFI boundary.
 
 ## Rust conventions
 
@@ -194,7 +199,9 @@ Write for a reader who knows Rust and has the design open.
   messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
   safety after every tick and liveness once the faults stop. A failure names its seed:
   `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
-- For `colossal-log`, `colossal-store`, `runtime`, `agent`, `worker` and `node`, break the code on
+- `crates/node/tests/simulation` does the same with three whole machines of the new kernel, their
+  disks, gateways and people. It takes the same variables.
+- For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
   purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
   `cargo test --release --test runtime load::load -- --ignored --exact --nocapture` runs the load

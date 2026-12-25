@@ -202,13 +202,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "colossal-gateway"
+version = "0.1.0"
+dependencies = [
+ "colossal-core",
+ "colossal-gateway",
+ "colossal-lock",
+ "memchr",
+ "postcard",
+ "rustix 1.1.6",
+ "rustls",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "colossal-loader"
 version = "0.1.0"
 dependencies = [
+ "colossal-lock",
  "rustix 1.1.6",
  "sha2",
  "tempfile",
  "wasmtime 48.0.12",
+ "wat",
 ]
 
 [[package]]
@@ -233,6 +254,24 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rustix 1.1.6",
  "slog",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "colossal-node"
+version = "0.1.0"
+dependencies = [
+ "colossal-core",
+ "colossal-log",
+ "colossal-node",
+ "colossal-store",
+ "postcard",
+ "prost",
+ "raft",
+ "rand_chacha 0.10.0",
+ "serde",
+ "serde_bytes",
  "tempfile",
  "thiserror 2.0.21",
 ]

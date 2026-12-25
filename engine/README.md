@@ -56,6 +56,9 @@ nothing it did could depend on it. These turns ran on wasmtime 51, before the ri
 that one, on wasmtime 48, 200 turns of each agent (40 of the two that take the most memory) came to the same
 outcomes.
 
+The machine makes no difference either. 40 turns of each agent, with 2 and with 20 calls open, gave the same hash of
+all their outcomes on a Mac (ARM) and on an AWS `m7i-flex.large` (x86-64, Linux 7.0).
+
 | Framework | Where it may run |
 |---|---|
 | AI SDK 4, 6 and 7 | Inside |
@@ -66,19 +69,20 @@ outcomes.
 What it costs, on an Apple M5 Pro with wasmtime 48, which compiles the engine in 0.6 s. The last column was
 measured with a turn on each of the 15 cores:
 
-| Program | Its start | Made in | Begun in | A whole turn again |
-|---|---|---|---|---|
-| One line | 2.8 MiB | 18 ms | 0.2 ms | |
-| By hand, with zod | 5.5 MiB | 40 ms | 0.4 ms | 7 to 8 ms, 41 events |
-| Vercel AI SDK | 10.9 MiB | 66 ms | 0.8 ms | 66 to 74 ms, 50 events |
-| Anthropic SDK | 12.9 MiB | 70 ms | 0.9 ms | 18 to 35 ms, 50 events |
-| LangGraph.js | 26.0 MiB | 159 ms | 2 ms | 66 to 90 ms, 49 events |
-| OpenAI Agents SDK | 29.1 MiB | 194 ms | 2 ms | 63 to 99 ms, 50 events |
-| Deep research | 133 MiB | 612 ms | 12 ms | 57 to 136 ms, 15 to 37 events |
-| ResearchPilot | 139 MiB | 620 ms | 12 ms | 218 to 300 ms, 116 to 155 events |
+| Program | Its start | Made in | A whole turn again |
+|---|---|---|---|
+| One line | 2.8 MiB | 18 ms | |
+| By hand, with zod | 5.5 MiB | 40 ms | 7 to 8 ms, 41 events |
+| Vercel AI SDK | 10.9 MiB | 66 ms | 66 to 74 ms, 50 events |
+| Anthropic SDK | 12.9 MiB | 70 ms | 18 to 35 ms, 50 events |
+| LangGraph.js | 26.0 MiB | 159 ms | 66 to 90 ms, 49 events |
+| OpenAI Agents SDK | 29.1 MiB | 194 ms | 63 to 99 ms, 50 events |
+| Deep research | 133 MiB | 612 ms | 57 to 136 ms, 15 to 37 events |
+| ResearchPilot | 139 MiB | 620 ms | 218 to 300 ms, 116 to 155 events |
 
-A start is made once for each deployment, and copied whenever a program begins, which is nearly all of that
-column. Deep research and ResearchPilot load the tokenizer `js-tiktoken`, which takes 127 MiB by itself.
+A start is made once for each deployment. A program then begins in 0.02 to 0.15 ms, since the start's file is its
+memory, and only the pages that it writes to are copied. Deep research and ResearchPilot load the tokenizer
+`js-tiktoken`, which takes 127 MiB by itself.
 [A step in a worker](../docs/measurements.md#cost-of-a-worker) is measured apart.
 
 ## The interface
@@ -88,10 +92,11 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 1. **Split.** The host takes the data and the start function out of the engine's module, and makes a memory of
    that data. An engine that kept them would write over the memory of a saved start.
 2. **Save a start.** In a copy of that memory it calls `_initialize`, then `load` with the adapter, then
-   `load` with the program's text. It writes down the parts of the memory that aren't zero, and where they
-   go. No code is compiled for a program.
-3. **Run.** Each turn gets a new memory with a copy of the start, and the engine's code joined to it. The
-   host hands in one event at a time with `step` and gets back what the step came to.
+   `load` with the program's text. The memory as it is then, byte for byte, is the start's file. No code
+   is compiled for a program.
+3. **Run.** Each turn gets a new memory, which is that file, mapped so that what the turn writes stays its
+   own. The engine's code is joined to it. The host hands in one event at a time with `step` and gets back
+   what the step came to.
 
 | The engine exports | |
 |---|---|

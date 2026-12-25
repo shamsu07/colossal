@@ -32,7 +32,7 @@ pub enum Sandbox {
     /// Nothing beyond its pipes.
     Worker,
     /// Only what running the engine takes, once the engine's code is mapped: speaking over its
-    /// stdin, reading the file at its stderr, and using so many bytes of memory. On Linux it can't
+    /// stdin, mapping the file at its stderr, and using so many bytes of memory. On Linux it can't
     /// make new machine code, leaves no core dump, and ends when the thread that started it does.
     Engine { memory: u64 },
     /// Also connect out, and resolve names to do so.
