@@ -80,6 +80,15 @@ impl Address {
 }
 
 impl RequestAddress {
+    /// The scheme, host and port, as in `https://api.example.com`.
+    pub fn server(&self) -> String {
+        let server = Address {
+            path: String::new(),
+            ..self.address.clone()
+        };
+        server.to_string()
+    }
+
     /// From the first `/` on, without the query.
     pub fn path(&self) -> &str {
         &self.address.path

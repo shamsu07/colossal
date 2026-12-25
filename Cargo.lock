@@ -206,11 +206,16 @@ name = "colossal-gateway"
 version = "0.1.0"
 dependencies = [
  "colossal-core",
+ "colossal-gateway",
+ "colossal-lock",
+ "memchr",
  "postcard",
+ "rustix 1.1.6",
  "serde",
  "serde_bytes",
  "serde_json",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

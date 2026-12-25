@@ -51,7 +51,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Loading the engine's compiled code, once its hash is right. |
-| `colossal-gateway`, in `crates/gateway` | Calls to models and tools: the bytes of a request and an answer, and what a call costs. |
+| `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
 | Module | Owns |

@@ -31,6 +31,8 @@ pub enum Refusal {
     Unreadable,
     #[error("the tool doesn't cover the request's address")]
     NotCovered,
+    #[error("a GET or HEAD request can't have a body")]
+    Body,
     #[error("the address belongs to a private network, or to the machine itself")]
     Private,
 }

@@ -25,6 +25,7 @@ serde_bytes = "0.11.19"
 sha2 = { version = "0.10.9", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 # Beside the version that the old worker has, until that goes.
 wasmtime-48 = { package = "wasmtime", version = "=48.0.12", default-features = false, features = ["runtime", "std"] }
 
@@ -71,7 +72,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 sha2.workspace = true
 thiserror.workspace = true
-ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+ureq.workspace = true
 wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "pooling-allocator", "runtime", "std"] }
 
 [dev-dependencies]

@@ -1,0 +1,148 @@
+//! A pool with its real, locked gateways, and a provider on this machine.
+
+#![expect(clippy::unwrap_used, reason = "tests may unwrap")]
+
+use std::io::{Read, Write};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId};
+use colossal_gateway::testing::{KEY, Provider, Then, call_to, response};
+use colossal_gateway::{Answer, News, Pool, Setup};
+use rustix::event::{Timespec, poll};
+
+const OWNER: BoundaryId = BoundaryId(1);
+const NAME: GatewayId = GatewayId(9);
+
+fn pool(idle: Duration) -> Pool {
+    let mut pool = Pool::new(Setup {
+        program: env!("CARGO_BIN_EXE_gateway").into(),
+        idle,
+    });
+    assert_eq!(pool.gateway(OWNER, || NAME).unwrap(), NAME);
+    pool
+}
+
+/// Waits as a node does, for the next news.
+fn wait(pool: &mut Pool) -> Vec<News> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let news = pool.pump();
+        if !news.is_empty() {
+            return news;
+        }
+        let now = Instant::now();
+        assert!(now < end, "nothing came");
+        let due = pool.due().unwrap_or(end).min(end);
+        let time = due.saturating_duration_since(now);
+        let time = Timespec::try_from(time).unwrap();
+        let mut fds = pool.poll_fds().collect::<Vec<_>>();
+        poll(&mut fds, Some(&time)).unwrap();
+    }
+}
+
+fn settled(news: &[News], attempt: Attempt) -> Option<&Evidence> {
+    news.iter().find_map(|news| match news {
+        News::Settled(other, evidence) if *other == attempt => Some(evidence),
+        News::Settled(..) | News::Piece(_) | News::Overcharged { .. } | News::Ended(_) => None,
+    })
+}
+
+fn holds_key(bytes: &[u8]) -> bool {
+    bytes.windows(KEY.len()).any(|part| part == KEY.as_bytes())
+}
+
+#[test]
+fn a_gateway_makes_its_owners_calls_and_never_tells_the_key() {
+    // It says all that it heard.
+    let provider = Provider::new(|request, stream| {
+        let answer = response(200, "x-a: sk-12345678\r\n", request);
+        stream.write_all(answer.as_bytes()).unwrap();
+        Then::Keep
+    });
+    let mut pool = pool(Duration::from_mins(1));
+    let call = call_to(&format!("http://{}", provider.address), 1);
+    let attempt = call.attempt;
+    pool.send(NAME, call);
+    let mut news = Vec::new();
+    while settled(&news, attempt).is_none() {
+        news.extend(wait(&mut pool));
+    }
+    let mut pieces = Vec::new();
+    for news in &news {
+        match news {
+            News::Piece(piece) => pieces.extend(&piece.bytes),
+            News::Settled(_, Evidence::Answered { answer, .. }) => {
+                assert!(!holds_key(answer));
+                let Ok(Answer::Response(response)) = Answer::decode(answer) else {
+                    panic!("no response");
+                };
+                assert_eq!(response.header("x-a"), Some("tool:a"));
+                assert_eq!(response.body, pieces);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(!holds_key(&pieces));
+    let (_, heard) = provider.heard().remove(0);
+    assert!(holds_key(heard.as_bytes()));
+}
+
+#[test]
+fn an_owner_has_one_gateway_and_shares_it_with_nobody() {
+    let mut pool = pool(Duration::from_mins(1));
+    let same = pool.gateway(OWNER, || unreachable!("it has one"));
+    assert_eq!(same.unwrap(), NAME);
+    let other = GatewayId(10);
+    assert_eq!(pool.gateway(BoundaryId(2), || other).unwrap(), other);
+}
+
+#[test]
+fn an_idle_gateway_ends_and_the_next_has_another_name() {
+    let mut pool = pool(Duration::from_millis(50));
+    assert_eq!(wait(&mut pool), [News::Ended(NAME)]);
+    assert_eq!(pool.due(), None);
+    let next = GatewayId(10);
+    assert_eq!(pool.gateway(OWNER, || next).unwrap(), next);
+}
+
+#[test]
+fn a_stopped_call_ends_its_connection() {
+    let (closed, ended) = mpsc::channel();
+    let closed = Mutex::new(closed);
+    let provider = Provider::new(move |_, stream| {
+        let head = "HTTP/1.1 200 x\r\ncontent-length: 9\r\n\r\nhello";
+        stream.write_all(head.as_bytes()).unwrap();
+        let _ = stream.read(&mut [0]);
+        closed.lock().unwrap().send(()).unwrap();
+        Then::Close
+    });
+    let mut pool = pool(Duration::from_mins(1));
+    let mut call = call_to(&format!("http://{}", provider.address), 1);
+    call.patience.silence = Duration::from_mins(1);
+    let attempt = call.attempt;
+    pool.send(NAME, call);
+    assert!(matches!(&*wait(&mut pool), [News::Piece(_)]));
+    pool.stop(attempt);
+    assert_eq!(wait(&mut pool), [News::Settled(attempt, Evidence::Lost)]);
+    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_locked_gateway_resolves_names() {
+    let provider = Provider::saying(response(200, "", "hello"));
+    let mut pool = pool(Duration::from_mins(1));
+    let port = provider.address.port();
+    let call = call_to(&format!("http://localhost:{port}"), 1);
+    let attempt = call.attempt;
+    pool.send(NAME, call);
+    let mut news = Vec::new();
+    while settled(&news, attempt).is_none() {
+        news.extend(wait(&mut pool));
+    }
+    let evidence = settled(&news, attempt);
+    assert!(
+        matches!(evidence, Some(Evidence::Answered { .. })),
+        "{evidence:?}"
+    );
+}
