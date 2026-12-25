@@ -8,14 +8,14 @@ fail() {
     exit 1
 }
 
-[[ $(uname -s) == Linux ]] || fail "The v1 host checks require Linux."
-[[ -f Cargo.toml && -f scripts/v1-linux.sh ]] || fail "Run from the checkout root."
+[[ $(uname -s) == Linux ]] || fail "These checks require Linux."
+[[ -f Cargo.toml && -f scripts/linux-checks.sh ]] || fail "Run from the checkout root."
 
 command_name=${1:-}
 run=${2:-}
 [[ $run =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$ ]] || fail "Supply a new trial name of up to 48 characters."
-trial=target/v1-linux/$run
-export TMPDIR=$PWD/target/v1-tmp CARGO_TARGET_DIR=$PWD/target CARGO_NET_OFFLINE=true
+trial=target/linux-checks/$run
+export TMPDIR=$PWD/target/linux-checks-tmp CARGO_TARGET_DIR=$PWD/target CARGO_NET_OFFLINE=true
 export CARGO_TERM_COLOR=never
 unset COLOSSAL_LOAD_EXPORT COLOSSAL_LOAD_RESTART COLOSSAL_LOAD_VERIFY COLOSSAL_LOAD_SAVE COLOSSAL_SEED
 mkdir -p "$TMPDIR"
@@ -29,14 +29,14 @@ benchmark() {
 }
 
 check_sources() {
-    git diff --quiet HEAD -- Cargo.toml Cargo.lock build.rs rust-toolchain.toml agents src tests scripts/v1-linux.sh ||
+    git diff --quiet HEAD -- Cargo.toml Cargo.lock build.rs rust-toolchain.toml agents src tests scripts/linux-checks.sh ||
         fail "Commit the build, workload and runner changes before collecting results."
 }
 
 preflight() {
     [[ -n ${COLOSSAL_TEST_NETWORK:-} ]] || fail "Describe the interconnect and client placement in COLOSSAL_TEST_NETWORK."
     check_sources
-    mkdir -p target/v1-linux
+    mkdir -p target/linux-checks
     mkdir "$trial" || fail "Use a fresh trial name for each run."
     git rev-parse HEAD > "$trial/revision"
     hostname > "$trial/host"
@@ -78,7 +78,7 @@ preflight() {
     cp target/load.wasm "$trial/load.wasm"
     sha256sum target/release/colossal target/release/colossal-worker "$trial/load.wasm" > "$trial/build.sha256"
     cat "$trial/build.sha256"
-    sync target/release/colossal target/release/colossal-worker "$trial"/* "$trial" target/v1-linux
+    sync target/release/colossal target/release/colossal-worker "$trial"/* "$trial" target/linux-checks
 }
 
 check_tls() {
