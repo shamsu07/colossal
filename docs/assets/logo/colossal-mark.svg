@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="#005231" role="img" aria-label="Colossal">
+  <!-- Colossal rhino artwork. See ../../../README.md#license for logo permissions. -->
+  <title>Colossal</title>
+  <!-- A rhino of straight lines and circles. Its eye is one 15-unit square: the one agent awake. -->
+  <path d="M8 218V122A84 84 0 0 1 169.09 88.64A30 30 0 0 0 176 74A60 60 0 0 1 186 116.41A75 75 0 0 0 238.06 44A360 360 0 0 1 248 128V158A30 30 0 0 1 218 188H158V218H113V208A30 30 0 0 0 53 208V218ZM198 140v15h15v-15Z"/>
+</svg>
