@@ -2,8 +2,9 @@
 
 use colossal_core::{
     Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
-    Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome, Part, Record,
-    Refusal, Row, Seed, Step, StepNumber, StepResult, Task, TurnNumber, next_run, tasks,
+    Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
+    Part, Record, RecordNumber, Refusal, Row, Seed, Step, StepNumber, StepResult, Task, TurnNumber,
+    apply, next_run, tasks,
 };
 
 use crate::invariants::State;
@@ -30,6 +31,25 @@ impl World {
     /// What `result` would be saved as, if the agent's next step gave it.
     pub(crate) fn step(&self, id: u128, result: StepResult) -> Step {
         step_of(self.input(id), result)
+    }
+
+    /// Applies a record without the checks of the bench, for limits that a person sets below what is
+    /// in use already, and for worlds too large to check each time.
+    pub(crate) fn apply_unchecked(&mut self, record: Record) {
+        self.try_unchecked(record).unwrap();
+    }
+
+    pub(crate) fn try_unchecked(&mut self, record: Record) -> Result<(), Refusal> {
+        let entry = Entry {
+            number: RecordNumber(u64::MAX),
+            time: self.time,
+            record,
+        };
+        match apply(&mut self.state, entry) {
+            Ok(_) => Ok(()),
+            Err(Error::Refused(refusal)) => Err(refusal),
+            Err(error) => panic!("{error}"),
+        }
     }
 
     pub(crate) fn does(&mut self, id: u128, result: StepResult) {

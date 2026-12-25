@@ -2,8 +2,8 @@
 
 use colossal_core::{
     AgentId, Body, Breach, CodeVersion, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
-    Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, StepNumber, StepResult, Time,
-    items, limits, value,
+    Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult,
+    Time, items, limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
@@ -197,6 +197,24 @@ fn a_step_that_ends_its_worker_is_held_with_its_event() {
     world.apply(crash(step.turn, step.step)).unwrap();
     assert_eq!(world.apply(Record::Step(step)), Err(Refusal::Held));
     assert_eq!(world.by_id(1).inbox.events, 1);
+}
+
+#[test]
+fn a_step_uses_up_only_events_that_it_was_given() {
+    let mut world = one_agent(Limits::NONE).with_message(1, "second");
+    let step = world.step(1, StepResult::Done(vec![]));
+    for events in [0, 3] {
+        let step = Step {
+            events,
+            ..step.clone()
+        };
+        assert_eq!(world.apply(Record::Step(step)), Err(Refusal::WrongEvents));
+    }
+    // The second message came while the step ran.
+    world
+        .apply(Record::Step(Step { events: 1, ..step }))
+        .unwrap();
+    assert_eq!(world.input(1).events.len(), 1);
 }
 
 #[test]

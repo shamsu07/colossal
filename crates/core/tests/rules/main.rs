@@ -3,6 +3,7 @@
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
+mod boundaries;
 mod by_hand;
 mod calls;
 mod cost;
@@ -10,6 +11,7 @@ mod explore;
 mod history;
 mod invariants;
 mod limits;
+mod mail;
 mod moves;
 mod provider;
 mod random;
