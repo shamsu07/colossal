@@ -158,7 +158,7 @@ impl People {
                 }
             }
             Outcome::Refused(why) => panic!("request {number} was refused: {why}"),
-            Outcome::Boundaries(_) | Outcome::Hash(_) | Outcome::Start(_) | Outcome::List(_) => {
+            Outcome::Boundaries(_) | Outcome::Hash(_) | Outcome::Start(_) | Outcome::Lists(_) => {
                 panic!("nobody asked for {outcome:?}")
             }
         }

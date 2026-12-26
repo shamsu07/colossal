@@ -23,9 +23,9 @@ pub(crate) enum Wish {
     HashProgram(u64),
     /// Whether the outermost boundary's program loads.
     Prepare(String),
-    /// What one of the outermost boundary's agents has in a list.
-    ReadList {
-        agent: Name,
+    /// What these agents of the outermost boundary have in their list of this name.
+    ReadLists {
+        agents: Vec<Name>,
         list: Name,
     },
 }
@@ -46,7 +46,7 @@ pub(crate) enum Outcome {
     Boundaries(Vec<Option<u64>>),
     Hash(Option<[u8; 32]>),
     Start(Digest),
-    List(Vec<String>),
+    Lists(Vec<Vec<String>>),
 }
 
 pub(crate) fn send(socket: &mut impl Write, message: &impl Serialize) -> io::Result<()> {

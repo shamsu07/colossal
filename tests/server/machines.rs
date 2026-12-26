@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
@@ -76,11 +77,22 @@ impl Machines {
             sender,
             questions: 0,
         };
+        machines.allow_workers();
         for id in machines.all() {
             fs::create_dir(machine::data(machines.root.path(), id)).unwrap();
             machines.begin(id);
         }
         machines
+    }
+
+    /// From now on machines find the program of a worker.
+    pub(crate) fn allow_workers(&self) {
+        let program = std::env::current_exe().unwrap();
+        symlink(program, machine::worker(self.root.path())).unwrap();
+    }
+
+    pub(crate) fn forbid_workers(&self) {
+        fs::remove_file(machine::worker(self.root.path())).unwrap();
     }
 
     pub(crate) fn all(&self) -> impl Iterator<Item = u16> + use<> {

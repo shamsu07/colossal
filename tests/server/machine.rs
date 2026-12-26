@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::{env, fs, io, process, thread};
+use std::{fs, io, process, thread};
 
 use colossal::server::{Cluster, Engine, Handle, Probe, Server, Setup, Workers};
 use colossal_core::{
-    BoundaryId, CodeVersion, Rows, StepNumber, find_agent, find_boundary, items, program_text,
+    BoundaryId, CodeVersion, Name, Rows, StepNumber, find_agent, find_boundary, items, program_text,
 };
 use colossal_node::{Answer, NodeId};
 use colossal_store::Memory;
@@ -42,6 +42,11 @@ pub(crate) fn module(root: &Path) -> PathBuf {
 
 pub(crate) fn adapter(root: &Path) -> PathBuf {
     root.join("adapter.js")
+}
+
+/// This program, for playing workers.
+pub(crate) fn worker(root: &Path) -> PathBuf {
+    root.join("worker")
 }
 
 /// Runs until it is killed, or until the test is over.
@@ -81,7 +86,7 @@ fn setup(root: &Path, machine: u16) -> Setup {
         // So little that a machine soon lacks what the others have trimmed.
         log: 1 << 20,
         workers: Workers {
-            program: env::current_exe().unwrap(),
+            program: worker(root),
             engine: Engine {
                 module: module(root),
                 adapter: adapter(root),
@@ -139,18 +144,25 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
                 Err(fault) => Outcome::Refused(fault.to_string()),
             });
         }),
-        Wish::ReadList { agent, list } => read(handle, reporter, move |rows| {
-            let agent = find_agent(rows, BoundaryId::OUTERMOST, &agent).unwrap();
-            let items =
-                agent.map(|agent| items(rows, agent, &list, 0..u64::MAX, StepNumber(1)).unwrap());
-            let items = items.unwrap_or_default().into_iter();
-            Outcome::List(items.map(|item| String::from_utf8(item).unwrap()).collect())
+        Wish::ReadLists { agents, list } => read(handle, reporter, move |rows| {
+            let read = |agent| read_list(rows, agent, &list).unwrap();
+            Outcome::Lists(agents.iter().map(read).collect())
         }),
         Wish::HashProgram(record) => read(handle, reporter, move |rows| {
             let text = program_text(rows, BoundaryId::OUTERMOST, CodeVersion(record)).unwrap();
             Outcome::Hash(text.map(|text| Sha256::digest(text).into()))
         }),
     }
+}
+
+fn read_list(rows: &dyn Rows, agent: &Name, list: &Name) -> io::Result<Vec<String>> {
+    let Some(agent) = find_agent(rows, BoundaryId::OUTERMOST, agent)? else {
+        return Ok(Vec::new());
+    };
+    // As a new turn would see it.
+    let items = items(rows, agent, list, 0..u64::MAX, StepNumber(1))?;
+    let texts = items.into_iter().map(String::from_utf8);
+    texts.map(|text| text.map_err(io::Error::other)).collect()
 }
 
 fn read(
