@@ -415,8 +415,9 @@ The model is the one in [boundaries.md](boundaries.md). In short:
   People can bring tools of their own only where every boundary from their own outwards allows it.
 - **Programs stop at a private wall.** What an agent runs decides what happens to all that it sees. So nothing from
   around a private boundary runs in it, until its people take that very version in as a program of their own.
-- **Checked every time.** Each message, call and reading passes the check, at most 31 records and 3 µs (e). With one
-  log the rules are always the newest. With several, a machine works from copies that hold for ten seconds (3.10).
+- **Checked every time.** Each message, call and reading passes the check. The longest takes 6.5 µs (m): may an agent
+  that is 16 deep write to another that is as deep in another branch? With one log the rules are always the newest. With
+  several, a machine works from copies that hold for ten seconds (3.10).
 
 | Who | May see |
 |---|---|

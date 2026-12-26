@@ -150,7 +150,6 @@ impl Changes<'_> {
         if head.next_step() != step {
             return Err(Refusal::Stale.into());
         }
-        self.use_time(agent)?;
         let held = match cause {
             StuckCause::Crashed => Held::Crashed,
             StuckCause::Diverged => Held::Diverged,

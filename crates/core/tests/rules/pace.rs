@@ -155,6 +155,18 @@ fn another_limit_counts_for_the_steps_after_it() {
     assert!(world.runs(10).len() <= 12);
 }
 
+/// What came while it ran is there already when its step is saved.
+#[test]
+fn a_step_that_leaves_something_to_do_does_not_lend_its_time() {
+    let mut world = one_agent(a_second(1)).with_message(1, "more");
+    let mut step = world.step(1, done(vec![]));
+    step.events = 1;
+    world.apply(Record::Step(step)).unwrap();
+    assert!(!world.by_id(1).is_ready());
+    world.passes(Millis(1_000));
+    world.finishes(1, vec![]);
+}
+
 #[test]
 fn a_step_that_ran_before_its_time_is_not_taken_in() {
     let mut world = one_agent(a_second(1));
