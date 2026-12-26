@@ -391,8 +391,11 @@ an agent cost with all its helpers, and one agent can't empty the pot of the oth
   error that names the level.
 - So no crash, no crowd of agents and no helper of a helper can pass a limit. A wrong price list can, and a provider
   that charges more than the worst case is reported at once.
-- What adds up (money, agents, bytes) is in the log. What flows (steps a second, open calls) is counted in the
-  leader's memory. With several logs, a boundary's home lends parts of both to the others (3.10).
+- What adds up (money, agents, bytes) is in the log. So is the limit on steps: over it, the next step is due later
+  instead of now. An agent with something to do gets a time from the innermost level that has such a limit, and asks
+  the next one when that time has come. So a crowd at one level takes nothing from those outside of it, and a loop gets
+  its next step after everyone who asked before. A second's steps may come at once. Open calls are counted in the
+  leader's memory. With several logs, a boundary's home lends parts of all this to the others (3.10).
 - A cluster that is too busy refuses new background work first, and never answers, timers, accepted messages or a
   person's "stop". Customers take turns, so one with 30% of all steps slows only itself down.
 

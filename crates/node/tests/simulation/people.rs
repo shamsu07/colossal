@@ -1,6 +1,7 @@
 //! People outside, who ask any machine for things and ask again until they hear what came of it.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use colossal_core::testing::scripts::{
     PROGRAM, PROVIDER, TOP, groundwork_in, name, provider, put_program,
@@ -25,6 +26,7 @@ const TIGHT: Limits = Limits {
     all: Money(2_000),
     agents: 8,
     bytes: 20_000,
+    steps: NonZeroU64::new(20).unwrap(),
 };
 
 #[derive(Default)]

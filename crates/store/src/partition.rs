@@ -58,6 +58,7 @@ impl Partition {
             Task::Wake(_, due) => match due {
                 Due::Forget(..) | Due::DropVersion(..) | Due::Clear(..) => return Self::SHARED,
                 Due::Deadline(agent, _)
+                | Due::Step(agent)
                 | Due::Deliver(agent, _)
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)

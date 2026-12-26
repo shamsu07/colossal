@@ -21,7 +21,8 @@
 //! 6. The bytes of an agent are those of its rows, with the room set aside for answers. Those of a
 //!    boundary are its own rows', its agents' and those of the boundaries inside. Both are within
 //!    their limits, unless a limit was lowered.
-//! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
+//! 7. The tasks follow from the other rows: agents with something to do, calls likewise, and
+//!    deadlines.
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
 //! 9. Every living agent's program is there, and so is its current version. Any other version goes
@@ -40,6 +41,8 @@
 //! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
 //!     and never behind a private wall. Someone with every right is always at home in the outermost
 //!     boundary and in each private one.
+//! 15. A step is taken only at the time that every level with a limit on steps a second gave it, one
+//!     level after the other from the inside. A level gives each step a time of its own.
 
 mod address;
 mod agent;
@@ -55,6 +58,7 @@ mod ids;
 mod key;
 pub mod limits;
 mod names;
+mod pace;
 mod people;
 mod program;
 mod receipt;
@@ -73,7 +77,7 @@ mod walls;
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
     Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
-    Waiting,
+    Waiting, When,
 };
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Life, Prefix, Privacy};

@@ -1,5 +1,7 @@
 //! Long runs in larger worlds, with faults at random.
 
+use std::num::NonZeroU64;
+
 use colossal_core::testing::{Dice, NAMES, about, any_setup, levels, people, stranger};
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Caller, CodeVersion, Command, Door, HashKey, Key,
@@ -19,6 +21,7 @@ const TIGHT: Limits = Limits {
     all: Money(2_000),
     agents: 8,
     bytes: 10_000,
+    steps: NonZeroU64::new(50).unwrap(),
 };
 
 /// Runs the world with this seed for a while, then without faults to its end.

@@ -11,9 +11,9 @@ use colossal_core::testing::{
     History, State, assert_same, check, check_named_state, check_right_of, is_allowed, who_may,
 };
 use colossal_core::{
-    Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, Command, Digest, Entry,
-    Error, Evidence, Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row, Rows,
-    Section, Sending, Task, Time, Verdict, apply, find_tool,
+    Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, Command, Digest, Due,
+    Entry, Error, Evidence, Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row,
+    Rows, Section, Sending, Task, Time, Verdict, apply, find_tool,
 };
 use colossal_node::Submission;
 
@@ -32,6 +32,8 @@ pub(crate) struct Truth {
     allowed: BTreeMap<Attempt, BoundaryId>,
     /// The calls that someone agreed to, with the hash of the request, and until when.
     agreed: BTreeMap<CallName, (Digest, Time)>,
+    /// How often a step had to wait because of a limit on steps.
+    put_off: u64,
     accepted: BTreeMap<(Caller, RequestId), RecordNumber>,
     /// The attempts that were said not to have happened.
     denied: BTreeSet<Attempt>,
@@ -173,6 +175,9 @@ impl Truth {
 
     fn note(&mut self, after: &State, tasks: &[Task]) {
         for task in tasks {
+            if let Task::Wake(_, Due::Step(_)) = task {
+                self.put_off += 1;
+            }
             let Task::Send(attempt) = *task else {
                 continue;
             };
@@ -270,6 +275,7 @@ impl Truth {
             };
             *seen.entry(what).or_default() += 1;
         }
+        *seen.entry("put off").or_default() += self.put_off;
     }
 
     /// Nothing is left to do, and every message was used in its sender's order.

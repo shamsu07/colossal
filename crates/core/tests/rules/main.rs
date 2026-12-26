@@ -16,6 +16,7 @@ mod limits;
 mod mail;
 mod moves;
 mod names;
+mod pace;
 mod people;
 mod programs;
 mod random;
