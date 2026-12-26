@@ -3,7 +3,7 @@
 use crate::{
     AgentId, Body, BoundaryChange, BoundaryId, Command, Digest, Door, Effect, Event, HashKey,
     Input, Less, Limits, Lock, Millis, Money, Name, NewAgent, NewCall, Outcome, Prefix, Price,
-    Sending, StepResult, Time, Tool, ToolKey, limits,
+    Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -88,8 +88,15 @@ pub fn make(agent: u64, boundary: BoundaryId, text: &str) -> Command {
 pub fn new_agent(agent: u64, text: &str) -> NewAgent {
     NewAgent {
         name: name(agent),
-        program: PROGRAM.into(),
+        setup: setup(PROGRAM),
         text: text.into(),
+    }
+}
+
+pub fn setup(program: &str) -> Setup {
+    Setup {
+        program: program.into(),
+        limits: Limits::NONE,
     }
 }
 

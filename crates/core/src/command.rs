@@ -3,14 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::Limits;
+use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::ids::{
     AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
     TurnNumber,
 };
 use crate::names::HashKey;
-use crate::record::NewAgent;
+use crate::record::{NewAgent, Setup};
 use crate::tool::Tool;
 use crate::walls::{Door, Lock};
 
@@ -89,8 +89,8 @@ pub enum Command {
         name: Name,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
-        /// If there is no such agent, one is made with this program.
-        otherwise_make: Option<Name>,
+        /// If there is no such agent, one like this is made.
+        otherwise_make: Option<Setup>,
     },
     /// A person's answer to an agent's question.
     Answer {
@@ -127,6 +127,7 @@ pub enum BoundaryChange {
 pub enum AgentChange {
     /// Gives it another program, from its next turn on.
     Program(Name),
+    Limit(Limits),
     /// Its helpers end with it.
     End,
     /// It takes no steps until someone resumes it.

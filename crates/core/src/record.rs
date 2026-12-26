@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
-use crate::boundary::Limits;
+use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
@@ -58,11 +58,19 @@ pub enum Record {
 pub struct NewAgent {
     /// No other living agent has it from the same maker, or from outside in the same boundary.
     pub name: Name,
-    /// That of the nearest boundary that has one with this name.
-    pub program: Name,
+    pub setup: Setup,
     /// Its first message.
     #[serde(with = "serde_bytes")]
     pub text: Vec<u8>,
+}
+
+/// What a new agent is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Setup {
+    /// That of the nearest boundary that has one with this name.
+    pub program: Name,
+    /// For the agent and all that it makes.
+    pub limits: Limits,
 }
 
 /// What came of running a step.

@@ -77,7 +77,7 @@ pub fn next_input(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> R
         code: next_code(rows, &head)?,
         time,
         seed,
-        left: state::left(rows, &head, time)?,
+        left: state::left(rows, agent, time)?,
         waits,
     };
     let events = state::next_events(rows, agent, &head)?;

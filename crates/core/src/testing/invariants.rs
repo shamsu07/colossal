@@ -3,18 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Event, Key, Money, Name, Part, Period, Place,
-    Row, Section, Share, Span, Stage, Task, Wait, WaitOn, limits,
+    Agent, AgentRef, Budget, Call, Due, Event, Key, Money, Name, Part, Period, Place, Row, Section,
+    Share, Span, Stage, Task, Wait, WaitOn, limits,
 };
 
 use super::State;
 use super::programs::check_programs;
 use super::requests::check_requests;
-use super::tree::check_tree;
+use super::tree::{check_tree, levels};
 
 /// Checks the rows against each other.
 pub fn check(state: &State) {
-    let mut sums: BTreeMap<BoundaryId, Sums> = BTreeMap::new();
+    let mut sums: BTreeMap<Place, Sums> = BTreeMap::new();
     let mut tasks = BTreeSet::new();
     let dues: BTreeSet<&Due> = state.keys().filter_map(due).collect();
     for (agent, rows) in agents(state) {
@@ -30,10 +30,11 @@ pub fn check(state: &State) {
         let size = |(part, row): (&&Part, &&Row)| Key::Agent(agent, (*part).clone()).bytes(row);
         let bytes: u64 = rows.iter().map(size).sum();
         assert_eq!(head.bytes, bytes, "6: the bytes of {agent}");
-        for level in levels(state, head.boundary) {
+        for level in levels(state, Place::Agent(agent)) {
+            let is_inside = level != Place::Agent(agent);
             let sums = sums.entry(level).or_default();
             sums.bytes += bytes;
-            sums.agents += u64::from(head.stage != Stage::Ended);
+            sums.agents += u64::from(is_inside && head.stage != Stage::Ended);
             sums.calls.extend(calls(&rows).map(|(_, call)| *call));
         }
     }
@@ -41,18 +42,7 @@ pub fn check(state: &State) {
     check_requests(state);
     check_programs(state);
     check_tree(state);
-    for (key, row) in state {
-        if let Some(Place::Boundary(owner)) = key.owner() {
-            for level in levels(state, owner) {
-                sums.entry(level).or_default().bytes += key.bytes(row);
-            }
-        }
-    }
-    for (key, row) in state {
-        if let (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) = (key, row) {
-            check_boundary(*id, boundary, &sums.remove(id).unwrap_or_default());
-        }
-    }
+    check_budgets(state, sums);
     let found = state.keys().filter_map(|key| match key {
         // These may outlast what they are for, and find nothing then.
         Key::Task(Task::Wake(
@@ -159,19 +149,6 @@ fn waits<'a>(rows: &AgentRows<'a>) -> impl Iterator<Item = (&'a Part, &'a Wait)>
         Row::Wait(wait) => Some((*part, wait)),
         _ => None,
     })
-}
-
-pub fn levels(state: &State, boundary: BoundaryId) -> Vec<BoundaryId> {
-    let mut levels = vec![boundary];
-    while let Some(Row::Boundary(boundary)) =
-        state.get(&Key::Boundary(levels[levels.len() - 1], Section::Head))
-    {
-        match boundary.parent {
-            Some(parent) => levels.push(parent),
-            None => break,
-        }
-    }
-    levels
 }
 
 fn count(rows: &AgentRows<'_>, belongs: impl Fn(&Part) -> bool) -> u32 {
@@ -339,25 +316,42 @@ fn expect_tasks(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>, tasks: &mut
     }
 }
 
-fn check_boundary(id: BoundaryId, boundary: &Boundary, sums: &Sums) {
-    assert_eq!(boundary.agents, sums.agents, "the agents of {id}");
-    assert!(
-        boundary.agents <= boundary.limits.agents,
-        "the agents of {id}"
-    );
-    assert_eq!(boundary.bytes, sums.bytes, "6: the bytes of {id}");
-    assert!(
-        boundary.bytes <= boundary.limits.bytes,
-        "6: over {id}'s bytes"
-    );
-    for (period, tally) in Period::ALL.into_iter().zip(boundary.spending) {
+fn check_budgets(state: &State, mut sums: BTreeMap<Place, Sums>) {
+    for (key, row) in state {
+        if let Some(owner @ Place::Boundary(_)) = key.owner() {
+            for level in levels(state, owner) {
+                sums.entry(level).or_default().bytes += key.bytes(row);
+            }
+        }
+    }
+    for (key, row) in state {
+        let (place, budget) = match (key, row) {
+            (Key::Boundary(id, Section::Head), Row::Boundary(head)) => {
+                (Place::Boundary(*id), &head.budget)
+            }
+            (Key::Agent(agent, Part::Head), Row::Agent(head)) => {
+                (Place::Agent(*agent), &head.budget)
+            }
+            _ => continue,
+        };
+        check_budget(place, budget, &sums.remove(&place).unwrap_or_default());
+    }
+}
+
+fn check_budget(place: Place, budget: &Budget, sums: &Sums) {
+    let limits = budget.limits;
+    assert_eq!(budget.agents, sums.agents, "the agents in {place}");
+    assert!(budget.agents <= limits.agents, "the agents in {place}");
+    assert_eq!(budget.bytes, sums.bytes, "6: the bytes of {place}");
+    assert!(budget.bytes <= limits.bytes, "6: over {place}'s bytes");
+    for (period, tally) in Period::ALL.into_iter().zip(budget.spending) {
         let held = sums.calls.iter().filter_map(Call::held);
         let held = held.filter(|(_, since)| period.number(*since) == tally.number);
         let held = held.fold(Money::ZERO, |sum, (worst, _)| sum.plus(worst));
-        assert_eq!(tally.held, held, "4: set aside in {id} for {period:?}");
+        assert_eq!(tally.held, held, "4: set aside in {place} for {period:?}");
         assert!(
-            tally.spent.plus(tally.held) <= boundary.limits.money(period),
-            "4: over {id}'s limit for {period:?}"
+            tally.spent.plus(tally.held) <= limits.money(period),
+            "4: over {place}'s limit for {period:?}"
         );
     }
 }

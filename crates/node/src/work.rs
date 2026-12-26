@@ -89,7 +89,9 @@ impl From<&Command> for News {
                 AgentChange::End | AgentChange::Hold | AgentChange::EndTurn(_) => {
                     Self::Interrupt(*agent)
                 }
-                AgentChange::Program(_) | AgentChange::Resume => Self::Other,
+                AgentChange::Program(_) | AgentChange::Limit(_) | AgentChange::Resume => {
+                    Self::Other
+                }
             },
             // Nobody works on a call any more that a person has to look into.
             Command::Settle { .. }

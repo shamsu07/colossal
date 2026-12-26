@@ -359,7 +359,9 @@ fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     world.change(agent, AgentChange::End).unwrap();
     world.passes(Millis(0));
     assert!(world.living().is_empty());
-    assert_eq!(world.boundary(HOME).agents, 0);
+    assert_eq!(world.boundary(HOME).budget.agents, 0);
     world.passes(limits::HISTORY);
+    // The maker looks again after an hour whether its helper is gone.
+    world.passes(Millis(3_600_000));
     assert_eq!(world.count(|_| true), 0);
 }

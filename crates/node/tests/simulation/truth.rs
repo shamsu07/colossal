@@ -218,7 +218,7 @@ impl Truth {
                     self.check_order(&state, *agent);
                 }
                 (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) => {
-                    for tally in boundary.spending {
+                    for tally in boundary.budget.spending {
                         assert_eq!(tally.held.0, 0, "{id} never got it back");
                     }
                 }

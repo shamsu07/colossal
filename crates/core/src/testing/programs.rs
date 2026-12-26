@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BoundaryId, CodeVersion, Due, Key, Part, ProgramRef, Row, Section, Stage, Task, Version,
+    BoundaryId, CodeVersion, Due, Key, Part, Place, ProgramRef, Row, Section, Stage, Task, Version,
 };
 
 use super::{State, levels};
@@ -17,8 +17,11 @@ pub(super) fn check_programs(state: &State) {
         };
         if head.stage != Stage::Ended {
             let ProgramRef { boundary, name } = head.program.clone();
-            let around = levels(state, head.boundary);
-            assert!(around.contains(&boundary), "9: {agent} has {name:?}");
+            let around = levels(state, Place::Agent(*agent));
+            assert!(
+                around.contains(&Place::Boundary(boundary)),
+                "9: {agent} has {name:?}"
+            );
             let program = Key::Boundary(boundary, Section::Program(name));
             *agents.entry(program).or_default() += 1;
         }

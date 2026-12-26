@@ -1,8 +1,8 @@
 //! Programs: who gets which, how a new version reaches everyone, and when an old one goes.
 
 use colossal_core::{
-    AgentChange, AgentRef, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Key, Level,
-    Limits, Millis, NewAgent, Next, Program, Reason, Record, Refusal, Reply, Row, Section, Seed,
+    AgentChange, AgentRef, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Key, Limits,
+    Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal, Reply, Row, Section, Seed,
     Sending, StepResult, StuckCause, Time, Within, find_program, find_version, limits, next_input,
     program_text, reply,
 };
@@ -10,7 +10,7 @@ use colossal_core::{
 use crate::by_hand::{one_agent, outcomes, set};
 use crate::mail::from;
 use crate::replies::asked;
-use crate::scripts::{HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program};
+use crate::scripts::{HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program, setup};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
@@ -70,7 +70,7 @@ fn remove(boundary: BoundaryId, name: &str) -> Command {
 
 fn new(id: u64, program: &str) -> NewAgent {
     NewAgent {
-        program: program.into(),
+        setup: setup(program),
         ..new_agent(id, "hello")
     }
 }
@@ -230,11 +230,16 @@ fn an_earlier_version_can_be_current_again_and_then_stays() {
     world.passes(days(10));
     world.command(use_version(HOME, "it", first)).unwrap();
     assert_eq!(world.program(HOME, "it").current, first);
-    // The first was to go on day 14, before it became current again.
-    world.passes(days(5));
+    // The first was to go on day 14, before it became current again. Now that is day 25.
+    world.passes(days(1));
+    world.command(use_version(HOME, "it", second)).unwrap();
+    world.passes(days(3));
+    assert!(world.has_version(first));
+    world.command(use_version(HOME, "it", first)).unwrap();
+    world.passes(days(1));
     assert!(world.has_version(first) && world.has_version(second));
     let third = world.put_program(HOME, "it");
-    world.passes(days(9));
+    world.passes(days(13));
     assert!(world.has_version(first) && !world.has_version(second));
     world.passes(days(5));
     assert!(!world.has_version(first) && world.has_version(third));
@@ -300,14 +305,14 @@ fn a_program_counts_against_the_bytes_of_its_boundary() {
         start: Digest([1; 32]),
         text: vec![b' '; size],
     };
-    let before = world.boundary(HOME).bytes;
-    let refused = Refusal::NoRoom(Level::Boundary(HOME));
+    let before = world.boundary(HOME).budget.bytes;
+    let refused = Refusal::NoRoom(Place::Boundary(HOME));
     assert_eq!(world.command(put(850)), Err(refused));
     world.command(put(500)).unwrap();
-    assert!(world.boundary(HOME).bytes >= before + 500);
+    assert!(world.boundary(HOME).budget.bytes >= before + 500);
     world.command(remove(ROOM, "it")).unwrap();
     world.passes(limits::VERSION);
-    assert!(world.boundary(HOME).bytes <= before);
+    assert!(world.boundary(HOME).budget.bytes <= before);
 }
 
 #[test]

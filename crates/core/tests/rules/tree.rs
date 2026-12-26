@@ -334,7 +334,7 @@ fn a_deleted_boundary_s_calls_are_paid_at_the_worst_if_nobody_knows() {
             .contains_key(&Key::Boundary(ROOM, Section::Head))
     );
     // The lost one costs 5 at the worst.
-    let day = world.boundary(HOME).spending[0];
+    let day = world.boundary(HOME).budget.spending[0];
     assert_eq!((day.spent, day.held), (Money(5 + 3), Money(0)));
 }
 

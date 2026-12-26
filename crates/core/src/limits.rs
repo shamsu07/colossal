@@ -64,6 +64,8 @@ pub const HISTORY: Millis = Millis(7 * 86_400_000);
 pub const VERSION: Millis = Millis(14 * 86_400_000);
 /// Until something that had no room is tried again.
 pub const NO_ROOM: Millis = Millis(1_000);
+/// The same for a message that has waited for longer than this.
+pub const NO_ROOM_LONG: Millis = Millis(60_000);
 /// Until a call in a boundary that is paused is tried again.
 pub const PAUSED: Millis = Millis(60_000);
 

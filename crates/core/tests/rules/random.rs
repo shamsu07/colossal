@@ -1,6 +1,6 @@
 //! Long runs in larger worlds, with faults at random.
 
-use colossal_core::testing::{Dice, NAMES, about, stranger};
+use colossal_core::testing::{Dice, NAMES, about, any_setup, stranger};
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, CodeVersion, Command, Door, HashKey, Key, Limits,
     Lock, Money, NewAgent, Place, Price, Section, Sending, Tool, limits,
@@ -82,7 +82,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
         text = format!("{text} about {}", about(dice.pick(&living).id));
     }
     let text = text.into_bytes();
-    let program = dice.pick(&[PROGRAM, PROGRAM, "other"]).into();
+    let setup = any_setup(dice);
     let boundary = dice.pick(&world.boundaries());
     let named = dice.pick(&[HOME, boundary]);
     // Boundaries that are deleted take their agents along.
@@ -92,7 +92,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             boundary: named,
             new: NewAgent {
                 name: name(dice.roll(NAMES)),
-                program,
+                setup,
                 text,
             },
         },
@@ -107,7 +107,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
                 return;
             }
             let agent = dice.pick(&living);
-            let change = AgentChange::Program(program);
+            let change = AgentChange::Program(setup.program);
             Command::Agent { agent, change }
         }
         6 => Command::PutTool {
@@ -132,7 +132,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             boundary: named,
             name: name(dice.roll(NAMES)),
             text,
-            otherwise_make: (dice.roll(4) == 0).then_some(program),
+            otherwise_make: (dice.roll(4) == 0).then_some(setup),
         },
     };
     let _ = world.command(command);

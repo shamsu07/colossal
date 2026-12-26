@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{PROGRAM, PROVIDER, TOP, groundwork_in, name, provider};
-use colossal_core::testing::{Dice, NAMES, Provider, State, about};
+use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
+use colossal_core::testing::{Dice, NAMES, Provider, State, about, any_setup, crowded};
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
     CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
@@ -183,7 +183,8 @@ impl People {
         }
         let text = text.into_bytes();
         let agent = name(dice.roll(NAMES));
-        let program = dice.pick(&[PROGRAM, PROGRAM, "other"]).into();
+        let setup = any_setup(dice);
+        let program = setup.program.clone();
         let boundary = self.boundary(dice.pick(&[0, 0, 1]));
         let name = dice.pick(&[PROVIDER, "other"]).into();
         Some(match dice.roll(32) {
@@ -192,7 +193,7 @@ impl People {
                 boundary,
                 new: NewAgent {
                     name: agent,
-                    program,
+                    setup,
                     text,
                 },
             },
@@ -228,7 +229,7 @@ impl People {
                 boundary,
                 name: agent,
                 text,
-                otherwise_make: (dice.roll(3) == 0).then_some(program),
+                otherwise_make: (dice.roll(3) == 0).then_some(setup),
             },
         })
     }
@@ -304,7 +305,12 @@ pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Command> {
         }
         _ => None,
     });
-    chores.collect()
+    let lift = |agent| Command::Agent {
+        agent,
+        change: AgentChange::Limit(Limits::NONE),
+    };
+    let crowded = crowded(&state).into_iter().map(lift);
+    chores.chain(crowded).collect()
 }
 
 fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option<Command> {

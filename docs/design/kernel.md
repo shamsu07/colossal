@@ -381,7 +381,9 @@ says nothing.
 ### 3.6 Money and limits
 
 Every boundary may have limits on money (a day, a month, in all), agents, stored bytes, open calls, steps a second and
-rented computers. A call counts at every level above it.
+rented computers. An agent is the smallest boundary, so it has the first five too. By default there are none. A call
+counts at the agent that makes it, at the agent that made that one, and at every level above. So we can always say what
+an agent cost with all its helpers, and one agent can't empty the pot of the others.
 
 - **Money is set aside before a call leaves**, in the record of the step that asks for it. The amount is the worst
   case: the request's bytes and the longest answer allowed, at the tool's price list. The saved answer says what was

@@ -143,6 +143,16 @@ impl Key {
     }
 }
 
+impl Place {
+    /// The row that says it is there.
+    pub(crate) fn head(self) -> Key {
+        match self {
+            Self::Boundary(id) => Key::Boundary(id, Section::Head),
+            Self::Agent(agent) => Key::Agent(agent, Part::Head),
+        }
+    }
+}
+
 impl BoundaryId {
     /// All its rows from this one on.
     pub(crate) fn rows_from(self, first: Section) -> Range<Key> {

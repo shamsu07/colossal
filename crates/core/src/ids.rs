@@ -198,6 +198,15 @@ impl fmt::Display for AgentRef {
     }
 }
 
+impl fmt::Display for Place {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boundary(boundary) => write!(formatter, "boundary {boundary}"),
+            Self::Agent(agent) => write!(formatter, "agent {agent}"),
+        }
+    }
+}
+
 impl fmt::Display for BoundaryId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)

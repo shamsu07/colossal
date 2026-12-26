@@ -7,7 +7,7 @@ use colossal_core::{
 
 use crate::by_hand::one_agent;
 use crate::scripts::{
-    HOME, KEY, PROGRAM, ROOM, TOP, booker, helper, make, name, to, world, world_with_key,
+    HOME, KEY, PROGRAM, ROOM, TOP, booker, helper, make, name, setup, to, world, world_with_key,
 };
 use crate::tree::{boundary, inside, own_boundary};
 use crate::world::World;
@@ -48,7 +48,7 @@ fn a_name_that_meets_another_s_never_reaches_its_agent() {
             text: b"for me alone".to_vec(),
             otherwise_make,
         };
-        for otherwise_make in [None, Some(PROGRAM.into())] {
+        for otherwise_make in [None, Some(setup(PROGRAM))] {
             let sent = world.command(mail(otherwise_make));
             assert_eq!(sent, Err(Refusal::NameMeets));
         }
@@ -192,7 +192,7 @@ fn a_message_makes_its_agent_if_there_is_none() {
         boundary: HOME,
         name: name(7),
         text: text.into(),
-        otherwise_make: Some(PROGRAM.into()),
+        otherwise_make: Some(setup(PROGRAM)),
     };
     world.command(first("one")).unwrap();
     let agent = find(&world, 7).unwrap();
@@ -231,7 +231,7 @@ fn a_new_thing_has_a_name_of_1_to_256_bytes() {
             boundary: HOME,
             name,
             text: vec![],
-            otherwise_make: Some(PROGRAM.into()),
+            otherwise_make: Some(setup(PROGRAM)),
         };
         assert_eq!(world.command(message), expected);
     }

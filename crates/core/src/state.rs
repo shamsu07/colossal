@@ -4,6 +4,7 @@
 //! A step sees the state as it was when its turn began, and the writes of the steps before it. Those
 //! are kept by step, so what an earlier step saw can still be read.
 
+use crate::tree;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io;
@@ -14,7 +15,9 @@ use crate::agent::{Agent, Left, Span, Stage};
 use crate::boundary::Boundary;
 use crate::error::{Refusal, Result};
 use crate::event::{Queued, Sender, length};
-use crate::ids::{AgentRef, BoundaryId, Caller, Micros, Money, Name, StepNumber, Time, TurnNumber};
+use crate::ids::{
+    AgentRef, BoundaryId, Caller, Micros, Money, Name, Place, StepNumber, Time, TurnNumber,
+};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::rows::{Row, Rows, read, read_known, walk_agent};
@@ -34,22 +37,23 @@ pub(crate) fn living(rows: &dyn Rows, agent: AgentRef) -> Result<Agent> {
 }
 
 /// `boundary` and every one around it.
-pub(crate) fn levels(
+pub(crate) fn boundaries(
     rows: &dyn Rows,
     boundary: BoundaryId,
 ) -> io::Result<Vec<(BoundaryId, Boundary)>> {
-    let mut levels = Vec::new();
+    let mut boundaries = Vec::new();
     let mut next = Some(boundary);
     while let Some(id) = next {
         let boundary: Boundary = read_known(rows, &Key::Boundary(id, Section::Head))?;
         next = boundary.parent;
-        levels.push((id, boundary));
+        boundaries.push((id, boundary));
     }
-    Ok(levels)
+    Ok(boundaries)
 }
 
-/// What `head` has left of its limits.
-pub(crate) fn left(rows: &dyn Rows, head: &Agent, now: Time) -> io::Result<Left> {
+/// What an agent has left of its limits.
+pub(crate) fn left(rows: &dyn Rows, agent: AgentRef, now: Time) -> io::Result<Left> {
+    let head = self::agent(rows, agent)?;
     let (ran, saved, written) = match head.stage {
         Stage::Open(turn) => (turn.ran.0, turn.saved, turn.written),
         Stage::Idle | Stage::Ended => (0, 0, 0),
@@ -61,11 +65,11 @@ pub(crate) fn left(rows: &dyn Rows, head: &Agent, now: Time) -> io::Result<Left>
         steps: limits::STEPS_IN_TURN.saturating_sub(saved),
         writes: limits::WRITES_IN_TURN.saturating_sub(written),
     };
-    for (_, boundary) in levels(rows, head.boundary)? {
-        left.money = left.money.min(boundary.least_money(now).1);
-        left.bytes = left
-            .bytes
-            .min(boundary.limits.bytes.saturating_sub(boundary.bytes));
+    for (_, head) in tree::levels(rows, Place::Agent(agent))? {
+        let budget = head.budget();
+        left.money = left.money.min(budget.least_money(now).1);
+        let bytes = budget.limits.bytes.saturating_sub(budget.bytes);
+        left.bytes = left.bytes.min(bytes);
     }
     Ok(left)
 }

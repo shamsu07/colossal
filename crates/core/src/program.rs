@@ -52,7 +52,7 @@ pub fn find_program(
     boundary: BoundaryId,
     name: &Name,
 ) -> io::Result<Option<(ProgramRef, Program)>> {
-    for (boundary, _) in state::levels(rows, boundary)? {
+    for (boundary, _) in state::boundaries(rows, boundary)? {
         let name = name.clone();
         let program = ProgramRef { boundary, name };
         if let Some(content) = read(rows, &program.key())? {
@@ -68,7 +68,7 @@ pub fn find_version(
     boundary: BoundaryId,
     code: CodeVersion,
 ) -> io::Result<Option<(BoundaryId, Version)>> {
-    for (level, _) in state::levels(rows, boundary)? {
+    for (level, _) in state::boundaries(rows, boundary)? {
         if let Some(version) = read(rows, &Key::Boundary(level, Section::Version(code)))? {
             return Ok(Some((level, version)));
         }

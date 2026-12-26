@@ -10,6 +10,8 @@ mod store;
 
 #[path = "../../../core/tests/rules/boundaries.rs"]
 mod boundaries;
+#[path = "../../../core/tests/rules/budgets.rs"]
+mod budgets;
 #[path = "../../../core/tests/rules/by_hand.rs"]
 mod by_hand;
 #[path = "../../../core/tests/rules/calls.rs"]

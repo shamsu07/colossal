@@ -107,6 +107,7 @@ impl Changes<'_> {
             return Ok(());
         };
         let word = Outgoing {
+            sent: self.now,
             turn,
             chain: chain.saturating_add(1),
             body: Body::HelperFailed(turn),

@@ -5,11 +5,11 @@ use std::hash::Hash;
 
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
-    Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Call, CallName, Caller,
-    Command, Digest, Entry, Error, Evidence, GatewayId, Input, Key, Less, Life, Micros, Millis,
-    Money, Next, Part, Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage,
-    Step, StepNumber, StepResult, StuckCause, Task, Terms, Time, TurnNumber, find_tool, next_run,
-    tasks,
+    Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Budget, Call, CallName,
+    Caller, Command, Digest, Entry, Error, Evidence, GatewayId, Input, Key, Less, Life, Limits,
+    Micros, Millis, Money, Next, Part, Place, Record, RecordNumber, Refusal, RequestId, Row, Run,
+    Section, Seed, Stage, Step, StepNumber, StepResult, StuckCause, Task, Terms, Time, TurnNumber,
+    find_tool, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -179,6 +179,7 @@ impl World {
                 self.offer(Record::Tick);
             }
             Move::Resume(agent) => self.offer_change(agent, AgentChange::Resume),
+            Move::Lift(agent) => self.offer_change(agent, AgentChange::Limit(Limits::NONE)),
             Move::Unpause(id) => {
                 let change = BoundaryChange::Resume;
                 self.offer(self.commanded(Command::Boundary { id, change }));
@@ -271,9 +272,11 @@ impl World {
 
     /// Whether no boundary around an agent is stopped.
     pub(crate) fn is_running(&self, agent: AgentRef) -> bool {
-        let levels = levels(&self.state, self.head(agent).boundary);
-        let mut levels = levels.into_iter().map(|level| self.boundary(level).life);
-        levels.all(|life| life == Life::Running)
+        let levels = levels(&self.state, Place::Agent(agent));
+        levels.into_iter().all(|level| match level {
+            Place::Boundary(id) => self.boundary(id).life == Life::Running,
+            Place::Agent(_) => true,
+        })
     }
 
     pub(crate) fn next_due(&self) -> Option<Time> {
@@ -365,28 +368,40 @@ impl World {
     /// The provider never charged more than the kernel counts, at any level.
     fn check_ledger(&self) {
         let mut charged: BTreeMap<_, Money> = BTreeMap::new();
-        for entry in self.provider.ledger.values() {
-            let key = Key::Boundary(entry.boundary, Section::Head);
-            if !self.state.contains_key(&key) {
-                // It was deleted, and its costs count around it.
+        for (attempt, entry) in &self.provider.ledger {
+            let places = [
+                Place::Agent(attempt.call.agent),
+                Place::Boundary(entry.boundary),
+            ];
+            // It may have been deleted, and its costs count around it.
+            let mut places = places.into_iter();
+            let Some(place) = places.find(|place| self.budget(*place).is_some()) else {
                 continue;
-            }
-            for level in levels(&self.state, entry.boundary) {
+            };
+            for level in levels(&self.state, place) {
                 let sum = charged.entry(level).or_insert(Money::ZERO);
                 *sum = sum.plus(entry.charged);
             }
         }
         for (level, charged) in charged {
-            let Some(Row::Boundary(boundary)) =
-                self.state.get(&Key::Boundary(level, Section::Head))
-            else {
-                panic!("no boundary {level}");
-            };
-            let [_, _, all] = boundary.spending;
+            let [_, _, all] = self.budget(level).unwrap().spending;
             assert!(
                 charged <= all.spent.plus(all.held),
                 "4: {level} was charged {charged:?} and counts {all:?}"
             );
+        }
+    }
+
+    /// None if the place is gone.
+    pub(crate) fn budget(&self, place: Place) -> Option<&Budget> {
+        let key = match place {
+            Place::Boundary(id) => Key::Boundary(id, Section::Head),
+            Place::Agent(agent) => Key::Agent(agent, Part::Head),
+        };
+        match self.state.get(&key) {
+            Some(Row::Boundary(boundary)) => Some(&boundary.budget),
+            Some(Row::Agent(agent)) => Some(&agent.budget),
+            _ => None,
         }
     }
 
@@ -398,10 +413,13 @@ impl World {
         );
         assert!(self.flights.is_empty() && self.frozen.is_empty());
         for (key, row) in &self.state {
-            if let Row::Boundary(boundary) = row {
-                for tally in boundary.spending {
-                    assert_eq!(tally.held, Money::ZERO, "{key:?} never got it back");
-                }
+            let budget = match row {
+                Row::Boundary(boundary) => &boundary.budget,
+                Row::Agent(agent) => &agent.budget,
+                _ => continue,
+            };
+            for tally in budget.spending {
+                assert_eq!(tally.held, Money::ZERO, "{key:?} never got it back");
             }
         }
         for agent in self.living() {

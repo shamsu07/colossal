@@ -1,7 +1,7 @@
 //! Messages between agents and from outside, by 3.1 and 3.6 of the design.
 
 use colossal_core::{
-    AgentChange, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason, Refusal,
+    AgentChange, Body, Breach, Caller, Effect, Event, Limits, Part, Place, Reason, Record, Refusal,
     Request, limits,
 };
 
@@ -34,7 +34,7 @@ fn one_sender_fills_only_its_share_of_an_inbox() {
         world.apply(differs(request)).unwrap();
     }
     let request = from(7, &world, 4);
-    let full = Err(Refusal::NoRoom(Level::Agent));
+    let full = Err(Refusal::NoRoom(Place::Agent(world.agent(1))));
     assert_eq!(world.apply(differs(request)), full);
     let request = from(8, &world, 4);
     world.apply(differs(request)).unwrap();
@@ -62,14 +62,14 @@ fn an_inbox_takes_so_many_messages_and_so_many_from_one_sender() {
             let more = message(from(caller, &world, 9), vec![]);
             assert_eq!(
                 world.try_unchecked(more),
-                Err(Refusal::NoRoom(Level::Agent))
+                Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
             );
         }
     }
     let other = message(from(5, &world, 0), vec![]);
     assert_eq!(
         world.try_unchecked(other),
-        Err(Refusal::NoRoom(Level::Agent))
+        Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
     );
 }
 
@@ -84,7 +84,7 @@ fn all_senders_together_fill_an_inbox_only_so_far() {
     let more = large(from(99, &world, 1));
     assert_eq!(
         world.try_unchecked(more),
-        Err(Refusal::NoRoom(Level::Agent))
+        Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
     );
 }
 
@@ -129,6 +129,35 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     // The replies to those outside go last.
     world.passes(limits::REQUEST);
     assert_eq!(world.by_id(1).bytes, 0);
+}
+
+/// There may never be room, so waiting must cost next to nothing.
+#[test]
+fn a_message_that_waits_for_long_is_tried_once_a_minute() {
+    let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    let second = world.agent(2);
+    let full = Limits {
+        bytes: world.by_id(2).budget.bytes,
+        ..Limits::NONE
+    };
+    world.change(second, AgentChange::Limit(full)).unwrap();
+    let send = Effect::Send {
+        to: second.id,
+        text: b"are you there?".to_vec(),
+    };
+    world.finishes(1, vec![send]);
+    let mut tries = 0;
+    let end = world.time.after(limits::REQUEST);
+    while let Some(time) = world.next_due().filter(|time| *time < end) {
+        world.time = time;
+        world.apply(Record::Tick).unwrap();
+        tries += 1;
+    }
+    assert!((60..75).contains(&tries), "{tries}");
+    let lift = AgentChange::Limit(Limits::NONE);
+    world.change(second, lift).unwrap();
+    world.passes(limits::NO_ROOM_LONG);
+    assert_eq!(world.input(2).events.len(), 2);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::budget::{Budget, Limits};
 use crate::error::Breach;
 use crate::event::Event;
 use crate::ids::{
@@ -36,12 +37,16 @@ pub struct Agent {
     pub calls: u32,
     /// Its live helpers and the boundaries it made.
     pub inside: u32,
+    /// The same, with those that ended or are being deleted. They still count here, so this row stays
+    /// until theirs are gone.
+    pub made: u32,
     /// Whether these may write to each other.
     pub among: Lock,
     /// Room set aside for answers. It is part of `bytes`.
     pub owed: u64,
-    /// The size of all its rows.
+    /// The size of all its own rows.
     pub bytes: u64,
+    pub budget: Budget,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,6 +106,7 @@ impl Agent {
         boundary: BoundaryId,
         maker: Option<AgentRef>,
         program: ProgramRef,
+        limits: Limits,
     ) -> Self {
         Self {
             name,
@@ -117,9 +123,11 @@ impl Agent {
             waits: 0,
             calls: 0,
             inside: 0,
+            made: 0,
             among: Lock::Shut,
             owed: 0,
             bytes: 0,
+            budget: Budget::new(limits),
         }
     }
 

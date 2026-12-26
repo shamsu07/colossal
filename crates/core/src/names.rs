@@ -16,6 +16,7 @@ use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::rows::{Rows, read, read_known};
 use crate::state;
+use crate::tree;
 
 /// Drawn at random by whoever begins, and never changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,6 +141,17 @@ pub fn find_boundary(
         rows,
         &Key::Boundary(parent, Section::Boundary(name.clone())),
     )
+}
+
+/// The name of a place behind those of everything around it, from the outside in, or None if it is
+/// gone. The outermost boundary has no name.
+pub fn path(rows: &dyn Rows, place: Place) -> io::Result<Option<Vec<Name>>> {
+    if rows.get(&place.head())?.is_none() {
+        return Ok(None);
+    }
+    let levels = tree::levels(rows, place)?;
+    let names = levels.iter().rev().map(|(_, head)| head.name().clone());
+    Ok(Some(names.skip(1).collect()))
 }
 
 /// What an agent made with this name and hasn't ended.

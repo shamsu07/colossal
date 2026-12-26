@@ -91,7 +91,9 @@ impl Changes<'_> {
         match change {
             BoundaryChange::Limit(limits) => {
                 let key = Key::Boundary(id, Section::Head);
-                Ok(self.update(key, |boundary: &mut Boundary| boundary.limits = limits)?)
+                Ok(self.update(key, |boundary: &mut Boundary| {
+                    boundary.budget.limits = limits;
+                })?)
             }
             BoundaryChange::Pause => self.pause_boundary(id),
             BoundaryChange::Resume => self.resume_boundary(id),
@@ -110,6 +112,9 @@ impl Changes<'_> {
         let head = state::living(self, agent)?;
         match change {
             AgentChange::Program(name) => self.change_program(agent, &name)?,
+            AgentChange::Limit(limits) => {
+                self.update_agent(agent, |agent| agent.budget.limits = limits)?;
+            }
             AgentChange::End => self.end(agent)?,
             AgentChange::Hold => self.hold(agent, Held::ByPerson)?,
             AgentChange::Resume => self.resume(agent)?,

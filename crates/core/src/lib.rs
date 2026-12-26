@@ -39,6 +39,7 @@ mod address;
 mod agent;
 mod apply;
 mod boundary;
+mod budget;
 mod call;
 mod changes;
 mod command;
@@ -67,10 +68,11 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use boundary::{Boundary, Life, Limits, Period, Prefix, Short, Tally};
+pub use boundary::{Boundary, Life, Prefix};
+pub use budget::{Budget, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
-pub use error::{Breach, Error, Level, Refusal, Result};
+pub use error::{Breach, Error, Refusal, Result};
 pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
 pub use ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, EffectId,
@@ -78,11 +80,12 @@ pub use ids::{
     TurnNumber,
 };
 pub use key::{Key, Part, Section};
-pub use names::{HashKey, find_agent, find_boundary};
+pub use names::{HashKey, find_agent, find_boundary, path};
 pub use program::{Program, ProgramRef, Version, find_program, find_version, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{
-    Effect, Entry, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, StuckCause, Within,
+    Effect, Entry, Member, NewAgent, NewCall, OwnDoor, Record, Setup, Step, StepResult, StuckCause,
+    Within,
 };
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Next, Run, Start, next_input, next_run};

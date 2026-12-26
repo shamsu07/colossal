@@ -120,6 +120,9 @@ impl Changes<'_> {
         }
         self.count_bytes()?;
         self.delete(&Key::Boundary(id, Section::Head))?;
+        if let Some(maker) = head.maker {
+            self.update_agent(maker, |maker| maker.made -= 1)?;
+        }
         match head.parent {
             Some(parent) => self.leave_boundary(parent, Place::Boundary(id)),
             None => Ok(()),
@@ -139,7 +142,7 @@ impl Changes<'_> {
     /// Until when the rows of an agent in `boundary` are kept that ends now.
     pub(super) fn keep_until(&self, boundary: BoundaryId) -> io::Result<Time> {
         let mut keep = self.now.after(limits::HISTORY);
-        for (_, level) in state::levels(self, boundary)? {
+        for (_, level) in state::boundaries(self, boundary)? {
             if let Life::Ending { keep: earlier } = level.life {
                 keep = keep.min(earlier);
             }

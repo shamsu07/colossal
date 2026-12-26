@@ -4,6 +4,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod boundaries;
+mod budgets;
 mod by_hand;
 mod calls;
 mod cost;
