@@ -3,7 +3,7 @@
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Breach, Caller, Command, Effect, Limits, Line, Lock,
     Money, Name, NoCall, Outcome, Place, Price, Reason, Refusal, Right, Tool, ToolKey, find_tool,
-    limits, offered_tool,
+    limits, named_tool, offered_tool,
 };
 
 use crate::by_hand::{attempt, failed, one_agent, outcomes};
@@ -77,13 +77,19 @@ fn private() -> (World, Caller) {
     world.command(put_program(ROOM, PROGRAM)).unwrap();
     let own = AgentChange::Program(PROGRAM.into());
     world.change(world.agent(2), own).unwrap();
-    let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
-    let entrust = BoundaryChange::Entrust(people.map(|it| it.number));
-    world.command(change(ROOM, entrust)).unwrap();
+    let inside = entrust(&mut world, ROOM);
     for id in [HOME, ROOM] {
         world.command(hand(id)).unwrap();
     }
-    (world, people[0])
+    (world, inside)
+}
+
+/// Makes a boundary private, and returns one of the two people in charge.
+fn entrust(world: &mut World, id: BoundaryId) -> Caller {
+    let people = [(); 2].map(|()| world.add_person_with(id, &Right::ALL));
+    let entrust = BoundaryChange::Entrust(people.map(|it| it.number));
+    world.command(change(id, entrust)).unwrap();
+    people[0]
 }
 
 #[test]
@@ -161,6 +167,20 @@ fn a_tool_that_is_handed_takes_room() {
     world.command(limit(HOME, limits)).unwrap();
     let full = Err(Refusal::NoRoom(Place::Boundary(HOME)));
     assert_eq!(world.command(hand(HOME)), full);
+}
+
+#[test]
+fn an_accepted_line_takes_room() {
+    let (mut world, inside) = private();
+    let bytes = world.boundary(ROOM).budget.bytes;
+    let limits = Limits {
+        bytes,
+        ..Limits::NONE
+    };
+    world.command(limit(ROOM, limits)).unwrap();
+    let line = world.offered(ROOM).unwrap();
+    let full = Err(Refusal::NoRoom(Place::Boundary(ROOM)));
+    assert_eq!(world.ask(inside, accept(ROOM, line)), full);
 }
 
 #[test]
@@ -246,6 +266,49 @@ fn a_tool_of_someone_else_needs_another_yes() {
     let line = world.offered(ROOM).unwrap();
     world.ask(inside, accept(ROOM, line)).unwrap();
     assert_eq!(world.tool_of(2, ONE), Ok(HOME));
+}
+
+#[test]
+fn each_private_wall_on_the_way_agrees_for_itself() {
+    let mut world = world();
+    let outer = world.make_boundary(HOME);
+    let inner = world.make_boundary(outer);
+    let in_inner = entrust(&mut world, inner);
+    let in_outer = entrust(&mut world, outer);
+    for id in [HOME, outer] {
+        world.command(hand(id)).unwrap();
+    }
+    world.ask(in_outer, hand(inner)).unwrap();
+    let agree = |world: &mut World, people: &[(Caller, BoundaryId)]| {
+        for (caller, id) in people {
+            let line = world.offered(*id).unwrap();
+            world.ask(*caller, accept(*id, line)).unwrap();
+        }
+    };
+    let tool = |world: &World| {
+        let found = named_tool(&world.state, inner, &TOOL.into()).unwrap();
+        found.map(|found| (found.owner, found.tool.address.to_string()))
+    };
+    agree(&mut world, &[(in_outer, outer)]);
+    assert_eq!(tool(&world), Err(NoCall::NotAccepted));
+    agree(&mut world, &[(in_inner, inner)]);
+    assert_eq!(tool(&world), Ok((TOP, ONE.into())));
+
+    world.command(put(TOP, TOOL, at(TWO))).unwrap();
+    agree(&mut world, &[(in_outer, outer)]);
+    assert_eq!(tool(&world), Ok((TOP, ONE.into())), "the innermost decides");
+
+    // Another owner, whom both agree to, and then the first one again, whom only the outer one does.
+    world.command(put(HOME, TOOL, at(ONE))).unwrap();
+    agree(&mut world, &[(in_outer, outer), (in_inner, inner)]);
+    assert_eq!(tool(&world), Ok((HOME, ONE.into())));
+    let (boundary, name) = (HOME, TOOL.into());
+    world
+        .command(Command::RemoveTool { boundary, name })
+        .unwrap();
+    agree(&mut world, &[(in_outer, outer)]);
+    world.command(put(HOME, TOOL, at(ONE))).unwrap();
+    assert_eq!(tool(&world), Err(NoCall::NotAccepted));
 }
 
 /// Taking away needs no yes, and what comes back needs one.
