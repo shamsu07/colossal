@@ -21,6 +21,7 @@ mod files;
 use chore::{Found, Look, Outcome, Save, Work};
 use files::{FileName, Files};
 
+pub(crate) use chore::Health;
 pub use chore::{Chore, Did};
 
 /// The starts whose files are open at once. The others are looked up again.
@@ -61,6 +62,8 @@ pub enum Fault {
     Files(#[from] io::Error),
     #[error("no worker could be started")]
     NoWorker,
+    #[error("the program's start was damaged on this machine")]
+    Damaged,
 }
 
 pub(crate) struct Programs {
@@ -122,6 +125,8 @@ pub(crate) enum News {
     /// These jobs can't run on this machine.
     Lost(Vec<Ticket>, Fault),
     Prepared(Ticket, Result<Digest, Fault>),
+    /// What [`Programs::check`] has found.
+    Checked(Ticket, Health),
 }
 
 /// A program as its row has it.
@@ -156,6 +161,16 @@ impl Programs {
         ready.used = self.last;
         self.files.touch(ready.file);
         Some(ready.start.clone())
+    }
+
+    /// Finds out whether what a job began from is damaged, for [`News::Checked`].
+    pub(crate) fn check(&mut self, job: Ticket, start: Start) {
+        self.chores.push_back(Chore(Work::Check(job, start)));
+    }
+
+    /// The program's start is damaged. The next job looks at the file and has it made again.
+    pub(crate) fn lose(&mut self, code: CodeVersion) {
+        self.ready.remove(&code);
     }
 
     /// Makes the start of a program for which it isn't [`Self::ready`], for [`News::Ready`].
@@ -242,6 +257,7 @@ impl Programs {
             }
             Outcome::Saved { id, name, saved } => self.end(id, saved.map(|found| (name, found))),
             Outcome::Removed => None,
+            Outcome::Checked(ticket, health) => Some(News::Checked(ticket, health)),
         }
     }
 

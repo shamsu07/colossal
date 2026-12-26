@@ -18,6 +18,10 @@ use crate::chore::Kind;
 /// There is one log so far, and the journal could hold more.
 pub(crate) const GROUP: u64 = 0;
 
+/// How many bytes of entries a machine takes from the leader between two batches. This holds the
+/// leader's window of 16 appends twice over.
+const MOST_UNWRITTEN: usize = 32 << 20;
+
 pub(crate) struct Log {
     pub(crate) replica: Replica,
     /// None while a chore has it.
@@ -30,6 +34,8 @@ pub(crate) struct Log {
     installing: Option<u64>,
     /// Ready, for when the journal is back.
     next: Option<Next>,
+    /// The bytes of the entries that came from a leader since the last batch was taken.
+    unwritten: usize,
 }
 
 enum Written {
@@ -86,6 +92,7 @@ impl Log {
             done: BTreeMap::new(),
             installing: None,
             next: None,
+            unwritten: 0,
         };
         Ok(Opened {
             log,
@@ -100,6 +107,7 @@ impl Log {
         if !has_room && !self.under_way.is_empty() {
             return None;
         }
+        self.unwritten = 0;
         let mut writes = self.replica.take_writes();
         if writes.is_empty() {
             return None;
@@ -164,6 +172,17 @@ impl Log {
             None => self.next = Some(next),
         }
         None
+    }
+
+    /// Makes room for so many bytes of entries from the leader. False if too much waits for the disk
+    /// already. The leader sends them again. A message without entries always has room, since the
+    /// leader would step down without answers.
+    pub(crate) fn make_room(&mut self, bytes: usize) -> bool {
+        let has_room = bytes == 0 || self.unwritten < MOST_UNWRITTEN;
+        if has_room {
+            self.unwritten += bytes;
+        }
+        has_room
     }
 
     /// Whether this machine is behind with writing. If it doesn't lead, its clock then stands still,

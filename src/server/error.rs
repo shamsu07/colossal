@@ -1,0 +1,18 @@
+use std::io;
+use std::path::PathBuf;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Whatever ends a server. Nothing is lost if it is opened again.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Node(#[from] colossal_node::Error),
+
+    /// A certificate or a key can't be used.
+    #[error("{}: {why}", file.display())]
+    Key { file: PathBuf, why: String },
+
+    #[error("the system: {0}")]
+    Io(#[from] io::Error),
+}

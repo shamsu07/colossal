@@ -2,7 +2,7 @@
 //! anything, and the time is made up.
 
 use colossal_core::{Seed, Time};
-use sha2::{Digest as _, Sha256};
+use sha2::Sha256;
 
 use super::worker::{IDLE, LIFE, SILENCE};
 use super::*;
@@ -109,11 +109,12 @@ fn a_second_try_gets_a_new_worker() {
     let now = Instant::now();
     let mut pool = pool("/bin/sleep", now + LIFE);
     let program = pool.setup.program.clone();
-    let resting = Worker::resting(&program, &pool.setup.code, &job(1), now);
+    let job = job(1);
+    let resting = Worker::resting(&program, &pool.setup.code, &job, now);
     pool.workers.push(resting);
-    pool.launch(Purpose::Again(Ticket(1)), job(1), now);
+    pool.launch(Purpose::Again(Ticket(1)), job.clone(), now);
     assert_eq!(pool.workers.len(), 2);
-    pool.launch(Purpose::First(Ticket(2)), job(1), now);
+    pool.launch(Purpose::First(Ticket(2)), job, now);
     assert_eq!(pool.workers.len(), 2);
 }
 

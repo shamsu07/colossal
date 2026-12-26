@@ -8,15 +8,17 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::os::unix::fs::FileExt as _;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{fmt, mem};
+use std::{fmt, io, mem};
 
 use colossal_core::{BoundaryId, Digest, Micros};
 use colossal_loader::Code;
 use rustix::event::PollFd;
+use sha2::{Digest as _, Sha256};
 
 use crate::outcome::Ran;
 use crate::turn::Turn;
@@ -62,7 +64,8 @@ pub struct Probe {
     pub digest: Digest,
 }
 
-/// The memory that a customer's program begins with. Its hash says which one it is.
+/// The memory that a customer's program begins with. Only a clone is equal to it: a file that was
+/// made again has the same hash, but may be there because the first one was damaged.
 #[derive(Clone, Debug)]
 pub struct Start {
     hash: Digest,
@@ -162,6 +165,14 @@ pub struct Pool {
     failed_probes: u32,
 }
 
+impl PartialEq for Start {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.file, &other.file)
+    }
+}
+
+impl Eq for Start {}
+
 impl Start {
     /// `hash` has to be that of the file's bytes, which must not change any more: programs run from
     /// the file itself, not from a copy. So only the node may be able to write to it. It is handed
@@ -170,6 +181,22 @@ impl Start {
         Self {
             hash,
             file: Arc::new(file),
+        }
+    }
+
+    /// Whether the file still has the hash that it should have. Workers trust it, so whoever wants
+    /// to blame a program looks here first. It waits for the disk.
+    pub fn is_whole(&self) -> io::Result<bool> {
+        let mut hash = Sha256::new();
+        let mut piece = vec![0; 1 << 20];
+        let mut place = 0;
+        loop {
+            let len = self.file.read_at(&mut piece, place)?;
+            if len == 0 {
+                return Ok(Digest(hash.finalize().into()) == self.hash);
+            }
+            hash.update(&piece[..len]);
+            place += len as u64;
         }
     }
 }
@@ -356,7 +383,7 @@ impl Pool {
             && let Some(index) = self
                 .workers
                 .iter()
-                .position(|worker| worker.is_idle_for(owner))
+                .position(|worker| worker.is_idle_for(&owner))
         {
             match self.workers[index].give(work, now) {
                 Ok(()) => return,
