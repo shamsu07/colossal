@@ -99,7 +99,9 @@ fn messages_arrive_whole_and_in_order_and_none_takes_more_than_its_turn() {
         heard.len() == messages.len()
     });
     let expected: Vec<_> = messages.into_iter().map(|it| (NodeId(1), it)).collect();
-    assert!(heard == expected);
+    // Nobody wants to read megabytes of difference.
+    let is_right = heard == expected;
+    assert!(is_right);
 }
 
 #[test]
@@ -113,7 +115,8 @@ fn a_copy_is_in_nobodys_way() {
         heard.extend(more.into_iter().map(|(_, message)| message));
         heard.len() == 2
     });
-    assert!(heard == [other, copy]);
+    let is_first = heard == [other, copy];
+    assert!(is_first);
 }
 
 #[test]

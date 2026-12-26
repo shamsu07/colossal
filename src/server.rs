@@ -164,15 +164,7 @@ impl Server {
 
     /// Waits until something happens or is due.
     fn wait(&mut self) -> Result<()> {
-        let now_at = Instant::now();
-        let batch = self.is_batch_late.then_some(self.next_batch);
-        let due = batch.map_or(self.next_tick, |batch| batch.min(self.next_tick));
-        let due = due.saturating_duration_since(now_at);
-        let wake = self.node.next_wake();
-        let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
-        let left = wake.map_or(due, |wake| wake.min(due));
-        let left = Timespec::try_from(left).map_err(io::Error::other)?;
-
+        let left = Timespec::try_from(self.time_left()).map_err(io::Error::other)?;
         let mut fds = vec![self.inbox.poll_fd()];
         fds.extend(self.links.iter().flat_map(Links::poll_fds));
         match event::poll(&mut fds, Some(&left)) {
@@ -185,6 +177,16 @@ impl Server {
             links.woken(ready);
         }
         Ok(())
+    }
+
+    /// How long the loop may wait if nothing happens.
+    fn time_left(&self) -> Duration {
+        let until = |at: Instant| at.saturating_duration_since(Instant::now());
+        let batch = self.is_batch_late.then(|| until(self.next_batch));
+        let wake = self.node.next_wake();
+        let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
+        let others = [batch, wake].into_iter().flatten();
+        others.fold(until(self.next_tick), Duration::min)
     }
 
     /// Tells the node what happened. What the disks have done comes first, since it may let go what
