@@ -1,7 +1,7 @@
 //! Servers as programs of their own, on real disks and sockets, which die at any moment.
 //!
 //! This program runs the tests whose names contain its argument, or all. It also plays the machines
-//! that they start, and the workers of those.
+//! that they start, and the workers and gateways of those.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
@@ -10,6 +10,7 @@ use std::{env, thread};
 
 mod agents;
 mod agreement;
+mod calls;
 mod faults;
 #[path = "../../src/server/testing.rs"]
 mod keys;
@@ -39,6 +40,10 @@ fn main() -> ExitCode {
             // The pool sees the process end.
             let _ = colossal_worker::serve();
         }
+        // And like this, a gateway.
+        Some(memory) if memory.starts_with("--answers=") => {
+            let _ = colossal_gateway::serve();
+        }
         name => return run(name.filter(|name| !name.starts_with('-'))),
     }
     ExitCode::SUCCESS
@@ -47,6 +52,7 @@ fn main() -> ExitCode {
 /// Runs tests beside each other, since they wait most of the time.
 fn run(name: Option<&str>) -> ExitCode {
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
+    let tests = tests.chain(calls::TESTS);
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
     let (now, later): (Vec<&Test>, Vec<_>) =
         tests.partition(|(_, needs, _)| *needs == Needs::Nothing || name.is_some());

@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::{fs, io, process, thread};
 
-use colossal::server::{Cluster, Engine, Handle, Probe, Server, Setup, Workers};
+use colossal::server::{Cluster, Engine, Gateways, Handle, Probe, Server, Setup, Workers};
 use colossal_core::{
     BoundaryId, CodeVersion, Name, Rows, StepNumber, find_agent, find_boundary, items, program_text,
 };
+use colossal_gateway::Network;
 use colossal_node::{Answer, NodeId};
 use colossal_store::Memory;
 use sha2::{Digest as _, Sha256};
@@ -42,6 +43,11 @@ pub(crate) fn module(root: &Path) -> PathBuf {
 
 pub(crate) fn adapter(root: &Path) -> PathBuf {
     root.join("adapter.js")
+}
+
+/// This program, for playing gateways.
+pub(crate) fn gateway(root: &Path) -> PathBuf {
+    root.join("gateway")
 }
 
 /// This program, for playing workers.
@@ -95,6 +101,12 @@ fn setup(root: &Path, machine: u16) -> Setup {
             processors: 2,
             processes: 20,
             starts: 1 << 30,
+        },
+        gateways: Gateways {
+            program: gateway(root),
+            // The tests are the providers.
+            network: Network::Private,
+            answers: 64 << 20,
         },
     }
 }

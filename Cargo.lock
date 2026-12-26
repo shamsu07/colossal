@@ -173,6 +173,7 @@ name = "colossal"
 version = "0.1.0"
 dependencies = [
  "colossal-core",
+ "colossal-gateway",
  "colossal-loader",
  "colossal-lock",
  "colossal-log",
