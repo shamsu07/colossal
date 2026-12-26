@@ -223,6 +223,16 @@ fn the_log_shows_values_as_text() {
 }
 
 #[test]
+fn an_error_says_where_in_the_program_it_was_and_where_in_the_adapter() {
+    let turn = turn_of("() => {\n  new Headers({ get a() { throw new Error('here'); } });\n}");
+    let Status::Failed { reason } = turn.status else {
+        panic!("{:?}", turn.status);
+    };
+    assert!(reason.contains("(agent.js:2:"), "{reason}");
+    assert!(reason.contains("(adapter.js:"), "{reason}");
+}
+
+#[test]
 fn a_program_that_waits_for_nothing_fails() {
     assert_fails(
         "() => new Promise(() => {})",

@@ -173,10 +173,12 @@ EXPORT(alloc) void *alloc(uint32_t len) {
 }
 
 EXPORT(load) void load(char *script, uint32_t len) {
+    // The adapter comes first. Errors name the script, and an author wants to know their own.
+    const char *name = runtime ? "agent.js" : "adapter.js";
     if (!runtime) start();
     JS_UpdateStackTop(runtime);
     script[len] = 0;
-    JS_FreeValue(context, check(JS_Eval(context, script, len, "agent.js", JS_EVAL_TYPE_GLOBAL)));
+    JS_FreeValue(context, check(JS_Eval(context, script, len, name, JS_EVAL_TYPE_GLOBAL)));
     free(script);
     run_jobs();
     JS_RunGC(runtime);
