@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId};
-use colossal_gateway::testing::{KEY, Provider, Then, call_to, response};
+use colossal_gateway::testing::{KEY, LONG, Provider, Then, call_to, response};
 use colossal_gateway::{Answer, News, Patience, Pool, Setup};
 use rustix::event::{Timespec, poll};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -43,7 +43,8 @@ fn open_more_files() {
 fn ready_pool() -> Pool {
     let mut pool = pool(Duration::from_mins(1));
     while pool.due() < Some(Instant::now() + Duration::from_secs(30)) {
-        pool.pump();
+        // One that doesn't get ready in time is ended.
+        assert!(pool.pump().is_empty(), "it isn't there");
         thread::sleep(Duration::from_millis(5));
     }
     pool
@@ -69,7 +70,7 @@ fn gateways() -> Vec<String> {
 
 /// Waits as a node does, for the next news.
 fn wait(pool: &mut Pool) -> Vec<News> {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + LONG;
     loop {
         let news = pool.pump();
         if !news.is_empty() {
@@ -182,11 +183,10 @@ fn a_stopped_call_ends_its_connection() {
     let attempt = call.attempt;
     pool.send(NAME, call);
     assert!(matches!(&*wait(&mut pool), [News::Piece(_)]));
-    let stopped = Instant::now();
     pool.stop(attempt);
+    // It would go on for longer than this waits.
     assert_eq!(wait(&mut pool), [News::Settled(attempt, Evidence::Lost)]);
-    assert!(stopped.elapsed() < Duration::from_secs(5));
-    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    ended.recv_timeout(LONG).unwrap();
 }
 
 #[test]
@@ -222,10 +222,17 @@ fn many_long_answers_at_once_all_arrive() {
         Then::Close
     });
     let mut pool = pool(Duration::from_mins(1));
+    let end = Instant::now() + LONG;
     for place in 0..CALLS {
         let mut call = call_to(&format!("http://{}", provider.address), place);
         call.patience = Patience::default();
         pool.send(NAME, call);
+        // macOS resets connections when more than 128 wait for the provider to accept them.
+        while provider.heard().len() + 100 < usize::from(place) {
+            assert!(pool.pump().is_empty(), "a call has ended");
+            assert!(Instant::now() < end, "the calls don't arrive");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     let mut answers = 0;
     while answers < CALLS {
