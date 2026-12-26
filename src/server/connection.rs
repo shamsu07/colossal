@@ -52,27 +52,33 @@ pub(super) fn dial(address: &SocketAddr) -> io::Result<TcpStream> {
     // No worker or gateway may inherit it.
     fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
     let stream = TcpStream::from(socket);
-    stream.set_nonblocking(true)?;
+    // Now, since a socket that was refused takes no options any more.
+    prepare(&stream)?;
     match rustix::net::connect(&stream, address) {
         Ok(()) | Err(Errno::INPROGRESS) => Ok(stream),
         Err(error) => Err(error.into()),
     }
 }
 
+/// Sets up a socket, before anything is done with it.
+pub(super) fn prepare(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nonblocking(true)?;
+    stream.set_nodelay(true)?;
+    // The other end may be gone without a word.
+    Ok(sockopt::set_socket_keepalive(stream, true)?)
+}
+
 impl Connection {
-    pub(super) fn new(stream: TcpStream, session: rustls::Connection) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        stream.set_nodelay(true)?;
-        // The other end may be gone without a word.
-        sockopt::set_socket_keepalive(&stream, true)?;
+    /// The socket has to come from [`dial`], or be [`prepare`]d.
+    pub(super) fn new(stream: TcpStream, session: rustls::Connection) -> Self {
         let since = Instant::now();
-        Ok(Self {
+        Self {
             stream,
             session,
             stage: Stage::Handshake { since },
             received: Vec::new(),
             unsent: VecDeque::new(),
-        })
+        }
     }
 
     pub(super) fn stream(&self) -> &TcpStream {

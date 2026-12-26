@@ -3,6 +3,7 @@ use std::path::Path;
 use prost::Message as _;
 use raft::eraftpb;
 use rustix::event::{Timespec, poll};
+use rustix::net::sockopt;
 use tempfile::TempDir;
 
 use super::super::connection::HANDSHAKE;
@@ -148,7 +149,8 @@ fn a_machine_that_isnt_there_holds_up_nobody() {
     links[0].tell(NodeId(2), &message(2, 0));
     until(&mut links, |_, heard| heard == [(NodeId(1), message(2, 0))]);
     until(&mut links, |links, _| links[0].to.len() == 1);
-    assert!(links[0].troubles.contains_key(&NodeId(3)));
+    let trouble = &links[0].troubles[&NodeId(3)];
+    assert!(trouble.contains("refused"), "{trouble}");
 }
 
 #[test]
@@ -179,4 +181,19 @@ fn whoever_never_says_who_it_is_has_to_go() {
     links[0].receive(Instant::now() + HANDSHAKE);
     until(&mut links, |links, _| links[0].from.len() == 1);
     drop(strangers);
+}
+
+#[test]
+fn someone_who_comes_and_goes_keeps_nobody_out() {
+    let (mut links, _root) = cluster(2);
+    let address = links[1].addresses[&NodeId(2)];
+    for _ in 0..20 {
+        let stream = TcpStream::connect(address).unwrap();
+        // Closed like this, the other end hears of it at once.
+        sockopt::set_socket_linger(&stream, Some(Duration::ZERO)).unwrap();
+    }
+    links[0].tell(NodeId(2), &message(1, 0));
+    let start = Instant::now();
+    until(&mut links, |_, heard| heard == [(NodeId(1), message(1, 0))]);
+    assert!(links[1].closed_until < start);
 }

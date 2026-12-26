@@ -11,7 +11,7 @@ use colossal_node::{Message, NodeId};
 use rustix::event::{PollFd, PollFlags};
 
 use super::Result;
-use super::connection::{Connection, dial};
+use super::connection::{Connection, dial, prepare};
 use super::keys::Keys;
 
 /// How long to wait before another try to reach a machine.
@@ -139,12 +139,16 @@ impl Links {
         while self.is_open() {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let link = self.keys.accept().and_then(|it| Link::new(stream, it));
+                    let link =
+                        prepare(&stream).and_then(|()| Ok(Link::new(stream, self.keys.accept()?)));
+                    // Whoever is gone already is no reason to keep others out.
                     self.from.extend(link);
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) => self.closed_until = Instant::now() + AGAIN,
+                Err(error) => match error.kind() {
+                    ErrorKind::WouldBlock => break,
+                    ErrorKind::Interrupted | ErrorKind::ConnectionAborted => {}
+                    _ => self.closed_until = Instant::now() + AGAIN,
+                },
             }
         }
     }
@@ -208,7 +212,7 @@ impl Links {
             return;
         };
         self.begun.insert((to, lane), Instant::now());
-        let link = dial(address).and_then(|stream| Link::new(stream, self.keys.connect(to)?));
+        let link = dial(address).and_then(|stream| Ok(Link::new(stream, self.keys.connect(to)?)));
         match link {
             Ok(link) => {
                 self.to.insert((to, lane), link);
@@ -230,11 +234,11 @@ impl Links {
 }
 
 impl Link {
-    fn new(stream: TcpStream, session: rustls::Connection) -> io::Result<Self> {
-        Ok(Self {
-            connection: Connection::new(stream, session)?,
+    fn new(stream: TcpStream, session: rustls::Connection) -> Self {
+        Self {
+            connection: Connection::new(stream, session),
             is_ready: true,
-        })
+        }
     }
 
     fn is_stranger(&self) -> bool {
