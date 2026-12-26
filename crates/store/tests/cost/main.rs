@@ -11,10 +11,8 @@ use std::path::Path;
 use std::process;
 use std::time::Instant;
 
-use colossal_core::testing::scripts::{CODE, ROOM, groundwork, name, to};
-use colossal_core::{
-    AgentRef, Command, Effect, Limits, NewAgent, Record, RecordNumber, find_agent,
-};
+use colossal_core::testing::scripts::{ROOM, groundwork, make, name, to};
+use colossal_core::{AgentRef, Effect, Limits, Record, RecordNumber, find_agent};
 use colossal_store::{Log, Received, Store};
 
 use crate::node::{MEMORY, Node, Spent, request, step};
@@ -27,16 +25,8 @@ pub(crate) fn make_agents(node: &mut Node, agents: u64) -> Vec<AgentRef> {
     }
     let mut all = Vec::new();
     for agent in 0..agents {
-        let new = NewAgent {
-            name: name(agent),
-            code: CODE,
-            text: b"wake up".to_vec(),
-        };
         let request = request(node.time, agent);
-        let command = Command::MakeAgent {
-            boundary: ROOM,
-            new,
-        };
+        let command = make(agent, ROOM, "wake up");
         node.accept(&Record::Outside { request, command });
         let agent = find_agent(node.store.rows(), ROOM, &name(agent)).unwrap();
         let agent = agent.expect("it was just made");

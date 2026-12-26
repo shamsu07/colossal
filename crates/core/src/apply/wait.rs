@@ -8,7 +8,7 @@ use std::io;
 use crate::agent::{Agent, Stage};
 use crate::call::{Call, CallState, Wait, WaitOn};
 use crate::changes::Changes;
-use crate::error::{Breach, Level, Refusal, Result};
+use crate::error::{Breach, Refusal, Result};
 use crate::event::{Event, Message, Outcome, Queued, length};
 use crate::ids::{AgentRef, CallName, EffectId, Name, Place};
 use crate::key::{Key, Part};
@@ -26,7 +26,7 @@ impl Changes<'_> {
             return Err(Breach::TooManyWaits.into());
         }
         if head.owed + wait.room > limits::OWED {
-            return Err(Breach::NoRoom(Level::Agent).into());
+            return Err(Breach::NoRoom(Place::Agent(name.agent)).into());
         }
         let room = wait.room;
         self.update_agent(name.agent, |agent| {

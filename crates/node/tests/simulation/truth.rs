@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::rc::Rc;
 
-use colossal_core::testing::{History, State, assert_same, check, check_named_state};
+use colossal_core::testing::{
+    History, State, assert_same, check, check_named_state, check_right_of, is_allowed, who_may,
+};
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryId, Caller, Command, Entry, Error, Evidence, Key, NewAgent,
-    Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending, Task, apply,
+    Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending, Task, Time, apply,
 };
 use colossal_node::Submission;
+
+use crate::people::Wish;
 
 /// The rows are kept for so many records back, for machines that lag behind.
 const KEPT: usize = 200;
@@ -110,6 +114,11 @@ impl Truth {
             Err(Error::Refused(refusal)) => Err(refusal),
             Err(Error::Rows(error)) => panic!("{entry:?}: {error}"),
         };
+        if let Record::Outside { request, command } = &entry.record {
+            let now = entry.time.max(clock(&before));
+            let is_allowed = is_allowed(&before, request.caller, command, now);
+            check_right_of(is_allowed, result.err());
+        }
         match (&entry.record, &result) {
             (Record::Outside { request, command }, Ok(())) => {
                 let twice = self.accepted.insert((request.caller, request.id), number);
@@ -131,6 +140,13 @@ impl Truth {
         if self.states.len() > KEPT {
             self.states.pop_first();
         }
+    }
+
+    /// Someone who may want this now, or the first person.
+    pub(crate) fn wish_of_someone(&self, command: Command) -> Wish {
+        let state = self.state();
+        let caller = who_may(&state, &command, clock(&state)).unwrap_or(Caller::FIRST);
+        Wish { caller, command }
     }
 
     fn note_command(&mut self, command: &Command, number: RecordNumber) {
@@ -199,7 +215,7 @@ impl Truth {
                 },
                 (Record::Claim { .. }, _) => "claims",
                 (Record::Tick, _) => "ticks",
-                (Record::Hold { .. }, _) => "holds",
+                (Record::Stuck { .. }, _) => "stuck",
                 _ => "others",
             };
             *seen.entry(what).or_default() += 1;
@@ -218,7 +234,7 @@ impl Truth {
                     self.check_order(&state, *agent);
                 }
                 (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) => {
-                    for tally in boundary.spending {
+                    for tally in boundary.budget.spending {
                         assert_eq!(tally.held.0, 0, "{id} never got it back");
                     }
                 }
@@ -255,6 +271,13 @@ impl Truth {
                 );
             }
         }
+    }
+}
+
+fn clock(state: &State) -> Time {
+    match state.get(&Key::Clock) {
+        Some(Row::Time(time)) => *time,
+        _ => Time(0),
     }
 }
 

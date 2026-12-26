@@ -1,5 +1,6 @@
 //! What one record may read and move, so that no agent keeps all others waiting.
 
+use colossal_core::testing::expect_step;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
@@ -11,7 +12,7 @@ use colossal_core::{
 };
 
 use crate::by_hand::{attempt, one_agent, set, timer};
-use crate::scripts::{call, done, message, request};
+use crate::scripts::{call, done, message, name, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -78,7 +79,7 @@ fn a_long_turn_is_not_read_to_go_on_or_to_end() {
     let agent = world.agent(1);
     let watched = Watched::new(&world);
     let input = next_input(&watched, agent, world.time, Seed([0; 32]));
-    assert_eq!(input.unwrap().unwrap().events.len(), 1);
+    assert_eq!(expect_step(input).events.len(), 1);
     assert_eq!(watched.steps_read(), 0);
 
     let mut watched = Watched::new(&world);
@@ -196,6 +197,30 @@ fn a_tick_stops_after_so_many_bytes() {
         ticks += 1;
     }
     assert_eq!(ticks, 3);
+}
+
+/// Each question alone is small, but hundreds of agents may have asked until the same moment.
+#[test]
+fn a_tick_leaves_to_the_next_one_what_is_too_much_at_once() {
+    let mut world = one_agent(Limits::NONE)
+        .with_agent(2, "hello")
+        .with_agent(3, "hello");
+    let deadline = world.time.after(Millis(60_000));
+    let ask = |number: u64| Effect::Ask {
+        tag: name(number),
+        deadline,
+        question: vec![b'q'; 900_000],
+        room: 1,
+    };
+    for id in [1, 2, 3] {
+        world.opens(id, (0..8).map(ask).collect());
+    }
+    world.time = deadline;
+    let questions = |world: &World| world.count(|part| matches!(part, Part::Question(_)));
+    for left in [14, 4, 0] {
+        world.apply_unchecked(Record::Tick);
+        assert_eq!(questions(&world), left);
+    }
 }
 
 /// One agent's row can't tell how many it took in, but the turn counts them.

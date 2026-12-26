@@ -9,9 +9,9 @@ use std::fmt::{Debug, Write};
 
 use colossal_core::{
     AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Door, Due,
-    Effect, Event, Evidence, Fate, Held, HoldCause, Key, Level, Life, Lock, Member, NoCall, Origin,
-    Outcome, OwnDoor, Part, Period, Place, Price, Reason, Record, Row, Section, Sender, Sending,
-    Stage, StepResult, Task, Term, Time, WaitOn, Within,
+    Effect, Event, Evidence, Fate, Held, Key, Life, Lock, Member, NoCall, Origin, Outcome, OwnDoor,
+    Part, Period, Place, Price, Reason, Record, Row, Section, Sender, Sending, Stage, StepResult,
+    StuckCause, Task, Term, Time, WaitOn, Within,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -168,8 +168,6 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<Evidence>("Evidence"),
         inner::<Fate>("Fate"),
         inner::<Held>("Held"),
-        inner::<HoldCause>("HoldCause"),
-        inner::<Level>("Level"),
         inner::<Life>("Life"),
         inner::<Lock>("Lock"),
         inner::<Member>("Member"),
@@ -183,6 +181,7 @@ fn what_was_stored_once_keeps_its_meaning() {
         inner::<Sending>("Sending"),
         inner::<Stage>("Stage"),
         inner::<StepResult>("StepResult"),
+        inner::<StuckCause>("StuckCause"),
         inner::<BadAddress>("BadAddress"),
         inner::<Term>("Term"),
         inner::<Within>("Within"),

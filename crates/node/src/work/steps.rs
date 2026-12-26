@@ -10,7 +10,7 @@
 use std::io;
 
 use colossal_core::{
-    AgentRef, Error, Given, HoldCause, Input, Record, Rows, Seed, Step, StepNumber, Time,
+    AgentRef, Error, Given, Input, Next, Record, Rows, Seed, Step, StepNumber, StuckCause, Time,
     TurnNumber, next_run,
 };
 
@@ -67,14 +67,23 @@ impl Work {
     ) -> io::Result<Option<Job>> {
         while let Some(agent) = self.ready.pop_front() {
             let run = match next_run(rows, agent, now, seed()) {
-                Ok(run) => run,
-                Err(Error::Refused(_)) => None,
+                Ok(Next::Step(run)) => run,
+                Ok(Next::Outdated(turn, step)) => {
+                    self.steps.insert(agent, Stepping::Reported);
+                    self.records.push(Record::Stuck {
+                        agent,
+                        turn,
+                        step,
+                        cause: StuckCause::Outdated,
+                    });
+                    continue;
+                }
+                // Its events may be gone since, or the agent itself.
+                Ok(Next::Nothing) | Err(Error::Refused(_)) => {
+                    self.steps.remove(&agent);
+                    continue;
+                }
                 Err(Error::Rows(error)) => return Err(error),
-            };
-            // Its events may be gone since, or the agent itself.
-            let Some(run) = run else {
-                self.steps.remove(&agent);
-                continue;
             };
             self.jobs += 1;
             let id = JobId {
@@ -110,7 +119,7 @@ impl Work {
             return;
         }
         let (turn, step) = (running.turn, running.step);
-        let hold = |cause| Record::Hold {
+        let stuck = |cause| Record::Stuck {
             agent,
             turn,
             step,
@@ -132,8 +141,8 @@ impl Work {
                 digest,
                 result,
             }),
-            Ran::Crashed => hold(HoldCause::Crashed),
-            Ran::Diverged => hold(HoldCause::Diverged),
+            Ran::Crashed => stuck(StuckCause::Crashed),
+            Ran::Diverged => stuck(StuckCause::Diverged),
             Ran::NotRun => {
                 *stepping = Stepping::Paused;
                 self.paused.push_back((tick + PAUSE, agent));

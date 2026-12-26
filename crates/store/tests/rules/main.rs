@@ -10,6 +10,8 @@ mod store;
 
 #[path = "../../../core/tests/rules/boundaries.rs"]
 mod boundaries;
+#[path = "../../../core/tests/rules/budgets.rs"]
+mod budgets;
 #[path = "../../../core/tests/rules/by_hand.rs"]
 mod by_hand;
 #[path = "../../../core/tests/rules/calls.rs"]
@@ -28,6 +30,8 @@ mod mail;
 mod moves;
 #[path = "../../../core/tests/rules/names.rs"]
 mod names;
+#[path = "../../../core/tests/rules/people.rs"]
+mod people;
 #[path = "../../../core/tests/rules/programs.rs"]
 mod programs;
 #[path = "../../../core/tests/rules/random.rs"]

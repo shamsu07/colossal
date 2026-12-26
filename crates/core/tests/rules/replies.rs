@@ -1,20 +1,20 @@
 //! What someone outside can learn about what they asked for.
 
 use colossal_core::{
-    AgentChange, Breach, Command, Effect, Limits, Part, Reason, Record, Refusal, Reply, Request,
-    Sending, StepResult, Time, TurnNumber, limits, reply,
+    AgentChange, Breach, Caller, Command, Effect, Limits, Part, Reason, Record, Refusal, Reply,
+    Request, Sending, StepResult, Time, TurnNumber, limits, reply,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, set};
 use crate::mail::from;
-use crate::scripts::{call, id, message};
+use crate::scripts::{call, id, message, request};
 use crate::world::World;
 
 /// Agent 1 has done its first turn and got a message under this request.
-fn asked() -> (World, Request) {
+pub(crate) fn asked() -> (World, Request) {
     let mut world = one_agent(Limits::NONE);
     world.finishes(1, vec![]);
-    let request = from(1, &world, 50);
+    let request = request(&world, 50);
     world.apply(message(request, b"one".to_vec())).unwrap();
     (world, request)
 }
@@ -27,7 +27,7 @@ fn replies(text: &str) -> StepResult {
 }
 
 impl World {
-    fn reply(&self, request: Request) -> Option<Reply> {
+    pub(crate) fn reply(&self, request: Request) -> Option<Reply> {
         let found = reply(&self.state, request.caller, request.id).unwrap();
         found.map(|(_, reply)| reply)
     }
@@ -36,7 +36,7 @@ impl World {
 #[test]
 fn everyone_whose_message_a_turn_took_in_finds_its_reply() {
     let (mut world, first) = asked();
-    let second = from(2, &world, 51);
+    let second = from(world.add_person(), &world, 51);
     world.apply(message(second, b"two".to_vec())).unwrap();
     assert_eq!(world.reply(first), Some(Reply::Waiting));
 
@@ -46,10 +46,10 @@ fn everyone_whose_message_a_turn_took_in_finds_its_reply() {
         deadline: Time(world.time.0 + 60_000),
     };
     world.opens(1, vec![ask, receive]);
-    let third = from(3, &world, 52);
+    let third = from(world.add_person(), &world, 52);
     world.apply(message(third, b"three".to_vec())).unwrap();
     world.opens(1, vec![]);
-    let late = from(4, &world, 53);
+    let late = from(world.add_person(), &world, 53);
     world.apply(message(late, b"four".to_vec())).unwrap();
     world
         .settle(attempt(&world, 1, 2, 1, 0), answered(5))
@@ -93,7 +93,7 @@ fn a_message_that_failed_or_was_put_aside_says_so() {
     let mut open = world;
     let ask = call("model", Sending::Repeat, open.time);
     open.opens(1, vec![ask]);
-    let queued = from(1, &open, 51);
+    let queued = from(Caller::FIRST, &open, 51);
     open.apply(message(queued, b"two".to_vec())).unwrap();
     open.change(agent, AgentChange::End).unwrap();
     for request in [request, queued] {
@@ -104,7 +104,7 @@ fn a_message_that_failed_or_was_put_aside_says_so() {
 #[test]
 fn messages_that_failed_together_wait_for_turns_of_their_own() {
     let (mut world, first) = asked();
-    let second = from(1, &world, 51);
+    let second = request(&world, 51);
     world.apply(message(second, b"two".to_vec())).unwrap();
     world.does(1, StepResult::Failed("one of them".to_owned()));
     assert_eq!(world.reply(first), Some(Reply::Waiting));
@@ -172,7 +172,7 @@ fn a_reply_that_nobody_outside_asked_for_is_not_kept() {
 #[test]
 fn a_full_inbox_of_an_agent_that_ends_is_given_up_in_several_goes() {
     let mut world = one_agent(Limits::NONE);
-    let requests: Vec<_> = (100..450).map(|nonce| from(1, &world, nonce)).collect();
+    let requests: Vec<_> = (100..450).map(|nonce| request(&world, nonce)).collect();
     for request in &requests {
         let text = request.id.nonce.to_string().into_bytes();
         world.apply_unchecked(message(*request, text));

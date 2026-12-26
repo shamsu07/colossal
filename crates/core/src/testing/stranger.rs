@@ -1,12 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, Body, CodeVersion, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name,
-    NewAgent, NewCall, Origin, Outcome, OwnDoor, Sending, StepResult, Time, Within,
+    AgentId, Body, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
+    NewCall, Origin, Outcome, OwnDoor, Sending, Setup, StepResult, Time, Within,
 };
 
 use super::hash;
-use super::scripts::{CODE, PROVIDER, done, seen};
+use super::scripts::{PROGRAM, PROVIDER, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -97,6 +97,26 @@ fn any_within(dice: &mut Dice) -> Within {
     }
 }
 
+/// What a new agent is, with limits in every second case.
+pub fn any_setup(dice: &mut Dice) -> Setup {
+    let program = dice.pick(&[PROGRAM, PROGRAM, PROGRAM, "other"]).into();
+    let limits = any_limits(dice);
+    Setup { program, limits }
+}
+
+fn any_limits(dice: &mut Dice) -> Limits {
+    match dice.roll(2) {
+        0 => Limits::NONE,
+        _ => Limits {
+            day: Money(dice.roll(40)),
+            all: Money(dice.roll(100)),
+            agents: dice.roll(4),
+            bytes: dice.roll(4_000),
+            ..Limits::NONE
+        },
+    }
+}
+
 fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let size = usize::try_from(dice.roll(300)).unwrap();
     // Texts differ from each other, so that each can be followed.
@@ -130,17 +150,14 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
             within: any_within(dice),
             new: NewAgent {
                 name: any_name(dice),
-                code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+                setup: any_setup(dice),
                 text,
             },
         },
         10 => Effect::MakeBoundary {
             name: any_name(dice),
             within: any_within(dice),
-            limits: Limits {
-                agents: dice.roll(4),
-                ..Limits::NONE
-            },
+            limits: any_limits(dice),
         },
         11 if dice.roll(4) == 0 => Effect::DeleteBoundary {
             name: any_name(dice),

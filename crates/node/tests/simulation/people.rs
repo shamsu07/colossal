@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
-use colossal_core::testing::{Dice, NAMES, Provider, State, about};
+use colossal_core::testing::{Dice, NAMES, Provider, State, about, any_setup, crowded, people};
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
-    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, NewAgent, Part, Record,
-    RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
+    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
+    Person, Record, RecordNumber, Request, RequestId, Right, Row, Section, Sending, Stage, Time,
+    Tool, WaitOn,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -35,6 +36,20 @@ pub(crate) struct People {
     laid: usize,
     /// The boundaries that it made: one in the outermost, and one in that.
     boundaries: Vec<BoundaryId>,
+}
+
+/// What someone wants.
+pub(crate) struct Wish {
+    pub(crate) caller: Caller,
+    pub(crate) command: Command,
+}
+
+impl From<Command> for Wish {
+    /// Of the first person, who comes before all others.
+    fn from(command: Command) -> Self {
+        let caller = Caller::FIRST;
+        Self { caller, command }
+    }
 }
 
 enum Question {
@@ -74,13 +89,8 @@ impl People {
     /// Asks for room for whatever still waits for some.
     pub(crate) fn raise_limits(&mut self, now: Time) {
         let change = BoundaryChange::Limit(Limits::NONE);
-        let submission = self.word(
-            Command::Boundary {
-                id: self.boundary(0),
-                change,
-            },
-            now,
-        );
+        let id = self.boundary(0);
+        let submission = self.word(Command::Boundary { id, change }.into(), now);
         self.again.push(submission);
     }
 
@@ -97,17 +107,17 @@ impl People {
     }
 
     /// Asks this machine for something new.
-    pub(crate) fn ask(&mut self, machine: NodeId, node: &mut Node, command: Command, now: Time) {
-        let submission = self.word(command, now);
+    pub(crate) fn ask(&mut self, machine: NodeId, node: &mut Node, wish: Wish, now: Time) {
+        let submission = self.word(wish, now);
         self.submit(machine, node, submission);
     }
 
-    fn word(&mut self, command: Command, now: Time) -> Submission {
+    fn word(&mut self, Wish { caller, command }: Wish, now: Time) -> Submission {
         self.requests += 1;
         let mut digest = [0; 32];
         digest[..8].copy_from_slice(&self.requests.to_be_bytes());
         let request = Request {
-            caller: Caller(1),
+            caller,
             id: RequestId {
                 made: now,
                 nonce: self.requests,
@@ -174,8 +184,19 @@ impl People {
         }
     }
 
-    /// Something new that someone wants.
-    pub(crate) fn wish(&self, truth: &Truth, dice: &mut Dice) -> Option<Command> {
+    /// Something new that someone wants, who may not be allowed to have it.
+    pub(crate) fn wish(&self, truth: &Truth, dice: &mut Dice) -> Option<Wish> {
+        let command = self.new_command(truth, dice)?;
+        if dice.roll(8) > 0 {
+            return Some(truth.wish_of_someone(command));
+        }
+        let state = truth.state();
+        let all: Vec<_> = people(&state).map(|(caller, _)| caller).collect();
+        let caller = dice.pick(&all);
+        Some(Wish { caller, command })
+    }
+
+    fn new_command(&self, truth: &Truth, dice: &mut Dice) -> Option<Command> {
         let mut text = format!("from outside {}", self.requests);
         let agents = agents(&truth.state());
         if !agents.is_empty() {
@@ -183,25 +204,36 @@ impl People {
         }
         let text = text.into_bytes();
         let agent = name(dice.roll(NAMES));
-        let code = dice.pick(&programs(&truth.state()));
+        let setup = any_setup(dice);
+        let program = setup.program.clone();
         let boundary = self.boundary(dice.pick(&[0, 0, 1]));
         let name = dice.pick(&[PROVIDER, "other"]).into();
-        Some(match dice.roll(32) {
-            0..8 => return meddle(truth, code, dice),
+        Some(match dice.roll(35) {
+            32.. => about_people(truth, boundary, dice),
+            0..8 => return meddle(truth, program, dice),
             8..14 => Command::MakeAgent {
                 boundary,
                 new: NewAgent {
                     name: agent,
-                    code,
+                    setup,
                     text,
                 },
             },
-            14 => Command::AddProgram {
-                boundary,
+            14 => Command::PutProgram {
+                boundary: dice.pick(&[TOP, boundary]),
+                name: program,
                 start: Digest([0; 32]),
                 text,
             },
-            15 => Command::RemoveProgram { boundary, code },
+            15 => Command::RemoveProgram {
+                boundary,
+                name: program,
+            },
+            19 => Command::UseVersion {
+                boundary: dice.pick(&[TOP, boundary]),
+                name: program,
+                code: dice.pick(&versions(&truth.state())),
+            },
             16 => Command::PutTool {
                 boundary,
                 name,
@@ -219,9 +251,46 @@ impl People {
                 boundary,
                 name: agent,
                 text,
-                otherwise_make: dice.pick(&[None, None, Some(code)]),
+                otherwise_make: (dice.roll(3) == 0).then_some(setup),
             },
         })
+    }
+}
+
+/// People come and go, and are put in charge now and then.
+fn about_people(truth: &Truth, boundary: BoundaryId, dice: &mut Dice) -> Command {
+    let state = truth.state();
+    let (callers, all): (Vec<_>, Vec<_>) = people(&state)
+        .map(|(caller, person)| (caller, person.rights.len() == Right::ALL.len()))
+        .unzip();
+    let in_charge = callers
+        .iter()
+        .zip(all)
+        .filter(|(caller, all)| caller.home == boundary && *all);
+    let in_charge: Vec<_> = in_charge.map(|(caller, _)| caller.number).collect();
+    match dice.roll(8) {
+        0 => Command::RemovePerson {
+            person: dice.pick(&callers),
+        },
+        1 => Command::Look { boundary },
+        2 | 3 => Command::Boundary {
+            id: boundary,
+            change: match in_charge[..] {
+                [one, two, ..] => BoundaryChange::Entrust([one, two]),
+                _ => BoundaryChange::Show,
+            },
+        },
+        _ => {
+            let rights = if dice.roll(2) == 0 {
+                Right::ALL.into()
+            } else {
+                [dice.pick(&Right::ALL)].into()
+            };
+            let name = "someone".into();
+            let key = Digest([1; 32]);
+            let person = Person { name, key, rights };
+            Command::AddPerson { boundary, person }
+        }
     }
 }
 
@@ -239,12 +308,12 @@ fn change_boundary(dice: &mut Dice) -> BoundaryChange {
 }
 
 /// All that there are, and one that never was.
-fn programs(state: &State) -> Vec<CodeVersion> {
-    let programs = state.keys().filter_map(|key| match key {
-        Key::Boundary(_, Section::Program(code)) => Some(*code),
+fn versions(state: &State) -> Vec<CodeVersion> {
+    let versions = state.keys().filter_map(|key| match key {
+        Key::Boundary(_, Section::Version(code)) => Some(*code),
         _ => None,
     });
-    programs.chain([CodeVersion(0)]).collect()
+    versions.chain([CodeVersion(0)]).collect()
 }
 
 /// Those that live, and those that ended lately.
@@ -257,7 +326,7 @@ fn agents(state: &State) -> Vec<AgentRef> {
 }
 
 /// What a person may do to an agent at any time.
-fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> {
+fn meddle(truth: &Truth, program: Name, dice: &mut Dice) -> Option<Command> {
     let state = truth.state();
     let agents: Vec<_> = state
         .iter()
@@ -275,7 +344,7 @@ fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> 
     let change = match dice.roll(24) {
         0 => AgentChange::End,
         1..6 => AgentChange::Hold,
-        6..12 => AgentChange::Upgrade(code),
+        6..12 => AgentChange::Program(program),
         _ if matches!(stage, Stage::Ended) => return None,
         _ => AgentChange::EndTurn(turn),
     };
@@ -283,7 +352,7 @@ fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> 
 }
 
 /// What agents and calls wait for a person to do.
-pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Command> {
+pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Wish> {
     let state = truth.state();
     let chores = state.iter().filter_map(|(key, row)| match (key, row) {
         (Key::Agent(agent, part), row) => chore(*agent, part, row, provider),
@@ -295,7 +364,15 @@ pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Command> {
         }
         _ => None,
     });
-    chores.collect()
+    let lift = |agent| Command::Agent {
+        agent,
+        change: AgentChange::Limit(Limits::NONE),
+    };
+    let crowded = crowded(&state).into_iter().map(lift);
+    let chores = chores.chain(crowded);
+    chores
+        .map(|command| truth.wish_of_someone(command))
+        .collect()
 }
 
 fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option<Command> {

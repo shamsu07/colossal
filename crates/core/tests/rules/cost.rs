@@ -1,15 +1,16 @@
 //! How long the rules take, on rows in memory and without the checks of the bench.
 
+use colossal_core::testing::expect_step;
 use std::time::{Duration, Instant};
 
 use colossal_core::{
     AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence, Input,
-    Less, Limits, Millis, Money, NewAgent, NewCall, Record, RecordNumber, Seed, StepNumber,
-    StepResult, Time, TurnNumber, find_agent, next_run,
+    Less, Limits, Millis, Money, NewCall, Record, RecordNumber, Seed, StepNumber, StepResult, Time,
+    TurnNumber, find_agent, next_run,
 };
 
 use crate::by_hand::step_of;
-use crate::scripts::{CODE, ROOM, done, groundwork, name, request};
+use crate::scripts::{ROOM, done, groundwork, name, new_agent, request};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -39,7 +40,7 @@ impl Bare {
         let start = Instant::now();
         let run = next_run(&self.state, agent, self.time, Seed([0; 32]));
         let took = start.elapsed();
-        (run.unwrap().unwrap().next, took)
+        (expect_step(run).next, took)
     }
 }
 
@@ -138,11 +139,7 @@ fn make(
     boundary: BoundaryId,
     times: &mut Vec<Duration>,
 ) -> AgentRef {
-    let new = NewAgent {
-        name: name(id),
-        code: CODE,
-        text: vec![b't'; KB],
-    };
+    let new = new_agent(id, &"t".repeat(KB));
     let request = request(world, id);
     let command = Command::MakeAgent { boundary, new };
     times.push(bare.apply(Record::Outside { request, command }));

@@ -1,9 +1,9 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Effect, Event,
-    HashKey, Input, Less, Limits, Lock, Millis, Money, Name, NewCall, Outcome, Prefix, Price,
-    Sending, StepResult, Time, Tool, ToolKey, limits,
+    AgentId, Body, BoundaryChange, BoundaryId, Command, Digest, Door, Effect, Event, HashKey,
+    Input, Less, Limits, Lock, Millis, Money, Name, NewAgent, NewCall, Outcome, Prefix, Price,
+    Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -20,8 +20,8 @@ pub const ROOM: BoundaryId = BoundaryId(3 << 10);
 /// Makes the ids of tests.
 pub const KEY: HashKey = HashKey([7; 32]);
 
-/// What agents run in tests, and nothing looks into. The fourth record adds it.
-pub const CODE: CodeVersion = CodeVersion(4);
+/// What agents run in tests, and nothing looks into. The outermost boundary has it.
+pub const PROGRAM: &str = "program";
 
 const MINUTE: u64 = 60_000;
 
@@ -49,11 +49,7 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
         begin(),
         inside(TOP, "home", limits),
         inside(home, "room", Limits::NONE),
-        Command::AddProgram {
-            boundary: TOP,
-            start: Digest([0; 32]),
-            text: b"a program".to_vec(),
-        },
+        put_program(TOP, PROGRAM),
         tool(TOP),
         tool(home),
         tool(room),
@@ -69,7 +65,39 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
 
 pub fn begin() -> Command {
     Command::Begin {
-        key: KEY,
+        hash_key: KEY,
+        limits: Limits::NONE,
+        name: "first".into(),
+        key: Digest::of(b"a key"),
+    }
+}
+
+pub fn put_program(boundary: BoundaryId, name: &str) -> Command {
+    Command::PutProgram {
+        boundary,
+        name: name.into(),
+        start: Digest([0; 32]),
+        text: b"let it run".to_vec(),
+    }
+}
+
+/// Makes an agent.
+pub fn make(agent: u64, boundary: BoundaryId, text: &str) -> Command {
+    let new = new_agent(agent, text);
+    Command::MakeAgent { boundary, new }
+}
+
+pub fn new_agent(agent: u64, text: &str) -> NewAgent {
+    NewAgent {
+        name: name(agent),
+        setup: setup(PROGRAM),
+        text: text.into(),
+    }
+}
+
+pub fn setup(program: &str) -> Setup {
+    Setup {
+        program: program.into(),
         limits: Limits::NONE,
     }
 }

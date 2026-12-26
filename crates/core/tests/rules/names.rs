@@ -1,15 +1,15 @@
 //! Names: whoever is asked for by name is the one with that name, or nobody.
 
 use colossal_core::{
-    AgentChange, AgentRef, Breach, Command, Effect, HashKey, Key, Limits, Millis, Name, Part,
-    Reason, Refusal, Row, find_agent, find_boundary, limits,
+    AgentChange, AgentRef, Breach, Command, Digest, Effect, HashKey, Key, Limits, Millis, Name,
+    Part, Reason, Refusal, Row, find_agent, find_boundary, limits,
 };
 
 use crate::by_hand::one_agent;
 use crate::scripts::{
-    CODE, HOME, KEY, ROOM, TOP, booker, helper, make, name, to, world, world_with_key,
+    HOME, KEY, PROGRAM, ROOM, TOP, booker, helper, make, name, setup, to, world, world_with_key,
 };
-use crate::tree::boundary;
+use crate::tree::{boundary, inside, own_boundary};
 use crate::world::World;
 
 fn find(world: &World, agent: u64) -> Option<AgentRef> {
@@ -48,13 +48,42 @@ fn a_name_that_meets_another_s_never_reaches_its_agent() {
             text: b"for me alone".to_vec(),
             otherwise_make,
         };
-        for otherwise_make in [None, Some(CODE)] {
+        for otherwise_make in [None, Some(setup(PROGRAM))] {
             let sent = world.command(mail(otherwise_make));
             assert_eq!(sent, Err(Refusal::NameMeets));
         }
     }
     assert_eq!(world.living(), living);
     assert!(living.iter().all(|agent| inbox(&world, *agent) == 1));
+}
+
+/// The same name in another boundary, or for another's helper, is another name.
+#[test]
+fn an_agent_with_the_same_name_from_elsewhere_is_never_the_one() {
+    let mut world = world_with_key(booker, Limits::NONE, HashKey::WEAK);
+    // They have the client and the customer of `ROOM`, so nothing but the hash tells their ids apart.
+    let rooms: Vec<_> = (0..9).map(|_| world.make_boundary(ROOM)).collect();
+    let made = rooms
+        .iter()
+        .map(|room| world.command(make(1, *room, "mine")));
+    let made: Vec<_> = made.collect();
+    assert!(made.contains(&Err(Refusal::NameMeets)));
+    for (room, made) in rooms.iter().zip(made) {
+        let found = find_agent(&world.state, *room, &name(1)).unwrap();
+        assert_eq!(made.is_ok(), found.is_some());
+        assert!(found.is_none_or(|agent| world.head(agent).boundary == *room));
+    }
+
+    for maker in 100..110 {
+        let world = world_with_key(booker, Limits::NONE, HashKey::WEAK);
+        let mut world = world.with_agent(maker, "hello");
+        world.finishes(maker, (0..9).map(helper).collect());
+        for agent in 0..9 {
+            assert_eq!(find(&world, agent), None);
+            let sent = world.command(to(HOME, agent, b"for me alone".to_vec()));
+            assert!(matches!(sent, Err(Refusal::NoAgent | Refusal::NameMeets)));
+        }
+    }
 }
 
 /// Its code can't know which names meet, and must not fail because of it.
@@ -68,6 +97,27 @@ fn a_helper_whose_id_is_taken_gets_the_next_free_one() {
         assert_eq!(world.agent(agent).id.0 >> 40, world.agent(1).id.0 >> 40);
         assert_eq!(world.by_id(agent).maker, Some(world.agent(1)));
     }
+}
+
+/// Whoever knows a name and where it was given can't work out the id without the key.
+#[test]
+fn an_id_depends_on_the_key_and_on_who_gave_the_name() {
+    let id = |key| {
+        let world = world_with_key(booker, Limits::NONE, HashKey([key; 32]));
+        world.with_agent(1, "hello").agent(1).id.0
+    };
+    let (one, other) = (id(1), id(2));
+    assert!(one >> 96 != other >> 96 && one << 64 != other << 64);
+
+    let mut world = one_agent(Limits::NONE);
+    world.finishes(1, vec![helper(2)]);
+    let outer = world.agent(2);
+    world.finishes(2, vec![helper(2)]);
+    let inner = world.living().into_iter().find(|agent| {
+        let head = world.head(*agent);
+        head.maker == Some(outer)
+    });
+    assert!(inner.unwrap().id.0.abs_diff(outer.id.0) > 1);
 }
 
 #[test]
@@ -115,6 +165,25 @@ fn a_name_is_free_again_when_its_owner_ends() {
     assert_eq!((after.id, after != before), (before.id, true));
 }
 
+/// A boundary that is being deleted may be deleted again with the one around it.
+#[test]
+fn a_name_that_has_a_new_owner_stays_with_it() {
+    let mut world = one_agent(Limits::NONE);
+    let delete = |name: &str| Effect::DeleteBoundary { name: name.into() };
+    let effects = vec![
+        own_boundary("outer"),
+        inside("outer", own_boundary("a")),
+        delete("a"),
+        own_boundary("a"),
+        delete("outer"),
+    ];
+    world.finishes(1, effects);
+    world.passes(Millis(0));
+    let mut world = world.with_message(1, "go on");
+    world.finishes(1, vec![inside("a", helper(2))]);
+    assert_eq!(world.failure(1, 2), None);
+}
+
 /// As one record, so that two first messages at once can't get in each other's way.
 #[test]
 fn a_message_makes_its_agent_if_there_is_none() {
@@ -123,7 +192,7 @@ fn a_message_makes_its_agent_if_there_is_none() {
         boundary: HOME,
         name: name(7),
         text: text.into(),
-        otherwise_make: Some(CODE),
+        otherwise_make: Some(setup(PROGRAM)),
     };
     world.command(first("one")).unwrap();
     let agent = find(&world, 7).unwrap();
@@ -162,7 +231,7 @@ fn a_new_thing_has_a_name_of_1_to_256_bytes() {
             boundary: HOME,
             name,
             text: vec![],
-            otherwise_make: Some(CODE),
+            otherwise_make: Some(setup(PROGRAM)),
         };
         assert_eq!(world.command(message), expected);
     }
@@ -183,6 +252,10 @@ fn ids_begin_with_a_client_and_a_customer() {
     assert_eq!(deeper, customer);
     assert!(next.client == client.client && next.customer != customer.customer);
     world.command(make(1, inner, "hello")).unwrap();
+    // What an agent makes is no other client's or customer's.
+    world.command(make(2, HOME, "hello")).unwrap();
+    world.finishes(2, vec![own_boundary("mine")]);
+    assert_eq!(world.boundary(world.made_last()).prefix, client);
     let first = u128::from(customer.client) << 32 | u128::from(customer.customer);
     assert_eq!(world.agent(1).id.0 >> 64, first);
 }
@@ -192,8 +265,10 @@ fn ids_begin_with_a_client_and_a_customer() {
 fn the_key_of_the_hash_stays() {
     let mut world = one_agent(Limits::NONE);
     let begin = Command::Begin {
-        key: HashKey::WEAK,
+        hash_key: HashKey::WEAK,
         limits: Limits::NONE,
+        name: "me".into(),
+        key: Digest::of(b"mine"),
     };
     assert_eq!(world.command(begin), Err(Refusal::HasBegun));
     let key = world.state.get(&Key::HashKey);

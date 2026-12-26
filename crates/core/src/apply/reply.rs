@@ -73,7 +73,7 @@ impl Changes<'_> {
         agent: AgentRef,
     ) -> io::Result<Vec<(Caller, RequestId)>> {
         let first = Part::Taken(
-            Caller(0),
+            Caller::FIRST,
             RequestId {
                 made: Time(0),
                 nonce: 0,

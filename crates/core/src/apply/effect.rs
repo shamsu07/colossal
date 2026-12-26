@@ -126,7 +126,13 @@ impl Changes<'_> {
             return Ok(());
         };
         let body = Body::Text(text);
-        let mail = Outgoing { turn, chain, body };
+        let sent = self.now;
+        let mail = Outgoing {
+            turn,
+            sent,
+            chain,
+            body,
+        };
         Ok(self.post(name.agent, AgentRef { id: to, birth }, mail)?)
     }
 

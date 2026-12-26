@@ -1,12 +1,15 @@
 //! Long runs in larger worlds, with faults at random.
 
-use colossal_core::testing::{Dice, NAMES, about, stranger};
+use colossal_core::testing::{Dice, NAMES, about, any_setup, people, stranger};
 use colossal_core::{
-    AgentChange, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, HashKey, Key,
-    Limits, Lock, Money, NewAgent, Place, Price, Section, Sending, Tool,
+    AgentChange, BoundaryChange, BoundaryId, Caller, CodeVersion, Command, Door, HashKey, Key,
+    Limits, Lock, Money, NewAgent, Place, Price, RecordNumber, Right, Section, Sending, Tool,
+    limits,
 };
 
-use crate::scripts::{HOME, KEY, PROVIDER, TOP, name, provider, world_with_key};
+use crate::scripts::{
+    HOME, KEY, PROGRAM, PROVIDER, TOP, add_person, name, provider, put_program, world_with_key,
+};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -54,6 +57,24 @@ fn run(seed: u64, moves: u32) {
     world.check_end();
 }
 
+/// What a person does to a program.
+fn any_program(world: &World, boundary: BoundaryId, dice: &mut Dice) -> Command {
+    let above = dice.pick(&[TOP, boundary]);
+    let name = dice.pick(&[PROGRAM, PROGRAM, "other"]);
+    match dice.roll(3) {
+        0 => Command::UseVersion {
+            boundary: above,
+            name: name.into(),
+            code: dice.pick(&world.versions()),
+        },
+        1 => put_program(above, name),
+        _ => Command::RemoveProgram {
+            boundary,
+            name: name.into(),
+        },
+    }
+}
+
 /// Someone outside wants something done, which may be refused.
 pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
     let living = world.living();
@@ -62,43 +83,32 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
         text = format!("{text} about {}", about(dice.pick(&living).id));
     }
     let text = text.into_bytes();
-    let code = dice.pick(&world.programs());
+    let setup = any_setup(dice);
     let boundary = dice.pick(&world.boundaries());
     let named = dice.pick(&[HOME, boundary]);
     // Boundaries that are deleted take their agents along.
     let new_ones = if living.len() < 4 { 10 } else { 1 };
-    let command = match dice.roll(27 + new_ones) {
-        27.. => Command::MakeAgent {
+    let command = match dice.roll(33 + new_ones) {
+        27..33 => about_people(world, boundary, dice),
+        33.. => Command::MakeAgent {
             boundary: named,
             new: NewAgent {
                 name: name(dice.roll(NAMES)),
-                code,
+                setup,
                 text,
             },
         },
-        3 => Command::AddProgram {
-            boundary,
-            start: Digest([0; 32]),
-            text,
-        },
-        4 => Command::RemoveProgram { boundary, code },
-        5 => {
-            if living.is_empty() {
-                return;
-            }
-            let agent = dice.pick(&living);
-            let change = AgentChange::Upgrade(code);
-            Command::Agent { agent, change }
+        1 => {
+            // Whatever turn is open now has lost its version then.
+            let _ = world.command(put_program(TOP, PROGRAM));
+            return world.passes(limits::VERSION);
         }
-        6 => Command::PutTool {
-            boundary,
-            name: dice.pick(&[PROVIDER, "other"]).into(),
-            tool: any_tool(dice),
+        2..5 => any_program(world, boundary, dice),
+        5 if !living.is_empty() => Command::Agent {
+            agent: dice.pick(&living),
+            change: AgentChange::Program(setup.program),
         },
-        7 => Command::RemoveTool {
-            boundary,
-            name: dice.pick(&[PROVIDER, "other"]).into(),
-        },
+        6 | 7 => about_tools(boundary, dice),
         8 => Command::MakeBoundary {
             parent: boundary,
             name: name(dice.roll(NAMES)),
@@ -112,10 +122,55 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             boundary: named,
             name: name(dice.roll(NAMES)),
             text,
-            otherwise_make: dice.pick(&[None, None, None, Some(code)]),
+            otherwise_make: (dice.roll(4) == 0).then_some(setup),
         },
     };
-    let _ = world.command(command);
+    let _ = match dice.roll(8) {
+        0 => world.ask(dice.pick(&world.people()), command),
+        _ => world.command(command),
+    };
+}
+
+fn about_tools(boundary: BoundaryId, dice: &mut Dice) -> Command {
+    let name = dice.pick(&[PROVIDER, "other"]).into();
+    match dice.roll(2) {
+        0 => Command::RemoveTool { boundary, name },
+        _ => Command::PutTool {
+            boundary,
+            name,
+            tool: any_tool(dice),
+        },
+    }
+}
+
+fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Command {
+    let id = boundary;
+    let people = world.people();
+    let change = |change| Command::Boundary { id, change };
+    match dice.roll(9) {
+        0 | 1 => {
+            let rights: Vec<_> = Right::ALL
+                .into_iter()
+                .filter(|_| dice.roll(3) > 0)
+                .collect();
+            add_person(boundary, &rights)
+        }
+        2 => Command::RemovePerson {
+            person: dice.pick(&people),
+        },
+        3 => {
+            let all = add_person(boundary, &Right::ALL);
+            let two = [all.clone(), all].map(|person| {
+                let _ = world.command(person);
+                RecordNumber(world.records)
+            });
+            let _ = world.command(change(BoundaryChange::Entrust(two)));
+            change(BoundaryChange::Show)
+        }
+        4 | 5 => change(BoundaryChange::Show),
+        6 => change(BoundaryChange::Hide),
+        _ => Command::Look { boundary },
+    }
 }
 
 fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
@@ -168,6 +223,10 @@ fn any_tool(dice: &mut Dice) -> Tool {
 }
 
 impl World {
+    fn people(&self) -> Vec<Caller> {
+        people(&self.state).map(|(caller, _)| caller).collect()
+    }
+
     /// All but the outermost.
     fn boundaries(&self) -> Vec<BoundaryId> {
         let boundaries = self.state.keys().filter_map(|key| match key {
@@ -177,12 +236,12 @@ impl World {
         boundaries.collect()
     }
 
-    fn programs(&self) -> Vec<CodeVersion> {
-        let programs = self.state.keys().filter_map(|key| match key {
-            Key::Boundary(_, Section::Program(code)) => Some(*code),
+    fn versions(&self) -> Vec<CodeVersion> {
+        let versions = self.state.keys().filter_map(|key| match key {
+            Key::Boundary(_, Section::Version(code)) => Some(*code),
             _ => None,
         });
-        programs.collect()
+        versions.collect()
     }
 }
 

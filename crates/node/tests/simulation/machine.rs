@@ -365,18 +365,18 @@ impl Machine {
         people.ask_again(self.id, node);
         if !shared.has_begun {
             if let Some(command) = people.begin_next() {
-                people.ask(self.id, node, command, clock);
+                people.ask(self.id, node, command.into(), clock);
             }
             return;
         }
         if clock < Time(CALM)
-            && let Some(command) = people.wish(truth, dice)
+            && let Some(wish) = people.wish(truth, dice)
         {
-            people.ask(self.id, node, command, clock);
+            people.ask(self.id, node, wish, clock);
         }
-        for command in people::chores(truth, provider) {
+        for wish in people::chores(truth, provider) {
             if shared.is_calm || dice.roll(3) == 0 {
-                people.ask(self.id, node, command, clock);
+                people.ask(self.id, node, wish, clock);
             }
         }
         people.read(self.id, node, truth);

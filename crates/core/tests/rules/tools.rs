@@ -1,8 +1,8 @@
 //! Tools: which one a call goes through, and what it may ask for.
 
 use colossal_core::{
-    Command, Effect, GatewayId, Less, Level, Limits, Millis, Money, Name, NewCall, NoCall, Outcome,
-    Part, Price, Record, Refusal, Sending, Task, Term, Time, Tool, ToolKey, find_tool, limits,
+    Command, Effect, GatewayId, Less, Limits, Millis, Money, Name, NewCall, NoCall, Outcome, Part,
+    Place, Price, Record, Refusal, Sending, Task, Term, Time, Tool, ToolKey, find_tool, limits,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
@@ -94,7 +94,7 @@ fn a_call_without_a_tool_ends_at_once_and_its_turn_runs_again_the_same() {
     assert_eq!(outcomes(&world.input(1)), [refused]);
     world.opens(1, vec![Effect::Call(call)]);
     assert!(!world.by_id(1).is_ready());
-    assert_eq!(world.boundary(HOME).spending[2].held, Money(5));
+    assert_eq!(world.boundary(HOME).budget.spending[2].held, Money(5));
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_fixed_price_is_what_a_call_sets_aside() {
         ..to("https://fixed.test/")
     };
     world.opens(1, vec![Effect::Call(call)]);
-    assert_eq!(world.boundary(HOME).spending[2].held, Money(7));
+    assert_eq!(world.boundary(HOME).budget.spending[2].held, Money(7));
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn a_tool_that_is_gone_or_narrower_stops_the_next_attempt() {
     removed.passes(Millis(1_000));
     let gone = Outcome::Refused(NoCall::UnknownTool);
     assert_eq!(outcomes(&removed.input(1)), [gone]);
-    assert_eq!(removed.boundary(HOME).spending[2].held, Money(0));
+    assert_eq!(removed.boundary(HOME).budget.spending[2].held, Money(0));
 
     let mut moved = world.clone();
     moved.put_tool(PROVIDER, at("https://other.test/"));
@@ -237,7 +237,7 @@ fn a_once_call_is_not_claimed_when_its_tool_is_gone() {
     assert!(!world.has_task(&Task::Send(attempt)));
     let gone = Outcome::Refused(NoCall::UnknownTool);
     assert_eq!(outcomes(&world.input(1)), [gone]);
-    assert_eq!(world.boundary(HOME).spending[2].held, Money(0));
+    assert_eq!(world.boundary(HOME).budget.spending[2].held, Money(0));
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn a_boundary_takes_only_so_many_tools_that_can_be_ones() {
     assert_eq!(world.command(one_more), Err(Refusal::TooManyTools));
     world.command(put("1", provider())).unwrap();
 
-    let bytes = world.boundary(HOME).bytes;
+    let bytes = world.boundary(HOME).budget.bytes;
     let tight = Limits {
         bytes,
         ..Limits::NONE
@@ -312,6 +312,6 @@ fn a_boundary_takes_only_so_many_tools_that_can_be_ones() {
     world.remove_tool("2");
     world.command(put("2", provider())).unwrap();
     world.remove_tool("2");
-    let refused = Refusal::NoRoom(Level::Boundary(HOME));
+    let refused = Refusal::NoRoom(Place::Boundary(HOME));
     assert_eq!(world.command(put("22", provider())), Err(refused));
 }
