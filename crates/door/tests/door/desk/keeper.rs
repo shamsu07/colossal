@@ -205,13 +205,7 @@ impl Keeper {
         if accepted.how == How::Try {
             return self.read(id, move |rows| {
                 match dry::refusal(rows, *submission, clock())? {
-                    None | Some(colossal_core::Refusal::Repeated(_)) => {
-                        let tried = view::Tried {
-                            id: accepted.id.to_string(),
-                            dry_run: true,
-                        };
-                        Ok(Reaction::Answer(Answer::Found(Json::of(&tried))))
-                    }
+                    None | Some(colossal_core::Refusal::Repeated(_)) => Ok(tried(accepted.id)),
                     Some(refusal) => {
                         let caller = accepted.signature.caller;
                         Err(visitor::refuse(rows, caller, refusal, &accepted.about))
@@ -393,8 +387,17 @@ fn plan(
             };
             Reaction::Submit(submission, accepted)
         }
+        Plan::ToolKey(..) if how == How::Try => tried(id),
         Plan::ToolKey(boundary, tool, key) => Reaction::ToolKey(id, boundary, tool, key),
     })
+}
+
+fn tried(id: RequestName) -> Reaction {
+    let tried = view::Tried {
+        id: id.to_string(),
+        dry_run: true,
+    };
+    Reaction::Answer(Answer::Found(Json::of(&tried)))
 }
 
 /// Goes on about the reply to a message that was accepted.

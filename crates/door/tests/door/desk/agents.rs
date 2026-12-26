@@ -54,11 +54,12 @@ pub(crate) fn list(
     (cursor, limit): (Option<&str>, u32),
     now: Time,
 ) -> Result<view::Page<view::Agent>> {
-    let view = |place: Place, name: Option<&Name>| -> Result<Option<view::Agent>> {
+    let view = |place: Place| -> Result<Option<view::Agent>> {
         let Place::Agent(id) = place else {
             return Ok(None);
         };
-        let is_here = name.is_some() || colossal_core::around(rows, place)? == Some(inside.place);
+        // An agent has a row for each helper, also for those in boundaries that it made.
+        let is_here = colossal_core::around(rows, place)? == Some(inside.place);
         let head: Agent = read(rows, &Key::Agent(id, Part::Head))?;
         if !is_here || head.stage == Stage::Ended {
             return Ok(None);
@@ -74,9 +75,7 @@ pub(crate) fn list(
                 _ => String::new(),
             };
             page(rows, keys, limit, cursor, |key, row| match (key, row) {
-                (Key::Agent(_, Part::Helper(name)), Row::Helper(helper)) => {
-                    view(Place::Agent(helper), Some(name))
-                }
+                (Key::Agent(_, Part::Helper(_)), Row::Helper(helper)) => view(Place::Agent(helper)),
                 _ => Ok(None),
             })
         }
@@ -98,7 +97,7 @@ pub(crate) fn list(
                 _ => String::new(),
             };
             page(rows, keys, limit, cursor, |key, _| match key {
-                Key::Boundary(_, Section::Member(member)) => view(*member, None),
+                Key::Boundary(_, Section::Member(member)) => view(*member),
                 _ => Ok(None),
             })
         }

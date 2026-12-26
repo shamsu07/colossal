@@ -222,7 +222,14 @@ fn a_private_boundary_can_be_shown_and_hidden_again() {
         above.post("/v1/boundary/look?in=support", "").code(),
         "wrong_state"
     );
+    let key = r#"{"key": "x"}"#;
+    let put_key =
+        |client: &mut Client, place: &str| client.put(&format!("/v1/tool-keys/crm{place}"), key);
+    assert_eq!(put_key(&mut above, "?in=support").code(), "private");
+    put_key(&mut inside[0], "").expect(200);
     inside[0].post("/v1/boundary/show", "").expect(200);
+    // To be shown something is no right to change it.
+    assert_eq!(put_key(&mut above, "?in=support").code(), "private");
     // Whoever looks has to say so first.
     assert_eq!(above.get(agents).code(), "private");
     above.post("/v1/boundary/look?in=support", "").expect(200);
