@@ -146,6 +146,23 @@ pub enum Needs {
         text: String,
         until: u64,
     },
+    /// A person has to agree before this goes out.
+    Decide {
+        call: String,
+        tool: String,
+        /// `None` if it is no request that a gateway would send.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+        address: String,
+        headers: Vec<(String, String)>,
+        body: String,
+        /// The most that it can cost.
+        most: crate::units::Dollars,
+        /// If nobody has agreed by then, the code goes on without it.
+        until: u64,
+        /// Of all this. Whoever agrees names it.
+        request: crate::units::Hash,
+    },
     /// Nobody knows whether this call happened.
     Settle {
         call: String,

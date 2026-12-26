@@ -3,9 +3,12 @@
 //! What an agent uses counts at the agent, and at every agent and boundary around it. So whatever is
 //! inside a level can never get more than that level has left, however it is spread.
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{Money, Place, Time};
+use crate::pace::Pace;
 
 /// Of an agent or a boundary, for itself and everything inside.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,6 +20,7 @@ pub struct Budget {
     pub bytes: u64,
     /// By [`Period::ALL`].
     pub spending: [Tally; 3],
+    pub pace: Pace,
 }
 
 /// The largest number is no limit.
@@ -27,6 +31,8 @@ pub struct Limits {
     pub all: Money,
     pub agents: u64,
     pub bytes: u64,
+    /// A second. There is no 0, since an agent that waits for its next step would wait for ever.
+    pub steps: NonZeroU64,
 }
 
 impl Limits {
@@ -36,6 +42,7 @@ impl Limits {
         all: Money::MAX,
         agents: u64::MAX,
         bytes: u64::MAX,
+        steps: NonZeroU64::MAX,
     };
 
     pub fn money(&self, period: Period) -> Money {
@@ -125,7 +132,14 @@ impl Budget {
                 spent: Money::ZERO,
                 held: Money::ZERO,
             }),
+            pace: Pace::default(),
         }
+    }
+
+    /// Sets other limits. Steps that have a time keep it, and those after them don't wait for it.
+    pub(crate) fn limit(&mut self, limits: Limits) {
+        self.limits = limits;
+        self.pace = Pace::default();
     }
 
     /// The period with the least money left at `now`, and how much that is.

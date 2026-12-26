@@ -235,6 +235,7 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
             (right, Subject::Agent(*agent))
         }
         Command::Answer { question, .. } => (Right::Write, Subject::Agent(question.agent)),
+        Command::Decide(decision) => (Right::Operate, Subject::Agent(decision.call.agent)),
         Command::Settle { attempt, .. } => (Right::Operate, Subject::Agent(attempt.call.agent)),
     })
 }

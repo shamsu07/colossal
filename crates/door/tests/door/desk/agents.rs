@@ -164,6 +164,7 @@ fn wait(rows: &dyn Rows, agent: AgentRef, effect: EffectId, open: Wait) -> Resul
                 tool: request.tool.0,
                 address: cut(&request.address),
                 stage: match call.state {
+                    CallState::Asking => CallStage::Asking,
                     CallState::Paused { .. } => CallStage::Paused,
                     CallState::Ready { .. } => CallStage::Ready,
                     CallState::Sent { .. } | CallState::Claimed { .. } => CallStage::Sent,

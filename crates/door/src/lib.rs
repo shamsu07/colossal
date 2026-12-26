@@ -22,13 +22,13 @@ mod wire;
 
 pub use answer::{Answer, Json, Live, Speech};
 pub use ask::{
-    Ask, Change, Door, Finding, Follow, How, NewKey, Page, PersonChange, ProgramChange, Question,
-    ToolChange, ToolSecret, What,
+    Ask, CallChange, Change, Door, Finding, Follow, How, NewKey, Page, PersonChange, ProgramChange,
+    Question, ToolChange, ToolSecret, What,
 };
 pub use key::{BadKey, Key, Secret, Signature};
 pub use name::{BadName, CallId, Part, Path, RequestName};
 pub use problem::{About, Code, Level, Problem};
 pub use process::{Door as Process, Heard};
 pub use serve::serve;
-pub use units::{BadDollars, Dollars, Limits};
+pub use units::{BadDollars, BadHash, Dollars, Hash, Limits};
 pub use wire::Identity;

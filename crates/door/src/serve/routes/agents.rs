@@ -1,11 +1,11 @@
 //! Messages and their replies, agents, and what agents ask of people.
 
-use colossal_core::{AgentChange, Setup, TurnNumber};
+use colossal_core::{AgentChange, Millis, Setup, TurnNumber, Verdict};
 
-use crate::ask::{Change, Finding, Question};
+use crate::ask::{CallChange, Change, Finding, Question};
 use crate::form;
 use crate::problem::{Code, Problem};
-use crate::units::Limits;
+use crate::units::{Hash, Limits};
 
 use super::super::form::{Form, Stay};
 
@@ -138,7 +138,23 @@ pub(super) fn limits(form: &mut Form) -> Result<Change> {
 pub(super) fn answer(form: &mut Form) -> Result<Change> {
     let form::Reply { text } = form.json()?;
     let question = form.id(Code::NoCall)?;
-    Ok(Change::Answer { question, text })
+    Ok(Change::Call(question, CallChange::Answer(text)))
+}
+
+pub(super) fn agree(form: &mut Form) -> Result<Change> {
+    let form::Yes { request, seconds } = form.json()?;
+    let lasts = Millis(seconds.saturating_mul(1_000));
+    decide(form, request, Verdict::Yes { lasts })
+}
+
+pub(super) fn refuse(form: &mut Form) -> Result<Change> {
+    let form::No { request } = form.json()?;
+    decide(form, request, Verdict::No)
+}
+
+fn decide(form: &mut Form, Hash(request): Hash, verdict: Verdict) -> Result<Change> {
+    let call = form.id(Code::NoCall)?;
+    Ok(Change::Call(call, CallChange::Decide(request, verdict)))
 }
 
 pub(super) fn settle(form: &mut Form) -> Result<Change> {
@@ -157,5 +173,5 @@ pub(super) fn settle(form: &mut Form) -> Result<Change> {
         }
     };
     let call = form.id(Code::NoCall)?;
-    Ok(Change::Settle { call, finding })
+    Ok(Change::Call(call, CallChange::Settle(finding)))
 }

@@ -6,7 +6,7 @@
 
 use colossal_core::{
     AgentChange, BoundaryChange, CodeVersion, Digest, Limits, Lock, Money, Name, RecordNumber,
-    Right, Setup, Tool,
+    Right, Setup, Tool, Verdict,
 };
 use serde::{Deserialize, Serialize};
 
@@ -130,14 +130,7 @@ pub enum Change {
 
     Person(PersonChange),
 
-    Answer {
-        question: CallId,
-        text: String,
-    },
-    Settle {
-        call: CallId,
-        finding: Finding,
-    },
+    Call(CallId, CallChange),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +175,16 @@ pub enum NewKey {
 /// The key of a tool. It can't be printed by accident.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSecret(pub String);
+
+/// What a person says about something that an agent asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallChange {
+    /// To a question.
+    Answer(String),
+    /// Whether a call may go out. The hash is that of the request that the person saw.
+    Decide(Digest, Verdict),
+    Settle(Finding),
+}
 
 /// What a person found out about a call of which nobody knew whether it happened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +236,6 @@ impl Question {
 impl Change {
     /// Whether it matters in which boundary it is asked for.
     pub fn has_place(&self) -> bool {
-        !matches!(self, Self::Answer { .. } | Self::Settle { .. })
+        !matches!(self, Self::Call(..))
     }
 }

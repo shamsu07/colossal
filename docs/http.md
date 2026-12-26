@@ -50,7 +50,7 @@ A person or program has any of five rights, in their own boundary and everything
 |---|---|
 | `read` | see what is inside |
 | `write` | write to agents and answer them, and make one to write to |
-| `operate` | hold, pause and resume, end a turn, and settle a call of which nobody knows |
+| `operate` | hold, pause and resume, end a turn, agree to a call, and settle one of which nobody knows |
 | `build` | programs, boundaries, another program for an agent, and the end of agents |
 | `rule` | limits, tools, doors and people |
 
@@ -220,7 +220,7 @@ GET /v1/agents/ben/why
 ```
 
 `waits` has the first hundred waits of an agent. `for` is `call`, `answer` (of a person), `message` or
-`timer`. A call has a `stage`: `ready`, `sent`, `paused` (until its next try) or `unknown`. `refused` has the
+`timer`. A call has a `stage`: `asking` (a person has to agree), `ready`, `sent`, `paused` (until its next try) or `unknown`. `refused` has the
 calls of the open turn that didn't go out, and `last_failed` a turn that failed lately.
 
 ```http
@@ -319,14 +319,15 @@ PUT /v1/agents/ben/program
 
 ```http
 PUT /v1/agents/ben/limits
-{"day": "1", "month": "20", "all": "100", "agents": 10, "bytes": 1000000}
+{"day": "1", "month": "20", "all": "100", "agents": 10, "bytes": 1000000, "steps": 5}
 
 200
 {"id": "019b5a10-0c00-7000-8000-000000000011", "record": 211}
 ```
 
 Limits are for the agent and all that it makes: money for a day, a month and in all, the number of
-agents, and the bytes of what they keep. One that is left out is no limit. `PUT` sets all five.
+agents, the bytes of what they keep, and their steps a second. One that is left out is no limit. `PUT` sets
+all six.
 
 `DELETE` ends an agent and its helpers:
 
@@ -406,7 +407,7 @@ GET /v1/tools/bookings
 200
 {
   "address": "https://bookings.example/v1/", "sending": "once", "price": {"each": "0.0125"},
-  "answer_bytes": 1048576, "seconds": 3600
+  "answer_bytes": 1048576, "seconds": 3600, "ask_first": false
 }
 ```
 
@@ -417,7 +418,8 @@ GET /v1/tools/bookings
 | `sending` | How often a call may go out: `once` (never a second time), `keyed` (again after a loss, with a key against doubles) or `repeat`. `once` if it is left out. |
 | `price` | `{"each": "0.01"}` for every attempt, or `{"list": {"name": "anthropic", "most": "2"}}` by a price list and never more than `most` |
 | `answer_bytes` | The longest answer. 1 MB if it is left out, and 8 MB at most. |
-| `seconds` | The longest that a call may take, with all attempts. An hour if it is left out. |
+| `seconds` | The longest that a call may take, with all attempts, and with the time that a person takes to agree. An hour if it is left out. |
+| `ask_first` | Whether [a person has to agree](#agree-to-a-call) to each request before it goes out |
 
 `GET /v1/tools` has all of a boundary's tools by name: `tools` are its own, and `handed` those that it [was
 handed](#tools-for-those-inside). There are a hundred at most.
@@ -529,7 +531,7 @@ GET /v1/tools?in=support
     "bookings": {
       "tool": {
         "address": "https://bookings.example/v1/", "sending": "once", "price": {"each": "0.0125"},
-        "answer_bytes": 1048576, "seconds": 3600
+        "answer_bytes": 1048576, "seconds": 3600, "ask_first": false
       }
     }
   }
@@ -705,8 +707,8 @@ DELETE /v1/people/227
 ## What needs a person
 
 `GET /v1/stuck` finds what goes on only when a person does something, in a boundary and at all depths
-inside. `needs` is `answer` for a question, `settle` for a call of which nobody knows whether it happened,
-and `resume` for an agent that is `held`. The cluster looks through a part of the agents for each page, so go on
+inside. `needs` is `answer` for a question, `decide` for a call that a person has to agree to, `settle` for
+one of which nobody knows whether it happened, and `resume` for an agent that is `held`. The cluster looks through a part of the agents for each page, so go on
 until there is no `next`, also after a page without `items`.
 
 ```http
@@ -738,6 +740,30 @@ POST /v1/questions/37c9a04e6d15b28f-202-4-1-0-0
 200
 {"id": "019b5a10-0c00-7000-8000-000000000032", "record": 230}
 ```
+
+### Agree to a call
+
+If its tool has `ask_first`, a call waits until a person agrees. `GET /v1/stuck` has the exact request, with
+what cannot be shown as `�`, and the most that it can cost:
+
+```json
+{
+  "agent": "anna", "needs": "decide", "tool": "bookings",
+  "method": "POST", "address": "https://bookings.example/v1/book",
+  "headers": [["content-type", "application/json"]], "body": "{\"table\": 4}",
+  "most": "0.0125", "until": 1782570600003,
+  "call": "37c9a04e6d15b28f-202-5-1-0-1",
+  "request": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+}
+```
+
+`POST /v1/calls/37c9a04e6d15b28f-202-5-1-0-1/agree` with `{"request": "9f86…", "seconds": 600}` lets it go
+out for the next ten minutes, or an hour if `seconds` is left out. After that someone has to agree again.
+`POST /v1/calls/37c9a04e6d15b28f-202-5-1-0-1/refuse` with `{"request": "9f86…"}` ends it, and the agent's
+code hears that a person said no. `request` is the hash of all that was shown, so nobody can agree to
+anything else. Both take the right `operate`.
+
+### Settle a call
 
 A call that may go out only `once` isn't sent again when its answer is lost. Its agent waits until someone
 finds out what happened, and says so:
@@ -853,6 +879,7 @@ silence.
 | 409 | `runs_others_programs` | Agents inside run a program from around the boundary, so it can't be private. Put the program into it first, and give it to them. |
 | 409 | `other_tool` | The tool has changed since you looked. |
 | 409 | `no_own_tools` | People who are at home there may not bring tools of their own. |
+| 409 | `other_request` | The hash is that of another request than the one that waits. |
 | 409 | `held`, `not_held` | The agent is held, or isn't. |
 | 409 | `past` | The turn isn't the one that is open or next. |
 | 409 | `wrong_state` | It can't be done as things are. |

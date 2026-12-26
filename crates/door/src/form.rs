@@ -4,7 +4,7 @@
 use colossal_core::Right;
 use serde::{Deserialize, Serialize};
 
-use crate::units::{Dollars, Limits};
+use crate::units::{Dollars, Hash, Limits};
 
 /// `POST /v1/agents/NAME/messages`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +92,7 @@ pub struct NewPerson {
     /// The SHA-256 of a secret that the person drew, in hexadecimal. Without it the door draws one and
     /// shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_hash: Option<String>,
+    pub secret_hash: Option<Hash>,
 }
 
 /// `POST /v1/questions/ID`
@@ -100,6 +100,24 @@ pub struct NewPerson {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub text: String,
+}
+
+/// `POST /v1/calls/ID/agree`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Yes {
+    /// The hash of the request that the person saw, so that nobody agrees to another.
+    pub request: Hash,
+    /// The call may go out for so long from now on.
+    #[serde(default = "hour")]
+    pub seconds: u64,
+}
+
+/// `POST /v1/calls/ID/refuse`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct No {
+    pub request: Hash,
 }
 
 /// `POST /v1/calls/ID`
@@ -112,6 +130,10 @@ pub struct Finding {
     pub answer: Option<String>,
     /// What was charged.
     pub cost: Dollars,
+}
+
+fn hour() -> u64 {
+    3_600
 }
 
 impl std::fmt::Debug for ToolKey {

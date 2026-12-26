@@ -8,7 +8,7 @@ use crate::town::Town;
 pub(crate) const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];
 
 /// One request for each right that something needs, with a body that can be read.
-const NEEDS: [(&str, &str, &str, &str); 40] = [
+const NEEDS: [(&str, &str, &str, &str); 41] = [
     ("read", "GET", "/v1/agents", ""),
     ("read", "GET", "/v1/agents/anna", ""),
     ("read", "GET", "/v1/agents/anna/why", ""),
@@ -71,6 +71,12 @@ const NEEDS: [(&str, &str, &str, &str); 40] = [
         "POST",
         "/v1/boundary/doors/open",
         r#"{"door": "among"}"#,
+    ),
+    (
+        "operate",
+        "POST",
+        "/v1/calls/0-0-0-0-0-0/agree",
+        r#"{"request": "0000000000000000000000000000000000000000000000000000000000000000"}"#,
     ),
     (
         "rule",

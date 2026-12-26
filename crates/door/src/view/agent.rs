@@ -87,6 +87,8 @@ pub enum On {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallStage {
+    /// A person has to agree to it first.
+    Asking,
     /// It is tried again later.
     Paused,
     /// It is about to go out.

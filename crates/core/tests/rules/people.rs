@@ -2,8 +2,9 @@
 
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, CodeVersion,
-    Command, Denied, Digest, Door, EffectId, Evidence, Limits, Millis, Money, Name, Person, Place,
-    RecordNumber, Refusal, Right, StepNumber, Time, TurnNumber, find_person, limits, may,
+    Command, Decision, Denied, Digest, Door, EffectId, Evidence, Limits, Millis, Money, Name,
+    Person, Place, RecordNumber, Refusal, Right, StepNumber, Time, TurnNumber, Verdict,
+    find_person, limits, may,
 };
 
 use crate::by_hand::one_agent;
@@ -94,11 +95,17 @@ fn about_agent(agent: AgentRef) -> Vec<(Right, Command)> {
             pause: Millis(0),
         },
     };
+    let decide = Command::Decide(Decision {
+        call,
+        digest: Digest([0; 32]),
+        verdict: Verdict::No,
+    });
     vec![
         (Right::Write, answer),
         (Right::Operate, change(AgentChange::Hold)),
         (Right::Operate, change(AgentChange::Resume)),
         (Right::Operate, change(AgentChange::EndTurn(TurnNumber(1)))),
+        (Right::Operate, decide),
         (Right::Operate, settle),
         (Right::Build, change(AgentChange::Program(PROGRAM.into()))),
         (Right::Build, change(AgentChange::End)),
@@ -281,7 +288,10 @@ fn those_above_a_private_boundary_only_limit_stop_and_delete_it() {
                 ..
             } => assert_eq!(refusal, None, "{command:?}"),
             // Not even that there is such an agent.
-            Command::Agent { .. } | Command::Answer { .. } | Command::Settle { .. } => {
+            Command::Agent { .. }
+            | Command::Answer { .. }
+            | Command::Decide(_)
+            | Command::Settle { .. } => {
                 assert_eq!(refusal, Some(Refusal::NoAgent), "{command:?}");
             }
             _ => assert_eq!(refusal, Some(Refusal::Private), "{command:?}"),

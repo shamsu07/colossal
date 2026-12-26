@@ -24,6 +24,9 @@ pub struct Tool {
     /// The longest that a call may take, with all its attempts.
     #[serde(default = "hour")]
     pub seconds: u64,
+    /// Whether a person has to agree to each request before it goes out.
+    #[serde(default)]
+    pub ask_first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +106,7 @@ impl From<Tool> for colossal_core::Tool {
             },
             room: tool.answer_bytes,
             patience: Millis(tool.seconds.saturating_mul(1_000)),
+            ask_first: tool.ask_first,
         }
     }
 }
@@ -122,6 +126,7 @@ impl From<colossal_core::Tool> for Tool {
             },
             answer_bytes: tool.room,
             seconds: tool.patience.0 / 1_000,
+            ask_first: tool.ask_first,
         }
     }
 }

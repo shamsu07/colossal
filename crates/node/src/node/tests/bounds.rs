@@ -9,7 +9,7 @@ use crate::ids::NodeId;
 
 const MIB: usize = 1 << 20;
 
-/// There is no such boundary, so all that comes of it is an entry of the log.
+/// Nobody has a key yet, so all that comes of it is an entry of the log.
 fn large(bytes: usize) -> Command {
     to(HOME, 1, vec![0; bytes])
 }
@@ -17,7 +17,7 @@ fn large(bytes: usize) -> Command {
 #[test]
 fn what_would_fit_no_message_never_gets_into_the_log() {
     let mut machines = Machines::new(1);
-    let refusal = Answer::Refused(Refusal::NoBoundary);
+    let refusal = Answer::Refused(Refusal::NoPerson);
     assert_eq!(machines.ask(1, large(MIB)), refusal);
     let applied = machines.node(1).applied();
     let refusal = Answer::Refused(Refusal::TooLarge);

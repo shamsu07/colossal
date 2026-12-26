@@ -391,8 +391,11 @@ an agent cost with all its helpers, and one agent can't empty the pot of the oth
   error that names the level.
 - So no crash, no crowd of agents and no helper of a helper can pass a limit. A wrong price list can, and a provider
   that charges more than the worst case is reported at once.
-- What adds up (money, agents, bytes) is in the log. What flows (steps a second, open calls) is counted in the
-  leader's memory. With several logs, a boundary's home lends parts of both to the others (3.10).
+- What adds up (money, agents, bytes) is in the log. So is the limit on steps: over it, the next step is due later
+  instead of now. An agent with something to do gets a time from the innermost level that has such a limit, and asks
+  the next one when that time has come. So a crowd at one level takes nothing from those outside of it, and a loop gets
+  its next step after everyone who asked before. A second's steps may come at once. Open calls are counted in the
+  leader's memory. With several logs, a boundary's home lends parts of all this to the others (3.10).
 - A cluster that is too busy refuses new background work first, and never answers, timers, accepted messages or a
   person's "stop". Customers take turns, so one with 30% of all steps slows only itself down.
 
@@ -430,7 +433,7 @@ in one boundary, and has these rights there and in all that is inside, up to the
 |---|---|
 | Read | To see what is inside |
 | Write | To write to agents and answer them, and to make one to write to |
-| Operate | To pause and hold, to resume, to end a turn, and to settle calls that nobody knows about |
+| Operate | To pause and hold, to resume, to end a turn, to say yes or no to a call, and to settle calls that nobody knows about |
 | Build | To add programs and boundaries, and to delete boundaries and end agents |
 | Rule | To set limits, tools, locks and people |
 
@@ -444,8 +447,10 @@ in it, and it is never private. Sign-in through a company's own directory comes 
 **Tools' keys** are sealed before they enter the log, by one key of the cluster. Each machine keeps
 that key in a file apart from the data, so a stolen copy of the data opens nothing, and a restore needs the file. They
 leave the node only towards the gateway of their owner, and no command shows one again. **A person's yes**: a tool can
-be marked "ask first". The call then waits, the person sees the exact request, and the yes names that request's hash,
-so it can't be used for another. **Every change** to a rule is a record with who, when and what.
+be marked "ask first". The call then waits, with no money set aside, and the person sees the exact request and what it
+can cost. The yes names the hash of both, so it can't be used for another. It is for one call, with as many sendings as
+its tool allows, and for as long as the person says; then someone is asked again. A no is the call's answer. Either
+takes the right to operate. **Every change** to a rule is a record with who, when and what.
 
 ### 3.8 Hands: computers and browsers outside (step 8)
 

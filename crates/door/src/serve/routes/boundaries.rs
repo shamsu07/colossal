@@ -1,12 +1,12 @@
 //! Boundaries, people, what needs a person, and the machines.
 
-use colossal_core::{BoundaryChange, Digest, Lock, RecordNumber};
+use colossal_core::{BoundaryChange, Lock, RecordNumber};
 
 use crate::ask::{Change, Door, NewKey, PersonChange, Question};
 use crate::form;
 use crate::key::Secret;
 use crate::problem::{Code, Problem};
-use crate::units::Limits;
+use crate::units::{Hash, Limits};
 use crate::view;
 
 use super::super::form::Form;
@@ -120,11 +120,8 @@ pub(super) fn people(form: &mut Form) -> Result<Question> {
 
 pub(super) fn add_person(form: &mut Form) -> Result<Change> {
     let new: form::NewPerson = form.json()?;
-    let key = if let Some(hash) = new.secret_hash {
-        let hash = read_hash(&hash);
-        NewKey::Theirs(hash.ok_or_else(|| {
-            Problem::bad_request("\"secret_hash\" is a SHA-256 in 64 hexadecimal digits")
-        })?)
+    let key = if let Some(Hash(hash)) = new.secret_hash {
+        NewKey::Theirs(hash)
     } else {
         let secret = Secret::draw()
             .map_err(|_| Problem::new(Code::Broken, "the machine has no random numbers"))?;
@@ -137,17 +134,6 @@ pub(super) fn add_person(form: &mut Form) -> Result<Change> {
         rights: new.rights,
         key,
     }))
-}
-
-fn read_hash(text: &str) -> Option<Digest> {
-    let mut hash = [0; 32];
-    if text.len() != 64 || !text.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    for (index, byte) in hash.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).ok()?;
-    }
-    Some(Digest(hash))
 }
 
 pub(super) fn remove_person(form: &mut Form) -> Result<Change> {

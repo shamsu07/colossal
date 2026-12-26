@@ -3,10 +3,12 @@
 //! The two are apart because they end apart. A wait ends once, by the first thing that ends it. A
 //! call ends when its last attempt is settled, which may be long after nobody waits any more.
 
+use crate::tool::Tool;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::event::length;
-use crate::ids::{Attempt, CallName, GatewayId, Millis, Money, Name, Time};
+use crate::ids::{Attempt, CallName, Digest, GatewayId, Millis, Money, Name, Time};
 use crate::task::{Due, Task};
 
 /// Exists for as long as the wait is open.
@@ -69,7 +71,40 @@ pub struct ToolRequest {
     pub content: Vec<u8>,
 }
 
+/// What a person says to a call whose tool asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Decision {
+    pub call: CallName,
+    /// Of the request that the person saw: [`ToolRequest::digest`]. So it can't be about another.
+    pub digest: Digest,
+    pub verdict: Verdict,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Verdict {
+    /// It may go out for so long from now on. After that someone has to agree again.
+    Yes {
+        lasts: Millis,
+    },
+    No,
+}
+
 impl ToolRequest {
+    /// Names this very request and what it can cost, which is what a person agrees to.
+    pub fn digest(&self, worst: Money) -> Digest {
+        let mut hash = Sha256::new();
+        for text in [
+            self.tool.0.as_bytes(),
+            self.address.as_bytes(),
+            &self.content,
+        ] {
+            hash.update(length(text).to_le_bytes());
+            hash.update(text);
+        }
+        hash.update(worst.0.to_le_bytes());
+        Digest(hash.finalize().into())
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         let texts = [
             self.tool.0.as_bytes(),
@@ -90,6 +125,8 @@ pub struct Call {
     pub wanted: bool,
     /// Whether an attempt was lost before.
     pub was_lost: bool,
+    /// A person agreed that it goes out until then, as often as its terms allow.
+    pub agreed: Option<Time>,
     pub state: CallState,
 }
 
@@ -99,6 +136,8 @@ pub struct Call {
 pub enum CallState {
     /// Nothing is out and nothing set aside. It is tried at this time.
     Paused { until: Time },
+    /// Nothing is out and nothing set aside. A person has to agree first.
+    Asking,
     /// A `once` call that no gateway may send yet.
     Ready { since: Time },
     /// A `repeat` or `keyed` call that may be at the provider.
@@ -113,7 +152,7 @@ impl Call {
     /// The money that is set aside, and since when.
     pub fn held(&self) -> Option<(Money, Time)> {
         match self.state {
-            CallState::Paused { .. } => None,
+            CallState::Paused { .. } | CallState::Asking => None,
             CallState::Ready { since }
             | CallState::Sent { since }
             | CallState::Claimed { since, .. }
@@ -134,8 +173,13 @@ impl Call {
                 Some(Task::Send(attempt))
             }
             CallState::Sent { .. } | CallState::Claimed { .. } => Some(Task::Stop(attempt)),
-            CallState::Unknown { .. } => None,
+            CallState::Asking | CallState::Unknown { .. } => None,
         }
+    }
+
+    /// Whether a person has to agree before it goes out, or has to agree again.
+    pub(crate) fn must_ask(&self, tool: &Tool, now: Time) -> bool {
+        tool.ask_first && self.agreed.is_none_or(|until| until <= now)
     }
 
     /// How long to wait after a fault: twice as long after each attempt.

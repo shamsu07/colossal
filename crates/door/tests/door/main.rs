@@ -3,6 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod agents;
+mod calls;
 mod client;
 mod desk;
 mod docs;

@@ -2,12 +2,12 @@
 //! command goes into the log, and the core checks again whether its giver may do it.
 
 use colossal_core::{
-    AgentChange, BoundaryChange, BoundaryId, Caller, Command, Digest, Evidence, Name, NewAgent,
-    Person, Place, Refusal, Request, Right, Rows, check_right,
+    AgentChange, BoundaryChange, BoundaryId, Caller, Command, Decision, Digest, Evidence, Name,
+    NewAgent, Person, Place, Refusal, Request, Right, Rows, check_right,
 };
 use colossal_door::{
-    About, Change, Door, Finding, NewKey, Part, Path, PersonChange, Problem, ProgramChange,
-    RequestName, ToolChange, ToolSecret,
+    About, CallChange, CallId, Change, Door, Finding, NewKey, Part, Path, PersonChange, Problem,
+    ProgramChange, RequestName, ToolChange, ToolSecret,
 };
 use colossal_gateway::{Answer, Response};
 use colossal_node::Submission;
@@ -71,7 +71,10 @@ pub(crate) fn plan(
     match check_right(rows, visitor.caller, &command, visitor.now) {
         Ok(()) => {}
         Err(colossal_core::Error::Refused(refusal)) => {
-            let names_call = matches!(command, Command::Answer { .. } | Command::Settle { .. });
+            let names_call = matches!(
+                command,
+                Command::Answer { .. } | Command::Decide(_) | Command::Settle { .. }
+            );
             let refusal = match refusal {
                 // They named a call and no agent, whether that is missing or hidden.
                 Refusal::NoAgent if names_call => Refusal::NoAttempt,
@@ -112,7 +115,9 @@ fn digest(path: &Path, change: &Change) -> Digest {
 /// The same as the core asks for, to refuse those without it before they learn which names there are.
 fn right(change: &Change) -> Right {
     match change {
-        Change::Message { .. } | Change::MakeAgent { .. } | Change::Answer { .. } => Right::Write,
+        Change::Message { .. }
+        | Change::MakeAgent { .. }
+        | Change::Call(_, CallChange::Answer(_)) => Right::Write,
         Change::Agent(_, change) => match change {
             AgentChange::Limit(_) => Right::Rule,
             AgentChange::Program(_) | AgentChange::End => Right::Build,
@@ -134,7 +139,7 @@ fn right(change: &Change) -> Right {
             | BoundaryChange::Hide => Right::Rule,
         },
         Change::Look => Right::Read,
-        Change::Settle { .. } => Right::Operate,
+        Change::Call(_, CallChange::Decide(..) | CallChange::Settle(_)) => Right::Operate,
     }
 }
 
@@ -154,11 +159,7 @@ fn subject(change: &Change) -> Name {
         )
         | Change::Person(PersonChange::Add { name, .. }) => name.clone(),
         Change::Person(PersonChange::Remove(number)) => Name(number.0.to_string()),
-        Change::Boundary(_)
-        | Change::Door(..)
-        | Change::Look
-        | Change::Answer { .. }
-        | Change::Settle { .. } => Name::default(),
+        Change::Boundary(_) | Change::Door(..) | Change::Look | Change::Call(..) => Name::default(),
     }
 }
 
@@ -217,15 +218,26 @@ fn wanted(rows: &dyn Rows, visitor: &Visitor, at: &Named, change: Change) -> Res
             boundary: boundary()?,
         },
         Change::Person(change) => person(boundary()?, change),
-        Change::Answer { question, text } => Command::Answer {
-            question: question.0.call,
+        Change::Call(call, change) => call_command(call, change),
+    }))
+}
+
+fn call_command(CallId(attempt): CallId, change: CallChange) -> Command {
+    match change {
+        CallChange::Answer(text) => Command::Answer {
+            question: attempt.call,
             text: text.into_bytes(),
         },
-        Change::Settle { call, finding } => Command::Settle {
-            attempt: call.0,
+        CallChange::Decide(digest, verdict) => Command::Decide(Decision {
+            call: attempt.call,
+            digest,
+            verdict,
+        }),
+        CallChange::Settle(finding) => Command::Settle {
+            attempt,
             evidence: evidence(finding),
         },
-    }))
+    }
 }
 
 fn change_of(id: BoundaryId, change: BoundaryChange) -> Result<Command> {

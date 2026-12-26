@@ -22,6 +22,7 @@ fn tool(address: &str, price: Price) -> Tool {
         price,
         room: 1 << 20,
         patience: Millis(60_000),
+        ask_first: false,
     }
 }
 

@@ -1,8 +1,9 @@
-//! Money and limits, as people write them.
+//! Money, limits and hashes, as people write them.
 
 use std::fmt;
+use std::num::NonZeroU64;
 
-use colossal_core::Money;
+use colossal_core::{Digest, Money};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -31,7 +32,19 @@ pub struct Limits {
     pub agents: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// A second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<NonZeroU64>,
 }
+
+/// A SHA-256 in 64 hexadecimal digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Hash(pub Digest);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a hash is a SHA-256 in 64 hexadecimal digits")]
+pub struct BadHash;
 
 impl From<Money> for Dollars {
     fn from(money: Money) -> Self {
@@ -54,6 +67,7 @@ impl From<Limits> for colossal_core::Limits {
             all: money(limits.all),
             agents: limits.agents.unwrap_or(u64::MAX),
             bytes: limits.bytes.unwrap_or(u64::MAX),
+            steps: limits.steps.unwrap_or(NonZeroU64::MAX),
         }
     }
 }
@@ -68,7 +82,34 @@ impl From<colossal_core::Limits> for Limits {
             all: money(limits.all),
             agents: number(limits.agents),
             bytes: number(limits.bytes),
+            steps: (limits.steps != NonZeroU64::MAX).then_some(limits.steps),
         }
+    }
+}
+
+impl TryFrom<String> for Hash {
+    type Error = BadHash;
+
+    fn try_from(text: String) -> Result<Self, BadHash> {
+        let mut hash = [0; 32];
+        if text.len() != 64 || !text.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return Err(BadHash);
+        }
+        for (index, byte) in hash.iter_mut().enumerate() {
+            let digits = &text[2 * index..2 * index + 2];
+            *byte = u8::from_str_radix(digits, 16).map_err(|_| BadHash)?;
+        }
+        Ok(Self(Digest(hash)))
+    }
+}
+
+impl From<Hash> for String {
+    fn from(Hash(Digest(bytes)): Hash) -> Self {
+        let digit = |half: u8| char::from_digit(half.into(), 16).expect("half a byte is a digit");
+        bytes
+            .iter()
+            .flat_map(|byte| [digit(byte >> 4), digit(byte & 15)])
+            .collect()
     }
 }
 
@@ -139,6 +180,20 @@ impl Visitor<'_> for DollarsVisitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hash_reads_back_and_nothing_else_is_one() {
+        let hash = Hash(Digest(std::array::from_fn(|index| {
+            7 * u8::try_from(index).unwrap()
+        })));
+        let text = String::from(hash);
+        assert!(text.starts_with("00070e15"), "{text}");
+        assert_eq!(Hash::try_from(text.clone()), Ok(hash));
+        assert_eq!(Hash::try_from(text.to_uppercase()), Ok(hash));
+        for wrong in ["", &text[1..], &text.replace('7', "x"), &"é".repeat(32)] {
+            assert_eq!(Hash::try_from(wrong.to_owned()), Err(BadHash), "{wrong}");
+        }
+    }
 
     #[test]
     fn dollars_read_the_same_after_they_were_written() {

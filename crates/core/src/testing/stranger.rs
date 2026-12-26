@@ -1,5 +1,7 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
+use std::num::NonZeroU64;
+
 use crate::{
     AgentId, Body, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
     NewCall, Outcome, OwnDoor, Recipient, Sender, Sending, Setup, StepResult, Time, Within,
@@ -115,6 +117,7 @@ fn any_limits(dice: &mut Dice) -> Limits {
             all: Money(dice.roll(100)),
             agents: dice.roll(4),
             bytes: dice.roll(4_000),
+            steps: NonZeroU64::new(1 + dice.roll(20)).expect("at least 1"),
             ..Limits::NONE
         },
     }

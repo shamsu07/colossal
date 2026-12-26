@@ -10,7 +10,7 @@ use crate::town::Town;
 use crate::world::Fault;
 
 /// Those that a test elsewhere provokes, with where.
-const ELSEWHERE: [(Code, &str); 7] = [
+const ELSEWHERE: [(Code, &str); 8] = [
     (Code::TooSlow, "serve::tests, on a clock of its own"),
     (Code::TooMany, "serve::tests, with 10,000 requests"),
     (Code::NameMeets, "takes two names with the same hash"),
@@ -18,6 +18,7 @@ const ELSEWHERE: [(Code, &str); 7] = [
     (Code::RunsOthersPrograms, "walls"),
     (Code::OtherTool, "walls"),
     (Code::NoOwnTools, "walls"),
+    (Code::OtherRequest, "calls"),
 ];
 
 const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];

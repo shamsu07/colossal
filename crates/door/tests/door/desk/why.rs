@@ -69,6 +69,9 @@ fn wait(wait: &Wait) -> String {
                 "Nobody knows whether its call {tag:?} to {tool:?} happened. Someone has to find out \
                  and say so."
             ),
+            CallStage::Asking => {
+                format!("Its call {tag:?} to {tool:?} goes out once a person agrees to it.")
+            }
             CallStage::Paused => format!("Its call {tag:?} to {tool:?} is tried again soon."),
             CallStage::Ready => format!("Its call {tag:?} to {tool:?} is about to go out."),
             CallStage::Sent => format!("It waits for {tool:?} to answer its call {tag:?}."),

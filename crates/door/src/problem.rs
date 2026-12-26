@@ -73,6 +73,7 @@ codes! {
     RunsOthersPrograms = "runs_others_programs", 409;
     OtherTool = "other_tool", 409;
     NoOwnTools = "no_own_tools", 409;
+    OtherRequest = "other_request", 409;
     Held = "held", 409;
     NotHeld = "not_held", 409;
     Past = "past", 409;
@@ -189,6 +190,7 @@ impl Code {
             Refusal::RunsOthersPrograms => Self::RunsOthersPrograms,
             Refusal::OtherTool => Self::OtherTool,
             Refusal::NoOwnTools => Self::NoOwnTools,
+            Refusal::OtherRequest => Self::OtherRequest,
             Refusal::NoVersion => Self::NoVersion,
             Refusal::NoTool => Self::NoTool,
             Refusal::BadTool => Self::BadTool,
@@ -202,8 +204,8 @@ impl Code {
             Refusal::NotHeld => Self::NotHeld,
             Refusal::Stale => Self::Past,
             Refusal::NoWait | Refusal::NoAttempt => Self::NoCall,
-            // Only an agent's own steps and calls are stopped.
-            Refusal::Stopped | Refusal::WrongState => Self::WrongState,
+            // Only an agent's own steps and calls are stopped or too early.
+            Refusal::Stopped | Refusal::NotYet | Refusal::WrongState => Self::WrongState,
             // Nothing that comes through a door is refused for these.
             Refusal::HasBegun | Refusal::WrongEvents | Refusal::Repeated(_) => Self::Broken,
         }

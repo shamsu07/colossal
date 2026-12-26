@@ -250,6 +250,19 @@ fn an_agent_that_only_cleans_up_between_its_failures_is_held_too() {
     assert_eq!(fails(vec![set("cleaned", "up")]), None);
 }
 
+/// What it asked for came, and it was content with that.
+#[test]
+fn a_turn_that_waited_for_something_counts_as_one_that_works() {
+    let mut world = one_agent(Limits::NONE);
+    world.does(1, StepResult::Failed("no".to_owned()));
+    let mut world = world.with_message(1, "again");
+    let soon = timer(&world, "soon", 1);
+    world.opens(1, vec![soon]);
+    world.passes(Millis(60_000));
+    world.finishes(1, vec![]);
+    assert_eq!(world.by_id(1).failed, 0);
+}
+
 #[test]
 fn a_step_that_ends_its_worker_is_held_with_its_event() {
     let mut world = one_agent(Limits::NONE);

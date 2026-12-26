@@ -4,7 +4,7 @@ use colossal_core::{
     Body, Effect, Event, Input, Less, Limits, Message, Millis, Money, Name, NewAgent, NewCall,
     Outcome, Price, Sending, Setup, StepResult, Time, Tool, Within, limits,
 };
-use colossal_gateway::{Answer, Response};
+use colossal_gateway::{Answer, Method, Request, Response};
 
 /// What each call costs.
 pub(crate) const PRICE: Money = Money(12_500_000);
@@ -127,11 +127,18 @@ fn make(within: Within, name: &str) -> Effect {
 }
 
 fn call(address: &str) -> StepResult {
+    let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+    let request = Request {
+        method: Method::Post,
+        address: address.parse().expect("the addresses of tests are good"),
+        headers: headers.try_into().expect("so are the headers"),
+        body: br#"{"table": 4}"#.to_vec(),
+    };
     StepResult::Open(vec![Effect::Call(NewCall {
         tag: "it".into(),
         tool: None,
         address: address.to_owned(),
-        content: Vec::new(),
+        content: request.encode(),
         less: Less::default(),
     })])
 }
@@ -182,5 +189,6 @@ pub(crate) fn tool(address: &str, sending: Sending) -> Tool {
         price: Price::Fixed(PRICE),
         room: 1 << 20,
         patience: Millis(600_000),
+        ask_first: false,
     }
 }
