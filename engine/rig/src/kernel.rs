@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{self, Command};
-use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::{slice, thread};
 
 use colossal_core::{
     AgentRef, Attempt, CodeVersion, Evidence, Limits, Micros, Millis, Money, Price, Record, Run,
@@ -14,6 +14,7 @@ use colossal_core::{
 };
 use colossal_gateway::{Request, Response};
 use colossal_node::Ran;
+use colossal_steps::Done;
 use colossal_steps::testing::World;
 use colossal_worker::Tag;
 use rand_chacha::ChaCha20Rng;
@@ -69,7 +70,7 @@ struct Agent {
 }
 
 /// All turns of one agent's program.
-struct Trial<'a> {
+pub(crate) struct Trial<'a> {
     site: &'a mut Site,
     world: World,
     agents: BTreeMap<AgentRef, Agent>,
@@ -144,27 +145,17 @@ fn trial(
     turns: u64,
     workers: Workers,
 ) -> Result<(Vec<Turn>, u64)> {
-    let limits = Limits {
-        all: Money(1_000_000_000_000),
-        ..Limits::NONE
-    };
-    let mut world = World::new(1, limits);
-    for (name, address) in TOOLS {
-        world.put_tool(name, tool(address)?);
+    let mut trial = Trial::new(site, name, plan, turns)?;
+    trial.kills = (workers == Workers::KilledNowAndThen).then(|| ChaCha20Rng::seed_from_u64(1));
+    let mut kills = 0;
+    for _ in 0..MOST_ROUNDS {
+        let Some(runs) = trial.ready() else {
+            let turns = trial.agents.into_values().map(|agent| agent.turn);
+            return Ok((turns.collect(), kills));
+        };
+        kills += u64::from(trial.round(&runs)?);
     }
-    let code = site.add(&mut world, name)?;
-    let mut trial = Trial {
-        site,
-        world,
-        agents: BTreeMap::new(),
-        kills: (workers == Workers::KilledNowAndThen).then(|| ChaCha20Rng::seed_from_u64(1)),
-    };
-    for seed in 0..turns {
-        trial.make_agent(code, seed, plan);
-    }
-    let kills = trial.run()?;
-    let turns = trial.agents.into_values().map(|agent| agent.turn);
-    Ok((turns.collect(), kills))
+    Err("the turns don't end".into())
 }
 
 /// A tool whose calls go out once, whatever becomes of them.
@@ -179,7 +170,29 @@ fn tool(address: &str) -> Result<Tool> {
     })
 }
 
-impl Trial<'_> {
+impl<'a> Trial<'a> {
+    pub(crate) fn new(site: &'a mut Site, name: &str, plan: Plan, turns: u64) -> Result<Self> {
+        let limits = Limits {
+            all: Money(1_000_000_000_000),
+            ..Limits::NONE
+        };
+        let mut world = World::new(1, limits);
+        for (name, address) in TOOLS {
+            world.put_tool(name, tool(address)?);
+        }
+        let code = site.add(&mut world, name)?;
+        let mut trial = Self {
+            site,
+            world,
+            agents: BTreeMap::new(),
+            kills: None,
+        };
+        for seed in 0..turns {
+            trial.make_agent(code, seed, plan);
+        }
+        Ok(trial)
+    }
+
     fn make_agent(&mut self, code: CodeVersion, seed: u64, plan: Plan) {
         let message = json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open});
         let name = seed.to_string();
@@ -189,40 +202,52 @@ impl Trial<'_> {
         self.agents.insert(agent, Agent { turn, services });
     }
 
-    /// Runs all that can run, and lets time pass when nothing can. Returns how often the workers
-    /// were killed.
-    fn run(&mut self) -> Result<u64> {
-        let mut kills = 0;
-        for _ in 0..MOST_ROUNDS {
+    /// The next steps of all agents that have one. Lets time pass until there are any, and gives none
+    /// if nothing is left to happen.
+    pub(crate) fn ready(&mut self) -> Option<Vec<Run>> {
+        while self.agents.values().any(|agent| agent.turn.end.is_none()) {
             let agents: Vec<_> = self.agents.keys().copied().collect();
             let next = agents.into_iter();
-            let runs: Vec<Run> = next
+            let runs: Vec<_> = next
                 .filter_map(|agent| self.world.next_run(agent))
                 .collect();
-            if runs.is_empty() {
-                if self.agents.values().all(|agent| agent.turn.end.is_some()) || !self.world.wait()
-                {
-                    return Ok(kills);
-                }
-                continue;
+            if !runs.is_empty() {
+                return Some(runs);
             }
-            let done = self.steps(&runs, &mut kills)?;
-            // In the order of the agents, so that nothing depends on which worker was first.
-            for (run, (ran, log)) in runs.iter().zip(done) {
-                self.save(run, ran, &log)?;
+            if !self.world.wait() {
+                break;
             }
-            self.answer()?;
         }
-        Err("the turns don't end".into())
+        None
     }
 
-    fn steps(&mut self, runs: &[Run], kills: &mut u64) -> Result<Vec<(Ran, Vec<String>)>> {
+    /// Runs these steps, saves them, and has their calls answered. Says whether the workers were
+    /// killed meanwhile.
+    pub(crate) fn round(&mut self, runs: &[Run]) -> Result<bool> {
+        let (done, killed) = self.steps(runs)?;
+        // In the order of the agents, so that nothing depends on which worker was first.
+        for (run, done) in runs.iter().zip(done) {
+            self.save(run, done)?;
+        }
+        self.answer()?;
+        Ok(killed)
+    }
+
+    /// Runs the step, and forgets what came of it.
+    pub(crate) fn time(&mut self, run: &Run) -> Result<Duration> {
+        let begun = Instant::now();
+        self.steps(slice::from_ref(run))?;
+        Ok(begun.elapsed())
+    }
+
+    fn steps(&mut self, runs: &[Run]) -> Result<(Vec<Done>, bool)> {
         let rows = &self.world.state;
         let mut tickets = Vec::new();
         for run in runs {
             let ticket = self.site.steps.start(rows, run)?;
             tickets.push(ticket.ok_or("too much waits for a start")?);
         }
+        let mut killed = false;
         // Once a round and before the pool looks again, so that no step loses two workers. It would
         // count as the culprit.
         if let Some(random) = &mut self.kills
@@ -230,8 +255,8 @@ impl Trial<'_> {
         {
             thread::sleep(Duration::from_micros(u64::from(random.next_u32() % 20_000)));
             let own = process::id().to_string();
-            let killed = Command::new("pkill").args(["-KILL", "-P", &own]).status()?;
-            *kills += u64::from(killed.success());
+            let kill = Command::new("pkill").args(["-KILL", "-P", &own]).status();
+            killed = kill?.success();
         }
         let mut done = BTreeMap::new();
         while done.len() < tickets.len() {
@@ -242,24 +267,22 @@ impl Trial<'_> {
         let mut in_order = Vec::new();
         for ticket in tickets {
             let done = done.remove(&ticket).ok_or("a job is missing")?;
-            if let Some(trouble) = done.log.trouble {
-                return Err(trouble.into());
-            }
-            in_order.push((done.ran, done.log.lines));
+            in_order.push(done);
         }
-        Ok(in_order)
+        Ok((in_order, killed))
     }
 
-    fn save(&mut self, run: &Run, ran: Ran, log: &[String]) -> Result<()> {
+    fn save(&mut self, run: &Run, done: Done) -> Result<()> {
         let Ran::Step {
             events,
             ran: _,
             digest,
             result,
-        } = ran
+        } = done.ran
         else {
-            return Err(format!("{ran:?}").into());
+            return Err(format!("{:?}: {:?}", done.ran, done.log).into());
         };
+        let log = done.log.lines;
         let next = &run.next;
         let agent = self.agents.get_mut(&next.agent);
         let turn = &mut agent.ok_or("a step of nobody's")?.turn;

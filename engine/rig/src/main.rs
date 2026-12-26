@@ -1,7 +1,8 @@
 //! The rig: throws programs away at every wait, runs them again from their saved answers, and compares.
 //!
 //! `rig TURNS CALLS AGENT...` prints a line for each agent, with 2 and with 20 calls open at once.
-//! `rig kernel TURNS CALLS AGENT...` runs them in the kernel instead.
+//! `rig kernel TURNS CALLS AGENT...` runs them in the kernel instead, and `rig cost AGENT...` takes
+//! the time of a step there.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::{env, fs, thread};
 use crate::program::{Engine, Start, State};
 use crate::services::Plan;
 
+mod cost;
 mod kernel;
 mod program;
 mod protocol;
@@ -41,6 +43,9 @@ fn run() -> Result<()> {
     let mut arguments = env::args().skip(1).peekable();
     if arguments.next_if(|argument| argument == "kernel").is_some() {
         return kernel::run(arguments);
+    }
+    if arguments.next_if(|argument| argument == "cost").is_some() {
+        return cost::run(arguments);
     }
     let turns = arguments.next().ok_or("how many turns?")?.parse()?;
     let calls = arguments.next().ok_or("how many calls a turn?")?.parse()?;

@@ -4,7 +4,7 @@ JavaScript agents run in QuickJS, compiled to one WebAssembly module that is the
 [adapter](adapter) gives them what they expect of a browser or of Node. The [rig](rig) proves what the
 [design](../docs/design/kernel.md#31-agents-turns-and-steps) rests on: a program can be thrown away at every
 wait, and run again from its saved answers. It runs programs as a [worker](../crates/worker) does, but in its
-own process.
+own process, and then in the kernel with real workers.
 
 ```sh
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
@@ -14,6 +14,8 @@ node build.js                           # target/adapter.js and the rig's agents
 cd rig
 cargo test --release                    # the adapter's tests, and what the rig has to notice
 cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 and with 20 open
+cargo run --release kernel 4 10 ai-sdk  # 4 turns at once in the kernel, whose workers are killed
+cargo run --release cost ai-sdk         # how long a step takes there
 ```
 
 | Part | From | License |
@@ -55,6 +57,11 @@ Nothing differed. A changed limit was noticed in the step in which the program l
 nothing it did could depend on it. These turns ran on wasmtime 51, before the rig had the host of a worker. In
 that one, on wasmtime 48, 200 turns of each agent (40 of the two that take the most memory) came to the same
 outcomes.
+
+In the kernel it is the same. There the rules of the core, `crates/steps` and locked workers run the agents, and
+every step begins from the program's start again. Turns of each agent ran twice, all at once. The second time all
+workers were killed in about every third round, while they ran or waited, and every step, result, log line and call was
+the same. The tools were such that a call goes out once at most, and none went out twice.
 
 The machine makes no difference either. 40 turns of each agent, with 2 and with 20 calls open, gave the same hash of
 all their outcomes on a Mac (ARM) and on an AWS `m7i-flex.large` (x86-64, Linux 7.0).
