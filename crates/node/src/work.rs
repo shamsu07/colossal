@@ -94,7 +94,8 @@ impl From<&Command> for News {
                 }
             },
             // Nobody works on a call any more that a person has to look into.
-            Command::Settle { .. }
+            Command::Decide(_)
+            | Command::Settle { .. }
             | Command::Begin { .. }
             | Command::MakeBoundary { .. }
             | Command::Boundary { .. }

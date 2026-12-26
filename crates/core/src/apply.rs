@@ -14,6 +14,7 @@ mod end;
 mod mail;
 mod make;
 mod named;
+mod pace;
 mod people;
 mod program;
 mod reply;
@@ -47,6 +48,7 @@ pub struct Applied {
 pub fn apply(rows: &mut dyn Rows, entry: Entry) -> Result<Applied> {
     let mut changes = Changes::new(rows, entry.number, entry.time)?;
     changes.apply(entry.record)?;
+    changes.plan_steps()?;
     let (written, applied) = changes.finish()?;
     for (key, row) in written {
         match row {

@@ -32,6 +32,7 @@ impl Changes<'_> {
                 if self.get(&task)?.is_some() {
                     self.delete(&task)?;
                     self.fall_due(due)?;
+                    self.plan_steps()?;
                 }
             }
         }
@@ -43,6 +44,7 @@ impl Changes<'_> {
             Due::Forget(caller, request) => self.delete(&Key::Request(caller, request)),
             Due::Deadline(agent, effect) => self.time_out(CallName { agent, effect }),
             Due::Retry(call) => self.retry(call),
+            Due::Step(agent) => self.ask_on(agent),
             Due::Deliver(from, to) => self.deliver(from, to),
             Due::Trim(agent, list) => self.trim(agent, list),
             Due::Discard(agent, turn) => self.discard(agent, turn),

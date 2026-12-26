@@ -8,6 +8,8 @@ mod power;
 mod state;
 mod store;
 
+#[path = "../../../core/tests/rules/asking.rs"]
+mod asking;
 #[path = "../../../core/tests/rules/boundaries.rs"]
 mod boundaries;
 #[path = "../../../core/tests/rules/budgets.rs"]
@@ -32,6 +34,8 @@ mod mail;
 mod moves;
 #[path = "../../../core/tests/rules/names.rs"]
 mod names;
+#[path = "../../../core/tests/rules/pace.rs"]
+mod pace;
 #[path = "../../../core/tests/rules/people.rs"]
 mod people;
 #[path = "../../../core/tests/rules/programs.rs"]

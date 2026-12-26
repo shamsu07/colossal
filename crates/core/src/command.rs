@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Limits;
-use crate::call::Evidence;
+use crate::call::{Decision, Evidence};
 use crate::ids::{
     AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RecordNumber,
     RequestId, TurnNumber,
@@ -124,6 +124,8 @@ pub enum Command {
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
+    /// Whether a call may go out whose tool asks first.
+    Decide(Decision),
     /// What a person found out about a call of which nobody knows whether it happened.
     Settle {
         attempt: Attempt,

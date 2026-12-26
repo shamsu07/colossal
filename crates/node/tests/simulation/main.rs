@@ -23,7 +23,7 @@ use cluster::Cluster;
 const SEEDS: u64 = 24;
 
 /// Without these, the seeds would prove little.
-const EXPECTED: [&str; 15] = [
+const EXPECTED: [&str; 17] = [
     "answered",
     "failed",
     "lost",
@@ -32,6 +32,8 @@ const EXPECTED: [&str; 15] = [
     "ticks",
     "stuck",
     "private",
+    "decided",
+    "put off",
     "refused",
     "settled",
     "kills",
@@ -59,7 +61,9 @@ fn nothing_is_lost_and_nothing_happens_twice() {
             *all.entry(what).or_insert(0) += count;
         }
     }
-    let missing = EXPECTED.iter().find(|what| !all.contains_key(*what));
+    let missing = EXPECTED
+        .iter()
+        .find(|what| all.get(*what).is_none_or(|count| *count == 0));
     assert!(
         !is_enough || missing.is_none(),
         "no {missing:?} in all seeds"

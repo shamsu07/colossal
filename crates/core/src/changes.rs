@@ -6,7 +6,7 @@
 //! the users of its programs from its head.
 
 use crate::toolbox::Found;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
 use std::ops::Range;
@@ -19,8 +19,7 @@ use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::Fate;
 use crate::rows::{Row, Rows, merge, read, read_known};
-use crate::state;
-use crate::task::Task;
+
 use crate::tree;
 
 /// None deletes the row.
@@ -32,6 +31,8 @@ pub(crate) struct Changes<'a> {
     written: Written,
     /// By how much the rows of each grew and shrank since [`count_bytes`](Self::count_bytes).
     uncounted: BTreeMap<Place, Growth>,
+    /// The agents whose next step may have come or gone.
+    pub(crate) changed: BTreeSet<AgentRef>,
     /// What was deleted and replaced so far: the bytes, and [`limits::ROW`] for each row.
     pub(crate) effort: u64,
     /// The number of the record.
@@ -69,6 +70,7 @@ impl<'a> Changes<'a> {
             below,
             written: BTreeMap::new(),
             uncounted: BTreeMap::new(),
+            changed: BTreeSet::new(),
             effort: 0,
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
@@ -125,23 +127,15 @@ impl<'a> Changes<'a> {
         self.write(key, content)
     }
 
-    /// Changes the head of an agent, and with it whether the agent is among the tasks and the users
-    /// of a program. Don't change one that was read before another transition ran.
+    /// Changes the head of an agent, and has what follows for its next step looked at. Don't change
+    /// one that was read before another transition ran.
     pub(crate) fn update_agent(
         &mut self,
         agent: AgentRef,
         change: impl FnOnce(&mut Agent),
     ) -> io::Result<()> {
-        let mut head = state::agent(self, agent)?;
-        let was_ready = head.is_ready();
-        change(&mut head);
-        let task = Key::Task(Task::Step(agent));
-        if head.is_ready() {
-            self.write(task, ())?;
-        } else if was_ready {
-            self.delete(&task)?;
-        }
-        self.write(Key::Agent(agent, Part::Head), head)
+        self.changed.insert(agent);
+        self.update(Key::Agent(agent, Part::Head), change)
     }
 
     /// Deletes rows with these keys until the record has deleted as much as it may in passing.

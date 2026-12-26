@@ -117,9 +117,10 @@ impl Changes<'_> {
                     read_known(self, &Key::Agent(name.agent, Part::Call(name.effect)))?;
                 let outcome = match call.state {
                     CallState::Claimed { .. } | CallState::Unknown { .. } => Outcome::Unknown,
-                    CallState::Paused { .. } | CallState::Ready { .. } | CallState::Sent { .. } => {
-                        Outcome::TimedOut
-                    }
+                    CallState::Paused { .. }
+                    | CallState::Asking
+                    | CallState::Ready { .. }
+                    | CallState::Sent { .. } => Outcome::TimedOut,
                 };
                 self.resolve(name, outcome)?;
                 self.abandon(name)

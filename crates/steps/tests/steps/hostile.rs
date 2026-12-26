@@ -99,6 +99,7 @@ fn whatever_a_worker_says_the_record_is_one_that_the_core_takes() {
         price: Price::Fixed(Money(5)),
         room: 1_000,
         patience: Millis(1_000),
+        ask_first: false,
     };
     site.world.put_tool(HOME, "crm", tool);
     let quiet = site.add(r#"{"status":"open","effects":[{"timer":{"tag":"t","at":9000000000000000}},{"set":{"name":"v","value":1}}]}"#);
