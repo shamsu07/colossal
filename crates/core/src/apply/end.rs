@@ -51,7 +51,7 @@ impl Changes<'_> {
             self.write(Key::Task(Task::Wake(self.now, Due::End(helper))), ())?;
         }
         if let Some(maker) = head.maker {
-            self.leave_maker(agent, &head.name, maker)?;
+            self.leave_maker(&head.name, maker)?;
         }
         self.delete(&Key::Address(agent.id))?;
         for (level, _) in state::levels(self, head.boundary)? {
@@ -83,8 +83,8 @@ impl Changes<'_> {
     }
 
     /// The name that its maker has for it is free again.
-    fn leave_maker(&mut self, agent: AgentRef, name: &Name, maker: AgentRef) -> io::Result<()> {
-        if find_helper(self, maker, name)? == Some(agent) {
+    fn leave_maker(&mut self, name: &Name, maker: AgentRef) -> io::Result<()> {
+        if find_helper(self, maker, name)?.is_some() {
             self.delete(&Key::Agent(maker, Part::Helper(name.clone())))?;
             self.update_agent(maker, |maker: &mut Agent| maker.inside -= 1)?;
         }

@@ -66,7 +66,6 @@ impl HashKey {
             Place::Agent(agent) => {
                 hasher.update([1]);
                 hasher.update(agent.id.0.to_be_bytes());
-                hasher.update(agent.birth.0.to_be_bytes());
             }
         }
         hasher.update(name.0.as_bytes());

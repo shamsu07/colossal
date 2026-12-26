@@ -55,7 +55,7 @@ pub(crate) fn boundary(parent: BoundaryId, name: &str) -> Command {
 }
 
 /// An effect that makes a boundary right inside its maker.
-fn own_boundary(name: &str) -> Effect {
+pub(crate) fn own_boundary(name: &str) -> Effect {
     Effect::MakeBoundary {
         name: name.into(),
         within: Within::Itself,
@@ -64,7 +64,7 @@ fn own_boundary(name: &str) -> Effect {
 }
 
 /// Puts a helper into a boundary that its maker made.
-fn inside(name: &str, effect: Effect) -> Effect {
+pub(crate) fn inside(name: &str, effect: Effect) -> Effect {
     let within = Within::Boundary(name.into());
     match effect {
         Effect::Make { new, .. } => Effect::Make { within, new },
