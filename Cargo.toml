@@ -61,8 +61,11 @@ publish.workspace = true
 default-run = "colossal"
 
 [dependencies]
+colossal-core = { path = "crates/core" }
 colossal-lock = { path = "crates/lock" }
 colossal-log = { path = "crates/log" }
+colossal-node = { path = "crates/node" }
+colossal-store = { path = "crates/store" }
 crc32fast.workspace = true
 getrandom.workspace = true
 prost.workspace = true
@@ -77,7 +80,10 @@ ureq.workspace = true
 wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "pooling-allocator", "runtime", "std"] }
 
 [dev-dependencies]
+colossal-core = { path = "crates/core", features = ["testing"] }
 colossal-log = { path = "crates/log", features = ["faults"] }
+postcard.workspace = true
+serde.workspace = true
 tempfile.workspace = true
 tiny_http = "0.12.0"
 wat = "1.264.0"
