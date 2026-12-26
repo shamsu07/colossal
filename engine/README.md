@@ -61,7 +61,8 @@ outcomes.
 In the kernel it is the same. There the rules of the core, `crates/steps` and locked workers run the agents, and
 every step begins from the program's start again. Turns of each agent ran twice, all at once. The second time all
 workers were killed in about every third round, while they ran or waited, and every step, result, log line and call was
-the same. The tools were such that a call goes out once at most, and none went out twice.
+the same. One answer in 16 got lost on its way. The tools were such that a call goes out once at most, and none
+went out twice.
 
 The machine makes no difference either. 40 turns of each agent, with 2 and with 20 calls open, gave the same hash of
 all their outcomes on a Mac (ARM) and on an AWS `m7i-flex.large` (x86-64, Linux 7.0).

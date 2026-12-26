@@ -325,7 +325,14 @@ impl<'a> Trial<'a> {
             let mut random = ChaCha20Rng::from_seed(seed.into());
             let answer = services.answer(&call(&asked, &request)?, number, &mut random)?;
             let millis = 5 + u64::from(random.next_u32() % 8_000);
-            self.world.answer(attempt, millis, evidence(answer)?);
+            // The call was made, and nobody hears of it.
+            let is_lost = random.next_u32().is_multiple_of(16);
+            let evidence = if is_lost {
+                Evidence::Lost
+            } else {
+                evidence(answer)?
+            };
+            self.world.answer(attempt, millis, evidence);
         }
         Ok(())
     }
