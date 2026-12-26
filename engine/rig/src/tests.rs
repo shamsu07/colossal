@@ -278,6 +278,28 @@ fn what_has_no_name_ends_with_the_turn() {
 }
 
 #[test]
+fn the_signal_aborts_what_waits_once_half_of_the_turns_time_is_spent() {
+    // Each step takes a two-hundredth of the time, and the first event comes before any.
+    let turn = turn_of(
+        "async (_, { limits }) => {
+            const { signal } = limits;
+            for (let calls = 0; ; calls += 1) {
+                try {
+                    await fetch('https://echo.example/', { signal });
+                } catch ({ name }) {
+                    return [name, calls, limits.left().time];
+                }
+            }
+        }",
+    );
+    let Status::Done { result } = turn.status else {
+        panic!("{:?}", turn.status);
+    };
+    // The answer that came with the hundredth step still counts.
+    assert_eq!(result, Some(json!(["TimeoutError", 100, 500_000])));
+}
+
+#[test]
 fn a_turn_can_begin_with_the_end_of_an_earlier_wait() {
     const PROGRAM: &str = "() => 'a message', ({ timer, message }) => timer?.tag ?? message.failed";
     let begin = |event| {

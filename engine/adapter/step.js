@@ -6,7 +6,7 @@ import { goOnWith, startTurn } from "./agent.js";
 import { takeEffects } from "./effects.js";
 import { ending, fail } from "./ending.js";
 import { host } from "./host.js";
-import { setLeft, takeShown } from "./limits.js";
+import { setLeft, takeShown, watchTime } from "./limits.js";
 import { dropTimer, emitTimer, isTimerSet, runDueTimer, takeTimer } from "./timers.js";
 import { dropWaits, endWait, isWaiting } from "./waits.js";
 
@@ -56,6 +56,8 @@ host.step = (text) => {
   if (text === undefined) return goOn() ? undefined : outcome();
   try {
     takeEvent(JSON.parse(text));
+    // After the event, so that an answer that is there counts.
+    watchTime();
   } catch (error) {
     // Such as a message that nests too deep. It is of no use to any other turn either.
     fail(error);

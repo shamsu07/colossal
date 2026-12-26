@@ -16,6 +16,8 @@ use crate::services::Services;
 const SLOW: i64 = 60_000;
 /// One in a hundred of a dollar.
 const CENT: u64 = 10_000_000;
+/// What each step is said to have run, of the second that a turn has.
+const RAN: u64 = 5_000;
 
 pub(crate) struct World {
     seed: u64,
@@ -42,6 +44,7 @@ impl World {
             random: ChaCha20Rng::seed_from_u64(seed),
             left: Left {
                 money: 5_000 * CENT,
+                time: 1_000_000,
             },
             calls: 0,
             services,
@@ -54,6 +57,7 @@ impl World {
         let spent = self.random.next_u64() % 90 * CENT;
         self.left.money = self.left.money.saturating_sub(spent);
         let left = self.left;
+        self.left.time = left.time.saturating_sub(RAN);
         Ok(Input {
             time: self.now,
             seed: self.random.next_u64(),

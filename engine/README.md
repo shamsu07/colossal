@@ -213,6 +213,7 @@ makes something nicer of it.
 |---|---|
 | `agent(onMessage, onEvent)` | Called once, while the program loads. `onMessage(body, context)` gets each message that begins a turn, and what it returns is the turn's result. `onEvent(event, context)` gets every other event that nothing in the program waits for, as it is above |
 | `context` | `state`, `limits`, `turn` as above, and for a message `from` |
+| `limits` | `left()`, and `signal`, which aborts once half of the turn's time is spent |
 | `state` | `get`, `set`, `delete`, and `list(name)` with `length`, `all`, `append` and `cut` |
 | `fetch(url, {colossal: {name, sending, room, deadline}})` | `fetch` as everywhere, and what only a call here can say |
 | `ask(question, {deadline, room, name, signal})` | Promises what a person says |

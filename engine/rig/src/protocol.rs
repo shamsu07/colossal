@@ -12,6 +12,8 @@ use serde_json::Value;
 pub(crate) struct Left {
     /// In billionths of a dollar.
     pub(crate) money: u64,
+    /// Microseconds of a processor that the turn may still run.
+    pub(crate) time: u64,
 }
 
 #[derive(Debug, Serialize)]
