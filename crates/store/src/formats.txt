@@ -148,16 +148,10 @@ Breach 0e ChainTooLong
 Breach 0f HelperExists
 Breach 10 NoBoundary
 Breach 11 NotInside
-Breach 12 MadeByAgent
-Breach 13 NoPerson
-Breach 1401 NoRight(Write)
-Breach 15 Private
-Breach 16 OwnKey
-Breach 17 NotInCharge
-Breach 18 BoundaryExists
-Breach 19 TooDeep
-Breach 1a NoProgram
-Breach 1b010600 TooManyAgents(Agent(AgentRef { id: AgentId(6), birth: RecordNumber(0) }))
+Breach 12 BoundaryExists
+Breach 13 TooDeep
+Breach 14 NoProgram
+Breach 15010600 TooManyAgents(Agent(AgentRef { id: AgentId(6), birth: RecordNumber(0) }))
 CallState 0001 Paused { until: Time(1) }
 CallState 0155 Ready { since: Time(85) }
 CallState 0201 Sent { since: Time(1) }
