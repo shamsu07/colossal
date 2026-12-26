@@ -7,9 +7,10 @@ use std::mem;
 
 use colossal_core::testing::{Dice, State, check};
 use colossal_core::{
-    AgentRef, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Entry, Error, Evidence,
-    GatewayId, HashKey, Key, Limits, Name, NewAgent, Part, Record, RecordNumber, Refusal, Request,
-    RequestId, Run, Seed, Task, Time, Tool, ToolRequest, apply, find_agent, next_run, next_wake,
+    AgentRef, Attempt, BoundaryId, Caller, Command, Digest, Entry, Error, Evidence, GatewayId,
+    HashKey, Key, Limits, Name, NewAgent, Next, Part, Record, RecordNumber, Refusal, Request,
+    RequestId, Run, Seed, Setup, Task, Time, Tool, ToolRequest, apply, find_agent, next_run,
+    next_wake,
 };
 
 /// Where the agents live, inside of an outermost boundary.
@@ -38,8 +39,10 @@ impl World {
             flights: Vec::new(),
         };
         let begin = Command::Begin {
-            key: HashKey([7; 32]),
+            hash_key: HashKey([7; 32]),
             limits: Limits::NONE,
+            name: "first".into(),
+            key: Digest([0; 32]),
         };
         let make_home = Command::MakeBoundary {
             parent: BoundaryId::OUTERMOST,
@@ -54,7 +57,7 @@ impl World {
 
     pub fn command(&mut self, command: Command) -> Result<RecordNumber, Refusal> {
         let request = Request {
-            caller: Caller(7),
+            caller: Caller::FIRST,
             id: RequestId {
                 made: self.time,
                 nonce: self.records,
@@ -75,21 +78,28 @@ impl World {
         self.command(put).unwrap();
     }
 
-    /// `start` is what the start of this program has to be like.
-    pub fn add_program(&mut self, start: Digest, text: &str) -> CodeVersion {
-        let add = Command::AddProgram {
+    /// Adds a program of its own name. `start` is what its start has to be like.
+    pub fn add_program(&mut self, start: Digest, text: &str) -> Name {
+        let name = Name(format!("program {}", self.records));
+        let put = Command::PutProgram {
             boundary: HOME,
+            name: name.clone(),
             start,
             text: text.into(),
         };
-        CodeVersion(self.command(add).unwrap().0)
+        self.command(put).unwrap();
+        name
     }
 
-    pub fn make_agent(&mut self, name: &str, code: CodeVersion, text: &str) -> AgentRef {
+    pub fn make_agent(&mut self, name: &str, program: &Name, text: &str) -> AgentRef {
         let name = Name::from(name);
+        let setup = Setup {
+            program: program.clone(),
+            limits: Limits::NONE,
+        };
         let new = NewAgent {
             name: name.clone(),
-            code,
+            setup,
             text: text.into(),
         };
         let boundary = HOME;
@@ -138,7 +148,11 @@ impl World {
     /// What it takes to run the agent's next step, if it has one.
     pub fn next_run(&mut self, agent: AgentRef) -> Option<Run> {
         let seed = Seed([0; 32].map(|_| u8::try_from(self.dice.roll(256)).unwrap()));
-        next_run(&self.state, agent, self.time, seed).unwrap()
+        match next_run(&self.state, agent, self.time, seed).unwrap() {
+            Next::Nothing => None,
+            Next::Step(run) => Some(run),
+            Next::Outdated(..) => panic!("each program has one version"),
+        }
     }
 
     /// The calls that went out since the last time.

@@ -90,11 +90,7 @@ impl Changes<'_> {
     }
 
     fn is_directly_in(&self, member: Place, at: Place) -> io::Result<bool> {
-        let head = match member {
-            Place::Boundary(id) => Key::Boundary(id, Section::Head),
-            Place::Agent(agent) => Key::Agent(agent, Part::Head),
-        };
-        Ok(self.get(&head)?.is_some() && tree::around(self, member)? == Some(at))
+        Ok(self.get(&member.head())?.is_some() && tree::around(self, member)? == Some(at))
     }
 
     /// Deletes the first doors that a member which is going has in the place around it.

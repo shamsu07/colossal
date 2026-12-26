@@ -60,11 +60,11 @@ fn inode(site: &Site) -> u64 {
 
 fn a_start_is_made_once_on_a_machine() {
     let mut site = Site::new();
-    let code = site.add(MARK);
+    let program = site.add(MARK);
     let made = inode(&site);
     for id in 1..3 {
         site.restart();
-        let (_, run) = site.agent(id, code);
+        let (_, run) = site.agent(id, &program);
         assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
         assert_eq!(site.files().len(), 1);
         assert_eq!(inode(&site), made);
@@ -73,7 +73,7 @@ fn a_start_is_made_once_on_a_machine() {
 
 fn a_start_that_is_lost_or_damaged_is_made_again() {
     let mut site = Site::new();
-    let code = site.add(MARK);
+    let program = site.add(MARK);
     let file = site.files().remove(0);
     let good = fs::read(&file).unwrap();
     let mut other = good.clone();
@@ -87,7 +87,7 @@ fn a_start_that_is_lost_or_damaged_is_made_again() {
         // As if a process had ended while it wrote.
         fs::write(file.with_extension("9.new"), b"half").unwrap();
         site.restart();
-        let (_, run) = site.agent(id, code);
+        let (_, run) = site.agent(id, &program);
         assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
         assert_eq!(site.files(), [&*file]);
         assert_eq!(fs::read(&file).unwrap(), good);
@@ -96,8 +96,8 @@ fn a_start_that_is_lost_or_damaged_is_made_again() {
 
 fn a_program_that_begins_otherwise_than_it_did_is_not_run() {
     let mut site = Site::new();
-    let code = site.world.add_program(Digest([9; 32]), MARK);
-    let (_, run) = site.agent(1, code);
+    let program = site.world.add_program(Digest([9; 32]), MARK);
+    let (_, run) = site.agent(1, &program);
     let done = site.run(&run);
     assert_eq!(done.ran, Ran::NotRun);
     assert_eq!(done.log.trouble, Some(Fault::OtherStart.to_string()));
@@ -109,8 +109,8 @@ fn a_job_that_waits_for_its_start_holds_up_no_other() {
     let quick = site.add(MARK);
     let slow = site.add(r#"{"status":"done","effects":[]}"#);
     site.restart();
-    let runs: Vec<Run> = [(1, slow), (2, slow), (3, quick)]
-        .map(|(id, code)| site.agent(id, code).1)
+    let runs: Vec<Run> = [(1, &slow), (2, &slow), (3, &quick)]
+        .map(|(id, program)| site.agent(id, program).1)
         .into();
     let tickets: Vec<_> = runs
         .iter()
@@ -128,9 +128,9 @@ fn a_job_that_waits_for_its_start_holds_up_no_other() {
 
 fn too_many_jobs_for_one_start_are_turned_away() {
     let mut site = Site::new();
-    let code = site.add(MARK);
+    let program = site.add(MARK);
     site.restart();
-    let (_, run) = site.agent(1, code);
+    let (_, run) = site.agent(1, &program);
     let mut start = || site.steps.start(&site.world.state, &run).unwrap();
     let mut waiting = 0;
     while start().is_some() {
@@ -149,7 +149,7 @@ fn the_starts_that_were_used_least_go() {
     let mut site = Site::with_room(2 * START);
     let program = |number: u32| format!(r#"{{"status":"done","effects":[],"result":{number}}}"#);
     let first = site.add(&program(1));
-    let (_, run) = site.agent(1, first);
+    let (_, run) = site.agent(1, &first);
     site.run(&run);
     let first_file = site.files();
     let second = site.add(&program(2));
@@ -163,6 +163,6 @@ fn the_starts_that_were_used_least_go() {
     let stayed: Vec<_> = both_files.iter().filter(|it| files.contains(it)).collect();
     assert_eq!(stayed, first_file.iter().collect::<Vec<_>>());
     // It is made again when somebody needs it.
-    let (_, run) = site.agent(2, second);
+    let (_, run) = site.agent(2, &second);
     assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
 }

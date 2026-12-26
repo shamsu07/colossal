@@ -36,6 +36,7 @@ fn by_list(name: &str) -> Price {
 struct Office {
     world: World,
     agent: AgentRef,
+    program: Name,
     prices: Prices,
 }
 
@@ -47,12 +48,13 @@ impl Office {
         let models = "https://api.anthropic.com/";
         world.put_tool("claude", tool(models, by_list(PRICE_LIST)));
         world.put_tool("spare", tool(models, by_list("another")));
-        let code = world.add_program(colossal_core::Digest([0; 32]), "a program");
-        let agent = world.make_agent("boss", code, "1");
+        let program = world.add_program(colossal_core::Digest([0; 32]), "a program");
+        let agent = world.make_agent("boss", &program, "1");
         let prices = listed();
         Self {
             world,
             agent,
+            program,
             prices,
         }
     }
@@ -62,7 +64,7 @@ impl Office {
             rows: &self.world.state,
             agent: self.agent,
             boundary: HOME,
-            code: CodeVersion(3),
+            program: &self.program,
             prices: &self.prices,
         }
     }
@@ -264,22 +266,25 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
             text: b"go".to_vec(),
         })
     };
-    let make = |code, within| Effect::Make {
+    let make = |program: &Name, within| Effect::Make {
         within,
         new: NewAgent {
             name: "h".into(),
-            code: CodeVersion(code),
+            setup: Setup {
+                program: program.clone(),
+                limits: Limits::NONE,
+            },
             text: b"go".to_vec(),
         },
     };
     assert_eq!(
         office.effect(helper("h", None, None)),
-        make(3, Within::Itself)
+        make(&office.program, Within::Itself)
     );
     let within = Within::Boundary("b".into());
     assert_eq!(
-        office.effect(helper("h", Some("9"), Some("b"))),
-        make(9, within)
+        office.effect(helper("h", Some("p"), Some("b"))),
+        make(&"p".into(), within)
     );
     let text = b"1".to_vec();
     let send = |to: String, id| {
@@ -306,8 +311,6 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
     };
     assert_eq!(end(Some("h")), Effect::EndHelper { name: "h".into() });
     assert_eq!(end(None), Effect::End);
-    let nameless = office.open(vec![helper("h", Some("p"), None)]);
-    assert!(matches!(nameless, StepResult::Failed(_)));
 }
 
 #[test]

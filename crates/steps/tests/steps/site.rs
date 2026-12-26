@@ -8,8 +8,8 @@ use std::time::Instant;
 use std::{env, fs};
 
 use colossal_core::{
-    Agent, AgentChange, AgentRef, BoundaryId, CodeVersion, Command, Digest, Key, Limits, Micros,
-    Part, Record, Run, Seed, Step, Time,
+    Agent, AgentChange, AgentRef, BoundaryId, Command, Digest, Key, Limits, Micros, Name, Part,
+    Record, Run, Seed, Step, Time,
 };
 use colossal_loader::Code;
 use colossal_node::Ran;
@@ -115,22 +115,22 @@ impl Site {
         }
     }
 
-    pub(crate) fn add(&mut self, text: &str) -> CodeVersion {
+    pub(crate) fn add(&mut self, text: &str) -> Name {
         let start = self.prepare(text).unwrap();
         self.world.add_program(start, text)
     }
 
     /// A new agent, and what it takes to run its first step.
-    pub(crate) fn agent(&mut self, id: u32, code: CodeVersion) -> (AgentRef, Run) {
-        let agent = self.world.make_agent(&id.to_string(), code, "1");
+    pub(crate) fn agent(&mut self, id: u32, program: &Name) -> (AgentRef, Run) {
+        let agent = self.world.make_agent(&id.to_string(), program, "1");
         let run = self.world.next_run(agent).unwrap();
         (agent, run)
     }
 
     /// Lets the agent run this program from now on, and begins a turn with it.
-    pub(crate) fn next_turn(&mut self, agent: AgentRef, code: CodeVersion) -> Run {
-        let change = AgentChange::Upgrade(code);
-        let upgrade = Command::Agent { agent, change };
+    pub(crate) fn next_turn(&mut self, agent: AgentRef, program: &Name) -> Run {
+        let change = AgentChange::Program(program.clone());
+        let another = Command::Agent { agent, change };
         let head = &self.world.state[&Key::Agent(agent, Part::Head)];
         let message = Command::Message {
             boundary: HOME,
@@ -138,7 +138,7 @@ impl Site {
             text: b"1".to_vec(),
             otherwise_make: None,
         };
-        for command in [upgrade, message] {
+        for command in [another, message] {
             self.world.command(command).unwrap();
         }
         self.world.next_run(agent).unwrap()

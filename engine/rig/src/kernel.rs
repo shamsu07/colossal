@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use std::{slice, thread};
 
 use colossal_core::{
-    AgentRef, Attempt, CodeVersion, Evidence, Limits, Micros, Millis, Money, Price, Record, Run,
-    Sending, Step, StepResult, Tool, ToolRequest,
+    AgentRef, Attempt, Evidence, Limits, Micros, Millis, Money, Name, Price, Record, Run, Sending,
+    Step, StepResult, Tool, ToolRequest,
 };
 use colossal_gateway::{Request, Response};
 use colossal_node::Ran;
@@ -180,7 +180,7 @@ impl<'a> Trial<'a> {
         for (name, address) in TOOLS {
             world.put_tool(name, tool(address)?);
         }
-        let code = site.add(&mut world, name)?;
+        let program = site.add(&mut world, name)?;
         let mut trial = Self {
             site,
             world,
@@ -188,15 +188,15 @@ impl<'a> Trial<'a> {
             kills: None,
         };
         for seed in 0..turns {
-            trial.make_agent(code, seed, plan);
+            trial.make_agent(&program, seed, plan);
         }
         Ok(trial)
     }
 
-    fn make_agent(&mut self, code: CodeVersion, seed: u64, plan: Plan) {
+    fn make_agent(&mut self, program: &Name, seed: u64, plan: Plan) {
         let message = json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open});
         let name = seed.to_string();
-        let agent = self.world.make_agent(&name, code, &message.to_string());
+        let agent = self.world.make_agent(&name, program, &message.to_string());
         let turn = Turn::default();
         let services = Services::new(plan);
         self.agents.insert(agent, Agent { turn, services });

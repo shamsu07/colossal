@@ -1,8 +1,8 @@
-turn {"left":{"money":2500000000,"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{"a":{"b": 1},"é":null},"lists":{"talk":41},"complete":false,"waits":[{"call":"w"},{"ask":"w"},{"receive":"w"},{"timer":"w"}]},"message":{"from":{"caller":"18446744073709551615"},"body":0}}
-turn-of-a-new-agent {"left":{"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{},"lists":{},"complete":true,"waits":[]},"message":{"from":{"caller":"18446744073709551615"},"body":0}}
-json {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":{"ask":[1.50, "\u00e9"]}}}
-words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":"no \"JSON\""}}
-no-words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"18446744073709551615"},"body":"�"}}
+turn {"left":{"money":2500000000,"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{"a":{"b": 1},"é":null},"lists":{"talk":41},"complete":false,"waits":[{"call":"w"},{"ask":"w"},{"receive":"w"},{"timer":"w"}]},"message":{"from":{"caller":"5120-7"},"body":0}}
+turn-of-a-new-agent {"left":{"bytes":1000,"time":900000},"turn":{"number":12,"agent":"000000000000000000000000000000a0","version":3,"values":{},"lists":{},"complete":true,"waits":[]},"message":{"from":{"caller":"5120-7"},"body":0}}
+json {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"5120-7"},"body":{"ask":[1.50, "\u00e9"]}}}
+words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"5120-7"},"body":"no \"JSON\""}}
+no-words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"5120-7"},"body":"�"}}
 agent {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"body":1}}
 helper-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
 returned {"left":{"money":2500000000,"bytes":1000,"time":900000},"returned":{"to":"000000000000000000000000000000b1"}}
@@ -15,7 +15,7 @@ failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"
 timed-out {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"error":"nothing came before the deadline","code":"timedOut"}}
 unknown {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it went out, and nobody knows what became of it","code":"unknown"}}
 said {"left":{"money":2500000000,"bytes":1000,"time":900000},"ask":{"tag":"the \"boss\"","body":"yes"}}
-received {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"caller":"18446744073709551615"},"body":[1]}}
+received {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"caller":"5120-7"},"body":[1]}}
 received-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
 fired {"left":{"money":2500000000,"bytes":1000,"time":900000},"timer":{"tag":"the \"boss\""}}
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address is over 8 KB long","code":"refused"}}
@@ -39,3 +39,6 @@ refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this day","code":"noMoney"}}
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this month","code":"noMoney"}}
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left in all","code":"noMoney"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than agent 000000000000000000000000000000a0 of record 9 has left for this day","code":"noMoney"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than agent 000000000000000000000000000000a0 of record 9 has left for this month","code":"noMoney"}}
+no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than agent 000000000000000000000000000000a0 of record 9 has left in all","code":"noMoney"}}

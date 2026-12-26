@@ -1,10 +1,11 @@
 //! Worlds in which a test says what each step does, for the rules that need an exact course.
 
+use colossal_core::testing::expect_step;
 use colossal_core::{
-    Agent, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId, Entry,
-    Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome, Part,
-    Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task, Time,
-    TurnNumber, next_input, tasks,
+    Agent, AgentRef, Attempt, Boundary, BoundaryId, CallName, Command, Digest, Effect, EffectId,
+    Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
+    Part, Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task,
+    Time, TurnNumber, next_input, tasks,
 };
 
 use crate::scripts::{booker, done, name, world};
@@ -24,8 +25,8 @@ impl World {
 
     /// What the next step of an agent would be given.
     pub(crate) fn input(&self, id: u64) -> Input {
-        let input = next_input(&self.state, self.agent(id), self.time, Seed([0; 32]));
-        input.unwrap().expect("the agent has something to do")
+        let seed = Seed([0; 32]);
+        expect_step(next_input(&self.state, self.agent(id), self.time, seed))
     }
 
     /// What `result` would be saved as, if the agent's next step gave it.
@@ -97,6 +98,25 @@ impl World {
         match self.state.get(&Key::Agent(self.agent(id), part)) {
             Some(Row::Failure(failure)) => Some(failure),
             _ => None,
+        }
+    }
+
+    /// People answer all questions.
+    pub(crate) fn answer_all(&mut self) {
+        let questions: Vec<_> = self
+            .state
+            .keys()
+            .filter_map(|key| match key {
+                Key::Agent(agent, Part::Question(effect)) => Some(CallName {
+                    agent: *agent,
+                    effect: *effect,
+                }),
+                _ => None,
+            })
+            .collect();
+        for question in questions {
+            let text = b"yes".to_vec();
+            self.command(Command::Answer { question, text }).unwrap();
         }
     }
 

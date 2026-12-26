@@ -138,7 +138,7 @@ processor the turn may still run.
 
 | Event | |
 |---|---|
-| `{"message": {"from", "body"}}` | `from` is `{"caller"}`, someone outside, or `{"agent"}` |
+| `{"message": {"from", "body"}}` | `from` is `{"caller"}`, someone outside, always with the same text, or `{"agent"}` |
 | `{"message": {"from", "failed"}}` | A helper failed in the turn with this number |
 | `{"returned": {"to"}}` | A message came back, since this agent isn't there |
 | `{"call": {"tag", "status", "headers", "body"}}` | The answer to a call. `headers` is an array of pairs, and `body` a text. If it is none, `bytes` has it in base64 instead |
@@ -185,7 +185,7 @@ program asked for them. A turn that fails does none of the effects of its last s
 | `{"timer": {"tag", "at"}}` | |
 | `{"cancel": {"call": tag}}` | Or `ask`, `receive` or `timer`. An end that still comes is ignored |
 | `{"send": {"to", "message"}}` | `to` is an agent's id, or the name of a helper of its own |
-| `{"make": {"name", "message", "program", "within"}}` | Makes a helper, whose first message this is. Without `program` it runs what its maker runs, and without `within` it lives in its maker's boundary |
+| `{"make": {"name", "message", "program", "within"}}` | Makes a helper, whose first message this is. `program` is a program's name. Without it, the helper runs what its maker runs, and without `within` it lives in its maker's boundary |
 | `{"end": {"name"}}` | Ends a helper, or without a name the agent itself |
 | `{"set": {"name", "value"}}`, `{"delete": {"name"}}` | |
 | `{"append": {"name", "items"}}`, `{"cut": {"name", "count"}}` | `cut` takes items off the front |

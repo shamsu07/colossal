@@ -2,7 +2,7 @@ use std::iter::successors;
 
 use colossal_core::{
     AgentRef, BadAddress, BoundaryId, Caller, CodeVersion, Digest, EffectId, Given, Listing,
-    Micros, Money, NoCall, RecordNumber, RequestId, Seed, Short, StepNumber, Term, Time,
+    Micros, Money, NoCall, Place, RecordNumber, RequestId, Seed, Short, StepNumber, Term, Time,
     TurnNumber, Waiting,
 };
 use colossal_gateway::{Refusal, Response};
@@ -73,7 +73,11 @@ fn outside(body: &[u8]) -> Message {
         made: Time(5),
         nonce: 6,
     };
-    let from = Origin::Outside(Caller(u64::MAX), request);
+    let caller = Caller {
+        home: BoundaryId(5_120),
+        number: RecordNumber(7),
+    };
+    let from = Origin::Outside(caller, request);
     message(from, Body::Text(body.to_vec()))
 }
 
@@ -188,9 +192,10 @@ fn refusals() -> Vec<Event> {
 }
 
 fn without_money() -> impl Iterator<Item = Event> {
-    Period::ALL.into_iter().map(|period| {
-        let level = BoundaryId(8);
-        call(Outcome::NoMoney(Short { level, period }))
+    let levels = [Place::Boundary(BoundaryId(8)), Place::Agent(agent(0xa0))];
+    levels.into_iter().flat_map(|level| {
+        let shorts = Period::ALL.map(|period| Short { level, period });
+        shorts.map(|short| call(Outcome::NoMoney(short)))
     })
 }
 

@@ -10,6 +10,7 @@ use crate::event::{Event, Queued, length};
 use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
+use crate::program::next_code;
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Row, Rows, walk_agent};
 use crate::state;
@@ -44,7 +45,8 @@ impl Changes<'_> {
         if !tree::is_running(self, head.boundary)? {
             return Err(Refusal::Stopped.into());
         }
-        if (step.turn, step.step) != head.next_step() || step.given.code != head.next_code() {
+        if (step.turn, step.step) != head.next_step() || step.given.code != next_code(self, &head)?
+        {
             return Err(Refusal::Stale.into());
         }
         let mut events = state::next_events(self, agent, &head)?;

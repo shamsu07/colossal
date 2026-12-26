@@ -1,12 +1,12 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    Attempt, Breach, Caller, Command, Effect, Key, Less, Level, Limits, Millis, Money, NewCall,
-    Outcome, Part, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
+    Attempt, Breach, Command, Effect, Key, Less, Limits, Millis, Money, NewCall, Outcome, Part,
+    Place, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer, without_clock};
-use crate::mail::from;
+
 use crate::scripts::{HOME, call, done, helper, limit, message, request};
 use crate::world::World;
 
@@ -72,7 +72,7 @@ fn a_step_that_breaks_a_limit_fails_and_does_nothing() {
         (vec![ask(&world, u64::MAX)], Breach::AnswerTooLarge),
         (
             (0..9).map(|_| ask(&world, limits::ANSWER)).collect(),
-            Breach::NoRoom(Level::Agent),
+            Breach::NoRoom(Place::Agent(world.agent(1))),
         ),
         (
             vec![receive(&world, "a"), receive(&world, "b")],
@@ -109,13 +109,13 @@ fn an_agent_over_its_boundary_s_bytes_can_still_delete() {
     let mut world = world.with_message(1, "more");
     world.finishes(1, vec![set("b", &"x".repeat(500))]);
     let reason = &world.failure(1, 2).unwrap().reason;
-    let full = Level::Boundary(HOME);
+    let full = Place::Boundary(HOME);
     assert_eq!(*reason, Reason::Broke(Breach::NoRoom(full)));
 
     let mut world = world.with_message(1, "less");
     world.finishes(1, vec![Effect::Delete { name: "a".into() }]);
     assert_eq!(world.failure(1, 3), None);
-    assert!(world.boundary(HOME).bytes < 1_000);
+    assert!(world.boundary(HOME).budget.bytes < 1_000);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn an_agent_far_over_a_lowered_limit_can_still_shrink() {
     let step = world.step(1, done(vec![delete]));
     world.apply_unchecked(Record::Step(step));
     assert_eq!(world.failure(1, 2), None);
-    assert!((1_500..2_500).contains(&world.boundary(HOME).bytes));
+    assert!((1_500..2_500).contains(&world.boundary(HOME).budget.bytes));
 }
 
 #[test]
@@ -154,7 +154,10 @@ fn an_agent_has_only_so_much_state() {
     let step = world.step(1, done(vec![set("a", &"x".repeat(2_000))]));
     world.apply_unchecked(Record::Step(step));
     let reason = &world.failure(1, 1).unwrap().reason;
-    assert_eq!(*reason, Reason::Broke(Breach::NoRoom(Level::Agent)));
+    assert_eq!(
+        *reason,
+        Reason::Broke(Breach::NoRoom(Place::Agent(world.agent(1))))
+    );
 }
 
 #[test]
@@ -222,7 +225,7 @@ fn an_answer_that_is_longer_than_allowed_is_dropped_and_paid() {
         .settle(attempt(&world, 1, 1, 1, 0), answered(1))
         .unwrap();
     assert_eq!(outcomes(&world.input(1)), [Outcome::TooLarge]);
-    assert_eq!(world.boundary(HOME).spending[2].spent, Money(1));
+    assert_eq!(world.boundary(HOME).budget.spending[2].spent, Money(1));
 }
 
 #[test]
@@ -231,7 +234,7 @@ fn a_step_is_given_so_much_at_once() {
     world.finishes(1, vec![]);
     let sized = |world: &World, number: u64, size| {
         let text = [number.to_be_bytes().to_vec(), vec![b'x'; size]].concat();
-        message(from(1, world, number + 10), text)
+        message(request(world, number + 10), text)
     };
     let mut large = world.clone();
     for number in 0..300 {
@@ -287,9 +290,10 @@ fn a_person_answers_a_question_once_and_as_long_as_allowed() {
 #[test]
 fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     let mut world = one_agent(Limits::NONE);
+    let another = world.add_person();
     let once = request(&world, 7);
     let told = |request: Request| {
-        let text = format!("from {}", request.caller.0);
+        let text = format!("from {}", request.caller.number.0);
         message(request, text.into_bytes())
     };
     world.apply(told(once)).unwrap();
@@ -303,7 +307,7 @@ fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     early.id.made = Time(world.time.0 + limits::REQUEST.0 + 1);
     assert_eq!(world.apply(told(early)), Err(Refusal::RequestExpired));
     let elsewhere = Request {
-        caller: Caller(2),
+        caller: another,
         ..once
     };
     assert_eq!(without_clock(&world.state), before);

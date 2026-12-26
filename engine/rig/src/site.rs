@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, CodeVersion, Digest, Micros, Seed, Time};
+use colossal_core::{BoundaryId, Digest, Micros, Name, Seed, Time};
 use colossal_loader::Code;
 use colossal_steps::testing::{HOME, World};
 use colossal_steps::{Steps, Workshop};
@@ -66,7 +66,7 @@ impl Site {
     }
 
     /// Adds a program whose start this machine has made.
-    pub(crate) fn add(&mut self, world: &mut World, name: &str) -> Result<CodeVersion> {
+    pub(crate) fn add(&mut self, world: &mut World, name: &str) -> Result<Name> {
         let text = fs::read_to_string(built(&format!("{name}.js")))?;
         self.steps.prepare(HOME, text.clone());
         loop {

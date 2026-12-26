@@ -4,19 +4,20 @@
 use std::io;
 
 use crate::agent::{Agent, Stage};
-use crate::boundary::Boundary;
+
 use crate::call::Wait;
 use crate::changes::{Changes, Rest};
 use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, Place, Time};
-use crate::key::{Key, Part, Section};
+use crate::key::{Key, Part};
 use crate::names::find_helper;
 use crate::receipt::Fate;
 use crate::rows::{Rows, read, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
-use crate::tree::made_by;
+use crate::tree::{self, made_by};
 
-/// How often an ended agent is looked at again whose calls aren't settled.
+/// How often an ended agent is looked at again that has calls which aren't settled, or made what isn't
+/// gone.
 const UNSETTLED: Millis = Millis(3_600_000);
 
 impl Changes<'_> {
@@ -51,16 +52,12 @@ impl Changes<'_> {
             self.write(Key::Task(Task::Wake(self.now, Due::End(helper))), ())?;
         }
         if let Some(maker) = head.maker {
-            self.leave_maker(agent, &head.name, maker)?;
+            self.leave_maker(&head.name, maker)?;
         }
         self.delete(&Key::Address(agent.id))?;
-        for (level, _) in state::levels(self, head.boundary)? {
-            self.update(
-                Key::Boundary(level, Section::Head),
-                |boundary: &mut Boundary| {
-                    boundary.agents -= 1;
-                },
-            )?;
+        self.count_agent(&head.program, |agents| agents - 1)?;
+        if let Some(around) = tree::around(self, Place::Agent(agent))? {
+            self.update_budgets(around, |budget| budget.agents -= 1)?;
         }
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Ended;
@@ -83,8 +80,8 @@ impl Changes<'_> {
     }
 
     /// The name that its maker has for it is free again.
-    fn leave_maker(&mut self, agent: AgentRef, name: &Name, maker: AgentRef) -> io::Result<()> {
-        if find_helper(self, maker, name)? == Some(agent) {
+    fn leave_maker(&mut self, name: &Name, maker: AgentRef) -> io::Result<()> {
+        if find_helper(self, maker, name)?.is_some() {
             self.delete(&Key::Agent(maker, Part::Helper(name.clone())))?;
             self.update_agent(maker, |maker: &mut Agent| maker.inside -= 1)?;
         }
@@ -112,11 +109,15 @@ impl Changes<'_> {
         if self.keep_until(head.boundary)? <= self.now {
             self.give_up_unknown(agent)?;
         }
-        if state::agent(self, agent)?.calls > 0 {
+        // What it made may have such calls too, and their money counts here.
+        if head.made > 0 || state::agent(self, agent)?.calls > 0 {
             return self.erase_at(agent, self.now.after(UNSETTLED));
         }
         self.count_bytes()?;
         self.delete(&Key::Agent(agent, Part::Head))?;
+        if let Some(maker) = head.maker {
+            self.update_agent(maker, |maker| maker.made -= 1)?;
+        }
         self.leave_boundary(head.boundary, Place::Agent(agent))
     }
 

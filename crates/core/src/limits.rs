@@ -56,12 +56,18 @@ pub const SHARES: u32 = 4;
 /// Messages in a row, each set off by the one before.
 pub const CHAIN: u16 = 1_000;
 
+/// How long someone above may look into a boundary before they have to say so again.
+pub const LOOK: Millis = Millis(3_600_000);
 /// How long a request's id is remembered.
 pub const REQUEST: Millis = Millis(3_600_000);
 /// How long a failed turn and an ended agent are kept.
 pub const HISTORY: Millis = Millis(7 * 86_400_000);
+/// How long a version of a program stays that isn't current any more.
+pub const VERSION: Millis = Millis(14 * 86_400_000);
 /// Until something that had no room is tried again.
 pub const NO_ROOM: Millis = Millis(1_000);
+/// The same for a message that has waited for longer than this.
+pub const NO_ROOM_LONG: Millis = Millis(60_000);
 /// Until a call in a boundary that is paused is tried again.
 pub const PAUSED: Millis = Millis(60_000);
 

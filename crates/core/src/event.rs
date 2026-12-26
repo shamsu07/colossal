@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::Short;
-use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, TurnNumber};
+use crate::budget::Short;
+use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, Time, TurnNumber};
 use crate::tool::NoCall;
 
 /// What a step works on.
@@ -101,6 +101,7 @@ pub struct Share {
 pub struct Outgoing {
     /// The turn that sent it.
     pub turn: TurnNumber,
+    pub sent: Time,
     pub chain: u16,
     pub body: Body,
 }

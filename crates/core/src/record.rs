@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
-use crate::boundary::Limits;
+use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
-    StepNumber, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time,
+    TurnNumber,
 };
 use crate::limits;
 use crate::tool::Less;
@@ -34,11 +34,11 @@ pub enum Record {
 
     Step(Step),
     /// The agent can't get past this step, which comes next.
-    Hold {
+    Stuck {
         agent: AgentRef,
         turn: TurnNumber,
         step: StepNumber,
-        cause: HoldCause,
+        cause: StuckCause,
     },
 
     /// `gateway` is going to send this attempt of a `once` call now.
@@ -58,10 +58,19 @@ pub enum Record {
 pub struct NewAgent {
     /// No other living agent has it from the same maker, or from outside in the same boundary.
     pub name: Name,
-    pub code: CodeVersion,
+    pub setup: Setup,
     /// Its first message.
     #[serde(with = "serde_bytes")]
     pub text: Vec<u8>,
+}
+
+/// What a new agent is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Setup {
+    /// That of the nearest boundary that has one with this name.
+    pub program: Name,
+    /// For the agent and all that it makes.
+    pub limits: Limits,
 }
 
 /// What came of running a step.
@@ -94,11 +103,14 @@ pub enum StepResult {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum HoldCause {
+pub enum StuckCause {
     /// It ended its worker, and a second one when it ran alone.
     Crashed,
     /// Running the open turn again before it gave something else.
     Diverged,
+    /// The version that the open turn runs is gone. The turn ends, and what the step was for begins
+    /// the next one.
+    Outdated,
 }
 
 /// A request to one of the agent's tools. If it can't go out, the reason is its outcome.

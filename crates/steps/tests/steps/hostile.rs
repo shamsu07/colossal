@@ -101,7 +101,7 @@ fn whatever_a_worker_says_the_record_is_one_that_the_core_takes() {
     };
     site.world.put_tool("crm", tool);
     let quiet = site.add(r#"{"status":"open","effects":[{"timer":{"tag":"t","at":9000000000000000}},{"set":{"name":"v","value":1}}]}"#);
-    let (victim, run) = site.agent(0, quiet);
+    let (victim, run) = site.agent(0, &quiet);
     let ran = site.run(&run).ran;
     site.save(&run, ran);
     let before = own(&site.world.state, victim);
@@ -123,8 +123,8 @@ fn whatever_a_worker_says_the_record_is_one_that_the_core_takes() {
     let (mut records, mut crashes) = (0, 0);
     for id in 1..=RESULTS {
         let result = result(&mut dice, &texts);
-        let code = site.add(&result);
-        let (_, run) = site.agent(id, code);
+        let program = site.add(&result);
+        let (_, run) = site.agent(id, &program);
         match site.run(&run).ran {
             ran @ Ran::Step { .. } => {
                 // Fails if the core refuses the record, or if its rows contradict each other.

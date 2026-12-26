@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 use std::hash::Hash;
 
-use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
+use colossal_core::testing::{
+    Deed, History, Provider, check, check_named_state, check_right_of, hash, is_allowed, levels,
+};
 use colossal_core::{
-    Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Call, CallName, Caller,
-    Command, Digest, Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Less, Life, Micros,
-    Millis, Money, Part, Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage,
-    Step, StepResult, Task, Terms, Time, find_tool, next_run, tasks,
+    Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Budget, Call, CallName,
+    Caller, Command, Digest, Entry, Error, Evidence, GatewayId, Input, Key, Less, Life, Limits,
+    Micros, Millis, Money, Next, Part, Place, Record, RecordNumber, Refusal, RequestId, Row, Run,
+    Section, Seed, Stage, Step, StepNumber, StepResult, StuckCause, Task, Terms, Time, TurnNumber,
+    find_tool, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -83,9 +86,19 @@ impl World {
             time: self.time,
             record: record.clone(),
         };
+        let is_allowed = match &record {
+            Record::Outside { request, command } => {
+                is_allowed(&before, request.caller, command, self.time)
+            }
+            _ => true,
+        };
         let applied = match apply(&mut self.state, entry) {
-            Ok(applied) => applied,
+            Ok(applied) => {
+                check_right_of(is_allowed, None);
+                applied
+            }
             Err(Error::Refused(refusal)) => {
+                check_right_of(is_allowed, Some(refusal));
                 assert_eq!(self.state, before, "{record:?} was refused");
                 return Err(refusal);
             }
@@ -133,11 +146,15 @@ impl World {
 
     pub(crate) fn make(&mut self, it: Move) {
         match it {
-            Move::Run(agent) => {
-                if let Some(step) = self.run(agent) {
+            Move::Run(agent) => match self.run(agent) {
+                Next::Nothing => {}
+                Next::Step(step) => {
                     self.running.insert(agent, step);
                 }
-            }
+                Next::Outdated(turn, step) => {
+                    self.offer_stuck(agent, (turn, step), StuckCause::Outdated);
+                }
+            },
             Move::Save(agent) => {
                 let step = self.running.remove(&agent).unwrap();
                 self.offer(Record::Step(step));
@@ -174,6 +191,7 @@ impl World {
                 self.offer(Record::Tick);
             }
             Move::Resume(agent) => self.offer_change(agent, AgentChange::Resume),
+            Move::Lift(agent) => self.offer_change(agent, AgentChange::Limit(Limits::NONE)),
             Move::Unpause(id) => {
                 let change = BoundaryChange::Resume;
                 self.offer(self.commanded(Command::Boundary { id, change }));
@@ -198,12 +216,7 @@ impl World {
             }
             Move::Kill(agent) => {
                 let Step { turn, step, .. } = self.running.remove(&agent).unwrap();
-                self.offer(Record::Hold {
-                    agent,
-                    turn,
-                    step,
-                    cause: HoldCause::Crashed,
-                });
+                self.offer_stuck(agent, (turn, step), StuckCause::Crashed);
             }
             Move::Crash => {
                 self.new_leader();
@@ -226,6 +239,20 @@ impl World {
             Move::Hold(agent) => self.offer_change(agent, AgentChange::Hold),
             quiet => unreachable!("{quiet:?} does no harm"),
         }
+    }
+
+    fn offer_stuck(
+        &mut self,
+        agent: AgentRef,
+        (turn, step): (TurnNumber, StepNumber),
+        cause: StuckCause,
+    ) {
+        self.offer(Record::Stuck {
+            agent,
+            turn,
+            step,
+            cause,
+        });
     }
 
     /// Proposes a record that may come too late.
@@ -257,9 +284,11 @@ impl World {
 
     /// Whether no boundary around an agent is stopped.
     pub(crate) fn is_running(&self, agent: AgentRef) -> bool {
-        let levels = levels(&self.state, self.head(agent).boundary);
-        let mut levels = levels.into_iter().map(|level| self.boundary(level).life);
-        levels.all(|life| life == Life::Running)
+        let levels = levels(&self.state, Place::Agent(agent));
+        levels.into_iter().all(|level| match level {
+            Place::Boundary(id) => self.boundary(id).life == Life::Running,
+            Place::Agent(_) => true,
+        })
     }
 
     pub(crate) fn next_due(&self) -> Option<Time> {
@@ -299,10 +328,13 @@ impl World {
 
     /// Runs the agent's turn again from its start, compares each step with what was saved, and then
     /// runs the next one.
-    pub(crate) fn run(&self, agent: AgentRef) -> Option<Step> {
+    pub(crate) fn run(&self, agent: AgentRef) -> Next<Step> {
         let seed = Seed([u8::try_from(self.time.0 % 251).unwrap(); 32]);
-        let run = next_run(&self.state, agent, self.time, seed).unwrap()?;
-        let Run { past, next } = run;
+        let Run { past, next } = match next_run(&self.state, agent, self.time, seed).unwrap() {
+            Next::Nothing => return Next::Nothing,
+            Next::Step(run) => run,
+            Next::Outdated(turn, step) => return Next::Outdated(turn, step),
+        };
         let mut inputs = Vec::new();
         for (input, saved) in past {
             inputs.push(input);
@@ -317,7 +349,7 @@ impl World {
         let events = u32::try_from(next.events.len()).unwrap();
         inputs.push(next);
         let result = (self.script)(&inputs);
-        Some(Step {
+        Next::Step(Step {
             agent,
             turn,
             step,
@@ -348,28 +380,40 @@ impl World {
     /// The provider never charged more than the kernel counts, at any level.
     fn check_ledger(&self) {
         let mut charged: BTreeMap<_, Money> = BTreeMap::new();
-        for entry in self.provider.ledger.values() {
-            let key = Key::Boundary(entry.boundary, Section::Head);
-            if !self.state.contains_key(&key) {
-                // It was deleted, and its costs count around it.
+        for (attempt, entry) in &self.provider.ledger {
+            let places = [
+                Place::Agent(attempt.call.agent),
+                Place::Boundary(entry.boundary),
+            ];
+            // It may have been deleted, and its costs count around it.
+            let mut places = places.into_iter();
+            let Some(place) = places.find(|place| self.budget(*place).is_some()) else {
                 continue;
-            }
-            for level in levels(&self.state, entry.boundary) {
+            };
+            for level in levels(&self.state, place) {
                 let sum = charged.entry(level).or_insert(Money::ZERO);
                 *sum = sum.plus(entry.charged);
             }
         }
         for (level, charged) in charged {
-            let Some(Row::Boundary(boundary)) =
-                self.state.get(&Key::Boundary(level, Section::Head))
-            else {
-                panic!("no boundary {level}");
-            };
-            let [_, _, all] = boundary.spending;
+            let [_, _, all] = self.budget(level).unwrap().spending;
             assert!(
                 charged <= all.spent.plus(all.held),
                 "4: {level} was charged {charged:?} and counts {all:?}"
             );
+        }
+    }
+
+    /// None if the place is gone.
+    pub(crate) fn budget(&self, place: Place) -> Option<&Budget> {
+        let key = match place {
+            Place::Boundary(id) => Key::Boundary(id, Section::Head),
+            Place::Agent(agent) => Key::Agent(agent, Part::Head),
+        };
+        match self.state.get(&key) {
+            Some(Row::Boundary(boundary)) => Some(&boundary.budget),
+            Some(Row::Agent(agent)) => Some(&agent.budget),
+            _ => None,
         }
     }
 
@@ -381,10 +425,13 @@ impl World {
         );
         assert!(self.flights.is_empty() && self.frozen.is_empty());
         for (key, row) in &self.state {
-            if let Row::Boundary(boundary) = row {
-                for tally in boundary.spending {
-                    assert_eq!(tally.held, Money::ZERO, "{key:?} never got it back");
-                }
+            let budget = match row {
+                Row::Boundary(boundary) => &boundary.budget,
+                Row::Agent(agent) => &agent.budget,
+                _ => continue,
+            };
+            for tally in budget.spending {
+                assert_eq!(tally.held, Money::ZERO, "{key:?} never got it back");
             }
         }
         for agent in self.living() {

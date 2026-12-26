@@ -1,7 +1,7 @@
 //! What boundaries inside each other share, by 3.6 of the design.
 
 use colossal_core::{
-    BoundaryId, Breach, Door, Effect, Level, Limits, Millis, Money, Outcome, Period, Place, Reason,
+    BoundaryId, Breach, Door, Effect, Limits, Millis, Money, Outcome, Period, Place, Reason,
     Refusal, Sending, Short,
 };
 
@@ -25,10 +25,11 @@ fn calls(world: &mut World, id: u64) {
 }
 
 fn no_money(level: BoundaryId, period: Period) -> [Outcome; 1] {
+    let level = Place::Boundary(level);
     [Outcome::NoMoney(Short { level, period })]
 }
 
-fn money(limit: u64) -> Limits {
+pub(crate) fn money(limit: u64) -> Limits {
     Limits {
         all: Money(limit),
         ..Limits::NONE
@@ -40,7 +41,7 @@ fn money_that_is_set_aside_inside_is_missing_outside() {
     let mut world = nested(money(5), Limits::NONE);
     calls(&mut world, 2);
     for level in [ROOM, HOME, TOP] {
-        assert_eq!(world.boundary(level).spending[2].held, Money(5));
+        assert_eq!(world.boundary(level).budget.spending[2].held, Money(5));
     }
     calls(&mut world, 1);
     assert_eq!(outcomes(&world.input(1)), no_money(HOME, Period::All));
@@ -50,7 +51,7 @@ fn money_that_is_set_aside_inside_is_missing_outside() {
 fn money_that_is_set_aside_outside_is_missing_inside() {
     let mut world = nested(money(5), Limits::NONE);
     calls(&mut world, 1);
-    assert_eq!(world.boundary(ROOM).spending[2].held, Money(0));
+    assert_eq!(world.boundary(ROOM).budget.spending[2].held, Money(0));
     calls(&mut world, 2);
     assert_eq!(outcomes(&world.input(2)), no_money(HOME, Period::All));
 }
@@ -116,14 +117,17 @@ fn agents_count_in_every_boundary_around_them() {
         ..Limits::NONE
     };
     let mut world = nested(two, Limits::NONE);
-    let counts = [ROOM, HOME, TOP].map(|level| world.boundary(level).agents);
+    let counts = [ROOM, HOME, TOP].map(|level| world.boundary(level).budget.agents);
     assert_eq!(counts, [1, 2, 2]);
     world.finishes(1, vec![helper(3)]);
     let reason = &world.failure(1, 1).unwrap().reason;
-    assert_eq!(*reason, Reason::Broke(Breach::TooManyAgents(HOME)));
+    assert_eq!(
+        *reason,
+        Reason::Broke(Breach::TooManyAgents(Place::Boundary(HOME)))
+    );
 
     let refused = world.command(make(3, ROOM, "hello"));
-    assert_eq!(refused, Err(Refusal::TooManyAgents(HOME)));
+    assert_eq!(refused, Err(Refusal::TooManyAgents(Place::Boundary(HOME))));
 }
 
 #[test]
@@ -137,7 +141,7 @@ fn room_is_shared_like_money() {
     world.finishes(1, vec![set("a", &large)]);
     world.finishes(2, vec![set("a", &large)]);
     let reason = &world.failure(2, 1).unwrap().reason;
-    let full = Level::Boundary(HOME);
+    let full = Place::Boundary(HOME);
     assert_eq!(*reason, Reason::Broke(Breach::NoRoom(full)));
 }
 
@@ -160,6 +164,6 @@ fn a_step_cannot_fill_its_boundary_through_another_agent() {
     };
     world.finishes(1, vec![send, set("a", &"z".repeat(1_200))]);
     let reason = &world.failure(1, 2).unwrap().reason;
-    let full = Level::Boundary(HOME);
+    let full = Place::Boundary(HOME);
     assert_eq!(*reason, Reason::Broke(Breach::NoRoom(full)));
 }

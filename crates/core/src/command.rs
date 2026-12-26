@@ -3,14 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::Limits;
+use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::ids::{
-    AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
-    TurnNumber,
+    AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RecordNumber,
+    RequestId, TurnNumber,
 };
 use crate::names::HashKey;
-use crate::record::NewAgent;
+use crate::people::Person;
+use crate::record::{NewAgent, Setup};
 use crate::tool::Tool;
 use crate::walls::{Door, Lock};
 
@@ -25,10 +26,13 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
-    /// Makes the outermost boundary. Only the first record can.
+    /// Makes the outermost boundary, once.
     Begin {
-        key: HashKey,
+        hash_key: HashKey,
         limits: Limits,
+        /// Those of [`Caller::FIRST`], who has every right.
+        name: Name,
+        key: Digest,
     },
     /// The boundary's id follows from the record: [`BoundaryId::made_by`].
     MakeBoundary {
@@ -42,18 +46,26 @@ pub enum Command {
         change: BoundaryChange,
     },
 
-    /// The record's number becomes the program's version.
-    AddProgram {
+    /// Makes a program, or gives it a new version. That is current from now on, for all its agents.
+    /// The record's number becomes the version.
+    PutProgram {
         boundary: BoundaryId,
+        name: Name,
         /// The hash of the machine's start that was made of its text.
         start: Digest,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
-    /// Only one that no agent runs.
+    /// Makes a version of the program that is still there current again.
+    UseVersion {
+        boundary: BoundaryId,
+        name: Name,
+        code: CodeVersion,
+    },
+    /// Only one that no agent has.
     RemoveProgram {
         boundary: BoundaryId,
-        code: CodeVersion,
+        name: Name,
     },
 
     /// Adds a tool, or puts it in the place of the one with this name.
@@ -65,6 +77,20 @@ pub enum Command {
     RemoveTool {
         boundary: BoundaryId,
         name: Name,
+    },
+
+    /// Together with the boundary, the record's number becomes the [`Caller`].
+    AddPerson {
+        boundary: BoundaryId,
+        person: Person,
+    },
+    /// Takes someone's key back.
+    RemovePerson {
+        person: Caller,
+    },
+    /// Says that the caller looks into a boundary that is shown to them, before they do.
+    Look {
+        boundary: BoundaryId,
     },
 
     MakeAgent {
@@ -81,8 +107,8 @@ pub enum Command {
         name: Name,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
-        /// If there is no such agent, one is made that runs this.
-        otherwise_make: Option<CodeVersion>,
+        /// If there is no such agent, one like this is made.
+        otherwise_make: Option<Setup>,
     },
     /// A person's answer to an agent's question.
     Answer {
@@ -97,7 +123,7 @@ pub enum Command {
     },
 }
 
-/// What those around a boundary may do with it.
+/// Locks, showing and hiding belong to those inside, the rest to those around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BoundaryChange {
     /// Limits below what is used up refuse whatever is new and take nothing back.
@@ -112,13 +138,20 @@ pub enum BoundaryChange {
         door: Door,
         lock: Lock,
     },
+    /// Puts these two people in charge, who are at home in it and have every right. It becomes
+    /// private.
+    Entrust([RecordNumber; 2]),
+    /// Lets those above read what is inside, once they said that they [look](Command::Look).
+    Show,
+    Hide,
 }
 
 /// What someone outside may do with an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentChange {
-    /// The code that its next turn runs.
-    Upgrade(CodeVersion),
+    /// Gives it another program, from its next turn on.
+    Program(Name),
+    Limit(Limits),
     /// Its helpers end with it.
     End,
     /// It takes no steps until someone resumes it.

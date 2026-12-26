@@ -14,7 +14,8 @@ use crate::event::{Body, Event, Outgoing, Queued, Share, length};
 use crate::ids::{AgentRef, BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::names::HashKey;
-use crate::program::Program;
+use crate::people::{Look, Person};
+use crate::program::{Program, Version};
 use crate::receipt::Receipt;
 use crate::tool::Tool;
 
@@ -75,7 +76,10 @@ rows! {
     Made(BoundaryId),
     Helper(AgentRef),
     Program(Program),
+    Version(Version),
     Tool(Tool),
+    Person(Person),
+    Look(Look),
     Receipt(Receipt),
     Birth(RecordNumber),
     Agent(Agent),
@@ -120,6 +124,7 @@ impl Row {
             }) => 0,
             Self::Made(_) => BOUNDARY,
             Self::Tool(tool) => ROW + tool.bytes(),
+            Self::Person(person) => ROW + length(person.name.0.as_bytes()),
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
             Self::Queued(queued) => ROW + queued.event.bytes(),
@@ -127,7 +132,12 @@ impl Row {
             Self::Step(step) => ROW + step.bytes(),
             Self::Failure(failure) => failure.events.iter().map(Event::bytes).sum(),
             Self::Bytes(bytes) | Self::Draft(Some(bytes)) => ROW + length(bytes),
-            Self::Draft(None) | Self::Span(_) | Self::Program(_) | Self::Helper(_) => ROW,
+            Self::Draft(None)
+            | Self::Span(_)
+            | Self::Program(_)
+            | Self::Version(_)
+            | Self::Look(_)
+            | Self::Helper(_) => ROW,
         }
     }
 }

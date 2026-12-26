@@ -14,6 +14,7 @@ mod end;
 mod mail;
 mod make;
 mod named;
+mod people;
 mod program;
 mod reply;
 mod step;
@@ -61,7 +62,7 @@ impl Changes<'_> {
         match record {
             Record::Outside { request, command } => self.outside(request, command),
             Record::Step(step) => self.step(step),
-            Record::Hold {
+            Record::Stuck {
                 agent,
                 turn,
                 step,

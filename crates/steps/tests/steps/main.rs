@@ -72,10 +72,13 @@ fn row(state: &State, agent: AgentRef, part: Part) -> Option<&Row> {
 
 fn a_step_becomes_a_record() {
     let mut site = Site::new();
-    let code = site.add(MARK);
-    let (agent, run) = site.agent(1, code);
+    let program = site.add(MARK);
+    let (agent, run) = site.agent(1, &program);
     let done = site.run(&run);
-    assert_eq!((done.log.agent, done.log.code), (agent, code));
+    assert_eq!(
+        (done.log.agent, done.log.code),
+        (agent, run.next.given.code)
+    );
     assert_eq!(done.log.trouble, None);
     site.save(&run, done.ran);
     let value = row(&site.world.state, agent, Part::Value("ran".into()));
@@ -84,16 +87,16 @@ fn a_step_becomes_a_record() {
 
 fn a_program_writes_to_the_helpers_that_it_names() {
     let mut site = Site::new();
-    let code = site.add(
+    let program = site.add(
         r#"{"status":"done","effects":[{"make":{"name":"h","message":"go"}},
             {"send":{"to":"h","message":"and then"}},{"send":{"to":"none","message":0}}]}"#,
     );
-    let (agent, run) = site.agent(1, code);
+    let (agent, run) = site.agent(1, &program);
     let ran = site.run(&run).ran;
     site.save(&run, ran);
     let again =
         site.add(r#"{"status":"done","effects":[{"send":{"to":"h","message":"once more"}}]}"#);
-    let run = site.next_turn(agent, again);
+    let run = site.next_turn(agent, &again);
     let ran = site.run(&run).ran;
     site.save(&run, ran);
 
@@ -121,7 +124,7 @@ fn a_program_reads_the_state_as_the_turn_found_it() {
         r#"{"status":"done","effects":[{"set":{"name":"v","value":{"a":1}}},
             {"append":{"name":"l","items":[1,"b",3]}}]}"#,
     );
-    let (agent, run) = site.agent(1, write);
+    let (agent, run) = site.agent(1, &write);
     let ran = site.run(&run).ran;
     site.save(&run, ran);
     for (asked, answer) in [
@@ -132,7 +135,7 @@ fn a_program_reads_the_state_as_the_turn_found_it() {
     ] {
         // Each turn writes to both, but is ended before that counts.
         let read = site.add(&format!("&?{asked}"));
-        let first = site.next_turn(agent, read);
+        let first = site.next_turn(agent, &read);
         let second = site.second_step(&first, Micros(0));
         let done = site.run(&second);
         assert_eq!(done.log.lines, [answer]);
@@ -144,16 +147,16 @@ fn a_program_reads_the_state_as_the_turn_found_it() {
 
 fn a_step_has_more_time_the_longer_its_turn_ran_before() {
     let mut site = Site::new();
-    let code = site.add("&@");
-    let (_, first) = site.agent(1, code);
+    let program = site.add("&@");
+    let (_, first) = site.agent(1, &program);
     let second = site.second_step(&first, Micros(200_000));
     let begun = Instant::now();
     assert_eq!(site.run(&second).ran, Ran::Crashed);
     // It has 150 ms of its own, and gets a second try.
     assert!(begun.elapsed() >= 2 * Duration::from_millis(150 + 2 * 200));
 
-    let code = site.add(r#"&?{"length":"l"}"#);
-    let (_, first) = site.agent(2, code);
+    let program = site.add(r#"&?{"length":"l"}"#);
+    let (_, first) = site.agent(2, &program);
     let second = site.second_step(&first, Micros(900_000));
     let Ran::Step { ran, .. } = site.run(&second).ran else {
         panic!("it didn't run");
@@ -165,8 +168,8 @@ fn a_step_has_more_time_the_longer_its_turn_ran_before() {
 fn a_step_gets_its_time_and_memory_and_no_more() {
     let mut site = Site::new();
     for (id, (text, trouble)) in (1..).zip([("@", "processor time"), ("+", "unreachable")]) {
-        let code = site.add(text);
-        let (_, run) = site.agent(id, code);
+        let program = site.add(text);
+        let (_, run) = site.agent(id, &program);
         let begun = Instant::now();
         let done = site.run(&run);
         assert_eq!(done.ran, Ran::Crashed);
@@ -179,8 +182,8 @@ fn a_step_gets_its_time_and_memory_and_no_more() {
 
 fn a_step_that_breaks_its_worker_says_so() {
     let mut site = Site::new();
-    let code = site.add("~");
-    let (_, run) = site.agent(1, code);
+    let program = site.add("~");
+    let (_, run) = site.agent(1, &program);
     let done = site.run(&run);
     assert_eq!(done.ran, Ran::Crashed);
     assert!(done.log.trouble.unwrap().contains("unreachable"));
@@ -189,9 +192,9 @@ fn a_step_that_breaks_its_worker_says_so() {
 
 fn nothing_comes_of_what_nobody_wants() {
     let mut site = Site::new();
-    let code = site.add(MARK);
-    let (ended, late) = site.agent(1, code);
-    let (_, run) = site.agent(2, code);
+    let program = site.add(MARK);
+    let (ended, late) = site.agent(1, &program);
+    let (_, run) = site.agent(2, &program);
     let ticket = site.steps.start(&site.world.state, &run).unwrap().unwrap();
     site.steps.forget(ticket);
     let running = site.steps.start(&site.world.state, &late).unwrap();

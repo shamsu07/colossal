@@ -114,10 +114,10 @@ impl Changes<'_> {
             };
             return self.store_call(name, call);
         }
-        if let Some(short) = self.shortage(boundary, call.terms.worst)? {
+        if let Some(short) = self.shortage(name.agent, call.terms.worst)? {
             return self.end_call(name, Outcome::NoMoney(short));
         }
-        self.set_money_aside(boundary, call.terms.worst)?;
+        self.set_money_aside(name.agent, call.terms.worst)?;
         call.attempt += 1;
         call.state = match call.terms.sending {
             Sending::Once => CallState::Ready { since: self.now },
@@ -238,9 +238,8 @@ impl Changes<'_> {
 
     /// Settles the money of the last attempt.
     fn pay(&mut self, name: CallName, call: &Call, cost: Money) -> io::Result<()> {
-        let boundary = state::agent(self, name.agent)?.boundary;
         match call.held() {
-            Some(held) => self.spend(boundary, held, cost),
+            Some(held) => self.spend(name.agent, held, cost),
             None => Ok(()),
         }
     }

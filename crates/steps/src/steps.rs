@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use colossal_core::{
     Agent, AgentRef, BoundaryId, CodeVersion, Digest, Input, Key, Micros, Name, Part, Rows, Run,
-    StepNumber, StepResult, TurnNumber, items, limits, list_length, program, program_text, value,
+    StepNumber, StepResult, TurnNumber, find_version, items, limits, list_length, program_text,
+    value,
 };
 use colossal_gateway::Prices;
 use colossal_node::Ran;
@@ -136,15 +137,15 @@ impl Steps {
     }
 
     /// Runs the next step of this turn. `rows` are those that the run was made from, or later ones.
-    /// None if it can't run now, which is [`Ran::NotRun`]: the agent has ended since, or too many
-    /// jobs wait for the starts of their programs.
+    /// None if it can't run now, which is [`Ran::NotRun`]: the agent has ended since, its program's
+    /// version is gone, or too many jobs wait for the starts of their programs.
     pub fn start(&mut self, rows: &dyn Rows, run: &Run) -> io::Result<Option<Ticket>> {
         let agent = run.next.agent;
         let code = run.next.given.code;
         let Some(Agent { boundary, .. }) = head(rows, agent)? else {
             return Ok(None);
         };
-        let Some((owner, program)) = program(rows, boundary, code)? else {
+        let Some((owner, version)) = find_version(rows, boundary, code)? else {
             return Ok(None);
         };
         let job = Job {
@@ -167,7 +168,7 @@ impl Steps {
         let wanted = Wanted {
             code,
             owner,
-            start: program.start,
+            start: version.start,
         };
         self.programs.want(wanted, ticket, || {
             let text = program_text(rows, owner, code)?;
@@ -363,7 +364,7 @@ impl Steps {
             rows,
             agent,
             boundary: head.boundary,
-            code: job.next.given.code,
+            program: &head.program.name,
             prices: &self.prices,
         };
         asking.result(outcome).map(Some)

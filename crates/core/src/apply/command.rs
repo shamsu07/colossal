@@ -1,7 +1,7 @@
 //! What comes from outside, each request accepted once.
 
 use crate::agent::Held;
-use crate::boundary::Boundary;
+use crate::boundary::{Boundary, Privacy};
 use crate::call::{CallState, Evidence};
 use crate::changes::Changes;
 use crate::command::{AgentChange, BoundaryChange, Command, Request};
@@ -10,6 +10,8 @@ use crate::event::Origin;
 use crate::ids::{AgentRef, Attempt, BoundaryId, Place};
 use crate::key::{Key, Section};
 use crate::limits;
+use crate::people::check_right;
+use crate::program::ProgramRef;
 use crate::receipt::{Fate, Receipt};
 use crate::rows::read;
 use crate::state;
@@ -19,28 +21,47 @@ use super::door::NotInside;
 impl Changes<'_> {
     pub(super) fn outside(&mut self, request: Request, command: Command) -> Result<()> {
         self.check_new(request)?;
+        check_right(self, request.caller, &command, self.now)?;
         let origin = Origin::Outside(request.caller, request.id);
         let mut fate = Fate::Done;
         match command {
-            Command::Begin { key, limits } => self.begin(key, limits)?,
+            Command::Begin {
+                hash_key,
+                limits,
+                name,
+                key,
+            } => self.begin(hash_key, limits, name, key)?,
             Command::MakeBoundary {
                 parent,
                 name,
                 limits,
             } => self.make_boundary(parent, name, limits)?,
             Command::Boundary { id, change } => self.change_boundary(id, change)?,
-            Command::AddProgram {
+            Command::PutProgram {
                 boundary,
+                name,
                 start,
                 text,
-            } => self.add_program(boundary, start, text)?,
-            Command::RemoveProgram { boundary, code } => self.remove_program(boundary, code)?,
+            } => self.put_program(&ProgramRef { boundary, name }, start, text)?,
+            Command::UseVersion {
+                boundary,
+                name,
+                code,
+            } => self.use_version(&ProgramRef { boundary, name }, code)?,
+            Command::RemoveProgram { boundary, name } => {
+                self.remove_program(&ProgramRef { boundary, name })?;
+            }
             Command::PutTool {
                 boundary,
                 name,
                 tool,
             } => self.put_tool(boundary, name, tool)?,
             Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
+            Command::AddPerson { boundary, person } => {
+                self.add_person(request.caller, boundary, person)?;
+            }
+            Command::RemovePerson { person } => self.remove_person(request.caller, person)?,
+            Command::Look { boundary } => self.look(request.caller, boundary)?,
             Command::MakeAgent { boundary, new } => {
                 self.make_agent(origin, boundary, new)?;
                 fate = Fate::Waiting;
@@ -82,7 +103,9 @@ impl Changes<'_> {
         match change {
             BoundaryChange::Limit(limits) => {
                 let key = Key::Boundary(id, Section::Head);
-                Ok(self.update(key, |boundary: &mut Boundary| boundary.limits = limits)?)
+                Ok(self.update(key, |boundary: &mut Boundary| {
+                    boundary.budget.limits = limits;
+                })?)
             }
             BoundaryChange::Pause => self.pause_boundary(id),
             BoundaryChange::Resume => self.resume_boundary(id),
@@ -94,17 +117,18 @@ impl Changes<'_> {
                 let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
                 turned.map_err(|NotInside| Refusal::NotInside.into())
             }
+            BoundaryChange::Entrust(people) => self.entrust(id, people),
+            BoundaryChange::Show => self.turn_privacy(id, Privacy::Private, Privacy::Shown),
+            BoundaryChange::Hide => self.turn_privacy(id, Privacy::Shown, Privacy::Private),
         }
     }
 
     fn change_agent(&mut self, agent: AgentRef, change: AgentChange) -> Result<()> {
         let head = state::living(self, agent)?;
         match change {
-            AgentChange::Upgrade(code) => {
-                if !self.has_program(head.boundary, code)? {
-                    return Err(Refusal::NoProgram.into());
-                }
-                self.update_agent(agent, |agent| agent.code = code)?;
+            AgentChange::Program(name) => self.change_program(agent, &name)?,
+            AgentChange::Limit(limits) => {
+                self.update_agent(agent, |agent| agent.budget.limits = limits)?;
             }
             AgentChange::End => self.end(agent)?,
             AgentChange::Hold => self.hold(agent, Held::ByPerson)?,

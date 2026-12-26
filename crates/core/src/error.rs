@@ -4,7 +4,8 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{BoundaryId, RecordNumber};
+use crate::ids::{Place, RecordNumber};
+use crate::people::Right;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -32,6 +33,20 @@ pub enum Refusal {
     BoundaryExists,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
+    #[error("the boundary belongs to an agent")]
+    MadeByAgent,
+
+    #[error("no such person, or the key was taken back")]
+    NoPerson,
+    #[error("no right for this: {0:?}")]
+    NoRight(Right),
+    #[error("the boundary is private")]
+    Private,
+    #[error("nobody can take back their own key")]
+    OwnKey,
+    #[error("two people with every right in the boundary have to be in charge")]
+    NotInCharge,
+
     /// A boundary around it is paused or being deleted.
     #[error("the agent's boundary is stopped")]
     Stopped,
@@ -46,11 +61,12 @@ pub enum Refusal {
     #[error("the request is over an hour old, or from the future")]
     RequestExpired,
 
-    /// No program that agents in this boundary may run.
     #[error("no such program")]
     NoProgram,
-    #[error("an agent runs the program")]
+    #[error("an agent has the program")]
     ProgramInUse,
+    #[error("the program has no such version, or none any more")]
+    NoVersion,
 
     #[error("no such tool")]
     NoTool,
@@ -67,11 +83,11 @@ pub enum Refusal {
     #[error("the name meets that of another agent, and can't be used")]
     NameMeets,
     #[error("boundary {0} has its number of agents")]
-    TooManyAgents(BoundaryId),
+    TooManyAgents(Place),
     #[error("the message or program is too large")]
     TooLarge,
     #[error("no room at {0}")]
-    NoRoom(Level),
+    NoRoom(Place),
 
     #[error("the agent is held")]
     Held,
@@ -108,7 +124,7 @@ pub enum Breach {
     #[error("over 1,000 live helpers and boundaries")]
     TooManyInside,
     #[error("no room at {0}")]
-    NoRoom(Level),
+    NoRoom(Place),
     #[error("already waiting for a message")]
     AlreadyReceiving,
     #[error("an open turn that waits for nothing")]
@@ -131,6 +147,20 @@ pub enum Breach {
     NoBoundary,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
+    #[error("the boundary belongs to an agent")]
+    MadeByAgent,
+
+    #[error("no such person, or the key was taken back")]
+    NoPerson,
+    #[error("no right for this: {0:?}")]
+    NoRight(Right),
+    #[error("the boundary is private")]
+    Private,
+    #[error("nobody can take back their own key")]
+    OwnKey,
+    #[error("two people with every right in the boundary have to be in charge")]
+    NotInCharge,
+
     #[error("the agent made another boundary with this name")]
     BoundaryExists,
     #[error("boundaries and agents nest too deep")]
@@ -138,21 +168,5 @@ pub enum Breach {
     #[error("no such program in the helper's boundary or around it")]
     NoProgram,
     #[error("boundary {0} has its number of agents")]
-    TooManyAgents(BoundaryId),
-}
-
-/// Whose limit it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Level {
-    Agent,
-    Boundary(BoundaryId),
-}
-
-impl std::fmt::Display for Level {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Agent => formatter.write_str("the agent"),
-            Self::Boundary(boundary) => write!(formatter, "boundary {boundary}"),
-        }
-    }
+    TooManyAgents(Place),
 }

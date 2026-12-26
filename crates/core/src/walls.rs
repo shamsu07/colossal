@@ -58,8 +58,11 @@ pub fn wall_between(rows: &dyn Rows, from: AgentRef, to: AgentRef) -> io::Result
     if is_near {
         return Ok(None);
     }
-    let mut out = tree::path(rows, Place::Agent(from))?;
-    let mut into = tree::path(rows, Place::Agent(to))?;
+    let places = |agent| -> io::Result<Vec<Place>> {
+        let levels = tree::levels(rows, Place::Agent(agent))?;
+        Ok(levels.into_iter().map(|(level, _)| level).collect())
+    };
+    let (mut out, mut into) = (places(from)?, places(to)?);
     let mut shared = Place::Boundary(BoundaryId::OUTERMOST);
     while let (Some(one), Some(other)) = (out.last(), into.last())
         && one == other

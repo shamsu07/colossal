@@ -52,6 +52,7 @@ impl Changes<'_> {
             },
             Due::GiveUp(agent) => self.give_up(agent),
             Due::DropReply(agent, turn) => self.drop_reply(agent, turn),
+            Due::DropVersion(boundary, code) => self.drop_version(boundary, code),
             Due::Clear(boundary, first) => self.clear(boundary, first),
             Due::Erase(agent) => self.erase(agent),
         }

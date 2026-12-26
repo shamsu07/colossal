@@ -24,7 +24,8 @@
 //! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
-//! 9. Every agent's programs are there for as long as it runs them.
+//! 9. Every living agent's program is there, and so is its current version. Any other version goes
+//!    after a while, and a turn that is open on it can't go on.
 //! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
@@ -33,11 +34,15 @@
 //!     moment. The sender can't tell a shut wall from an address where nobody lives.
 //! 13. A record takes a bounded time, since all agents of a node wait for it: what a turn holds has
 //!     limits, and what goes with an agent or a boundary goes in several records.
+//! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
+//!     and never behind a private wall. Someone with every right is always at home in the outermost
+//!     boundary and in each private one.
 
 mod address;
 mod agent;
 mod apply;
 mod boundary;
+mod budget;
 mod call;
 mod changes;
 mod command;
@@ -47,6 +52,7 @@ mod ids;
 mod key;
 pub mod limits;
 mod names;
+mod people;
 mod program;
 mod receipt;
 mod record;
@@ -66,10 +72,11 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use boundary::{Boundary, Life, Limits, Period, Prefix, Short, Tally};
+pub use boundary::{Boundary, Life, Prefix, Privacy};
+pub use budget::{Budget, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
-pub use error::{Breach, Error, Level, Refusal, Result};
+pub use error::{Breach, Error, Refusal, Result};
 pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
 pub use ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, EffectId,
@@ -77,14 +84,16 @@ pub use ids::{
     TurnNumber,
 };
 pub use key::{Key, Part, Section};
-pub use names::{HashKey, find_agent, find_boundary, helper_id};
-pub use program::{Program, program, program_text};
+pub use names::{HashKey, find_agent, find_boundary, helper_id, path};
+pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
+pub use program::{Program, ProgramRef, Version, find_program, find_version, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{
-    Effect, Entry, HoldCause, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, Within,
+    Effect, Entry, Member, NewAgent, NewCall, OwnDoor, Record, Setup, Step, StepResult, StuckCause,
+    Within,
 };
 pub use rows::{Row, Rows, merge};
-pub use run::{Input, Run, Start, next_input, next_run};
+pub use run::{Input, Next, Run, Start, next_input, next_run};
 pub use state::{Listing, items, list_length, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

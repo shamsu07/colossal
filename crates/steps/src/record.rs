@@ -6,7 +6,7 @@
 use std::io;
 
 use colossal_core::{
-    AgentRef, BoundaryId, CodeVersion, Effect, Name, NewAgent, Rows, StepResult, Within, limits,
+    AgentRef, BoundaryId, Effect, Limits, Name, NewAgent, Rows, Setup, StepResult, Within, limits,
 };
 use colossal_gateway::Prices;
 use colossal_worker::{Asked, Helper, Outcome, Status};
@@ -23,8 +23,8 @@ pub(crate) struct Asking<'a> {
     pub(crate) agent: AgentRef,
     /// Where the agent lives.
     pub(crate) boundary: BoundaryId,
-    /// The program that runs.
-    pub(crate) code: CodeVersion,
+    /// What the agent runs.
+    pub(crate) program: &'a Name,
     pub(crate) prices: &'a Prices,
 }
 
@@ -71,28 +71,28 @@ impl Asking<'_> {
                 let to = names::agent(self.rows, self.agent, &to)?;
                 Effect::Send { to, text }
             }
-            Asked::Make(helper) => self.make(helper)?,
+            Asked::Make(helper) => self.make(helper),
             Asked::End { name: None } => Effect::End,
             Asked::End { name: Some(name) } => Effect::EndHelper { name: Name(name) },
         })
     }
 
-    fn make(&self, helper: Helper) -> Result<Effect, Halt> {
-        let code = match helper.program {
-            None => self.code,
-            Some(name) => names::program(&name)
-                .ok_or_else(|| Halt::Turn(format!("there is no program {name:?}")))?,
-        };
+    fn make(&self, helper: Helper) -> Effect {
         let within = match helper.within {
             None => Within::Itself,
             Some(name) => Within::Boundary(Name(name)),
         };
+        let setup = Setup {
+            program: helper.program.map_or_else(|| self.program.clone(), Name),
+            // Those of its maker hold for it, too.
+            limits: Limits::NONE,
+        };
         let new = NewAgent {
             name: Name(helper.name),
-            code,
+            setup,
             text: helper.text,
         };
-        Ok(Effect::Make { within, new })
+        Effect::Make { within, new }
     }
 }
 

@@ -106,7 +106,7 @@ struct Said<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Sender {
-    /// As a text, since JavaScript's numbers can't hold every one.
+    /// The same text for the same person or program outside.
     Caller(String),
     Agent(String),
 }
@@ -231,7 +231,7 @@ fn how<'a>(wait: &Wait, outcome: &'a Outcome) -> io::Result<How<'a>> {
         Outcome::NoMoney(short) => lost(
             Code::NoMoney,
             format!(
-                "it could cost more than boundary {} has left {}",
+                "it could cost more than {} has left {}",
                 short.level,
                 match short.period {
                     Period::Day => "for this day",
@@ -278,7 +278,9 @@ fn lost(code: Code, error: impl Into<String>) -> How<'static> {
 
 fn said(message: &Message) -> Said<'_> {
     let from = match message.from {
-        Origin::Outside(caller, _) => Sender::Caller(caller.0.to_string()),
+        Origin::Outside(caller, _) => {
+            Sender::Caller(format!("{}-{}", caller.home, caller.number.0))
+        }
         Origin::Agent(agent) => Sender::Agent(id(agent.id)),
     };
     let what = match &message.body {

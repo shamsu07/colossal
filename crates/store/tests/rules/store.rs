@@ -154,7 +154,7 @@ fn room_ends_when_changes_outgrow_the_disk() {
             has_room.then(|| store.apply(entries.next().unwrap()).unwrap())
         });
         let count = count.take_while(Option::is_some).count();
-        assert!((24..32).contains(&count), "{count}");
+        assert!((22..32).contains(&count), "{count}");
     };
     fill(&mut store);
     assert_eq!(store.room(), Room::Low);

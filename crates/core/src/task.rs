@@ -6,8 +6,8 @@
 use std::io;
 
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, EffectId, Name, Place, RecordNumber,
-    RequestId, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, EffectId, Name, Place,
+    RecordNumber, RequestId, Time, TurnNumber,
 };
 use crate::key::Key;
 use crate::rows::{Rows, walk};
@@ -51,6 +51,8 @@ pub enum Due {
     GiveUp(AgentRef),
     /// The reply of a turn, when the last request that it answered is forgotten.
     DropReply(AgentRef, TurnNumber),
+    /// A version that isn't current any more.
+    DropVersion(BoundaryId, CodeVersion),
     /// The members of a boundary that is being deleted, from this one on, or its own rows.
     Clear(BoundaryId, Place),
     /// The rows of an ended agent.
@@ -104,7 +106,7 @@ const LAST: Task = Task::Wake(
 const FIRST_WAKE: Task = Task::Wake(
     Time(0),
     Due::Forget(
-        Caller(0),
+        Caller::FIRST,
         RequestId {
             made: Time(0),
             nonce: 0,
