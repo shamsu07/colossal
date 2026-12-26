@@ -1,5 +1,5 @@
 // Headers, Request and Response.
-import { join } from "./text.js";
+import { join, textOf } from "./text.js";
 import "./abort.js";
 import "./url.js";
 
@@ -55,7 +55,7 @@ class Body {
     if (content instanceof ReadableStream) this.#stream = content;
     else if (content instanceof ArrayBuffer) this.#content = new Uint8Array(content);
     else if (ArrayBuffer.isView(content)) this.#content = content;
-    else if (content !== undefined && content !== null) this.#content = String(content);
+    else if (content !== undefined && content !== null) this.#content = String(content).toWellFormed();
   }
   get body() {
     if (!this.#stream && this.#content !== undefined) {
@@ -95,6 +95,12 @@ class Body {
   async arrayBuffer() {
     const bytes = await this.bytes();
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
+  /// As calls hold it: a text, or in base64 the bytes that are none.
+  async content() {
+    const content = await this.#take();
+    const body = typeof content === "string" ? content : textOf(content);
+    return body === undefined ? { bytes: content.toBase64() } : { body };
   }
   /// Splits the body in two, one for the copy.
   copyBody() {

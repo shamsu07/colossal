@@ -4,7 +4,7 @@ JavaScript agents run in QuickJS, compiled to one WebAssembly module that is the
 [adapter](adapter) gives them what they expect of a browser or of Node. The [rig](rig) proves what the
 [design](../docs/design/kernel.md#31-agents-turns-and-steps) rests on: a program can be thrown away at every
 wait, and run again from its saved answers. It runs programs as a [worker](../crates/worker) does, but in its
-own process.
+own process, and then in the kernel with real workers.
 
 ```sh
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
@@ -14,6 +14,8 @@ node build.js                           # target/adapter.js and the rig's agents
 cd rig
 cargo test --release                    # the adapter's tests, and what the rig has to notice
 cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 and with 20 open
+cargo run --release kernel 4 10 ai-sdk  # 4 turns at once in the kernel, whose workers are killed
+cargo run --release cost ai-sdk         # how long a step takes there
 ```
 
 | Part | From | License |
@@ -55,6 +57,12 @@ Nothing differed. A changed limit was noticed in the step in which the program l
 nothing it did could depend on it. These turns ran on wasmtime 51, before the rig had the host of a worker. In
 that one, on wasmtime 48, 200 turns of each agent (40 of the two that take the most memory) came to the same
 outcomes.
+
+In the kernel it is the same. There the rules of the core, `crates/steps` and locked workers run the agents, and
+every step begins from the program's start again. Turns of each agent ran twice, all at once. The second time all
+workers were killed in about every third round, while they ran or waited, and every step, result, log line and call was
+the same. One answer in 16 got lost on its way. The tools were such that a call goes out once at most, and none
+went out twice.
 
 The machine makes no difference either. 40 turns of each agent, with 2 and with 20 calls open, gave the same hash of
 all their outcomes on a Mac (ARM) and on an AWS `m7i-flex.large` (x86-64, Linux 7.0).
@@ -116,31 +124,84 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 
 All texts are UTF-8, and all but the scripts, logs and reasons are JSON.
 
-**What is read** is `{"value": name}`, which gives the value, or `{"list": {"name", "from", "to"}}`, which
-gives an array of the items.
+**What is read** is `{"value": name}`, which gives the value, `{"length": name}`, which gives how many items a
+list has, or `{"list": {"name", "from", "to"}}`, which gives an array of the items.
 
-**An event** is one of these. `left` comes with each: what is left of the agent's limits, as an object of
-numbers.
+Times are in milliseconds since 1970, and money in billionths of a dollar. An agent is named by its id, 32 hex
+digits. A body that is JSON stands in a text as it is, and any other as a string.
+
+### Events
+
+An event is an object with one of the kinds below, and `left`: what is left of the agent's limits as
+`{"money", "bytes", "time"}`. `money` is missing where there is no limit, and `time` is how many microseconds of a
+processor the turn may still run.
 
 | Event | |
 |---|---|
-| `{"left", "message": {"body", "values", "lists"}}` | Starts the turn. `values` holds the small named values, and `lists` the length of each list |
-| `{"left", "answer": {"tag", "status", "headers", "body"}}` | The answer to a call. `headers` is an array of pairs, and `body` a text |
-| `{"left", "answer": {"tag", "error"}}` | The call brought no answer |
-| `{"left", "timer": {}}` | The time that the program asked for has come |
+| `{"message": {"from", "body"}}` | `from` is `{"caller"}`, someone outside, always with the same text, or `{"agent"}` |
+| `{"message": {"from", "failed"}}` | A helper failed in the turn with this number |
+| `{"returned": {"to"}}` | A message came back, since this agent isn't there |
+| `{"call": {"tag", "status", "headers", "body"}}` | The answer to a call. `headers` is an array of pairs, and `body` a text. If it is none, `bytes` has it in base64 instead |
+| `{"ask": {"tag", "body"}}` | What a person said |
+| `{"receive": {"tag", "from", "body"}}` | The message that the turn waited for, or one with `failed` |
+| `{"timer": {"tag"}}` | It is time |
 
-**An outcome** is `{"status": "open", "effects"}`, `{"status": "done", "result", "effects"}` or
+A call, a question and a wait for a message can also end with `{"tag", "error", "code"}`. `error` says in words
+what happened, for the agent's author, and `code` is for programs:
+
+| `code` | |
+|---|---|
+| `failed` | It didn't happen |
+| `unknown` | It went out, and nobody knows what became of it. To repeat it may do the thing twice |
+| `timedOut` | Nothing came before the deadline |
+| `noMoney` | It could have cost more than is left |
+| `refused` | No tool of the agent allows it. `error` says why |
+| `tooLarge` | The answer is larger than its room |
+| `unreadable` | An answer came that can't be told |
+
+**A turn begins with one event,** whatever else is waiting, and that event also has `turn`. A step after it may
+take several events. A turn begins with a message, a message that came back, or the end of a wait that an earlier
+turn began.
+
+| `turn` has | |
+|---|---|
+| `number`, `agent`, `version` | The turn's number, the agent's id, and the number of the program's text |
+| `values`, `lists` | The small named values, and the length of each list |
+| `complete` | Whether these are all. If not, the others have to be read |
+| `waits` | What earlier turns still wait for, as in `[{"call": "model"}]`. Ends that are on their way already aren't in it |
+
+### Outcomes
+
+An outcome is `{"status": "open", "effects"}`, `{"status": "done", "result", "effects"}` or
 `{"status": "failed", "reason", "effects"}`. If the program looked at what is left of its limits, the outcome
 also has `"shown": {"left"}`, since the kernel can't work that out again. Effects are in the order in which the
-program asked for them.
+program asked for them. A turn that fails does none of the effects of its last step.
 
 | Effect | |
 |---|---|
-| `{"call": {"tag", "method", "url", "headers", "body"}}` | The tags count the turn's calls from 1 |
-| `{"cancel": {"tag"}}` | Only of an open call. An answer that still comes is ignored |
-| `{"timer": {"at"}}` | Wake the program at this time. There is one such time: a new one replaces the last, and null takes it back |
+| `{"call": {"tag", "method", "url", "headers", "body"}}` | A request, with `bytes` in base64 instead of a `body` that is no text. It may also have `sending`, `room` and `deadline` |
+| `{"ask": {"tag", "question", "room", "deadline"}}` | Asks a person. `room` is how many bytes they may say |
+| `{"receive": {"tag", "deadline"}}` | Takes the agent's next message into the turn. One at a time |
+| `{"timer": {"tag", "at"}}` | |
+| `{"cancel": {"call": tag}}` | Or `ask`, `receive` or `timer`. An end that still comes is ignored |
+| `{"send": {"to", "message"}}` | `to` is an agent's id, or the name of a helper of its own |
+| `{"make": {"name", "message", "program", "within"}}` | Makes a helper, whose first message this is. `program` is a program's name. Without it, the helper runs what its maker runs, and without `within` it lives in its maker's boundary |
+| `{"end": {"name"}}` | Ends a helper, or without a name the agent itself |
 | `{"set": {"name", "value"}}`, `{"delete": {"name"}}` | |
-| `{"append": {"name", "items"}}`, `{"cut": {"name", "count"}}` | |
+| `{"append": {"name", "items"}}`, `{"cut": {"name", "count"}}` | `cut` takes items off the front |
+
+**A tag** is a number or a text, and says which effect an event ends. Numbers are the adapter's own: it counts
+the turn's waits, and cancels them when the turn ends, since the program that waited is gone. A text is a name
+that the program chose, and its wait outlives the turn. Its end then goes into the turn that asked if that is
+still open, and otherwise begins a new one.
+
+**A call** goes to an address of its own, or to one of the agent's tools: `tool:crm/customers/42` is the address
+of the tool `crm` as the agent has it now, and what follows. The program never sees that address. It never sees a
+key either: where a header's value is `tool:NAME`, or ends in it as `Bearer tool:NAME` does, the key of that
+tool goes. `sending` is `once`, `keyed` or `repeat`: how often it may go out if nobody knows whether it did.
+With `room`, the largest answer, and `deadline` these can only ask for less than the tool allows.
+
+### Running a turn again
 
 To run a turn again, hand the saved events to a fresh program one by one, each with its saved time, seed and
 `left`. Every outcome has to be the same text as before.
@@ -150,6 +211,37 @@ leaves WebAssembly 8 MiB of stack: twice what the deepest nesting takes that we 
 than that, or a program can end the process. NaNs have to be canonical, and relaxed SIMD off.
 
 What a program draws at random while its start is made is the same in every agent that begins from it.
+
+## What a library builds on
+
+`process.getBuiltinModule("colossal")`, also `import ... from "colossal"`, has only what the kernel has. A library
+makes something nicer of it.
+
+| | |
+|---|---|
+| `agent(onMessage, onEvent)` | Called once, while the program loads. `onMessage(body, context)` gets each message that begins a turn, and what it returns is the turn's result. `onEvent(event, context)` gets every other event that nothing in the program waits for, as it is above |
+| `context` | `state`, `limits`, `turn` as above, and for a message `from` |
+| `state` | `get`, `set`, `delete`, and `list(name)` with `length`, `all`, `append` and `cut` |
+| `fetch(url, {colossal: {name, sending, room, deadline}})` | `fetch` as everywhere, and what only a call here can say |
+| `ask(question, {deadline, room, name, signal})` | Promises what a person says |
+| `receive({deadline, name, signal})` | Promises `{from, body}` |
+| `timer(name, at)` | Outlives the turn, as `setTimeout` doesn't |
+| `cancel({call: name})` | Also of a wait from an earlier turn |
+| `send(to, message)`, `make(name, message, {program, within})`, `end(name)` | |
+
+What it has to do:
+
+- **Give a wait a name if its end matters after the turn,** and a new name each time, as with `turn.number` in it.
+  The end of a wait that was cancelled may be on its way, and would be taken for that of the next.
+- **Take the end of a named wait in `onEvent`.** The turn that asked is over, and its program gone. What it still
+  has to know belongs in the state.
+- **Look at `code`, not at `error`.** `fetch` throws a `TypeError` as everywhere, and its `cause` has the code.
+  A call that ended as `unknown` must not go out again without a thought.
+- **Set a deadline** for a person and a message: the kernel wants one.
+- **End a long turn early.** All of a turn runs again after a crash, and only `left.time` is left for it. At half
+  of that, save what matters and go on in a turn of its own, as with a timer.
+- **Expect errors where something is asked:** a second wait with the same name, a deadline that is no whole number,
+  and more than 8 MB from one step throw at once.
 
 ## What programs don't get
 

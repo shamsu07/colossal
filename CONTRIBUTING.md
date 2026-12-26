@@ -51,6 +51,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
+| `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel, which `src` doesn't use yet: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
@@ -88,7 +89,8 @@ Files that aren't in the table say what they own in their first lines.
 uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
 `colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
 `colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
-`colossal-loader`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
+`colossal-loader`. `colossal-steps` uses `colossal-core`, `colossal-node`, `colossal-worker` and
+`colossal-gateway`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
 discuss the design first.
 
 ### Principles
@@ -243,7 +245,7 @@ cargo clippy --package colossal-worker --bins -- -D warnings
 cargo test
 ```
 
-If you change `engine/`, `crates/worker` or `crates/loader`, also build the engine and run the agents in it.
+If you change `engine/`, `crates/worker`, `crates/loader` or `crates/steps`, also build the engine and run the agents in it.
 The build needs Node.js 24. [Its README](engine/README.md) says what each step makes.
 
 ```sh

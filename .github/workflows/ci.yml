@@ -56,6 +56,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update
+      # The rig runs agents through the node's crate, which builds raft-rs.
+      - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

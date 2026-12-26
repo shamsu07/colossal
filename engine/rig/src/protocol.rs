@@ -3,36 +3,52 @@
 
 use std::collections::BTreeMap;
 
+use colossal_worker::{Tag, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// What is left of the agent's limits.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Left {
-    pub(crate) cents: u64,
+    /// In billionths of a dollar.
+    pub(crate) money: u64,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Handed<'a> {
     pub(crate) left: Left,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn: Option<&'a Beginning>,
     #[serde(flatten)]
     pub(crate) event: &'a Event,
+}
+
+/// What comes with the first event of a turn.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct Beginning {
+    pub(crate) number: u64,
+    pub(crate) values: BTreeMap<String, Value>,
+    pub(crate) lists: BTreeMap<String, usize>,
+    pub(crate) complete: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Event {
-    Message {
-        body: Value,
-        values: BTreeMap<String, Value>,
-        lists: BTreeMap<String, usize>,
-    },
-    Answer {
-        tag: u64,
-        #[serde(flatten)]
-        answer: Answer,
-    },
-    Timer {},
+    Message { from: Value, body: Value },
+    Returned { to: String },
+    Call(End),
+    Ask(End),
+    Receive(End),
+    Timer(End),
+}
+
+/// How a wait ended.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct End {
+    tag: Tag,
+    #[serde(flatten)]
+    answer: Answer,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -43,9 +59,28 @@ pub(crate) enum Answer {
         headers: Vec<(String, String)>,
         body: String,
     },
+    /// What a person or another agent said.
+    Said {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<Value>,
+        body: Value,
+    },
     Lost {
         error: String,
+        code: &'static str,
     },
+    Rang {},
+}
+
+impl Event {
+    pub(crate) fn end(wait: Wait, answer: Answer) -> Self {
+        match wait {
+            Wait::Call(tag) => Self::Call(End { tag, answer }),
+            Wait::Ask(tag) => Self::Ask(End { tag, answer }),
+            Wait::Receive(tag) => Self::Receive(End { tag, answer }),
+            Wait::Timer(tag) => Self::Timer(End { tag, answer }),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,9 +103,25 @@ pub(crate) enum Status {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Effect {
     Call(Call),
-    Cancel { tag: u64 },
-    Timer { at: Option<i64> },
+    Ask {
+        tag: Tag,
+        question: Value,
+        deadline: i64,
+    },
+    Receive {
+        tag: Tag,
+    },
+    Timer {
+        tag: Tag,
+        at: i64,
+    },
+    Cancel(Wait),
+    Send {
+        to: String,
+    },
     // The rig compares these as texts, and nothing in its world needs them.
+    Make {},
+    End {},
     Set {},
     Delete {},
     Append {},
@@ -79,10 +130,12 @@ pub(crate) enum Effect {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Call {
-    pub(crate) tag: u64,
+    pub(crate) tag: Tag,
     pub(crate) method: String,
     pub(crate) url: String,
     pub(crate) headers: Vec<(String, String)>,
     #[serde(default)]
     pub(crate) body: String,
+    /// In base64, if they are no text.
+    pub(crate) bytes: Option<String>,
 }

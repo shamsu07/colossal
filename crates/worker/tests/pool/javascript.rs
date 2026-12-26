@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use colossal_core::Micros;
-use colossal_worker::{Asked, Compiled, Crash, End, Limits, Start, Status, Task, compile};
+use colossal_worker::{Asked, Compiled, Content, Crash, End, Limits, Start, Status, Task, compile};
 
 use crate::world::{PROGRAM, World, job, ran, start, turn};
 
@@ -17,6 +17,8 @@ agent(async (message, { state }) => {
     case "allocate": { const all = []; for (;;) all.push(new Uint8Array(1 << 20).fill(1)); }
     case "recurse": { const dig = () => 1 + dig(); return dig(); }
     case "too much": state.set("big", "x".repeat(20 << 20)); return "asked";
+    case "long": return "x".repeat(20 << 20);
+    case "wordy": throw new Error("x".repeat(20 << 20));
     case "throw": throw new Error("not today");
     case "call": return (await fetch("https://a.example/b", { method: "POST", body: "c" })).status;
     default: return message;
@@ -57,7 +59,7 @@ impl JavaScript {
 
 pub(crate) fn message(body: &str) -> String {
     format!(
-        r#"{{"left":{{"cents":100}},"message":{{"body":"{body}","values":{{}},"lists":{{}}}}}}"#
+        r#"{{"left":{{}},"turn":{{"number":1,"values":{{}},"lists":{{}},"complete":true}},"message":{{"body":"{body}"}}}}"#
     )
 }
 
@@ -72,9 +74,8 @@ fn javascript_that_does_harm_stops_only_itself() {
     };
     for _ in 0..3 {
         assert!(matches!(run(1, "loop"), End::Crashed(Crash::OverTime)));
-        assert!(matches!(run(1, "too much"), End::Crashed(Crash::Broke(_))));
         // The engine turns these into errors of the program, so they only fail its turn.
-        for message in ["allocate", "recurse", "throw"] {
+        for message in ["allocate", "recurse", "throw", "too much", "long", "wordy"] {
             let end = run(1, message);
             let is_failed =
                 matches!(&end, End::Ran(ran) if matches!(ran.outcome.status, Status::Failed(_)));
@@ -98,19 +99,17 @@ fn a_turn_in_javascript_goes_on_from_its_saved_answers() {
     let call = message("call");
     let first = js.world.run(job(1, &program, turn(&[], &[&call])));
     let first = ran(first);
-    let [Asked::Call { tag, request }] = &first.outcome.asked[..] else {
+    let [Asked::Call { tag, request, .. }] = &first.outcome.asked[..] else {
         panic!("{first:?}");
     };
-    assert_eq!(
-        (&tag.0[..], &request.method[..], &request.body[..]),
-        ("1", "POST", "c")
-    );
+    assert_eq!((&tag.0[..], &request.method[..]), (r#"{"call":1}"#, "POST"));
+    assert_eq!(request.content, Content::Text("c".to_owned()));
 
     let Task::Run(mut next) = turn(&[], &[&call]) else {
         unreachable!()
     };
     next.past.push((next.next.clone(), first.digest));
-    let answer = r#"{"left":{"cents":90},"answer":{"tag":1,"status":204,"headers":[],"body":""}}"#;
+    let answer = r#"{"left":{},"call":{"tag":1,"status":204,"headers":[],"body":""}}"#;
     next.next.events = vec![answer.to_owned()];
     let second = ran(js.world.run(job(1, &program, Task::Run(next))));
     assert_eq!(second.outcome.status, Status::Done(Some("204".to_owned())));

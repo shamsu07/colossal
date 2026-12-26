@@ -465,6 +465,24 @@ The Linux machine is an AWS m7i-flex.large with 2 vCPUs and 8 GB: x86-64, Ubuntu
 
 [Linux checks](linux-checks.md#the-new-worker) has the commands.
 
+### From a job to its record
+
+What the core gives a step becomes texts, a kept worker runs the turn so far again and then the step, and what
+the program asked for becomes the core's record (`crates/steps`). A turn with one call after another, on the
+same Mac while it was busy with other builds. Each is the median of three runs of 101:
+
+| Answers before in the turn | 0 | 10 | 50 |
+|---|---|---|---|
+| By hand, with zod | 0.7 ms | 3.5 ms | 28 ms |
+| Vercel AI SDK | 2.0 ms | 24 ms | 65 ms |
+
+It grows with the turn because all of that runs again. In the slowest run, one step in ten took longer than 73 ms
+by hand and 121 ms with the AI SDK after 50 answers.
+
+```bash
+cd engine/rig && cargo run --release cost budget ai-sdk
+```
+
 ## Cost of a call
 
 A gateway of the new kernel (`crates/gateway`) with 1,000 open calls to a provider on the same machine, over plain

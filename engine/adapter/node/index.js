@@ -2,6 +2,7 @@
 // bundler turns each import into that.
 import { agent } from "../agent.js";
 import { AsyncLocalStorage, AsyncResource } from "../async-context.js";
+import * as kernel from "../kernel.js";
 import { EventEmitter } from "./events.js";
 import { fs, os, path, tty } from "./files.js";
 import { process } from "./process.js";
@@ -28,7 +29,7 @@ function withMissing(name, parts = {}) {
 class Agent {}
 
 const modules = {
-  colossal: { agent },
+  colossal: { agent, ...kernel },
   async_hooks: { AsyncLocalStorage, AsyncResource },
   crypto: { randomUUID, getRandomValues, webcrypto: crypto },
   events: EventEmitter,

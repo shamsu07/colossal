@@ -67,6 +67,12 @@ const NOT_FOR_CODE: [&str; 12] = [
     "upgrade",
 ];
 
+/// Whether code may set the header with this name in small letters. Frameworks set some of the
+/// others, and it does no harm to leave those out.
+pub fn is_for_code(header: &str) -> bool {
+    !NOT_FOR_CODE.contains(&header)
+}
+
 impl Request {
     pub fn encode(&self) -> Vec<u8> {
         encode(self)
@@ -94,7 +100,7 @@ impl TryFrom<Vec<(String, String)>> for Headers {
             if !is_plain_name(name) {
                 return Err(BadHeaders::Name);
             }
-            if NOT_FOR_CODE.contains(&&**name) {
+            if !is_for_code(name) {
                 return Err(BadHeaders::NotForCode(name.clone()));
             }
             if !is_plain_value(value) {
