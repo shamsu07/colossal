@@ -84,6 +84,21 @@ test("events that come while a handler works wait until it is done, and none is 
   assert.deepEqual(world.lists.steps, ["handler done", "one begins", "one ends", "two begins", "two ends"]);
 });
 
+test("a message that comes back doesn't disturb the handler that sent it", async () => {
+  const world = await agentWith(
+    async (_, { send, state, sleep }) => {
+      send("gone", "hello");
+      await sleep("5 seconds");
+      state.list("steps").append("handler done");
+      return "reply";
+    },
+    (event, { state }) => state.list("steps").append(event.kind),
+  );
+  world.gone = ["gone"];
+  assert.equal((await world.message("")).result, "reply");
+  assert.deepEqual(world.lists.steps, ["handler done", "returned"]);
+});
+
 test("helpers that fail and messages that come back are events", async () => {
   const world = await agentWith(() => {}, keep);
   await world.turn({ message: { from: { agent: "b" }, failed: 3 } });

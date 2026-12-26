@@ -40,6 +40,7 @@ type Effect = { [kind in string]: Record<string, unknown> };
 interface Wait {
   kind: Kind;
   tag: string | number;
+  turn: number;
   at: number;
   end: object;
 }
@@ -63,6 +64,8 @@ export class World {
   /** What each step of a turn takes of its second, in microseconds. */
   ran = 5_000;
   answer: (call: Call) => Answer = () => ({ body: "ok" });
+  /** The ids of agents that aren't there. What the open turn sends them comes back. */
+  gone: string[] = [];
   /** Hears of all that is in `did`, before the turn goes on. */
   heard: (effect: Effect) => Promise<void> = async () => {};
   /** What a person says. */
@@ -70,6 +73,8 @@ export class World {
   waits: Wait[] = [];
   readonly #start: Uint8Array;
   #turns = 0;
+  /** Messages of the open turn that came back. */
+  #returned: object[] = [];
 
   constructor(start: Uint8Array) {
     this.#start = start;
@@ -82,7 +87,7 @@ export class World {
 
   /** Lets time pass until something ends that an earlier turn waits for, and runs the turn that begins with it. */
   next(): Promise<Turn> {
-    const event = this.#pass();
+    const event = this.#pass(this.waits);
     assert(event, "nothing is left to wait for");
     return this.turn(event);
   }
@@ -114,7 +119,8 @@ export class World {
       if (status === "failed") return this.#end({ values, lists }, { reason, log, steps: saved.length });
       for (const effect of effects) await this.#do(effect);
       if (status === "done") return this.#end(this, { result, log, steps: saved.length });
-      event = this.#pass();
+      // What an earlier turn asked for ends in a later one, never in this one.
+      event = this.#returned.shift() ?? this.#pass(this.waits.filter((wait) => wait.turn === turn.number));
     }
   }
 
@@ -127,8 +133,9 @@ export class World {
     return turn;
   }
 
-  #pass(): object | undefined {
-    const [wait] = this.waits.toSorted((one, other) => one.at - other.at);
+  /** Lets time pass until the first of these waits ends. */
+  #pass(waits: Wait[]): object | undefined {
+    const [wait] = waits.toSorted((one, other) => one.at - other.at);
     if (!wait) return undefined;
     this.waits.splice(this.waits.indexOf(wait), 1);
     this.now = Math.max(this.now, wait.at);
@@ -152,7 +159,8 @@ export class World {
     } else if (kind === "receive") {
       const message = this.inbox.shift();
       this.#wait(kind, what.tag, ...(message ? ([this.now, message] as [number, object]) : late(what.deadline)));
-    } else {
+    } else if (kind === "send" && this.gone.includes(what.to)) this.#returned.push({ returned: { to: what.to } });
+    else {
       this.did.push(effect);
       await this.heard(effect);
     }
@@ -170,7 +178,7 @@ export class World {
   #wait(kind: Kind, tag: string | number, at: number, end: object) {
     const isOpen = this.waits.some((wait) => wait.kind === kind && wait.tag === tag);
     assert(!isOpen, `two waits have the tag ${tag}`);
-    this.waits.push({ kind, tag, at, end });
+    this.waits.push({ kind, tag, turn: this.#turns, at, end });
   }
 
   #cancel(what: Record<string, string | number>) {

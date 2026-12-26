@@ -13,8 +13,7 @@ export type When = Duration | Date;
 function milliseconds(duration: Duration): number {
   if (typeof duration === "number") return duration;
   const [, count, unit] = /^(\S+) (\w+?)s?$/.exec(duration) ?? [];
-  const length = Object.hasOwn(units, unit ?? "") ? units[unit as Unit] : Number.NaN;
-  const all = Number(count) * length;
+  const all = Number(count) * units[unit as Unit];
   if (Number.isNaN(all)) throw new RangeError(`"${duration}" is no time. Write it as in "3 days" or "90 seconds".`);
   return all;
 }
