@@ -63,6 +63,8 @@ export class World {
   /** What each step of a turn takes of its second, in microseconds. */
   ran = 5_000;
   answer: (call: Call) => Answer = () => ({ body: "ok" });
+  /** Hears of all that is in `did`, before the turn goes on. */
+  heard: (effect: Effect) => Promise<void> = async () => {};
   /** What a person says. */
   person: (question: unknown) => Answer = () => ({ body: "yes" });
   waits: Wait[] = [];
@@ -110,7 +112,7 @@ export class World {
       saved.push({ input, time: this.now, outcome: text });
       const { status, result, reason, effects } = JSON.parse(text);
       if (status === "failed") return this.#end({ values, lists }, { reason, log, steps: saved.length });
-      for (const effect of effects) this.#do(effect);
+      for (const effect of effects) await this.#do(effect);
       if (status === "done") return this.#end(this, { result, log, steps: saved.length });
       event = this.#pass();
     }
@@ -133,7 +135,7 @@ export class World {
     return { [wait.kind]: { tag: wait.tag, ...wait.end } };
   }
 
-  #do(effect: Effect) {
+  async #do(effect: Effect) {
     // biome-ignore lint/suspicious/noExplicitAny: the engine's README has the parts of each effect
     const [[kind, what]] = Object.entries(effect) as [[string, any]];
     if (kind === "set") this.values[what.name] = what.value;
@@ -150,7 +152,10 @@ export class World {
     } else if (kind === "receive") {
       const message = this.inbox.shift();
       this.#wait(kind, what.tag, ...(message ? ([this.now, message] as [number, object]) : late(what.deadline)));
-    } else this.did.push(effect);
+    } else {
+      this.did.push(effect);
+      await this.heard(effect);
+    }
   }
 
   /** When and how a wait ends that gets this answer. */
