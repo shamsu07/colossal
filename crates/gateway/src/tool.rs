@@ -38,6 +38,16 @@ pub struct Key(String);
 #[error("a key has 8 to 4096 plain characters without spaces")]
 pub struct BadKey;
 
+const PLACE_OF_KEY: &str = "tool:";
+
+/// The name of the tool whose key code asks for in a header's value: `NAME` in `tool:NAME` and in
+/// `Bearer tool:NAME`.
+pub fn tool_of_key(value: &str) -> Option<&str> {
+    let after_a_word = || Some(value.split_once(' ')?.1.trim_start());
+    let whole = value.strip_prefix(PLACE_OF_KEY);
+    whole.or_else(|| after_a_word()?.strip_prefix(PLACE_OF_KEY))
+}
+
 /// Takes a tool's key out of what comes back in parts.
 pub(crate) struct Scrubber<'a> {
     secret: Option<(&'a [u8], memmem::Finder<'a>)>,
@@ -48,7 +58,7 @@ pub(crate) struct Scrubber<'a> {
 
 impl Tool {
     fn placeholder(&self) -> String {
-        format!("tool:{}", self.name)
+        format!("{PLACE_OF_KEY}{}", self.name)
     }
 
     /// Puts the key where a request's header asks for it: as the whole value, or after a word such
@@ -166,6 +176,15 @@ mod tests {
             ("x-other", "tool:a", "tool:a"),
         ] {
             assert_eq!(tool.fill(name, value), filled);
+        }
+        for (value, name) in [
+            ("tool:a", Some("a")),
+            ("Bearer tool:a b", Some("a b")),
+            ("xtool:a", None),
+            ("Bearer sk-12345", None),
+            ("a word: tool:a", None),
+        ] {
+            assert_eq!(tool_of_key(value), name, "{value}");
         }
         assert!(!format!("{tool:?}").contains("sk-"));
     }

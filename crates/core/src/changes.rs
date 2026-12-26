@@ -5,6 +5,7 @@
 //! the bytes of agents and boundaries follow from their rows, and an agent's row among the tasks and
 //! the users of its programs from its head.
 
+use crate::toolbox::Found;
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
@@ -12,14 +13,15 @@ use std::ops::Range;
 
 use crate::agent::Agent;
 use crate::apply::Applied;
-use crate::boundary::Boundary;
-use crate::ids::{AgentRef, Place, RecordNumber, Time};
-use crate::key::{Key, Part, Section};
+use crate::budget::Budget;
+use crate::ids::{AgentRef, BoundaryId, Place, RecordNumber, Time};
+use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::Fate;
 use crate::rows::{Row, Rows, merge, read, read_known};
 use crate::state;
 use crate::task::Task;
+use crate::tree;
 
 /// None deletes the row.
 pub(crate) type Written = BTreeMap<Key, Option<Row>>;
@@ -37,6 +39,8 @@ pub(crate) struct Changes<'a> {
     pub(crate) now: Time,
     /// See [`Applied`].
     pub(crate) look_again: bool,
+    /// All tools of the boundary that a call without a tool's name was made in.
+    pub(crate) tools: Option<(BoundaryId, Vec<Found>)>,
 }
 
 /// Whether there may be more to do after one go.
@@ -69,6 +73,7 @@ impl<'a> Changes<'a> {
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
             look_again: false,
+            tools: None,
         };
         if clock != Some(changes.now) {
             changes.write(Key::Clock, changes.now)?;
@@ -128,9 +133,8 @@ impl<'a> Changes<'a> {
         change: impl FnOnce(&mut Agent),
     ) -> io::Result<()> {
         let mut head = state::agent(self, agent)?;
-        let (was_ready, programs) = (head.is_ready(), head.programs());
+        let was_ready = head.is_ready();
         change(&mut head);
-        self.count_users(head.boundary, programs, head.programs())?;
         let task = Key::Task(Task::Step(agent));
         if head.is_ready() {
             self.write(task, ())?;
@@ -189,23 +193,25 @@ impl<'a> Changes<'a> {
             if growth.added == growth.removed {
                 continue;
             }
-            let boundary = match place {
-                Place::Boundary(boundary) => boundary,
-                Place::Agent(agent) => {
-                    self.update(Key::Agent(agent, Part::Head), |agent: &mut Agent| {
-                        agent.bytes = growth.on(agent.bytes);
-                    })?;
-                    state::agent(self, agent)?.boundary
-                }
-            };
-            for (level, _) in state::levels(self, boundary)? {
-                self.update(
-                    Key::Boundary(level, Section::Head),
-                    |boundary: &mut Boundary| {
-                        boundary.bytes = growth.on(boundary.bytes);
-                    },
-                )?;
+            if let Place::Agent(_) = place {
+                self.update(place.head(), |agent: &mut Agent| {
+                    agent.bytes = growth.on(agent.bytes);
+                })?;
             }
+            self.update_budgets(place, |budget| budget.bytes = growth.on(budget.bytes))?;
+        }
+        Ok(())
+    }
+
+    /// Changes the budgets of `place` and of everything around it.
+    pub(crate) fn update_budgets(
+        &mut self,
+        place: Place,
+        change: impl Fn(&mut Budget),
+    ) -> io::Result<()> {
+        for (level, mut head) in tree::levels(self, place)? {
+            change(head.budget_mut());
+            self.write(level.head(), head)?;
         }
         Ok(())
     }

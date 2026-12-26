@@ -10,21 +10,25 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::{AgentRef, Key, Part, RecordNumber, Row, Rows, Task, tasks};
+use crate::{AgentRef, Key, Next, Part, RecordNumber, Result, Row, Rows, Task, tasks};
 
 mod history;
 mod invariants;
+mod people;
 mod programs;
 mod provider;
 mod requests;
 pub mod scripts;
 mod stranger;
+mod tools;
 mod tree;
 
 pub use history::{History, check_named_state};
-pub use invariants::{check, levels};
+pub use invariants::check;
+pub use people::{check_right_of, is_allowed, people, who_may};
 pub use provider::{Deed, Entry, Provider};
-pub use stranger::{Dice, NAMES, about, stranger};
+pub use stranger::{Dice, NAMES, about, any_setup, stranger};
+pub use tree::{crowded, levels};
 
 /// All rows, in memory.
 pub type State = BTreeMap<Key, Row>;
@@ -33,6 +37,15 @@ pub fn hash(it: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     it.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The next step of an agent that has something to do.
+pub fn expect_step<T>(next: Result<Next<T>>) -> T {
+    match next.unwrap() {
+        Next::Step(step) => step,
+        Next::Nothing => panic!("the agent has nothing to do"),
+        Next::Outdated(turn, _) => panic!("the version of {turn:?} is gone"),
+    }
 }
 
 /// Compares every row by its key, and what scans find of each agent and among the tasks.

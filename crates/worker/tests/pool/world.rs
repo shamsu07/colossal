@@ -7,18 +7,18 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Digest, Micros, Seed, Time};
+use colossal_core::{BoundaryId, Digest, Effect, Micros, Seed, Time};
 use colossal_loader::Code;
 use colossal_worker::{
-    Compiled, Done, End, Input, Job, Limits, Pool, Probe, Ran, Setup, Start, Task, Ticket, Turn,
-    compile, digest,
+    Asked, Compiled, Done, End, Input, Job, Limits, Pool, Probe, Ran, Setup, Start, Tag, Task,
+    Ticket, Turn, Wait, compile, digest,
 };
 use rustix::event::{Timespec, poll};
 use sha2::{Digest as _, Sha256};
 
 /// What the engine answers to "c" when it is asked first, and what a turn goes on with.
-pub(crate) const FIRST: &str = r#"{"status":"open","effects":[{"cancel":{"tag":1}}]}"#;
-pub(crate) const SECOND: &str = r#"{"status":"open","effects":[{"cancel":{"tag":2}}]}"#;
+pub(crate) const FIRST: &str = r#"{"status":"open","effects":[{"cancel":{"ask":1}}]}"#;
+pub(crate) const SECOND: &str = r#"{"status":"open","effects":[{"cancel":{"ask":2}}]}"#;
 
 pub(crate) const PROGRAM: &str = env!("CARGO_BIN_EXE_worker");
 
@@ -139,6 +139,17 @@ impl World {
     /// Runs one step of a boundary's agent that begins from the blank start.
     pub(crate) fn step(&mut self, boundary: u64, task: Task) -> Done {
         self.run(job(boundary, &self.blank.clone(), task))
+    }
+}
+
+/// The number in what the engine of these tests asks for.
+pub(crate) fn tag(asked: &Asked) -> u64 {
+    let Asked::Effect(Effect::Cancel { tag }) = asked else {
+        panic!("{asked:?}");
+    };
+    match Wait::of(tag) {
+        Some(Wait::Ask(Tag::Number(tag))) => tag,
+        other => panic!("{other:?}"),
     }
 }
 

@@ -19,6 +19,9 @@ use crate::{Call, Headers, Key, Meter, Method, Network, Patience, Request, Secre
 /// The key of [`call_to`]'s tool.
 pub const KEY: &str = "sk-12345678";
 
+/// Longer than anything takes that a test waits for, even on a busy machine.
+pub const LONG: Duration = Duration::from_secs(20);
+
 /// What becomes of a connection after an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
@@ -107,7 +110,8 @@ fn read_request(stream: &TcpStream) -> Option<String> {
 }
 
 /// A `repeat` call to a tool that may be in a private network, whose key goes into
-/// `authorization`. The calls of one agent differ by their place.
+/// `authorization`. The calls of one agent differ by their place. A test about time gives its call
+/// less patience.
 pub fn call_to(server: &str, place: u16) -> Call {
     let name = CallName {
         agent: AgentRef {
@@ -143,9 +147,9 @@ pub fn call_to(server: &str, place: u16) -> Call {
         meter: Some(Meter::Each(Money(5))),
         deadline: Time(u64::MAX),
         patience: Patience {
-            connect: Duration::from_millis(500),
-            silence: Duration::from_millis(300),
-            whole: Duration::from_secs(10),
+            connect: LONG,
+            silence: LONG,
+            whole: 3 * LONG,
         },
     }
 }

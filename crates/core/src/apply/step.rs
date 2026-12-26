@@ -10,6 +10,7 @@ use crate::event::{Event, Queued, length};
 use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
+use crate::program::next_code;
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Row, Rows, walk_agent};
 use crate::state;
@@ -44,7 +45,8 @@ impl Changes<'_> {
         if !tree::is_running(self, head.boundary)? {
             return Err(Refusal::Stopped.into());
         }
-        if (step.turn, step.step) != head.next_step() || step.given.code != head.next_code() {
+        if (step.turn, step.step) != head.next_step() || step.given.code != next_code(self, &head)?
+        {
             return Err(Refusal::Stale.into());
         }
         let mut events = state::next_events(self, agent, &head)?;
@@ -68,6 +70,7 @@ impl Changes<'_> {
 
     fn take_in(&mut self, step: Step, events: &[(Part, Queued)]) -> Result<(), Halt> {
         let agent = step.agent;
+        let does_nothing = does_nothing(&step, events);
         let before = self.usage(Place::Agent(agent))?;
         self.begin_step(&step, events)?;
         let first = EffectId {
@@ -93,6 +96,9 @@ impl Changes<'_> {
                 }
                 self.carry_out(agent, first, effects)?;
                 self.finish_turn(agent, events, reply)?;
+                if !does_nothing {
+                    self.update_agent(agent, |agent| agent.failed = 0)?;
+                }
             }
             StepResult::Failed(error) => return Err(Halt::Failed(Reason::Threw(cut(error)))),
         }
@@ -228,6 +234,15 @@ impl Changes<'_> {
     }
 }
 
+/// Whether a turn only takes in what earlier ones left open. It is done even if the code fails whenever
+/// it has something to do, so it says nothing about that.
+fn does_nothing(step: &Step, events: &[(Part, Queued)]) -> bool {
+    let is_leftover = |(_, it): &(Part, Queued)| matches!(it.event, Event::Resolved { .. });
+    let asks_nothing =
+        matches!(&step.result, StepResult::Done { effects, .. } if effects.is_empty());
+    step.step.0 == 1 && asks_nothing && events.iter().all(is_leftover)
+}
+
 /// The checks that need no state.
 fn check(effects: &[Effect]) -> Result<(), Breach> {
     let bytes: u64 = effects.iter().map(Effect::bytes).sum();
@@ -253,6 +268,8 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             | Effect::MakeBoundary { .. }
             | Effect::DeleteBoundary { .. }
             | Effect::Lock { .. }
+            | Effect::Hand { .. }
+            | Effect::TakeBack { .. }
             | Effect::End
             | Effect::EndHelper { .. } => (limits::VALUE, 0),
         };

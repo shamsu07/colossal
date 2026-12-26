@@ -31,10 +31,18 @@ pub enum Key {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     Head,
-    Program(CodeVersion),
-    /// What a program was made of.
+    Program(Name),
+    /// Of any of its programs.
+    Version(CodeVersion),
+    /// What a version was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// A tool of the boundary around this one.
+    Handed(Name),
+    /// Someone who is at home here.
+    Person(RecordNumber),
+    /// When someone above looked in.
+    Look(Caller),
     /// What people call a boundary that they made in this one.
     Boundary(Name),
     /// An agent or boundary that has this one as the nearest around it.
@@ -95,15 +103,18 @@ impl Key {
         match self {
             Self::Clock
             | Self::HashKey
-            | Self::Boundary(_, Section::Head | Section::Member(_))
+            | Self::Boundary(_, Section::Head | Section::Look(_) | Section::Member(_))
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
             Self::Boundary(
                 boundary,
                 Section::Program(_)
+                | Section::Version(_)
                 | Section::Text(_)
                 | Section::Tool(_)
+                | Section::Handed(_)
+                | Section::Person(_)
                 | Section::Boundary(_)
                 | Section::Door(..),
             ) => Some(Place::Boundary(*boundary)),
@@ -122,19 +133,35 @@ impl Key {
             | Self::Boundary(
                 _,
                 Section::Head
-                | Section::Program(_)
+                | Section::Version(_)
                 | Section::Text(_)
+                | Section::Person(_)
+                | Section::Look(_)
                 | Section::Member(_)
                 | Section::Door(..),
             ) => 0,
-            Self::Boundary(_, Section::Tool(name) | Section::Boundary(name)) => {
-                length(name.0.as_bytes())
-            }
+            Self::Boundary(
+                _,
+                Section::Program(name)
+                | Section::Tool(name)
+                | Section::Handed(name)
+                | Section::Boundary(name),
+            ) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };
         match row.bytes() {
             0 => 0,
             content => name + content,
+        }
+    }
+}
+
+impl Place {
+    /// The row that says it is there.
+    pub(crate) fn head(self) -> Key {
+        match self {
+            Self::Boundary(id) => Key::Boundary(id, Section::Head),
+            Self::Agent(agent) => Key::Agent(agent, Part::Head),
         }
     }
 }

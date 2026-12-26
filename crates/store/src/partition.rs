@@ -56,7 +56,7 @@ impl Partition {
             Task::Step(agent) => agent,
             Task::Claim(attempt) | Task::Send(attempt) | Task::Stop(attempt) => &attempt.call.agent,
             Task::Wake(_, due) => match due {
-                Due::Forget(..) | Due::Clear(..) => return Self::SHARED,
+                Due::Forget(..) | Due::DropVersion(..) | Due::Clear(..) => return Self::SHARED,
                 Due::Deadline(agent, _)
                 | Due::Deliver(agent, _)
                 | Due::Trim(agent, _)
@@ -75,7 +75,7 @@ impl Partition {
         let agent = match record {
             Record::Outside { command, .. } => return Self::of_command(command),
             Record::Tick => return Self::SHARED,
-            Record::Hold { agent, .. } => agent.id,
+            Record::Stuck { agent, .. } => agent.id,
             Record::Step(step) => step.agent.id,
             Record::Claim { attempt, .. } | Record::Settle { attempt, .. } => attempt.call.agent.id,
         };
@@ -87,10 +87,15 @@ impl Partition {
             Command::Begin { .. }
             | Command::MakeBoundary { .. }
             | Command::Boundary { .. }
-            | Command::AddProgram { .. }
+            | Command::PutProgram { .. }
+            | Command::UseVersion { .. }
+            | Command::TakeProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }
+            | Command::AddPerson { .. }
+            | Command::RemovePerson { .. }
+            | Command::Look { .. }
             // These go by a name, and the key that makes it an id is among the shared rows.
             | Command::MakeAgent { .. }
             | Command::Message { .. } => return Self::SHARED,

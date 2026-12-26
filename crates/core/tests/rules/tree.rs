@@ -2,8 +2,8 @@
 
 use colossal_core::{
     AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
-    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Reason, Record, RecordNumber, Refusal,
-    Reply, Section, Sending, StepResult, Task, Within, limits, reply,
+    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Next, Reason, Record, RecordNumber,
+    Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
@@ -41,7 +41,7 @@ impl World {
         BoundaryId::made_by(RecordNumber(self.records), place)
     }
 
-    fn why_failed(&self, id: u64) -> &Reason {
+    pub(crate) fn why_failed(&self, id: u64) -> &Reason {
         &self.failure(id, self.by_id(id).turn.0).unwrap().reason
     }
 }
@@ -55,7 +55,7 @@ pub(crate) fn boundary(parent: BoundaryId, name: &str) -> Command {
 }
 
 /// An effect that makes a boundary right inside its maker.
-fn own_boundary(name: &str) -> Effect {
+pub(crate) fn own_boundary(name: &str) -> Effect {
     Effect::MakeBoundary {
         name: name.into(),
         within: Within::Itself,
@@ -64,7 +64,7 @@ fn own_boundary(name: &str) -> Effect {
 }
 
 /// Puts a helper into a boundary that its maker made.
-fn inside(name: &str, effect: Effect) -> Effect {
+pub(crate) fn inside(name: &str, effect: Effect) -> Effect {
     let within = Within::Boundary(name.into());
     match effect {
         Effect::Make { new, .. } => Effect::Make { within, new },
@@ -174,12 +174,12 @@ fn nothing_moves_in_a_boundary_that_is_paused() {
     assert_eq!(twice, Err(Refusal::WrongState));
     let refused = stopped.apply(Record::Step(step.clone()));
     assert_eq!(refused, Err(Refusal::Stopped));
-    assert_eq!(stopped.run(stopped.agent(1)), None);
+    assert_eq!(stopped.run(stopped.agent(1)), Next::Nothing);
     stopped
         .change_boundary(TOP, BoundaryChange::Resume)
         .unwrap();
     assert!(stopped.look_again);
-    assert!(stopped.run(stopped.agent(1)).is_some());
+    assert!(matches!(stopped.run(stopped.agent(1)), Next::Step(_)));
 
     // A call that is on its way comes back, and its next attempt waits.
     world.apply_unchecked(Record::Step(once));
@@ -262,7 +262,7 @@ fn a_deleted_boundary_leaves_nothing_behind() {
         world.command(make(9, inner, "hi")),
         Err(Refusal::NoBoundary)
     );
-    assert_eq!(world.run(world.agent(11)), None);
+    assert_eq!(world.run(world.agent(11)), Next::Nothing);
     // The task that drops a reply is there for an hour.
     for wait in [Millis(0), limits::REQUEST] {
         world.passes(wait);
@@ -334,7 +334,7 @@ fn a_deleted_boundary_s_calls_are_paid_at_the_worst_if_nobody_knows() {
             .contains_key(&Key::Boundary(ROOM, Section::Head))
     );
     // The lost one costs 5 at the worst.
-    let day = world.boundary(HOME).spending[0];
+    let day = world.boundary(HOME).budget.spending[0];
     assert_eq!((day.spent, day.held), (Money(5 + 3), Money(0)));
 }
 

@@ -1,8 +1,10 @@
 //! Messages between agents and from outside, by 3.1 and 3.6 of the design.
 
+use std::iter;
+
 use colossal_core::{
-    AgentChange, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason, Refusal,
-    Request, limits,
+    AgentChange, Body, Breach, Caller, Effect, Event, Limits, Part, Place, Reason, Recipient,
+    Record, Refusal, Request, limits,
 };
 
 use crate::by_hand::one_agent;
@@ -11,9 +13,9 @@ use crate::world::World;
 
 const MB: usize = 1 << 20;
 
-pub(crate) fn from(caller: u64, world: &World, nonce: u64) -> Request {
+pub(crate) fn from(caller: Caller, world: &World, nonce: u64) -> Request {
     Request {
-        caller: Caller(caller),
+        caller,
         ..request(world, nonce)
     }
 }
@@ -21,22 +23,23 @@ pub(crate) fn from(caller: u64, world: &World, nonce: u64) -> Request {
 #[test]
 fn one_sender_fills_only_its_share_of_an_inbox() {
     let mut world = one_agent(Limits::NONE);
+    let (one, other) = (world.add_person(), world.add_person());
     // The world checks everything after each record, so a few large messages have to do.
     let differs = |request: Request| {
         // Texts differ, so that the bench can tell the messages apart.
         let mut text = request.id.nonce.to_be_bytes().to_vec();
-        text.push(u8::try_from(request.caller.0).unwrap());
+        text.push(u8::from(request.caller == one));
         text.resize(MB, b'x');
         message(request, text)
     };
     for nonce in 0..4 {
-        let request = from(7, &world, nonce);
+        let request = from(one, &world, nonce);
         world.apply(differs(request)).unwrap();
     }
-    let request = from(7, &world, 4);
-    let full = Err(Refusal::NoRoom(Level::Agent));
+    let request = from(one, &world, 4);
+    let full = Err(Refusal::NoRoom(Place::Agent(world.agent(1))));
     assert_eq!(world.apply(differs(request)), full);
-    let request = from(8, &world, 4);
+    let request = from(other, &world, 4);
     world.apply(differs(request)).unwrap();
 }
 
@@ -53,23 +56,26 @@ fn a_message_from_outside_is_only_so_long() {
 fn an_inbox_takes_so_many_messages_and_so_many_from_one_sender() {
     let mut world = one_agent(Limits::NONE);
     let share = u64::from(limits::INBOX / limits::SHARES);
-    // The first message came from caller 1.
-    for (caller, nonces) in [(1, 1..share), (2, 0..share), (3, 0..share), (4, 0..share)] {
+    let mut people: Vec<_> = (1..=limits::SHARES).map(|_| world.add_person()).collect();
+    let last = people.pop().unwrap();
+    // The first message came from the first person.
+    let first = (Caller::FIRST, 1..share);
+    for (caller, nonces) in iter::once(first).chain(people.iter().map(|it| (*it, 0..share))) {
         for nonce in nonces {
             world.apply_unchecked(message(from(caller, &world, nonce + 10), vec![]));
         }
-        if caller < 4 {
+        if Some(&caller) != people.last() {
             let more = message(from(caller, &world, 9), vec![]);
             assert_eq!(
                 world.try_unchecked(more),
-                Err(Refusal::NoRoom(Level::Agent))
+                Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
             );
         }
     }
-    let other = message(from(5, &world, 0), vec![]);
+    let other = message(from(last, &world, 0), vec![]);
     assert_eq!(
         world.try_unchecked(other),
-        Err(Refusal::NoRoom(Level::Agent))
+        Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
     );
 }
 
@@ -78,13 +84,17 @@ fn all_senders_together_fill_an_inbox_only_so_far() {
     let mut world = one_agent(Limits::NONE);
     world.finishes(1, vec![]);
     let large = |request| message(request, vec![b'x'; MB]);
-    for caller in 1..=limits::INBOX_BYTES / u64::try_from(MB).unwrap() {
+    let mut people: Vec<_> = (0..=limits::INBOX_BYTES / u64::try_from(MB).unwrap())
+        .map(|_| world.add_person())
+        .collect();
+    let last = people.pop().unwrap();
+    for caller in people {
         world.apply_unchecked(large(from(caller, &world, 50)));
     }
-    let more = large(from(99, &world, 1));
+    let more = large(from(last, &world, 1));
     assert_eq!(
         world.try_unchecked(more),
-        Err(Refusal::NoRoom(Level::Agent))
+        Err(Refusal::NoRoom(Place::Agent(world.agent(1))))
     );
 }
 
@@ -93,7 +103,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     world.finishes(2, vec![]);
     let large = |text: &str| Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: format!("{text}{}", "x".repeat(900_000)).into_bytes(),
     };
     world.finishes(
@@ -106,7 +116,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     );
     // Four fit into the share of a sender. This one would too, but must not overtake the fifth.
     let small = Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: b"f".to_vec(),
     };
     let mut world = world.with_message(1, "more");
@@ -131,27 +141,66 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     assert_eq!(world.by_id(1).bytes, 0);
 }
 
+/// There may never be room, so waiting must cost next to nothing.
+#[test]
+fn a_message_that_waits_for_long_is_tried_once_a_minute() {
+    let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    let second = world.agent(2);
+    let full = Limits {
+        bytes: world.by_id(2).budget.bytes,
+        ..Limits::NONE
+    };
+    world.change(second, AgentChange::Limit(full)).unwrap();
+    let send = Effect::Send {
+        to: Recipient::Agent(second.id),
+        text: b"are you there?".to_vec(),
+    };
+    world.finishes(1, vec![send]);
+    let mut tries = 0;
+    let end = world.time.after(limits::REQUEST);
+    while let Some(time) = world.next_due().filter(|time| *time < end) {
+        world.time = time;
+        world.apply(Record::Tick).unwrap();
+        tries += 1;
+    }
+    assert!((60..75).contains(&tries), "{tries}");
+    let lift = AgentChange::Limit(Limits::NONE);
+    world.change(second, lift).unwrap();
+    world.passes(limits::NO_ROOM_LONG);
+    assert_eq!(world.input(2).events.len(), 2);
+}
+
 #[test]
 fn a_message_that_waits_for_an_agent_that_ends_comes_back() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     let large = |first: u8| Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: [vec![first], vec![b'x'; MB - 1]].concat(),
     };
     world.finishes(1, (0..5).map(large).collect());
     let agent = world.agent(2);
     world.change(agent, AgentChange::End).unwrap();
     world.passes(limits::NO_ROOM);
-    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
+    assert_eq!(
+        world.input(1).events,
+        [Event::Returned {
+            to: Recipient::Agent(id(2))
+        }]
+    );
     world.finishes(1, vec![large(5)]);
-    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
+    assert_eq!(
+        world.input(1).events,
+        [Event::Returned {
+            to: Recipient::Agent(id(2))
+        }]
+    );
 }
 
 #[test]
 fn a_message_sets_off_a_thousand_others_at_most() {
     let mut world = one_agent(Limits::NONE);
     let on = || Effect::Send {
-        to: id(1),
+        to: Recipient::Agent(id(1)),
         text: b"on".to_vec(),
     };
     for _ in 0..limits::CHAIN {

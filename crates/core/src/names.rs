@@ -14,8 +14,9 @@ use crate::boundary::{Boundary, Prefix};
 use crate::ids::{AgentId, AgentRef, BoundaryId, Name, Place, RecordNumber};
 use crate::key::{Key, Part, Section};
 use crate::limits;
-use crate::rows::{Rows, read, read_known};
+use crate::rows::{Rows, damaged, read, read_known};
 use crate::state;
+use crate::tree;
 
 /// Drawn at random by whoever begins, and never changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,7 +67,6 @@ impl HashKey {
             Place::Agent(agent) => {
                 hasher.update([1]);
                 hasher.update(agent.id.0.to_be_bytes());
-                hasher.update(agent.birth.0.to_be_bytes());
             }
         }
         hasher.update(name.0.as_bytes());
@@ -104,11 +104,9 @@ pub(crate) fn resident(
     name: &Name,
 ) -> io::Result<Resident> {
     let id = HashKey::of(rows)?.agent(boundary, prefix, name);
-    let birth: Option<RecordNumber> = read(rows, &Key::Address(id))?;
-    let Some(birth) = birth else {
+    let Some(agent) = find_address(rows, id)? else {
         return Ok(Resident::Nobody(id));
     };
-    let agent = AgentRef { id, birth };
     let head = state::agent(rows, agent)?;
     if head.maker.is_none() && head.boundary == boundary && head.name == *name {
         return Ok(Resident::TheAgent(agent));
@@ -143,11 +141,34 @@ pub fn find_boundary(
     )
 }
 
+/// The name of a place behind those of everything around it, from the outside in, or None if it is
+/// gone. The outermost boundary has no name.
+pub fn path(rows: &dyn Rows, place: Place) -> io::Result<Option<Vec<Name>>> {
+    if rows.get(&place.head())?.is_none() {
+        return Ok(None);
+    }
+    let levels = tree::levels(rows, place)?;
+    let names = levels.iter().rev().map(|(_, head)| head.name().clone());
+    Ok(Some(names.skip(1).collect()))
+}
+
+/// The living agent with this address.
+pub(crate) fn find_address(rows: &dyn Rows, id: AgentId) -> io::Result<Option<AgentRef>> {
+    let birth: Option<RecordNumber> = read(rows, &Key::Address(id))?;
+    Ok(birth.map(|birth| AgentRef { id, birth }))
+}
+
 /// What an agent made with this name and hasn't ended.
-pub(crate) fn find_helper(
-    rows: &dyn Rows,
-    maker: AgentRef,
-    name: &Name,
-) -> io::Result<Option<AgentRef>> {
+pub fn find_helper(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<Option<AgentRef>> {
     read(rows, &Key::Agent(maker, Part::Helper(name.clone())))
+}
+
+/// An id for a new helper with this name. Its maker can't do anything about ids that are taken.
+pub(crate) fn free_id(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
+    for id in HashKey::of(rows)?.helper(maker, name) {
+        if rows.get(&Key::Address(id))?.is_none() {
+            return Ok(id);
+        }
+    }
+    Err(damaged("a family without a free id"))
 }

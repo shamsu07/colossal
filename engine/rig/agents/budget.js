@@ -23,9 +23,9 @@ async function ask(messages, more) {
 }
 
 agent(async ({ question }, { limits }) => {
-  const began = limits.left().cents;
+  const began = limits.left().money;
   const messages = [{ role: "user", content: question }];
-  while (limits.left().cents > began - 1_500) {
+  while (limits.left().money > began - 15e9) {
     const content = await ask(messages, { tools: offered });
     messages.push({ role: "assistant", content });
     const uses = content.filter(({ type }) => type === "tool_use");
@@ -37,6 +37,6 @@ agent(async ({ question }, { limits }) => {
     }));
     messages.push({ role: "user", content: await Promise.all(results) });
   }
-  const [last] = await ask([...messages, { role: "user", content: `Sum up. We began with ${began} cents.` }]);
+  const [last] = await ask([...messages, { role: "user", content: `Sum up. We began with $${began / 1e9}.` }]);
   return last.text;
 });

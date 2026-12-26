@@ -10,6 +10,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::event::length;
+
 /// The longest address, in bytes. Most servers take no longer one.
 const LENGTH: usize = 8 << 10;
 
@@ -76,6 +78,10 @@ impl Address {
             rest.is_empty() || rest.starts_with('/') || self.path.ends_with('/')
         });
         is_same_server && is_below
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        length(self.to_string().as_bytes())
     }
 }
 

@@ -9,3 +9,4 @@ import "./state.test.js";
 import "./text.test.js";
 import "./timers.test.js";
 import "./url.test.js";
+import "./waits.test.js";

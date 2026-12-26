@@ -5,12 +5,13 @@ use std::io;
 use crate::agent::{Agent, Failure, Held, Reason, Stage};
 use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
-use crate::event::{Body, Outgoing, Queued};
+use crate::event::{Body, Outgoing, Queued, Recipient};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
+use crate::program::is_outdated;
 use crate::receipt::Fate;
-use crate::record::HoldCause;
+use crate::record::StuckCause;
 use crate::rows::Rows;
 use crate::state;
 use crate::task::{Due, Task};
@@ -35,8 +36,7 @@ impl Changes<'_> {
             let steps = (1..open.step.0).map(|step| Part::Step(head.turn, StepNumber(step)));
             self.delete_unread(steps.map(|part| Key::Agent(agent, part)), open.saved);
         }
-        self.close_turn(agent)?;
-        Ok(self.update_agent(agent, |agent| agent.failed = 0)?)
+        Ok(self.close_turn(agent)?)
     }
 
     /// The step that had these events failed, and with it its turn.
@@ -93,7 +93,7 @@ impl Changes<'_> {
         self.update_agent(agent, |agent| agent.turn = turn)?;
         let fate = match reason {
             Reason::Ended => Fate::PutAside,
-            Reason::Threw(_) | Reason::Broke(_) => Fate::Failed(agent, turn),
+            Reason::Threw(_) | Reason::Broke(_) | Reason::Outdated => Fate::Failed(agent, turn),
         };
         self.settle_requests(&requests, fate)?;
         let events = events.into_iter().map(|(_, it)| it.event).collect();
@@ -106,8 +106,10 @@ impl Changes<'_> {
             return Ok(());
         };
         let word = Outgoing {
+            sent: self.now,
             turn,
             chain: chain.saturating_add(1),
+            to: Recipient::Agent(maker.id),
             body: Body::HelperFailed(turn),
         };
         self.post(agent, maker, word)
@@ -137,19 +139,26 @@ impl Changes<'_> {
         self.delete(&Key::Agent(agent, Part::Failure(turn)))
     }
 
-    /// The step that comes next can't be run.
+    /// The step that comes next can't be run, and what is done about it follows from the cause.
     pub(super) fn stop_at(
         &mut self,
         agent: AgentRef,
         step: (TurnNumber, StepNumber),
-        cause: HoldCause,
+        cause: StuckCause,
     ) -> Result<()> {
-        if state::living(self, agent)?.next_step() != step {
+        let head = state::living(self, agent)?;
+        if head.next_step() != step {
             return Err(Refusal::Stale.into());
         }
         let held = match cause {
-            HoldCause::Crashed => Held::Crashed,
-            HoldCause::Diverged => Held::Diverged,
+            StuckCause::Crashed => Held::Crashed,
+            StuckCause::Diverged => Held::Diverged,
+            StuckCause::Outdated => {
+                if !is_outdated(self, &head)? {
+                    return Err(Refusal::Stale.into());
+                }
+                return Ok(self.put_aside(agent, step.0, Vec::new(), Reason::Outdated)?);
+            }
         };
         self.hold(agent, held)
     }

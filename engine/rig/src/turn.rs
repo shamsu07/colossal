@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::program::{Engine, Input, Output, Program, Start, State};
-use crate::protocol::{Event, Outcome, Status};
+use crate::protocol::{Beginning, Event, Outcome, Status};
 use crate::world::World;
 
 /// More events than this mean a turn that never ends.
@@ -70,13 +70,15 @@ impl std::error::Error for Difference {}
 
 /// What every program of a turn begins from.
 #[derive(Clone, Copy)]
-pub(crate) struct Beginning<'a> {
+pub(crate) struct Origin<'a> {
     pub(crate) engine: &'a Engine,
     pub(crate) start: &'a Start,
     pub(crate) state: &'a State,
+    /// What the engine is told of the state.
+    pub(crate) told: &'a Beginning,
 }
 
-impl Beginning<'_> {
+impl Origin<'_> {
     pub(crate) fn program(self) -> Result<Program> {
         self.engine.run(self.start, self.state.clone())
     }
@@ -84,21 +86,21 @@ impl Beginning<'_> {
 
 /// Runs a turn to its end.
 pub(crate) fn run(
-    beginning: Beginning<'_>,
+    origin: Origin<'_>,
     message: Event,
     world: &mut World,
     waiting: Waiting,
 ) -> Result<Turn> {
-    let mut program = beginning.program()?;
+    let mut program = origin.program()?;
     let mut saved: Vec<Saved> = Vec::new();
     let mut event = message;
     let mut most_open = 0;
     loop {
         if waiting == Waiting::ThrownAway && !saved.is_empty() {
-            program = beginning.program()?;
+            program = origin.program()?;
             run_again(&mut program, &saved)?.map_or(Ok(()), Err)?;
         }
-        let input = world.input(&event)?;
+        let input = world.input(saved.is_empty().then_some(origin.told), &event)?;
         let output = program.step(&input)?;
         let outcome: Outcome = serde_json::from_str(&output.outcome)?;
         saved.push(Saved { input, output });
@@ -110,7 +112,7 @@ pub(crate) fn run(
                 memory: Sha256::digest(program.memory()).into(),
             });
         }
-        world.take(&outcome.effects)?;
+        world.take(outcome.effects)?;
         most_open = most_open.max(world.open());
         event = world.next().ok_or("the turn waits for nothing")?;
         if saved.len() == MOST_EVENTS {

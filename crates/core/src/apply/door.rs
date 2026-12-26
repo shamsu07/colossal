@@ -2,6 +2,7 @@
 
 use std::io;
 
+use crate::agent::Deed;
 use crate::boundary::Boundary;
 use crate::changes::{Changes, Rest};
 use crate::error::Breach;
@@ -64,7 +65,7 @@ impl Changes<'_> {
         within: &Within,
         door: &OwnDoor,
         lock: Lock,
-    ) -> Result<(), Halt> {
+    ) -> Result<Deed, Halt> {
         let (_, at) = self.within(agent, within)?;
         let door = match door {
             OwnDoor::Among => Door::Among,
@@ -76,7 +77,8 @@ impl Changes<'_> {
             OwnDoor::In(member) => Door::In(self.own_member(agent, member)?),
         };
         let turned = self.turn_lock(at, door, lock)?;
-        turned.map_err(|NotInside| Breach::NotInside.into())
+        turned.map_err(|NotInside| Breach::NotInside)?;
+        Ok(Deed::TurnedLock)
     }
 
     fn own_member(&self, agent: AgentRef, member: &Member) -> Result<Place, Halt> {
@@ -90,11 +92,7 @@ impl Changes<'_> {
     }
 
     fn is_directly_in(&self, member: Place, at: Place) -> io::Result<bool> {
-        let head = match member {
-            Place::Boundary(id) => Key::Boundary(id, Section::Head),
-            Place::Agent(agent) => Key::Agent(agent, Part::Head),
-        };
-        Ok(self.get(&head)?.is_some() && tree::around(self, member)? == Some(at))
+        Ok(self.get(&member.head())?.is_some() && tree::around(self, member)? == Some(at))
     }
 
     /// Deletes the first doors that a member which is going has in the place around it.

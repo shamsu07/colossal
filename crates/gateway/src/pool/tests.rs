@@ -5,7 +5,7 @@ use std::thread;
 use colossal_core::Money;
 
 use super::*;
-use crate::testing::call_to;
+use crate::testing::{LONG, call_to};
 use crate::wire;
 
 const OWNER: BoundaryId = BoundaryId(1);
@@ -20,6 +20,7 @@ struct Played {
 impl Played {
     fn new() -> Self {
         let (process, gateway) = Process::played();
+        gateway.set_read_timeout(Some(LONG)).unwrap();
         let mut pool = Pool::new(Setup {
             program: "/nowhere".into(),
             idle: Duration::from_mins(1),
@@ -56,7 +57,7 @@ impl Played {
     /// All news until the gateway is gone.
     fn until_ended(&mut self) -> Vec<News> {
         let mut news = Vec::new();
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         while news.last() != Some(&News::Ended(NAME)) {
             assert!(Instant::now() < end, "it doesn't end");
             thread::sleep(LOOK);
@@ -118,7 +119,9 @@ fn a_gateway_is_gone_only_once_all_that_it_said_was_heard() {
     let attempt = played.send(1);
     let process = &mut played.pool.gateways[0].process;
     process.kill();
+    let end = Instant::now() + LONG;
     while !process.has_ended() {
+        assert!(Instant::now() < end, "it doesn't end");
         thread::sleep(LOOK);
     }
     assert!(played.pool.pump().is_empty());

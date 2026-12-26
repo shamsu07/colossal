@@ -11,9 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 use std::{env, io, process, thread};
 
-use colossal_core::Effect;
-use colossal_worker::{Asked, Crash, Done, End, Job};
-use world::{World, job, ran, start, turn};
+use colossal_worker::{Crash, Done, End, Job};
+use world::{World, job, ran, start, tag, turn};
 
 #[path = "../pool/world.rs"]
 #[expect(dead_code, reason = "the tests of the pool use the rest")]
@@ -81,7 +80,7 @@ fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn answer(tag: usize) -> Vec<u8> {
-    let outcome = format!(r#"{{"status":"open","effects":[{{"cancel":{{"tag":{tag}}}}}]}}"#);
+    let outcome = format!(r#"{{"status":"open","effects":[{{"cancel":{{"ask":{tag}}}}}]}}"#);
     let len = u32::try_from(outcome.len()).unwrap().to_le_bytes();
     frame(
         RAN,
@@ -165,9 +164,9 @@ fn play_with(world: &World, boundary: u64, trick: u64) -> Job {
 }
 
 /// The number that a worker answered with.
-fn tag(done: Done) -> u64 {
+fn number(done: Done) -> u64 {
     match &ran(done).outcome.asked[..] {
-        [Asked::Effect(Effect::Cancel { tag })] => tag.0.parse().unwrap(),
+        [asked] => tag(asked),
         other => panic!("{other:?}"),
     }
 }
@@ -176,7 +175,7 @@ fn a_worker_never_works_for_another() {
     let mut world = taken();
     let mut count = |boundary| {
         let job = play_with(&world, boundary, COUNT);
-        tag(world.run(job))
+        number(world.run(job))
     };
     assert_eq!(
         [count(1), count(1), count(2), count(1), count(2)],
@@ -185,21 +184,21 @@ fn a_worker_never_works_for_another() {
 
     let mut other_start = play_with(&world, 1, COUNT);
     other_start.start = start(b"another program");
-    assert_eq!(tag(world.run(other_start)), 1);
+    assert_eq!(number(world.run(other_start)), 1);
 }
 
 fn an_idle_worker_gets_no_time() {
     let mut world = taken();
     world.run(play_with(&world, 1, BUSY_WHILE_IDLE));
     thread::sleep(Duration::from_millis(300));
-    let naps = tag(world.run(play_with(&world, 1, BUSY_WHILE_IDLE)));
+    let naps = number(world.run(play_with(&world, 1, BUSY_WHILE_IDLE)));
     assert!(naps < 50, "it took {naps} naps while it was idle");
 }
 
 fn an_old_answer_is_not_the_next_one() {
     let mut world = taken();
     for _ in 0..3 {
-        assert_eq!(tag(world.run(play_with(&world, 1, ANSWER_TWICE))), 1);
+        assert_eq!(number(world.run(play_with(&world, 1, ANSWER_TWICE))), 1);
     }
 }
 

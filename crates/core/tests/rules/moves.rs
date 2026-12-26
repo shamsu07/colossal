@@ -1,6 +1,6 @@
 //! What can happen next in a world, and what can go wrong.
 
-use colossal_core::testing::Deed;
+use colossal_core::testing::{Deed, crowded};
 use colossal_core::{
     AgentRef, Attempt, BoundaryId, CallName, CallState, Key, Life, Part, Row, Section, Sending,
     Stage, Task, WaitOn, tasks,
@@ -26,6 +26,8 @@ pub(crate) enum Move {
     /// Time goes on to the next thing that is due.
     Tick,
     Resume(AgentRef),
+    /// Someone lifts the limits of an agent.
+    Lift(AgentRef),
     /// Someone resumes a boundary.
     Unpause(BoundaryId),
     /// A frozen gateway ends at last.
@@ -120,6 +122,7 @@ impl World {
                 _ => {}
             }
         }
+        moves.extend(crowded(&self.state).into_iter().map(Move::Lift));
         if moves.is_empty() && self.next_due().is_some() {
             moves.push(Move::Tick);
         }

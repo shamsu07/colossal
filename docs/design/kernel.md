@@ -141,6 +141,8 @@ otherwise a turn that runs again could take another path. The **effects** are:
    code asks for the next one. Every wait has a deadline, so two agents can't wait for each other for ever, and a
    person with the right to do so can end the turn.
 6. New code starts with the next turn. An open turn finishes on the version it began with.
+   A program has a name, and an agent keeps that name and no version. So one record brings a new version to all agents
+   of a program, however many there are, and another one goes back to an earlier version.
 
 Rule 4 lets a program with a plain `await` in the middle wait three days for a person and cost nothing. The saved
 order matters. We ran 300 turns in plain JavaScript with up to eight calls open at once, cancelled calls and time
@@ -379,7 +381,9 @@ says nothing.
 ### 3.6 Money and limits
 
 Every boundary may have limits on money (a day, a month, in all), agents, stored bytes, open calls, steps a second and
-rented computers. A call counts at every level above it.
+rented computers. An agent is the smallest boundary, so it has the first five too. By default there are none. A call
+counts at the agent that makes it, at the agent that made that one, and at every level above. So we can always say what
+an agent cost with all its helpers, and one agent can't empty the pot of the others.
 
 - **Money is set aside before a call leaves**, in the record of the step that asks for it. The amount is the worst
   case: the request's bytes and the longest answer allowed, at the tool's price list. The saved answer says what was
@@ -403,6 +407,11 @@ The model is the one in [boundaries.md](boundaries.md). In short:
   read. A message passes when both sides allow it. A new boundary is closed on both, but for the line to its maker.
 - **Power only shrinks.** A boundary gets at most what its maker has. Taking something away takes it from everything
   below, and stopping a boundary stops everything in it.
+- **Tools go down one wall at a time.** A boundary hands a tool that it has to a boundary inside, by its name, and each
+  call goes back the whole way to where the tool is. A boundary has at most 100, and its own come before those of others.
+  People can bring tools of their own only where every boundary from their own outwards allows it.
+- **Programs stop at a private wall.** What an agent runs decides what happens to all that it sees. So nothing from
+  around a private boundary runs in it, until its people take that very version in as a program of their own.
 - **Checked every time.** Each message, call and reading passes the check, at most 31 records and 3 µs (e). With one
   log the rules are always the newest. With several, a machine works from copies that hold for ten seconds (3.10).
 
@@ -414,8 +423,25 @@ The model is the one in [boundaries.md](boundaries.md). In short:
 | Someone above a private boundary | Counts, sizes, times, money. May pause, limit and delete it, not read it |
 | Someone with full rights on a running machine | What that machine holds and has the keys for. No design of ours can prevent that |
 
-**People and programs** sign in with keys whose public half is in the log. Sign-in through a company's own directory
-comes with Cloud. **Tools' keys** are sealed before they enter the log, by one key of the cluster. Each machine keeps
+**People and programs** sign in with keys. A key is random, and only its hash is in the log. Whoever has it is at home
+in one boundary, and has these rights there and in all that is inside, up to the next private boundary:
+
+| Right | Allows |
+|---|---|
+| Read | To see what is inside |
+| Write | To write to agents and answer them, and to make one to write to |
+| Operate | To pause and hold, to resume, to end a turn, and to settle calls that nobody knows about |
+| Build | To add programs and boundaries, and to delete boundaries and end agents |
+| Rule | To set limits, tools, locks and people |
+
+Nobody can give or take back a right that they don't have, or take back their own key. So someone with every right
+always stays. Nobody decides about the outer side of the wall that they live behind. A boundary is shared with those
+above until they put two people in charge of it. From then on it is private for good. The people inside can show it to
+those above and hide it again, and whoever looks in says so with a record, which holds for an hour. For those outside,
+what is behind a private wall looks as if it were not there. An agent can't hide what it made: people can't be at home
+in it, and it is never private. Sign-in through a company's own directory comes with Cloud.
+
+**Tools' keys** are sealed before they enter the log, by one key of the cluster. Each machine keeps
 that key in a file apart from the data, so a stolen copy of the data opens nothing, and a restore needs the file. They
 leave the node only towards the gateway of their owner, and no command shows one again. **A person's yes**: a tool can
 be marked "ask first". The call then waits, the person sees the exact request, and the yes names that request's hash,
@@ -532,8 +558,8 @@ otherwise throw away what others use.
 - **Upgrade** one machine at a time: hand over the lead, stop, start, catch up; 5 to 30 s each (e). A new release
   first works by the old rules. A record switches the new ones on after every machine has run it for a healthy day,
   and until then you can go back. After a security fix nothing goes back by itself.
-- **An agent's new version** starts with its next turn. The old one is kept up to 14 days for open turns. Then the
-  turn is ended, and its answers go to the next one.
+- **A program's new version** starts with each agent's next turn. The old one is kept for 14 days, for open turns and
+  to go back to. A turn that is open for longer ends at its next event, which begins the next turn.
 - **Watch** seven numbers: partitions that answer within 10 s, message to step (99th percentile under 10 ms), time to
   save (under 4 ms), agents held, days until the disk is full, hours since the last proven restore (under 26), seconds
   the upload is behind (under 30). They carry no names of customers.
@@ -553,7 +579,7 @@ plans and books one journey. Saving a record takes 1.4 to 1.9 ms each time (m). 
 
 | | What happens | What is written | Time | If the machine dies right then |
 |---|---|---|---|---|
-| 1 | **It is made**, with a first message | One record: id, name, code version, limits, message. 0.8 KB | 3 ms for the caller (e) | Not saved yet: the caller asks again under the same request id and gets one agent. Saved: it goes on elsewhere |
+| 1 | **It is made**, with a first message | One record: name, program, limits, message. 0.8 KB | 3 ms for the caller (e) | Not saved yet: the caller asks again under the same request id and gets one agent. Saved: it goes on elsewhere |
 | 2 | **First step.** A worker starts, the code runs to its first model call | Effects, the first request squeezed, $0.05 set aside. 6 KB | 10 ms from message to call (e) | Before the record: nobody saw anything, the step runs again. After it: the new leader sends the call |
 | 3 | **The model thinks.** Pieces of the answer appear on the screen | Nothing. The open call is a few KB in the gateway | 4 to 60 s | The call is made again and about 12,500 tokens are paid twice. The screen says it starts over |
 | 4 | **The answer is in** | Answer and true cost. 1 KB | 2 ms | It is never asked again |
@@ -566,7 +592,7 @@ plans and books one journey. Saving a record takes 1.4 to 1.9 ms each time (m). 
 | 11 | **It moves to another machine** with its partition | Six records, 1 KB, and at most 256 KB for the whole partition | 6 ms standing still, 33 at the 99th percentile (e) | One owner at every point (3.10) |
 | 12 | **Its machine dies** | Nothing | 2.0 to 2.4 s (m) | An open model call is made again, an open `once` call becomes `unknown` |
 | 13 | **We bring out an upgrade** | The lead is handed over first | 5 to 30 s a machine (e) | The open turn keeps its code, runs again on the new engine, and is compared |
-| 14 | **Its own code gets a new version** | One record for the version | Next turn | The open turn ends on the old version |
+| 14 | **Its own code gets a new version** | One record for the version, whatever number of agents run it | Next turn | The open turn ends on the old version |
 | 15 | **It ends** | The result. 0.2 KB and up | 2 ms | The ending goes on from the record: open calls are cancelled, helpers end, and the vendor is told to end the computer until it says it has. State and result are deleted after 7 days |
 
 A round of model and tool writes 6.4 KB, so a job of 20 rounds leaves 128 KB in the log, where whole requests would

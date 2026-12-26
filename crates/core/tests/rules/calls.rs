@@ -2,7 +2,7 @@
 
 use colossal_core::{
     AgentChange, Boundary, Command, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome,
-    Period, Record, Refusal, Sending, Short, Task,
+    Period, Place, Record, Refusal, Sending, Short, Task,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
@@ -19,13 +19,13 @@ fn all(money: u64) -> Limits {
 }
 
 fn no_money(period: Period) -> Outcome {
-    let level = HOME;
+    let level = Place::Boundary(HOME);
     Outcome::NoMoney(Short { level, period })
 }
 
 /// Spent and set aside, in this period.
 fn counts(boundary: &Boundary, period: usize) -> (u64, u64) {
-    let tally = boundary.spending[period];
+    let tally = boundary.budget.spending[period];
     (tally.spent.0, tally.held.0)
 }
 

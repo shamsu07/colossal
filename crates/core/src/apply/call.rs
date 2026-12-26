@@ -25,7 +25,8 @@ use crate::limits;
 use crate::record::NewCall;
 use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state;
-use crate::tool::{NoCall, find_tool};
+use crate::tool::NoCall;
+use crate::toolbox::find_tool;
 use crate::tree;
 
 use super::step::Halt;
@@ -34,7 +35,10 @@ impl Changes<'_> {
     /// Makes a call and its first attempt. One that may not go out ends at once, and the code learns of
     /// it as of any other end, so that its turn runs again the same way.
     pub(super) fn make_call(&mut self, name: CallName, new: NewCall) -> Result<Deed, Halt> {
-        let found = find_tool(self, name.agent, &new.address, new.tool.as_ref())?;
+        let found = match &new.tool {
+            Some(_) => find_tool(self, name.agent, &new.address, new.tool.as_ref())?,
+            None => self.only_tool(name.agent, &new.address)?,
+        };
         let terms = found.and_then(|found| {
             let (terms, deadline) = found.tool.terms(&new.less, self.now)?;
             Ok((found.name, terms, deadline))
@@ -114,10 +118,10 @@ impl Changes<'_> {
             };
             return self.store_call(name, call);
         }
-        if let Some(short) = self.shortage(boundary, call.terms.worst)? {
+        if let Some(short) = self.shortage(name.agent, call.terms.worst)? {
             return self.end_call(name, Outcome::NoMoney(short));
         }
-        self.set_money_aside(boundary, call.terms.worst)?;
+        self.set_money_aside(name.agent, call.terms.worst)?;
         call.attempt += 1;
         call.state = match call.terms.sending {
             Sending::Once => CallState::Ready { since: self.now },
@@ -238,9 +242,8 @@ impl Changes<'_> {
 
     /// Settles the money of the last attempt.
     fn pay(&mut self, name: CallName, call: &Call, cost: Money) -> io::Result<()> {
-        let boundary = state::agent(self, name.agent)?.boundary;
         match call.held() {
-            Some(held) => self.spend(boundary, held, cost),
+            Some(held) => self.spend(name.agent, held, cost),
             None => Ok(()),
         }
     }

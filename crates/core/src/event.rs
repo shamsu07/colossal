@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::boundary::Short;
-use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, TurnNumber};
+use crate::budget::Short;
+use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, Time, TurnNumber};
 use crate::tool::NoCall;
 
 /// What a step works on.
@@ -16,9 +16,9 @@ pub enum Event {
         tag: Name,
         outcome: Outcome,
     },
-    /// A message came back, because nobody lives at its address any more.
+    /// A message came back, because there is nobody where it went.
     Returned {
-        to: AgentId,
+        to: Recipient,
     },
 }
 
@@ -28,11 +28,21 @@ pub struct Message {
     pub body: Body,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Origin {
     /// Whoever asked finds the turn's reply under the request's id.
     Outside(Caller, RequestId),
     Agent(AgentRef),
+    /// The receiver made it, and gave it this name.
+    Helper(AgentRef, Name),
+}
+
+/// Whom an agent writes to, in its own words.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Recipient {
+    Agent(AgentId),
+    /// The one that it made with this name and hasn't ended.
+    Helper(Name),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -49,10 +59,27 @@ pub enum Body {
 }
 
 impl Origin {
-    pub(crate) fn sender(self) -> Sender {
+    pub(crate) fn sender(&self) -> Sender {
         match self {
-            Self::Outside(caller, _) => Sender::Outside(caller),
-            Self::Agent(agent) => Sender::Agent(agent),
+            Self::Outside(caller, _) => Sender::Outside(*caller),
+            Self::Agent(agent) | Self::Helper(agent, _) => Sender::Agent(*agent),
+        }
+    }
+
+    /// Of the name that comes with it.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Outside(..) | Self::Agent(_) => 0,
+            Self::Helper(_, name) => length(name.0.as_bytes()),
+        }
+    }
+}
+
+impl Recipient {
+    pub(crate) fn bytes(&self) -> u64 {
+        match self {
+            Self::Agent(_) => 0,
+            Self::Helper(name) => length(name.0.as_bytes()),
         }
     }
 }
@@ -101,7 +128,10 @@ pub struct Share {
 pub struct Outgoing {
     /// The turn that sent it.
     pub turn: TurnNumber,
+    pub sent: Time,
     pub chain: u16,
+    /// What its sender called the receiver, in case it comes back.
+    pub to: Recipient,
     pub body: Body,
 }
 
@@ -116,18 +146,24 @@ impl Event {
         else {
             return None;
         };
-        match message.from {
-            Origin::Outside(caller, request) => Some((caller, request)),
-            Origin::Agent(_) => None,
+        match &message.from {
+            Origin::Outside(caller, request) => Some((*caller, *request)),
+            Origin::Agent(_) | Origin::Helper(..) => None,
         }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
         match self {
-            Self::Message(message) => message.body.bytes(),
+            Self::Message(message) => message.bytes(),
             Self::Resolved { tag, outcome, .. } => length(tag.0.as_bytes()) + outcome.bytes(),
-            Self::Returned { .. } => 0,
+            Self::Returned { to } => to.bytes(),
         }
+    }
+}
+
+impl Message {
+    pub(crate) fn bytes(&self) -> u64 {
+        self.from.bytes() + self.body.bytes()
     }
 }
 
@@ -145,7 +181,7 @@ impl Outcome {
     fn bytes(&self) -> u64 {
         match self {
             Self::Answered(answer) => length(answer),
-            Self::Received(message) => message.body.bytes(),
+            Self::Received(message) => message.bytes(),
             Self::TooLarge
             | Self::Failed
             | Self::NoMoney(_)

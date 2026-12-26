@@ -1,13 +1,14 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
+use colossal_core::testing::expect_step;
 use colossal_core::{
-    AgentChange, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis, Name,
-    Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, Time, items,
+    AgentChange, Body, Breach, Effect, Event, Held, Limits, Micros, Millis, Name, Outcome, Part,
+    Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, StuckCause, Time, items,
     limits, value,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer};
-use crate::scripts::{CODE, HOME, call, done, helper, name};
+use crate::scripts::{HOME, call, done, helper, name};
 use crate::world::World;
 
 /// An open turn whose first step wrote and called.
@@ -167,7 +168,7 @@ fn the_code_is_shown_the_waits_of_earlier_turns_as_they_were_when_the_turn_began
     let agent = world.agent(1);
     let seed = first.given.seed;
     let run = colossal_core::next_run(&world.state, agent, world.time, seed);
-    let run = run.unwrap().unwrap();
+    let run = expect_step(run);
     assert_eq!(first.given.waits.len(), 1);
     assert_eq!(run.past[0].0, first);
     assert_eq!(run.next.given.waits, []);
@@ -224,24 +225,49 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
     assert_eq!(world.by_id(1).held, None);
 }
 
+/// The end of a call that a failed turn left open begins a turn, in which such an agent does nothing.
+#[test]
+fn an_agent_that_only_cleans_up_between_its_failures_is_held_too() {
+    let fails = |effects: Vec<Effect>| {
+        let mut world = one_agent(Limits::NONE);
+        for turn in 0..3 {
+            let ask = call(&turn.to_string(), Sending::Repeat, world.time);
+            let timer = timer(&world, "soon", 1);
+            world.opens(1, vec![ask, timer]);
+            world.passes(Millis(60_000));
+            world.does(1, StepResult::Failed("no".to_owned()));
+            let sent = attempt(&world, 1, 2 * turn + 1, 1, 0);
+            if turn < 2 {
+                world.settle(sent, answered(5)).unwrap();
+                world.finishes(1, effects.clone());
+                world = world.with_message(1, &format!("again {turn}"));
+            }
+        }
+        world.by_id(1).held
+    };
+    assert_eq!(fails(vec![]), Some(Held::FailedTurns));
+    // One that does something works again.
+    assert_eq!(fails(vec![set("cleaned", "up")]), None);
+}
+
 #[test]
 fn a_step_that_ends_its_worker_is_held_with_its_event() {
     let mut world = one_agent(Limits::NONE);
     let step = world.step(1, done(vec![]));
     let agent = step.agent;
-    let crash = |turn, step| Record::Hold {
+    let crash = |turn, step| Record::Stuck {
         agent,
         turn,
         step,
-        cause: HoldCause::Crashed,
+        cause: StuckCause::Crashed,
     };
     let (turn, later) = (step.turn, StepNumber(2));
     assert_eq!(world.apply(crash(turn, later)), Err(Refusal::Stale));
-    let diverged = Record::Hold {
+    let diverged = Record::Stuck {
         agent,
         turn,
         step: later,
-        cause: HoldCause::Diverged,
+        cause: StuckCause::Diverged,
     };
     assert_eq!(world.apply(diverged), Err(Refusal::Stale));
     world.apply(crash(step.turn, step.step)).unwrap();
@@ -265,21 +291,6 @@ fn a_step_uses_up_only_events_that_it_was_given() {
         .apply(Record::Step(Step { events: 1, ..step }))
         .unwrap();
     assert_eq!(world.input(1).events.len(), 1);
-}
-
-#[test]
-fn a_turn_ends_on_the_code_that_it_began_with() {
-    let mut world = open_turn();
-    let (agent, code) = (world.agent(1), world.add_program(HOME));
-    world.change(agent, AgentChange::Upgrade(code)).unwrap();
-    let ask = attempt(&world, 1, 1, 1, 2);
-    world.settle(ask, answered(5)).unwrap();
-    let mut wrong = world.step(1, done(vec![]));
-    assert_eq!(wrong.given.code, CODE);
-    wrong.given.code = code;
-    assert_eq!(world.apply(Record::Step(wrong)), Err(Refusal::Stale));
-    world.finishes(1, vec![]);
-    assert_eq!(world.with_message(1, "next").input(1).given.code, code);
 }
 
 #[test]
@@ -373,7 +384,9 @@ fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     world.change(agent, AgentChange::End).unwrap();
     world.passes(Millis(0));
     assert!(world.living().is_empty());
-    assert_eq!(world.boundary(HOME).agents, 0);
+    assert_eq!(world.boundary(HOME).budget.agents, 0);
     world.passes(limits::HISTORY);
+    // The maker looks again after an hour whether its helper is gone.
+    world.passes(Millis(3_600_000));
     assert_eq!(world.count(|_| true), 0);
 }

@@ -73,7 +73,7 @@ impl From<&Record> for News {
     fn from(record: &Record) -> Self {
         match record {
             Record::Step(step) => Self::Report(step.agent),
-            Record::Hold { agent, .. } => Self::Report(*agent),
+            Record::Stuck { agent, .. } => Self::Report(*agent),
             Record::Settle { attempt, .. } => Self::Settled(*attempt),
             Record::Tick => Self::Tick,
             Record::Claim { .. } => Self::Other,
@@ -89,17 +89,24 @@ impl From<&Command> for News {
                 AgentChange::End | AgentChange::Hold | AgentChange::EndTurn(_) => {
                     Self::Interrupt(*agent)
                 }
-                AgentChange::Upgrade(_) | AgentChange::Resume => Self::Other,
+                AgentChange::Program(_) | AgentChange::Limit(_) | AgentChange::Resume => {
+                    Self::Other
+                }
             },
             // Nobody works on a call any more that a person has to look into.
             Command::Settle { .. }
             | Command::Begin { .. }
             | Command::MakeBoundary { .. }
             | Command::Boundary { .. }
-            | Command::AddProgram { .. }
+            | Command::PutProgram { .. }
+            | Command::UseVersion { .. }
+            | Command::TakeProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }
+            | Command::AddPerson { .. }
+            | Command::RemovePerson { .. }
+            | Command::Look { .. }
             | Command::MakeAgent { .. }
             | Command::Message { .. }
             | Command::Answer { .. } => Self::Other,

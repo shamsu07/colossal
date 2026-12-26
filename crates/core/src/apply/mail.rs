@@ -7,9 +7,8 @@ use std::io;
 
 use crate::agent::Stage;
 use crate::changes::Changes;
-use crate::error::Level;
 use crate::event::{Body, Event, Message, Origin, Outgoing, Queued, Share};
-use crate::ids::{AgentRef, CallName, Place, TurnNumber};
+use crate::ids::{AgentRef, CallName, Millis, Place, Time, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
 use crate::rows::{ROW, Rows, read, read_known, walk_agent};
@@ -51,9 +50,9 @@ impl Changes<'_> {
         to: AgentRef,
         chain: u16,
         message: Message,
-    ) -> io::Result<Option<Level>> {
+    ) -> io::Result<Option<Place>> {
         let head = state::agent(self, to)?;
-        let bytes = message.body.bytes();
+        let bytes = message.bytes();
         let key = Key::Agent(to, Part::Share(message.from.sender()));
         let mut share: Share = read(self, &key)?.unwrap_or_default();
         share.messages += 1;
@@ -63,7 +62,7 @@ impl Changes<'_> {
             || share.messages > limits::INBOX / limits::SHARES
             || share.bytes > limits::INBOX_BYTES / u64::from(limits::SHARES)
         {
-            return Ok(Some(Level::Agent));
+            return Ok(Some(Place::Agent(to)));
         }
         if let Some(level) = self.crowded(Place::Agent(to), ROW + bytes)? {
             return Ok(Some(level));
@@ -97,7 +96,7 @@ impl Changes<'_> {
         let Event::Message(message) = event else {
             return Ok(());
         };
-        let bytes = message.body.bytes();
+        let bytes = message.bytes();
         let key = Key::Agent(agent, Part::Share(message.from.sender()));
         let mut share: Share = read_known(self, &key)?;
         share.messages -= 1;
@@ -139,7 +138,7 @@ impl Changes<'_> {
         self.update_agent(from, |agent| agent.next_number += 1)?;
         self.write(Key::Agent(from, Part::Outgoing(to, number)), mail)?;
         if is_first {
-            self.deliver_later(from, to)?;
+            self.deliver_later(from, to, self.now)?;
         }
         Ok(())
     }
@@ -155,14 +154,19 @@ impl Changes<'_> {
             }
             self.delete(&Key::Agent(from, Part::Outgoing(to, number)))?;
         }
-        if !self.outgoing(from, to, 1)?.is_empty() {
-            self.deliver_later(from, to)?;
+        if let Some((_, mail)) = self.outgoing(from, to, 1)?.pop() {
+            self.deliver_later(from, to, mail.sent)?;
         }
         Ok(())
     }
 
-    fn deliver_later(&mut self, from: AgentRef, to: AgentRef) -> io::Result<()> {
-        let time = self.now.after(limits::NO_ROOM);
+    /// Tries again after as long as the first message has waited, within bounds. There may never be
+    /// room, and trying isn't free.
+    fn deliver_later(&mut self, from: AgentRef, to: AgentRef, sent: Time) -> io::Result<()> {
+        let waited = Millis(self.now.0.saturating_sub(sent.0));
+        let time = self
+            .now
+            .after(waited.clamp(limits::NO_ROOM, limits::NO_ROOM_LONG));
         self.write(Key::Task(Task::Wake(time, Due::Deliver(from, to))), ())
     }
 
@@ -170,8 +174,13 @@ impl Changes<'_> {
     /// whether nobody lives there or a wall is in the way.
     fn hand_over(&mut self, from: AgentRef, to: AgentRef, mail: Outgoing) -> io::Result<bool> {
         if state::find_living(self, to)?.is_some() && wall_between(self, from, to)?.is_none() {
+            let sender = state::agent(self, from)?;
             let message = Message {
-                from: Origin::Agent(from),
+                from: if sender.maker == Some(to) {
+                    Origin::Helper(from, sender.name)
+                } else {
+                    Origin::Agent(from)
+                },
                 body: mail.body,
             };
             return Ok(self.arrive(to, mail.chain, message)?.is_none());
@@ -180,7 +189,7 @@ impl Changes<'_> {
         if is_text && state::find_living(self, from)?.is_some() {
             let queued = Queued {
                 chain: mail.chain,
-                event: Event::Returned { to: to.id },
+                event: Event::Returned { to: mail.to },
             };
             self.answer_to(from, mail.turn, queued)?;
         }

@@ -1,12 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, Body, CodeVersion, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name,
-    NewAgent, NewCall, Origin, Outcome, OwnDoor, Sending, StepResult, Time, Within,
+    AgentId, Body, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
+    NewCall, Outcome, OwnDoor, Recipient, Sender, Sending, Setup, StepResult, Time, Within,
 };
 
 use super::hash;
-use super::scripts::{CODE, PROVIDER, done, seen};
+use super::scripts::{PROGRAM, PROVIDER, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -47,7 +47,7 @@ fn heard_of(input: &Input) -> Vec<AgentId> {
         else {
             continue;
         };
-        if let Origin::Agent(from) = message.from {
+        if let Sender::Agent(from) = message.from.sender() {
             ids.push(from.id);
         }
         if let Body::Text(text) = &message.body {
@@ -60,11 +60,14 @@ fn heard_of(input: &Input) -> Vec<AgentId> {
 }
 
 /// Someone it has heard of, or a guess close to its own id.
-fn any_receiver(input: &Input, dice: &mut Dice) -> AgentId {
+fn any_receiver(input: &Input, dice: &mut Dice) -> Recipient {
+    if dice.roll(3) == 0 {
+        return Recipient::Helper(any_name(dice));
+    }
     let guess = input.agent.id.0 & !7 | u128::from(dice.roll(8));
     let mut ids = heard_of(input);
     ids.push(AgentId(guess));
-    dice.pick(&ids)
+    Recipient::Agent(dice.pick(&ids))
 }
 
 /// Its dice fall by all that it was given, so the slightest difference changes what it does.
@@ -97,13 +100,33 @@ fn any_within(dice: &mut Dice) -> Within {
     }
 }
 
+/// What a new agent is, with limits in every second case.
+pub fn any_setup(dice: &mut Dice) -> Setup {
+    let program = dice.pick(&[PROGRAM, PROGRAM, PROGRAM, "other"]).into();
+    let limits = any_limits(dice);
+    Setup { program, limits }
+}
+
+fn any_limits(dice: &mut Dice) -> Limits {
+    match dice.roll(2) {
+        0 => Limits::NONE,
+        _ => Limits {
+            day: Money(dice.roll(40)),
+            all: Money(dice.roll(100)),
+            agents: dice.roll(4),
+            bytes: dice.roll(4_000),
+            ..Limits::NONE
+        },
+    }
+}
+
 fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let size = usize::try_from(dice.roll(300)).unwrap();
     // Texts differ from each other, so that each can be followed.
     let mut text =
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
-    match dice.roll(17) {
+    match dice.roll(18) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -130,17 +153,14 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
             within: any_within(dice),
             new: NewAgent {
                 name: any_name(dice),
-                code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+                setup: any_setup(dice),
                 text,
             },
         },
         10 => Effect::MakeBoundary {
             name: any_name(dice),
             within: any_within(dice),
-            limits: Limits {
-                agents: dice.roll(4),
-                ..Limits::NONE
-            },
+            limits: any_limits(dice),
         },
         11 if dice.roll(4) == 0 => Effect::DeleteBoundary {
             name: any_name(dice),
@@ -151,12 +171,21 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
                 name: any_name(dice),
             },
         },
+        13 => any_hand(dice),
         12 => Effect::Lock {
             within: any_within(dice),
             door: any_door(dice),
             lock: dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]),
         },
         _ => any_wait(input, dice),
+    }
+}
+
+fn any_hand(dice: &mut Dice) -> Effect {
+    let (to, tool) = (any_name(dice), PROVIDER.into());
+    match dice.roll(3) {
+        0 => Effect::TakeBack { from: to, tool },
+        _ => Effect::Hand { to, tool },
     }
 }
 

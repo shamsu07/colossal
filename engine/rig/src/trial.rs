@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::program::{self, Engine, Start, State};
-use crate::protocol::{Event, Outcome, Status};
+use crate::protocol::{Beginning, Event, Outcome, Status};
 use crate::services::{Plan, Services};
-use crate::turn::{self, Beginning, Saved, Turn, Waiting};
+use crate::turn::{self, Origin, Saved, Turn, Waiting};
 use crate::world::World;
 
 /// What the turns of a trial came to.
@@ -88,19 +88,18 @@ pub(crate) fn run(engine: &Engine, start: &Start, plan: Plan, turns: u64, thread
 
 fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally) -> Result<()> {
     let message = || Event::Message {
+        from: json!({"caller": "7"}),
         body: json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open}),
-        values: BTreeMap::new(),
-        lists: BTreeMap::new(),
     };
-    let state = &State::default();
-    let beginning = Beginning {
+    let origin = Origin {
         engine,
         start,
-        state,
+        state: &State::default(),
+        told: &Beginning::default(),
     };
     let run = |waiting| {
         let mut world = World::new(seed, Services::new(plan));
-        turn::run(beginning, message(), &mut world, waiting)
+        turn::run(origin, message(), &mut world, waiting)
     };
     let kept = run(Waiting::InMemory)?;
     let again = run(Waiting::ThrownAway)?;
@@ -108,9 +107,9 @@ fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally)
         return Err(difference.into());
     }
     let begun = Instant::now();
-    turn::run_again(&mut beginning.program()?, &kept.saved)?.map_or(Ok(()), Err)?;
+    turn::run_again(&mut origin.program()?, &kept.saved)?.map_or(Ok(()), Err)?;
     tally.again += begun.elapsed();
-    tally.limits_noticed += u64::from(change_a_limit(beginning, seed, &kept)?);
+    tally.limits_noticed += u64::from(change_a_limit(origin, seed, &kept)?);
 
     let outcomes = kept.saved.iter().fold(Sha256::new(), |hash, saved| {
         hash.chain_update(&saved.output.outcome)
@@ -132,7 +131,7 @@ fn one(engine: &Engine, start: &Start, plan: Plan, seed: u64, tally: &mut Tally)
 
 /// Runs the turn again with one saved limit changed. Says whether that was noticed, which has to be so if
 /// the program looked at that limit, and only then.
-fn change_a_limit(beginning: Beginning<'_>, seed: u64, turn: &Turn) -> Result<bool> {
+fn change_a_limit(origin: Origin<'_>, seed: u64, turn: &Turn) -> Result<bool> {
     let mut saved = turn.saved.clone();
     let shown = |saved: &Saved| {
         serde_json::from_str::<Outcome>(&saved.output.outcome).map(|outcome| outcome.shown)
@@ -145,8 +144,8 @@ fn change_a_limit(beginning: Beginning<'_>, seed: u64, turn: &Turn) -> Result<bo
         _ => usize::try_from(seed)? % saved.len(),
     };
     let event = &mut saved[step].input.event;
-    *event = event.replacen("\"cents\":", "\"cents\":1", 1);
-    let mut program = beginning.program()?;
+    *event = event.replacen("\"money\":", "\"money\":1", 1);
+    let mut program = origin.program()?;
     let noticed = turn::run_again(&mut program, &saved)?;
     let seen = shown(&saved[step])?;
     match (seen, noticed) {

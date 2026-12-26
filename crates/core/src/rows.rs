@@ -14,9 +14,10 @@ use crate::event::{Body, Event, Outgoing, Queued, Share, length};
 use crate::ids::{AgentRef, BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::names::HashKey;
-use crate::program::Program;
+use crate::people::{Look, Person};
+use crate::program::{Program, Version};
 use crate::receipt::Receipt;
-use crate::tool::Tool;
+use crate::toolbox::{Handed, Line, OwnTool};
 
 /// Where the state is kept. A store that fails returns the error, and never an answer that it isn't
 /// sure of, since replicas would then differ.
@@ -75,7 +76,11 @@ rows! {
     Made(BoundaryId),
     Helper(AgentRef),
     Program(Program),
-    Tool(Tool),
+    Version(Version),
+    Tool(OwnTool),
+    Handed(Handed),
+    Person(Person),
+    Look(Look),
     Receipt(Receipt),
     Birth(RecordNumber),
     Agent(Agent),
@@ -119,15 +124,22 @@ impl Row {
                 ..
             }) => 0,
             Self::Made(_) => BOUNDARY,
-            Self::Tool(tool) => ROW + tool.bytes(),
+            Self::Tool(own) => ROW + own.tool.bytes(),
+            Self::Handed(handed) => ROW + handed.accepted.as_ref().map_or(0, Line::bytes),
+            Self::Person(person) => ROW + length(person.name.0.as_bytes()),
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
             Self::Queued(queued) => ROW + queued.event.bytes(),
-            Self::Outgoing(outgoing) => ROW + outgoing.body.bytes(),
+            Self::Outgoing(outgoing) => ROW + outgoing.to.bytes() + outgoing.body.bytes(),
             Self::Step(step) => ROW + step.bytes(),
             Self::Failure(failure) => failure.events.iter().map(Event::bytes).sum(),
             Self::Bytes(bytes) | Self::Draft(Some(bytes)) => ROW + length(bytes),
-            Self::Draft(None) | Self::Span(_) | Self::Program(_) | Self::Helper(_) => ROW,
+            Self::Draft(None)
+            | Self::Span(_)
+            | Self::Program(_)
+            | Self::Version(_)
+            | Self::Look(_)
+            | Self::Helper(_) => ROW,
         }
     }
 }
@@ -142,12 +154,14 @@ impl SavedStep {
         let deeds = self.deeds.iter().map(|deed| match deed {
             Deed::Waited(wait) => waiting(wait),
             Deed::Made { name, .. } => DEED + length(name.0.as_bytes()),
+            Deed::Sent { to } => DEED + to.bytes(),
             Deed::Cancelled { .. }
-            | Deed::Sent { .. }
             | Deed::Ended { .. }
             | Deed::MadeBoundary { .. }
             | Deed::DeletedBoundary { .. }
-            | Deed::TurnedLock => DEED,
+            | Deed::TurnedLock
+            | Deed::Handed { .. }
+            | Deed::TookBack { .. } => DEED,
         });
         events + waits + deeds.sum::<u64>()
     }

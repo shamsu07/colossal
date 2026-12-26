@@ -3,15 +3,16 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use colossal_core::{Digest, Effect, Name, Time, limits};
+use colossal_core::{Digest, Effect, Less, Name, Sending, Time, limits};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::turn::digest;
+use crate::wait::{Tag, Wait};
 
-/// A program has one timer, so all of them go by the same tag.
-const TIMER: &str = "timer";
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -37,6 +38,17 @@ pub enum Asked {
     Call {
         tag: Name,
         request: Request,
+        less: Less,
+    },
+    /// A message to the agent with this id, or to the helper with this name.
+    Send {
+        to: String,
+        text: Vec<u8>,
+    },
+    Make(Helper),
+    /// Ends the helper with this name, or the agent itself.
+    End {
+        name: Option<String>,
     },
 }
 
@@ -46,7 +58,27 @@ pub struct Request {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub content: Content,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    Text(String),
+    /// Bytes that are no text.
+    Base64(String),
+}
+
+/// An agent to be made.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Helper {
+    pub name: String,
+    /// None is the one that its maker runs.
+    pub program: Option<String>,
+    /// The boundary that its maker has made for it.
+    pub within: Option<String>,
+    /// Its first message.
+    #[serde(rename = "message", deserialize_with = "json")]
+    pub text: Vec<u8>,
 }
 
 /// What a step came to, with the parts of a `colossal_core::Step` that follow from it.
@@ -82,20 +114,31 @@ enum WrittenStatus {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum WrittenEffect<'a> {
-    Call {
-        tag: u64,
-        method: String,
-        url: String,
-        #[serde(deserialize_with = "one_too_many")]
-        headers: Vec<(String, String)>,
-        #[serde(default)]
-        body: String,
+    Call(WrittenCall),
+    Ask {
+        tag: Tag,
+        #[serde(borrow)]
+        question: &'a RawValue,
+        room: u64,
+        deadline: u64,
     },
-    Cancel {
-        tag: u64,
+    Receive {
+        tag: Tag,
+        deadline: u64,
     },
     Timer {
-        at: Option<u64>,
+        tag: Tag,
+        at: u64,
+    },
+    Cancel(Wait),
+    Send {
+        to: String,
+        #[serde(borrow)]
+        message: &'a RawValue,
+    },
+    Make(Helper),
+    End {
+        name: Option<String>,
     },
     Set {
         name: String,
@@ -114,6 +157,29 @@ enum WrittenEffect<'a> {
         name: String,
         count: u64,
     },
+}
+
+#[derive(Deserialize)]
+struct WrittenCall {
+    tag: Tag,
+    method: String,
+    url: String,
+    #[serde(deserialize_with = "one_too_many")]
+    headers: Vec<(String, String)>,
+    #[serde(default)]
+    body: String,
+    bytes: Option<String>,
+    sending: Option<WrittenSending>,
+    room: Option<u64>,
+    deadline: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WrittenSending {
+    Once,
+    Keyed,
+    Repeat,
 }
 
 impl Ran {
@@ -165,43 +231,41 @@ impl Outcome {
 impl WrittenEffect<'_> {
     fn add_to(self, asked: &mut Vec<Asked>) {
         let effect = match self {
-            Self::Call {
-                tag,
-                method,
-                url,
-                headers,
-                body,
-            } => {
-                let tag = Name(tag.to_string());
-                let request = Request {
-                    method,
-                    url,
-                    headers,
-                    body,
-                };
-                asked.push(Asked::Call { tag, request });
-                return;
+            Self::Call(call) => return asked.push(call.into()),
+            Self::Send { to, message } => {
+                let text = message.get().into();
+                return asked.push(Asked::Send { to, text });
             }
+            Self::Make(helper) => return asked.push(Asked::Make(helper)),
+            Self::End { name } => return asked.push(Asked::End { name }),
             Self::Append { name, items } => {
-                asked.extend(items.into_iter().map(|item| {
-                    Asked::Effect(Effect::Append {
-                        list: Name(name.clone()),
-                        item: item.get().into(),
-                    })
+                let list = Name(name);
+                return asked.extend(items.into_iter().map(|item| {
+                    let (list, item) = (list.clone(), item.get().into());
+                    Asked::Effect(Effect::Append { list, item })
                 }));
-                return;
             }
-            Self::Timer { at } => {
-                // The core would let the last one ring as well. To cancel none is allowed.
-                asked.push(Asked::Effect(Effect::Cancel { tag: TIMER.into() }));
-                let Some(at) = at else { return };
-                Effect::Timer {
-                    tag: TIMER.into(),
-                    at: Time(at),
-                }
-            }
-            Self::Cancel { tag } => Effect::Cancel {
-                tag: Name(tag.to_string()),
+            Self::Ask {
+                tag,
+                question,
+                room,
+                deadline,
+            } => Effect::Ask {
+                tag: Name::from(&Wait::Ask(tag)),
+                deadline: Time(deadline),
+                question: question.get().into(),
+                room,
+            },
+            Self::Receive { tag, deadline } => Effect::Receive {
+                tag: Name::from(&Wait::Receive(tag)),
+                deadline: Time(deadline),
+            },
+            Self::Timer { tag, at } => Effect::Timer {
+                tag: Name::from(&Wait::Timer(tag)),
+                at: Time(at),
+            },
+            Self::Cancel(wait) => Effect::Cancel {
+                tag: Name::from(&wait),
             },
             Self::Set { name, value } => Effect::Set {
                 name: Name(name),
@@ -215,6 +279,37 @@ impl WrittenEffect<'_> {
         };
         asked.push(Asked::Effect(effect));
     }
+}
+
+impl From<WrittenCall> for Asked {
+    fn from(call: WrittenCall) -> Self {
+        let sending = call.sending.map(|sending| match sending {
+            WrittenSending::Once => Sending::Once,
+            WrittenSending::Keyed => Sending::Keyed,
+            WrittenSending::Repeat => Sending::Repeat,
+        });
+        Self::Call {
+            tag: Name::from(&Wait::Call(call.tag)),
+            request: Request {
+                method: call.method,
+                url: call.url,
+                headers: call.headers,
+                content: call.bytes.map_or(Content::Text(call.body), Content::Base64),
+            },
+            less: Less {
+                sending,
+                worst: None,
+                room: call.room,
+                deadline: call.deadline.map(Time),
+            },
+        }
+    }
+}
+
+/// Keeps JSON as it is written.
+fn json<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let json = <&RawValue>::deserialize(deserializer)?;
+    Ok(json.get().into())
 }
 
 /// Reads a list, but keeps at most one item more than a step may have effects. A worker could
@@ -246,126 +341,4 @@ where
     }
 
     deserializer.deserialize_seq(Items(PhantomData))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn asked(effects: &str) -> Vec<Asked> {
-        let text = format!(r#"{{"status":"open","effects":[{effects}]}}"#);
-        Outcome::parse(&text).unwrap().asked
-    }
-
-    #[test]
-    fn an_outcome_says_how_the_turn_stands() {
-        let status = |text| Outcome::parse(text).unwrap().status;
-        assert_eq!(status(r#"{"status":"open","effects":[]}"#), Status::Open);
-        assert_eq!(
-            status(r#"{"status":"done","result":{"a": 1},"effects":[],"shown":{"left":{}}}"#),
-            Status::Done(Some(r#"{"a": 1}"#.to_owned()))
-        );
-        assert_eq!(
-            status(r#"{"status":"failed","reason":"no","effects":[]}"#),
-            Status::Failed("no".to_owned())
-        );
-    }
-
-    #[test]
-    fn effects_become_those_of_the_core_in_their_order() {
-        let list = Name::from("l");
-        let effects = [
-            Effect::Set {
-                name: "v".into(),
-                value: br#"{"x":[1]}"#.to_vec(),
-            },
-            Effect::Append {
-                list: list.clone(),
-                item: b"1".to_vec(),
-            },
-            Effect::Append {
-                list: list.clone(),
-                item: br#""b""#.to_vec(),
-            },
-            Effect::Cut { list, items: 3 },
-            Effect::Delete { name: "v".into() },
-            Effect::Cancel { tag: "4".into() },
-        ];
-        let written = r#"{"set":{"name":"v","value":{"x":[1]}}},
-            {"append":{"name":"l","items":[1,"b"]}},{"cut":{"name":"l","count":3}},
-            {"delete":{"name":"v"}},{"cancel":{"tag":4}}"#;
-        assert_eq!(asked(written), effects.map(Asked::Effect));
-    }
-
-    #[test]
-    fn a_new_timer_takes_the_place_of_the_last() {
-        let cancel = Asked::Effect(Effect::Cancel {
-            tag: "timer".into(),
-        });
-        let timer = Asked::Effect(Effect::Timer {
-            tag: "timer".into(),
-            at: Time(5),
-        });
-        assert_eq!(asked(r#"{"timer":{"at":5}}"#), [cancel.clone(), timer]);
-        assert_eq!(asked(r#"{"timer":{"at":null}}"#), [cancel]);
-    }
-
-    #[test]
-    fn a_call_keeps_what_its_tool_is_found_by() {
-        let written = r#"{"call":{"tag":1,"method":"POST","url":"https://a.b/c","headers":[["x","y"]],"body":"z"}}"#;
-        let request = Request {
-            method: "POST".to_owned(),
-            url: "https://a.b/c".to_owned(),
-            headers: vec![("x".to_owned(), "y".to_owned())],
-            body: "z".to_owned(),
-        };
-        let tag = "1".into();
-        assert_eq!(asked(written), [Asked::Call { tag, request }]);
-    }
-
-    #[test]
-    fn the_events_of_a_step_share_the_limit_on_effects() {
-        let delete = r#"{"delete":{"name":"a"}}"#;
-        let effects = vec![delete; limits::EFFECTS_IN_STEP].join(",");
-        let event = format!(r#"{{"status":"open","effects":[{effects}]}}"#);
-        let ran = Ran::parse(&[event.clone(), event]).unwrap();
-        assert_eq!(ran.outcome.asked.len(), limits::EFFECTS_IN_STEP + 1);
-    }
-
-    #[test]
-    fn too_many_effects_are_seen_but_not_kept() {
-        let most = limits::EFFECTS_IN_STEP;
-        let cancels = |count| vec![r#"{"cancel":{"tag":1}}"#; count].join(",");
-        assert_eq!(asked(&cancels(most)).len(), most);
-        assert_eq!(asked(&cancels(most + 5)).len(), most + 1);
-        let items = vec!["0"; most + 5].join(",");
-        let append = format!(r#"{{"append":{{"name":"l","items":[{items}]}}}}"#);
-        assert_eq!(asked(&format!("{append},{append}")).len(), most + 1);
-    }
-
-    #[test]
-    fn events_behind_the_end_of_a_turn_are_not_part_of_the_step() {
-        let open = r#"{"status":"open","effects":[{"cancel":{"tag":1}}]}"#.to_owned();
-        let done = r#"{"status":"done","effects":[{"cancel":{"tag":2}}]}"#.to_owned();
-        let ran = Ran::parse(&[open.clone(), done.clone(), done.clone()]).unwrap();
-        assert_eq!(ran.events, 2);
-        assert_eq!(ran.digest, digest(&[open, done]));
-        assert_eq!(ran.outcome.status, Status::Done(None));
-        assert_eq!(ran.outcome.asked.len(), 2);
-    }
-
-    #[test]
-    fn garbage_is_no_outcome() {
-        for text in [
-            "",
-            "null",
-            r#"{"status":"open"}"#,
-            r#"{"status":"well","effects":[]}"#,
-            r#"{"status":"open","effects":[{"format":{"disk":1}}]}"#,
-            r#"{"status":"open","effects":[{"cut":{"name":"l","count":-1}}]}"#,
-            r#"{"status":"open","effects":[]} and more"#,
-        ] {
-            assert!(Outcome::parse(text).is_err(), "{text}");
-        }
-    }
 }

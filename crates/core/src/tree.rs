@@ -7,43 +7,88 @@ use std::io;
 
 use crate::agent::Agent;
 use crate::boundary::{Boundary, Life};
+use crate::budget::Budget;
 use crate::ids::{AgentRef, BoundaryId, Name, Place};
 use crate::key::{Key, Part, Section};
-use crate::rows::{Rows, read, read_known, walk};
+use crate::rows::{Row, Rows, read_known, walk};
 use crate::state;
+
+/// The row of a place itself.
+pub(crate) enum Head {
+    Boundary(Boundary),
+    Agent(Agent),
+}
+
+impl Head {
+    pub(crate) fn budget(&self) -> &Budget {
+        match self {
+            Self::Boundary(boundary) => &boundary.budget,
+            Self::Agent(agent) => &agent.budget,
+        }
+    }
+
+    pub(crate) fn budget_mut(&mut self) -> &mut Budget {
+        match self {
+            Self::Boundary(boundary) => &mut boundary.budget,
+            Self::Agent(agent) => &mut agent.budget,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &Name {
+        match self {
+            Self::Boundary(boundary) => &boundary.name,
+            Self::Agent(agent) => &agent.name,
+        }
+    }
+
+    /// What is directly around it, or None for the outermost boundary.
+    fn around(&self, rows: &dyn Rows) -> io::Result<Option<Place>> {
+        let (maker, nearest) = match self {
+            Self::Boundary(boundary) => (boundary.maker, boundary.parent),
+            Self::Agent(agent) => (agent.maker, Some(agent.boundary)),
+        };
+        let Some(nearest) = nearest else {
+            return Ok(None);
+        };
+        Ok(Some(match maker {
+            Some(maker) if boundary(rows, nearest)?.maker != Some(maker) => Place::Agent(maker),
+            Some(_) | None => Place::Boundary(nearest),
+        }))
+    }
+}
+
+impl From<Head> for Row {
+    fn from(head: Head) -> Self {
+        match head {
+            Head::Boundary(boundary) => boundary.into(),
+            Head::Agent(agent) => agent.into(),
+        }
+    }
+}
+
+/// Of a place that others say is there.
+fn head(rows: &dyn Rows, place: Place) -> io::Result<Head> {
+    Ok(match place {
+        Place::Boundary(id) => Head::Boundary(boundary(rows, id)?),
+        Place::Agent(agent) => Head::Agent(state::agent(rows, agent)?),
+    })
+}
 
 /// What is directly around `place`, or None for the outermost boundary.
 pub(crate) fn around(rows: &dyn Rows, place: Place) -> io::Result<Option<Place>> {
-    let (maker, boundary) = match place {
-        Place::Boundary(id) => {
-            let head = boundary(rows, id)?;
-            (head.maker, head.parent)
-        }
-        Place::Agent(agent) => {
-            let head = state::agent(rows, agent)?;
-            (head.maker, Some(head.boundary))
-        }
-    };
-    let (Some(maker), Some(id)) = (maker, boundary) else {
-        return Ok(boundary.map(Place::Boundary));
-    };
-    let is_in_boundary = self::boundary(rows, id)?.maker == Some(maker);
-    // An agent's rows may go before those of what it made.
-    if is_in_boundary || read::<Agent>(rows, &Key::Agent(maker, Part::Head))?.is_none() {
-        return Ok(Some(Place::Boundary(id)));
-    }
-    Ok(Some(Place::Agent(maker)))
+    head(rows, place)?.around(rows)
 }
 
 /// `place` and everything around it, the innermost first.
-pub(crate) fn path(rows: &dyn Rows, place: Place) -> io::Result<Vec<Place>> {
-    let mut path = vec![place];
-    let mut next = around(rows, place)?;
+pub(crate) fn levels(rows: &dyn Rows, place: Place) -> io::Result<Vec<(Place, Head)>> {
+    let mut levels = Vec::new();
+    let mut next = Some(place);
     while let Some(place) = next {
-        path.push(place);
-        next = around(rows, place)?;
+        let head = head(rows, place)?;
+        next = head.around(rows)?;
+        levels.push((place, head));
     }
-    Ok(path)
+    Ok(levels)
 }
 
 /// A boundary that others say is there.
@@ -54,7 +99,7 @@ pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Boundary> 
 /// Whether agents in `boundary` take steps and make calls. One boundary that is paused or being
 /// deleted stops everything inside.
 pub fn is_running(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<bool> {
-    let levels = state::levels(rows, boundary)?;
+    let levels = state::boundaries(rows, boundary)?;
     Ok(levels.iter().all(|(_, it)| it.life == Life::Running))
 }
 

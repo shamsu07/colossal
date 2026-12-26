@@ -49,7 +49,13 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
     const PAIR: usize = size_of::<(Key, Option<Row>)>() * 3 / 2;
     let names = match key {
         Key::Agent(_, part) => usize::try_from(part.bytes()).unwrap_or(usize::MAX),
-        Key::Boundary(_, Section::Tool(name) | Section::Boundary(name)) => name.0.len(),
+        Key::Boundary(
+            _,
+            Section::Program(name)
+            | Section::Tool(name)
+            | Section::Handed(name)
+            | Section::Boundary(name),
+        ) => name.0.len(),
         Key::Clock
         | Key::HashKey
         | Key::Boundary(..)

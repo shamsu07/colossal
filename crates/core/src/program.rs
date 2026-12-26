@@ -1,45 +1,138 @@
-//! Programs: what agents run. The record that added one is its version.
+//! Programs: what agents run.
+//!
+//! A program has a name and one or more versions, of which one is current. An agent keeps the name and
+//! no version, so a single record brings a new version to all agents. Each turn begins with the current
+//! one and stays on it. Nobody counts the turns on a version: once it isn't current it goes after a
+//! while, and a turn that is still open on it ends.
+//!
+//! Whoever changes a program decides what its agents do with all that they see. So nothing from around
+//! a private boundary runs in it, until its people take that in as a program of their own.
 
 use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{BoundaryId, CodeVersion, Digest};
+use crate::agent::{Agent, Stage};
+use crate::boundary::Privacy;
+use crate::ids::{BoundaryId, CodeVersion, Digest, Name, Time};
 use crate::key::{Key, Section};
-use crate::rows::{Rows, read};
+use crate::rows::{Rows, read, read_known};
 use crate::state;
+use crate::tree;
 
-/// Agents of its boundary and of those inside may run it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Agents of its boundary and of those inside may have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Program {
-    /// The hash of the machine's start that was made of its text.
-    pub start: Digest,
-    /// How many agents run it, in an open turn or from the next one on.
-    pub users: u64,
+    /// What a turn that begins now runs.
+    pub current: CodeVersion,
+    /// How many living agents have it.
+    pub agents: u64,
 }
 
-/// The programs that an agent keeps from being removed.
-pub(crate) type Used = [Option<CodeVersion>; 2];
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Version {
+    pub program: Name,
+    /// The hash of the machine's start that was made of its text.
+    pub start: Digest,
+    /// When it goes, unless it becomes current again. None while it is current.
+    pub goes: Option<Time>,
+}
 
-/// The program as an agent in `boundary` may run it, and whose it is.
-pub fn program(
+/// A program, by the boundary that has it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProgramRef {
+    pub boundary: BoundaryId,
+    pub name: Name,
+}
+
+impl ProgramRef {
+    pub(crate) fn key(&self) -> Key {
+        Key::Boundary(self.boundary, Section::Program(self.name.clone()))
+    }
+}
+
+/// The program that an agent in `boundary` gets under this name: that of the nearest boundary with one.
+pub fn find_program(
     rows: &dyn Rows,
     boundary: BoundaryId,
-    code: CodeVersion,
-) -> io::Result<Option<(BoundaryId, Program)>> {
-    for (level, _) in state::levels(rows, boundary)? {
-        if let Some(program) = read(rows, &Key::Boundary(level, Section::Program(code)))? {
-            return Ok(Some((level, program)));
+    name: &Name,
+) -> io::Result<Option<(ProgramRef, Program)>> {
+    for boundary in sources(rows, boundary)? {
+        let name = name.clone();
+        let program = ProgramRef { boundary, name };
+        if let Some(content) = read(rows, &program.key())? {
+            return Ok(Some((program, content)));
         }
     }
     Ok(None)
 }
 
-/// What a program of `boundary` was made of.
+/// The program that the people of a private boundary can take in under this name, from around it.
+pub fn offered_program(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    name: &Name,
+) -> io::Result<Option<(ProgramRef, Program)>> {
+    let mut sources = sources(rows, boundary)?;
+    let wall = sources.pop().expect("a boundary is its own source");
+    match tree::boundary(rows, wall)?.parent {
+        Some(around) => find_program(rows, around, name),
+        None => Ok(None),
+    }
+}
+
+/// A version that an agent in `boundary` runs, and whose it is. None if it is gone, or behind a wall
+/// that became private.
+pub fn find_version(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    code: CodeVersion,
+) -> io::Result<Option<(BoundaryId, Version)>> {
+    for source in sources(rows, boundary)? {
+        if let Some(version) = read(rows, &Key::Boundary(source, Section::Version(code)))? {
+            return Ok(Some((source, version)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whose programs run in this boundary: its own, and those of all around it, up to the nearest private
+/// one.
+fn sources(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Vec<BoundaryId>> {
+    let mut sources = Vec::new();
+    for (id, boundary) in state::boundaries(rows, boundary)? {
+        sources.push(id);
+        if boundary.privacy != Privacy::Shared {
+            break;
+        }
+    }
+    Ok(sources)
+}
+
+/// What a version of `boundary` was made of.
 pub fn program_text(
     rows: &dyn Rows,
     boundary: BoundaryId,
     code: CodeVersion,
 ) -> io::Result<Option<Vec<u8>>> {
     read(rows, &Key::Boundary(boundary, Section::Text(code)))
+}
+
+/// What the agent's next step runs.
+pub(crate) fn next_code(rows: &dyn Rows, agent: &Agent) -> io::Result<CodeVersion> {
+    match agent.stage {
+        Stage::Open(turn) => Ok(turn.code),
+        Stage::Idle | Stage::Ended => {
+            let program: Program = read_known(rows, &agent.program.key())?;
+            Ok(program.current)
+        }
+    }
+}
+
+/// Whether the version is gone that the agent's open turn runs.
+pub(crate) fn is_outdated(rows: &dyn Rows, agent: &Agent) -> io::Result<bool> {
+    match agent.stage {
+        Stage::Open(turn) => Ok(find_version(rows, agent.boundary, turn.code)?.is_none()),
+        Stage::Idle | Stage::Ended => Ok(false),
+    }
 }

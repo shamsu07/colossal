@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, name, to};
+use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, make, to};
 use colossal_core::{
-    AgentChange, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
-    Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
+    AgentChange, Attempt, BoundaryId, Caller, Command, Digest, Key, Limits, Micros, Money,
+    RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
 use tempfile::TempDir;
@@ -17,7 +17,6 @@ mod copies;
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
 const ROOM: BoundaryId = BoundaryId::made_by(RecordNumber(4), 0);
-const CODE: CodeVersion = CodeVersion(5);
 
 const NOW: Time = Time(1_798_329_540_000);
 const DAY: u64 = 24 * 60 * 60 * 1_000;
@@ -200,7 +199,7 @@ fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
 
 fn submission(nonce: u64, command: Command) -> Submission {
     let request = Request {
-        caller: Caller(1),
+        caller: Caller::FIRST,
         id: RequestId { made: NOW, nonce },
         digest: Digest([0; 32]),
     };
@@ -208,14 +207,7 @@ fn submission(nonce: u64, command: Command) -> Submission {
 }
 
 fn agent(id: u64) -> Command {
-    Command::MakeAgent {
-        boundary: HOME,
-        new: NewAgent {
-            name: name(id),
-            code: CODE,
-            text: b"book it".to_vec(),
-        },
-    }
+    make(id, HOME, "book it")
 }
 
 #[test]
@@ -258,7 +250,7 @@ fn whoever_waits_for_a_reply_hears_on_any_machine_that_it_is_there() {
     };
     for machine in 1..=3 {
         assert!(machines.settled.contains(&(NodeId(machine), id)));
-        let reply = colossal_core::reply(machines.node(machine).rows(), Caller(1), id);
+        let reply = colossal_core::reply(machines.node(machine).rows(), Caller::FIRST, id);
         let (_, reply) = reply.unwrap().unwrap();
         assert!(matches!(reply, colossal_core::Reply::Answered(_)));
     }
