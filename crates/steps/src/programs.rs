@@ -208,6 +208,10 @@ impl Programs {
         })));
     }
 
+    pub(crate) fn has_chores(&self) -> bool {
+        !self.chores.is_empty()
+    }
+
     pub(crate) fn take_chore(&mut self) -> Option<Chore> {
         self.chores.pop_front()
     }

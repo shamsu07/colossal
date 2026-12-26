@@ -211,8 +211,12 @@ impl Steps {
         self.pool.poll_fds()
     }
 
-    /// When to call [`Self::pump`] even if no worker has said anything.
+    /// When to come back even if no worker has said anything. At once, if there is something to take.
     pub fn due(&self) -> Instant {
+        let has_news = !self.done.is_empty() || !self.prepared.is_empty();
+        if has_news || self.programs.has_chores() {
+            return Instant::now();
+        }
         self.pool.due()
     }
 
@@ -221,8 +225,7 @@ impl Steps {
         self.pool.is_sick()
     }
 
-    /// Hears what the workers have to say, and starts what has room now. Look for chores and for
-    /// what is done after it, before waiting for the workers again.
+    /// Hears what the workers have to say, and starts what has room now.
     pub fn pump(&mut self, rows: &dyn Rows) -> io::Result<()> {
         let mut damage = None;
         let (jobs, tasks) = (&self.jobs, &self.tasks);

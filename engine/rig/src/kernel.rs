@@ -1,0 +1,347 @@
+//! Agents in the kernel: the core's rules, steps on locked workers, and the services of this rig.
+//!
+//! `rig kernel TURNS CALLS AGENT...` runs each agent's turns twice, all of them at once. The second
+//! time its workers are killed now and then, which must not change anything.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::process::{self, Command};
+use std::thread;
+use std::time::Duration;
+
+use colossal_core::{
+    AgentRef, Attempt, CodeVersion, Evidence, Limits, Micros, Millis, Money, Price, Record, Run,
+    Sending, Step, StepResult, Tool, ToolRequest,
+};
+use colossal_gateway::{Request, Response};
+use colossal_node::Ran;
+use colossal_steps::testing::World;
+use colossal_worker::Tag;
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::Result;
+use crate::protocol::{Answer, Call};
+use crate::services::{Plan, Services};
+use crate::site::Site;
+use crate::turn::Difference;
+
+/// What the agents may call, and the addresses that belong to it.
+const TOOLS: [(&str, &str); 8] = [
+    ("anthropic", "https://api.anthropic.com/"),
+    ("openai", "https://api.openai.com/"),
+    ("firecrawl", "https://api.firecrawl.dev/"),
+    ("duffel", "https://api.duffel.com/"),
+    ("search", "https://search.example/"),
+    ("east", "https://east.example/"),
+    ("west", "https://west.example/"),
+    ("notes", "https://notes.example/"),
+];
+/// What a call costs, in billionths of a dollar.
+const COST: Money = Money(50_000_000);
+/// What each step is said to have run. Programs see what is left of a turn's time, and no two runs
+/// of a step take the same.
+const RAN: Micros = Micros(5_000);
+/// More rounds than this mean a turn that never ends.
+const MOST_ROUNDS: usize = 20_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workers {
+    LeftAlone,
+    KilledNowAndThen,
+}
+
+/// What a turn came to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Turn {
+    /// Each step's events, result and log.
+    steps: Vec<String>,
+    /// Each call that went out.
+    calls: Vec<(Attempt, ToolRequest)>,
+    end: Option<std::result::Result<(), String>>,
+}
+
+/// An agent with one turn to run.
+struct Agent {
+    turn: Turn,
+    services: Services,
+}
+
+/// All turns of one agent's program.
+struct Trial<'a> {
+    site: &'a mut Site,
+    world: World,
+    agents: BTreeMap<AgentRef, Agent>,
+    /// When the workers are killed, which comes from no seed of the world's.
+    kills: Option<ChaCha20Rng>,
+}
+
+fn compare(turn: &Turn, other: &Turn) -> Option<Difference> {
+    let count = turn.steps.len().max(other.steps.len());
+    let step = |turn: &Turn, step| turn.steps.get(step).cloned().unwrap_or_default();
+    (0..count)
+        .map(|index| Difference {
+            step: index,
+            was: step(turn, index),
+            is: step(other, index),
+        })
+        .find(|difference| difference.was != difference.is)
+}
+
+/// The end of a call never says "done twice", so this looks at what went out.
+fn has_doubles(calls: &[(Attempt, ToolRequest)]) -> bool {
+    let calls_of: BTreeSet<_> = calls.iter().map(|(attempt, _)| attempt.call).collect();
+    calls_of.len() != calls.len()
+}
+
+pub(crate) fn run(mut arguments: impl Iterator<Item = String>) -> Result<()> {
+    let turns = arguments.next().ok_or("how many turns?")?.parse()?;
+    let calls = arguments.next().ok_or("how many calls a turn?")?.parse()?;
+    println!("agent, turns, steps, calls, failed, workers killed");
+    for name in arguments {
+        let mut site = Site::new()?;
+        let plan = Plan { open: 5, calls };
+        let (left_alone, _) = trial(&mut site, &name, plan, turns, Workers::LeftAlone)?;
+        let (killed, kills) = trial(&mut site, &name, plan, turns, Workers::KilledNowAndThen)?;
+        let mut failed = Vec::new();
+        for (seed, (turn, other)) in left_alone.iter().zip(&killed).enumerate() {
+            if let Some(difference) = compare(turn, other) {
+                return Err(format!("{name}, turn {seed}: {difference}").into());
+            }
+            if has_doubles(&turn.calls) {
+                return Err(format!("{name}: turn {seed} made a call twice").into());
+            }
+            match &turn.end {
+                Some(Ok(())) => {}
+                Some(Err(why)) => failed.push(why),
+                None => return Err(format!("{name}: turn {seed} has no end").into()),
+            }
+        }
+        println!(
+            "{name}, {turns}, {}, {}, {}, {kills}",
+            left_alone
+                .iter()
+                .map(|turn| turn.steps.len())
+                .sum::<usize>(),
+            left_alone
+                .iter()
+                .map(|turn| turn.calls.len())
+                .sum::<usize>(),
+            failed.len(),
+        );
+        for example in failed.iter().take(2) {
+            println!("{example}");
+        }
+    }
+    Ok(())
+}
+
+fn trial(
+    site: &mut Site,
+    name: &str,
+    plan: Plan,
+    turns: u64,
+    workers: Workers,
+) -> Result<(Vec<Turn>, u64)> {
+    let limits = Limits {
+        all: Money(1_000_000_000_000),
+        ..Limits::NONE
+    };
+    let mut world = World::new(1, limits);
+    for (name, address) in TOOLS {
+        world.put_tool(name, tool(address)?);
+    }
+    let code = site.add(&mut world, name)?;
+    let mut trial = Trial {
+        site,
+        world,
+        agents: BTreeMap::new(),
+        kills: (workers == Workers::KilledNowAndThen).then(|| ChaCha20Rng::seed_from_u64(1)),
+    };
+    for seed in 0..turns {
+        trial.make_agent(code, seed, plan);
+    }
+    let kills = trial.run()?;
+    let turns = trial.agents.into_values().map(|agent| agent.turn);
+    Ok((turns.collect(), kills))
+}
+
+/// A tool whose calls go out once, whatever becomes of them.
+fn tool(address: &str) -> Result<Tool> {
+    Ok(Tool {
+        address: address.parse().map_err(|error| format!("{error:?}"))?,
+        key: None,
+        sending: Sending::Once,
+        price: Price::Fixed(COST),
+        room: 1 << 20,
+        patience: Millis(120_000),
+    })
+}
+
+impl Trial<'_> {
+    fn make_agent(&mut self, code: CodeVersion, seed: u64, plan: Plan) {
+        let message = json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open});
+        let id = u128::from(seed) + 1;
+        let agent = self.world.make_agent(id, code, &message.to_string());
+        let turn = Turn::default();
+        let services = Services::new(plan);
+        self.agents.insert(agent, Agent { turn, services });
+    }
+
+    /// Runs all that can run, and lets time pass when nothing can. Returns how often the workers
+    /// were killed.
+    fn run(&mut self) -> Result<u64> {
+        let mut kills = 0;
+        for _ in 0..MOST_ROUNDS {
+            let agents: Vec<_> = self.agents.keys().copied().collect();
+            let next = agents.into_iter();
+            let runs: Vec<Run> = next
+                .filter_map(|agent| self.world.next_run(agent))
+                .collect();
+            if runs.is_empty() {
+                if self.agents.values().all(|agent| agent.turn.end.is_some()) || !self.world.wait()
+                {
+                    return Ok(kills);
+                }
+                continue;
+            }
+            let done = self.steps(&runs, &mut kills)?;
+            // In the order of the agents, so that nothing depends on which worker was first.
+            for (run, (ran, log)) in runs.iter().zip(done) {
+                self.save(run, ran, &log)?;
+            }
+            self.answer()?;
+        }
+        Err("the turns don't end".into())
+    }
+
+    fn steps(&mut self, runs: &[Run], kills: &mut u64) -> Result<Vec<(Ran, Vec<String>)>> {
+        let rows = &self.world.state;
+        let mut tickets = Vec::new();
+        for run in runs {
+            let ticket = self.site.steps.start(rows, run)?;
+            tickets.push(ticket.ok_or("too much waits for a start")?);
+        }
+        // Once a round and before the pool looks again, so that no step loses two workers. It would
+        // count as the culprit.
+        if let Some(random) = &mut self.kills
+            && random.next_u32().is_multiple_of(3)
+        {
+            thread::sleep(Duration::from_micros(u64::from(random.next_u32() % 20_000)));
+            let own = process::id().to_string();
+            let killed = Command::new("pkill").args(["-KILL", "-P", &own]).status()?;
+            *kills += u64::from(killed.success());
+        }
+        let mut done = BTreeMap::new();
+        while done.len() < tickets.len() {
+            self.site.go_on(rows)?;
+            let all = self.site.steps.take_done().into_iter();
+            done.extend(all.map(|done| (done.ticket, done)));
+        }
+        let mut in_order = Vec::new();
+        for ticket in tickets {
+            let done = done.remove(&ticket).ok_or("a job is missing")?;
+            if let Some(trouble) = done.log.trouble {
+                return Err(trouble.into());
+            }
+            in_order.push((done.ran, done.log.lines));
+        }
+        Ok(in_order)
+    }
+
+    fn save(&mut self, run: &Run, ran: Ran, log: &[String]) -> Result<()> {
+        let Ran::Step {
+            events,
+            ran: _,
+            digest,
+            result,
+        } = ran
+        else {
+            return Err(format!("{ran:?}").into());
+        };
+        let next = &run.next;
+        let agent = self.agents.get_mut(&next.agent);
+        let turn = &mut agent.ok_or("a step of nobody's")?.turn;
+        turn.steps
+            .push(format!("{events} {digest:?} {result:?} {log:?}"));
+        match &result {
+            StepResult::Open(_) => {}
+            StepResult::Done { .. } => turn.end = Some(Ok(())),
+            StepResult::Failed(why) => turn.end = Some(Err(why.clone())),
+        }
+        let step = Step {
+            agent: next.agent,
+            turn: next.turn,
+            step: next.step,
+            given: next.given.clone(),
+            events,
+            ran: RAN,
+            digest,
+            result,
+        };
+        let saved = self.world.save(Record::Step(step));
+        saved
+            .map(|_| ())
+            .map_err(|refusal| format!("{refusal:?}").into())
+    }
+
+    /// Lets the services answer the calls that went out.
+    fn answer(&mut self) -> Result<()> {
+        for (attempt, asked) in self.world.take_calls() {
+            let agent = self.agents.get_mut(&attempt.call.agent);
+            let Agent { turn, services } = agent.ok_or("a call of nobody's")?;
+            turn.calls.push((attempt, asked.clone()));
+            let number = turn.calls.len();
+            let request = Request::decode(&asked.content)?;
+            let seed = Sha256::new()
+                .chain_update(attempt.call.agent.id.0.to_le_bytes())
+                .chain_update(number.to_le_bytes())
+                .chain_update(&asked.content)
+                .finalize();
+            let mut random = ChaCha20Rng::from_seed(seed.into());
+            let answer = services.answer(&call(&asked, &request)?, number, &mut random)?;
+            let millis = 5 + u64::from(random.next_u32() % 8_000);
+            self.world.answer(attempt, millis, evidence(answer)?);
+        }
+        Ok(())
+    }
+}
+
+/// The call as this rig's services read it.
+fn call(asked: &ToolRequest, request: &Request) -> Result<Call> {
+    let headers = request.headers.iter();
+    Ok(Call {
+        tag: Tag::Number(0),
+        method: format!("{:?}", request.method).to_uppercase(),
+        url: asked.address.clone(),
+        headers: headers
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+        body: String::from_utf8(request.body.clone())?,
+        bytes: None,
+    })
+}
+
+fn evidence(answer: Answer) -> Result<Evidence> {
+    Ok(match answer {
+        Answer::Came {
+            status,
+            headers,
+            body,
+        } => {
+            let body = body.into_bytes();
+            let response = Response {
+                status,
+                headers,
+                body,
+            };
+            Evidence::Answered {
+                answer: colossal_gateway::Answer::Response(response).encode(),
+                cost: COST,
+            }
+        }
+        Answer::Lost { .. } => Evidence::Lost,
+        Answer::Said { .. } | Answer::Rang {} => return Err("no answer to a call".into()),
+    })
+}

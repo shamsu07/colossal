@@ -129,13 +129,8 @@ impl Site {
     /// Does what there is to do, or waits until there is something.
     pub(crate) fn go_on(&mut self) {
         let chores: Vec<Chore> = std::iter::from_fn(|| self.steps.take_chore()).collect();
-        let is_busy = !chores.is_empty();
         for chore in chores {
             self.steps.did(chore.run());
-        }
-        if is_busy {
-            self.steps.pump(&self.world.state).unwrap();
-            return;
         }
         let left = self.steps.due().saturating_duration_since(Instant::now());
         let left = Timespec::try_from(left).unwrap();

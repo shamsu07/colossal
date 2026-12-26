@@ -12,9 +12,13 @@ publish = false
 
 [dependencies]
 colossal-core = { path = "../../crates/core" }
+colossal-gateway = { path = "../../crates/gateway" }
 colossal-loader = { path = "../../crates/loader" }
+colossal-node = { path = "../../crates/node" }
+colossal-steps = { path = "../../crates/steps", features = ["testing"] }
 colossal-worker = { path = "../../crates/worker", features = ["compiler"] }
 rand_chacha = "0.10.0"
+rustix = { version = "1.1.6", default-features = false, features = ["event", "std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.10.9", default-features = false }

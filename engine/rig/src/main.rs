@@ -1,6 +1,7 @@
 //! The rig: throws programs away at every wait, runs them again from their saved answers, and compares.
 //!
 //! `rig TURNS CALLS AGENT...` prints a line for each agent, with 2 and with 20 calls open at once.
+//! `rig kernel TURNS CALLS AGENT...` runs them in the kernel instead.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,11 @@ use std::{env, fs, thread};
 use crate::program::{Engine, Start, State};
 use crate::services::Plan;
 
+mod kernel;
 mod program;
 mod protocol;
 mod services;
+mod site;
 mod trial;
 mod turn;
 mod world;
@@ -23,12 +26,22 @@ mod tests;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 fn main() -> Result<()> {
+    // A pool starts its workers with nothing but the size of their memory.
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    if let [memory] = &arguments[..]
+        && memory.parse::<u64>().is_ok()
+    {
+        return Ok(colossal_worker::serve()?);
+    }
     let rig = program::thread().spawn(run)?;
     rig.join().expect("the rig doesn't panic")
 }
 
 fn run() -> Result<()> {
-    let mut arguments = env::args().skip(1);
+    let mut arguments = env::args().skip(1).peekable();
+    if arguments.next_if(|argument| argument == "kernel").is_some() {
+        return kernel::run(arguments);
+    }
     let turns = arguments.next().ok_or("how many turns?")?.parse()?;
     let calls = arguments.next().ok_or("how many calls a turn?")?.parse()?;
     let threads = thread::available_parallelism()?.get();
