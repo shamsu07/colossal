@@ -36,8 +36,7 @@ impl Changes<'_> {
             let steps = (1..open.step.0).map(|step| Part::Step(head.turn, StepNumber(step)));
             self.delete_unread(steps.map(|part| Key::Agent(agent, part)), open.saved);
         }
-        self.close_turn(agent)?;
-        Ok(self.update_agent(agent, |agent| agent.failed = 0)?)
+        Ok(self.close_turn(agent)?)
     }
 
     /// The step that had these events failed, and with it its turn.
