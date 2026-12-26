@@ -4,6 +4,7 @@
 
 mod client;
 mod desk;
+mod docs;
 mod live;
 mod messages;
 mod script;

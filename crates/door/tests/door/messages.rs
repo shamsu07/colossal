@@ -102,13 +102,14 @@ fn a_reply_that_waits_for_a_person_comes_when_the_turn_ends() {
     let mut client = town.client();
     let mut question = Value::Null;
     crate::world::wait_until(|| {
-        question = client.get("/v1/agents/anna").expect(200)["waits"][0].take();
+        let agent = client.get("/v1/agents/anna").expect(200);
+        question = agent.pointer("/waits/0").cloned().unwrap_or_default();
         question.is_object()
     });
     assert_eq!(question["text"], "how many?");
     let path = format!("/v1/questions/{}", question["question"].as_str().unwrap());
     client.post(&path, &text("seven")).expect(200);
-    assert_eq!(waiting.reply().expect(200)["reply"], "a person said: seven");
+    assert_eq!(waiting.reply().expect(200)["reply"], "seven");
     assert_eq!(client.post(&path, &text("eight")).code(), "no_call");
 }
 

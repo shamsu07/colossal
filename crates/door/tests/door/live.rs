@@ -27,7 +27,7 @@ fn think(town: &Town, client: &mut Client) -> (String, Attempt) {
     )
 }
 
-fn delta(text: &str) -> Vec<u8> {
+pub(crate) fn delta(text: &str) -> Vec<u8> {
     let delta = json!({"type": "content_block_delta", "delta": {"text": text}});
     format!("event: content_block_delta\ndata: {delta}\n\n").into_bytes()
 }
@@ -58,7 +58,7 @@ fn someone_who_watches_hears_the_model_and_then_the_whole_reply() {
         );
     }
     town.world.answer(attempt, "Größe");
-    let right = json!({"id": id, "state": "answered", "reply": "it said: Größe"});
+    let right = json!({"id": id, "state": "answered", "reply": "Größe"});
     assert_eq!(expect(&mut client, "request"), right);
     assert_eq!(client.event(), None);
     // The connection is still good.

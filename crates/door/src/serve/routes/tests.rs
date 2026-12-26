@@ -1,5 +1,7 @@
 use super::*;
 
+const DOCS: &str = include_str!("../../../../../docs/http.md");
+
 #[test]
 fn a_path_leads_to_one_route_and_its_names() {
     let (route, names) = find(&GET, "/v1/agents/a%2Fb/values/%40x").unwrap();
@@ -32,5 +34,16 @@ fn no_two_routes_take_the_same_requests() {
             1,
             "{method} {pattern} at {index}"
         );
+    }
+}
+
+#[test]
+fn every_route_is_documented() {
+    let words: Vec<&str> = DOCS.split([' ', '\n', '`', '?']).collect();
+    for (method, pattern, _) in ROUTES {
+        let mut pairs = words.windows(2);
+        let is_there =
+            pairs.any(|pair| pair[0] == method.as_str() && names(pattern, pair[1]).is_some());
+        assert!(is_there, "{method} {pattern}");
     }
 }

@@ -7,7 +7,7 @@ use colossal_core::{
 use colossal_gateway::{Answer, Response};
 
 /// What each call costs.
-pub(crate) const PRICE: Money = Money(12_500);
+pub(crate) const PRICE: Money = Money(12_500_000);
 /// The error of a step that ends its worker.
 pub(crate) const CRASH: &str = "crash";
 
@@ -31,22 +31,23 @@ pub(crate) fn run(inputs: &[Input]) -> StepResult {
     }
     let texts = input.events.iter().filter_map(text);
     let text = texts.collect::<Vec<_>>().join(" and ");
+    if let Some(result) = documented(&text, input) {
+        return result;
+    }
     let (word, rest) = text.split_once(' ').unwrap_or((&text, ""));
     let hour = Time(input.given.time.0 + 3_600_000);
     match word {
-        "ask" => StepResult::Open(vec![Effect::Ask {
-            tag: "it".into(),
-            deadline: hour,
-            question: rest.into(),
-            room: 1_000,
-        }]),
+        "ask" => ask(rest, hour),
         "think" => call(MODEL),
         "book" => call(BOOKING),
         "sleep" => StepResult::Open(vec![Effect::Timer {
             tag: "nap".into(),
             at: hour,
         }]),
-        "keep" => keep(rest),
+        "keep" => {
+            let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+            keep(name, value)
+        }
         "make" => done(vec![make(Within::Itself, rest)], "made"),
         "wall" => {
             let boundary = Effect::MakeBoundary {
@@ -70,6 +71,19 @@ pub(crate) fn run(inputs: &[Input]) -> StepResult {
     }
 }
 
+/// What agents do in `docs/http.md`.
+fn documented(text: &str, input: &Input) -> Option<StepResult> {
+    let hour = Time(input.given.time.0 + 3_600_000);
+    Some(match text {
+        "Where is order 1077?" => done(Vec::new(), "It left on Monday."),
+        "Order more paper." => ask("How many boxes?", hour),
+        "Remember that the color is green." => keep("color", "green"),
+        "Summarize the week." => call(MODEL),
+        "Book the usual table." => call(BOOKING),
+        _ => return None,
+    })
+}
+
 fn done(effects: Vec<Effect>, reply: &str) -> StepResult {
     StepResult::Done {
         effects,
@@ -77,8 +91,16 @@ fn done(effects: Vec<Effect>, reply: &str) -> StepResult {
     }
 }
 
-fn keep(rest: &str) -> StepResult {
-    let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+fn ask(question: &str, deadline: Time) -> StepResult {
+    StepResult::Open(vec![Effect::Ask {
+        tag: "it".into(),
+        deadline,
+        question: question.into(),
+        room: 1_000,
+    }])
+}
+
+fn keep(name: &str, value: &str) -> StepResult {
     let set = Effect::Set {
         name: name.into(),
         value: value.into(),
@@ -87,7 +109,7 @@ fn keep(rest: &str) -> StepResult {
         list: "kept".into(),
         item: value.into(),
     };
-    done(vec![set, append], "kept")
+    done(vec![set, append], "I will.")
 }
 
 fn make(within: Within, name: &str) -> Effect {
@@ -130,9 +152,9 @@ fn outcome(event: &Event) -> Option<String> {
     };
     Some(match outcome {
         Outcome::Answered(answer) => match Answer::decode(answer) {
-            Ok(Answer::Response(response)) => format!("it said: {}", view(&response.body)),
+            Ok(Answer::Response(response)) => view(&response.body),
             Ok(Answer::TooLong | Answer::Refused(_)) => "no answer".to_owned(),
-            Err(_) => format!("a person said: {}", view(answer)),
+            Err(_) => view(answer),
         },
         other => format!("it ended: {other:?}"),
     })

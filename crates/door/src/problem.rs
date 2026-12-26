@@ -241,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn every_code_is_documented_with_its_status() {
+        let docs = include_str!("../../../docs/http.md");
+        for code in Code::ALL {
+            let (word, status) = (format!("`{}`", code.word()), code.status().to_string());
+            let mut lines = docs.lines().filter(|line| line.starts_with("| "));
+            let is_there = |line: &str| line.contains(&word) && line[..12].contains(&status);
+            assert!(lines.any(is_there), "{code:?}");
+        }
+    }
+
+    #[test]
     fn a_word_means_one_thing() {
         let words: HashSet<_> = Code::ALL.iter().map(|code| code.word()).collect();
         // Only a missing key and a missing right sound the same.
