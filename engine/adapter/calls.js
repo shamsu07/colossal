@@ -1,39 +1,35 @@
 // `fetch`. A request is an effect of the step, and its answer an event of a later one.
-import { emit } from "./effects.js";
+import { whole } from "./effects.js";
 import "./http.js";
+import { wait } from "./waits.js";
 
-const open = new Map();
-let last = 0;
+/// How often a call may go out.
+const SENDINGS = ["once", "keyed", "repeat"];
+
+/// What code may say of a call beyond what `fetch` knows. The rest is as its tool has it.
+function terms({ sending, room, deadline } = {}) {
+  if (sending !== undefined && !SENDINGS.includes(sending)) {
+    throw new TypeError(`a call goes out ${SENDINGS.join(", ")}, but not ${sending}`);
+  }
+  return {
+    sending,
+    room: room === undefined ? undefined : whole(room, "the room for an answer"),
+    deadline: deadline === undefined ? undefined : whole(deadline, "a deadline"),
+  };
+}
 
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
-  const { url, method, signal } = request;
+  const { method, signal } = request;
+  // What comes after a # is for the program, and never leaves.
+  const [url] = request.url.split("#");
   signal.throwIfAborted();
   const headers = [...request.headers];
-  const body = method === "GET" || method === "HEAD" ? undefined : await request.text();
-  signal.throwIfAborted();
-  const tag = ++last;
-  emit({ call: { tag, method, url, headers, body } });
-  return new Promise((resolve, reject) => {
-    open.set(tag, { url, resolve, reject });
-    signal.addEventListener("abort", () => {
-      if (!open.delete(tag)) return;
-      emit({ cancel: { tag } });
-      reject(signal.reason);
-    });
+  const content = method === "GET" || method === "HEAD" ? {} : await request.content();
+  const call = { method, url, headers, ...content, ...terms(init?.colossal) };
+  const answer = await wait("call", call, { name: init?.colossal?.name, signal }).catch((error) => {
+    throw signal.aborted ? error : new TypeError("fetch failed", { cause: error });
   });
+  const { body, bytes } = answer;
+  return new Response(bytes ? Uint8Array.fromBase64(bytes) : body, { ...answer, url });
 };
-
-export const isCallOpen = () => open.size > 0;
-
-export function takeAnswer({ tag, error, status, headers, body }) {
-  const waiting = open.get(tag);
-  // The answer to a cancelled call may already have been on its way.
-  if (!waiting) return;
-  open.delete(tag);
-  if (error === undefined) {
-    waiting.resolve(new Response(body, { status, headers, url: waiting.url }));
-  } else {
-    waiting.reject(new TypeError("fetch failed", { cause: new Error(error) }));
-  }
-}

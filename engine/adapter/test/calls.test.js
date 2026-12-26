@@ -12,9 +12,14 @@ test("a request reaches the host whole", async () => {
   equal([headers, body], [[["accept", "*/*"], ["x-two", "2"]], '{"text":"é"}']);
 });
 
+test("an address below a tool goes to the host as it is, and what is after a # doesn't", async () => {
+  const response = await fetch("tool:echo/customers/42?full=1#top");
+  equal([response.url, (await response.json()).url], Array(2).fill("tool:echo/customers/42?full=1"));
+});
+
 test("a call that brings no answer rejects as in Node", async () => {
   const error = await rejects(fetch("https://echo.example/lost"), "TypeError");
-  equal([error.message, error.cause.message], ["fetch failed", "nobody is there"]);
+  equal([error.message, error.cause.message, error.cause.code], ["fetch failed", "nobody is there", "failed"]);
 });
 
 test("aborted calls reject at once, and their late answers are ignored", async () => {
@@ -30,4 +35,11 @@ test("aborted calls reject at once, and their late answers are ignored", async (
 
 test("a call can be given a time limit", async () => {
   await rejects(fetch("https://echo.example/", { signal: AbortSignal.timeout(2) }), "TimeoutError");
+});
+
+test("bytes that are no text reach the host as they are, and those that are one as text", async () => {
+  const send = async (body) => (await fetch("https://echo.example/", { method: "POST", body })).json();
+  equal((await send(new Uint8Array([255, 0]))).bytes, "/wA=");
+  equal((await send(new TextEncoder().encode("é"))).body, "é");
+  equal((await send("half of a \ud83d")).body, "half of a \ufffd");
 });

@@ -14,7 +14,7 @@ use crate::boundary::{Boundary, Prefix};
 use crate::ids::{AgentId, AgentRef, BoundaryId, Name, Place, RecordNumber};
 use crate::key::{Key, Part, Section};
 use crate::limits;
-use crate::rows::{Rows, read, read_known};
+use crate::rows::{Rows, damaged, read, read_known};
 use crate::state;
 use crate::tree;
 
@@ -161,4 +161,23 @@ pub(crate) fn find_helper(
     name: &Name,
 ) -> io::Result<Option<AgentRef>> {
     read(rows, &Key::Agent(maker, Part::Helper(name.clone())))
+}
+
+/// An id for a new helper with this name. Its maker can't do anything about ids that are taken.
+pub(crate) fn free_id(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
+    for id in HashKey::of(rows)?.helper(maker, name) {
+        if rows.get(&Key::Address(id))?.is_none() {
+            return Ok(id);
+        }
+    }
+    Err(damaged("a family without a free id"))
+}
+
+/// Where the helper with this name lives, or will if its maker makes it now. So a step can write to
+/// one that it makes itself.
+pub fn helper_id(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
+    match find_helper(rows, maker, name)? {
+        Some(helper) => Ok(helper.id),
+        None => free_id(rows, maker, name),
+    }
 }

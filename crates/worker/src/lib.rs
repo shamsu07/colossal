@@ -15,6 +15,7 @@ mod pool;
 mod program;
 mod serve;
 mod turn;
+mod wait;
 mod wire;
 
 #[cfg(feature = "compiler")]
@@ -23,8 +24,9 @@ mod compile;
 #[cfg(feature = "compiler")]
 pub use compile::{Compiled, compile};
 pub use engine::THREAD_STACK;
-pub use outcome::{Asked, Outcome, Ran, Request, Status};
+pub use outcome::{Asked, Content, Helper, Outcome, Ran, Request, Status};
 pub use pool::{Crash, Done, End, Job, Limits, Pool, Probe, Setup, Start, Task, Ticket};
 pub use program::{Machine, Outside, Program};
 pub use serve::serve;
 pub use turn::{Input, Turn, digest};
+pub use wait::{Tag, Wait};

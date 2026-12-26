@@ -1,0 +1,40 @@
+[package]
+name = "colossal-steps"
+description = "Runs agents' steps: from what the core gives a step to the record of what it asked for"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Its program also plays the workers.
+[[test]]
+name = "steps"
+harness = false
+
+[features]
+# A leader for the tests of this crate and of those that use it.
+testing = ["colossal-core/testing"]
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+colossal-core = { path = "../core" }
+colossal-gateway = { path = "../gateway" }
+colossal-node = { path = "../node" }
+colossal-worker = { path = "../worker" }
+rustix = { workspace = true, features = ["event"] }
+serde.workspace = true
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+colossal-loader = { path = "../loader" }
+colossal-steps = { path = ".", features = ["testing"] }
+colossal-worker = { path = "../worker", features = ["compiler"] }
+tempfile.workspace = true
+wat = "1.264.0"
+
+[lints]
+workspace = true

@@ -1,55 +1,18 @@
-// Bundles the adapter, or a program with the packages it imports, into one script for the engine.
-import { builtinModules, createRequire } from "node:module";
-import { join } from "node:path";
+// Bundles the adapter, or one of the rig's programs, into one script for the engine.
 import { build } from "esbuild";
-
-const options = {
-  bundle: true,
-  format: "iife",
-  platform: "neutral",
-  target: "es2023",
-  mainFields: ["module", "main"],
-  minify: true,
-  // Error messages of a program name its functions.
-  keepNames: true,
-  legalComments: "none",
-  logLevel: "error",
-};
-
-const builtins = new RegExp(`^(colossal|node:.*|${builtinModules.join("|")})$`);
-
-/// Node's modules are in the adapter already.
-const useBuiltins = {
-  name: "builtins",
-  setup(bundler) {
-    bundler.onResolve({ filter: builtins }, ({ path }) => ({ path, namespace: "builtin" }));
-    bundler.onLoad({ filter: /.*/, namespace: "builtin" }, ({ path }) => ({
-      contents: `module.exports = process.getBuiltinModule(${JSON.stringify(path)});`,
-    }));
-  },
-};
-
-/// Many SDKs call through axios, which offers its build on top of `fetch` only to browsers.
-const axiosOnFetch = {
-  name: "axios-on-fetch",
-  setup(bundler) {
-    bundler.onResolve({ filter: /^axios$/ }, ({ resolveDir }) => {
-      const manifest = createRequire(join(resolveDir, "/")).resolve("axios/package.json");
-      return { path: join(manifest, "../dist/esm/axios.js") };
-    });
-  },
-};
+import { inEngine, library, program, script } from "../sdk/src/bundle/program.ts";
 
 export const bundleAdapter = (outfile) =>
-  build({ ...options, entryPoints: [new URL("adapter/index.js", import.meta.url).pathname], outfile });
-
-/// Packages often have a build for places like this one, without files and processes.
-export const bundleProgram = (entry, outfile) =>
   build({
-    ...options,
-    entryPoints: [entry],
+    ...script,
+    entryPoints: [new URL("adapter/index.js", import.meta.url).pathname],
     outfile,
-    conditions: ["workerd", "worker", "edge-light"],
-    define: { "import.meta.url": '"file:///agent.js"', "process.env.NODE_ENV": '"production"' },
-    plugins: [useBuiltins, axiosOnFetch],
+    logLevel: "error",
   });
+
+/// For a program without our library, `colossal` is what the engine itself has.
+export const builtin = inEngine(/^colossal$/);
+export { library };
+
+export const bundleProgram = (entry, outfile, colossal) =>
+  build({ ...program(colossal), entryPoints: [entry], outfile, logLevel: "error" });

@@ -143,8 +143,8 @@ pub fn offered_tool(
     }
 }
 
-/// Goes outwards from a boundary to where the tool is.
-fn named_tool(
+/// The tool that those in a boundary have under this name, wherever it is for.
+pub fn named_tool(
     rows: &dyn Rows,
     boundary: BoundaryId,
     name: &Name,

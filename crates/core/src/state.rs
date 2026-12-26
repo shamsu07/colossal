@@ -183,6 +183,16 @@ pub(crate) fn span(
     Ok(span.unwrap_or_default())
 }
 
+/// How many items `list` has as `step` of the turn sees it.
+pub fn list_length(
+    rows: &dyn Rows,
+    agent: AgentRef,
+    list: &Name,
+    step: StepNumber,
+) -> io::Result<u64> {
+    Ok(span(rows, agent, list, step)?.len())
+}
+
 /// The items of `list` at these places, counted from 0, as `step` of the turn sees it. Places past
 /// its end are left out.
 pub fn items(

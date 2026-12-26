@@ -86,7 +86,7 @@ pub use ids::{
     TurnNumber,
 };
 pub use key::{Key, Part, Section};
-pub use names::{HashKey, find_agent, find_boundary, path};
+pub use names::{HashKey, find_agent, find_boundary, helper_id, path};
 pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
 pub use program::{
     Program, ProgramRef, Version, find_program, find_version, offered_program, program_text,
@@ -98,9 +98,9 @@ pub use record::{
 };
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Next, Run, Start, next_input, next_run};
-pub use state::{Listing, items, value};
+pub use state::{Listing, items, list_length, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Less, NoCall, Price, Term, Tool, ToolKey};
-pub use toolbox::{Found, Handed, Line, OwnTool, find_tool, offered_tool};
+pub use toolbox::{Found, Handed, Line, OwnTool, find_tool, named_tool, offered_tool};
 pub use tree::is_running;
 pub use walls::{Door, Lock, Wall, wall_between};
