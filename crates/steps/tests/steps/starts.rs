@@ -138,6 +138,7 @@ fn too_many_jobs_for_one_start_are_turned_away() {
         assert!(waiting <= 1_000);
     }
     assert_eq!(waiting, 1_000);
+    site.steps.pump(&site.world.state).unwrap();
     // There is work for the caller, so it must not sleep.
     assert!(site.steps.due() <= Instant::now());
     site.wait();

@@ -205,5 +205,6 @@ fn nothing_comes_of_what_nobody_wants() {
     let done = site.wait();
     assert_eq!(Some(done.ticket), running);
     assert_eq!(done.ran, Ran::NotRun);
-    assert!(site.steps.take_done().is_empty());
+    // The next that is heard of is the next that somebody wants.
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
 }

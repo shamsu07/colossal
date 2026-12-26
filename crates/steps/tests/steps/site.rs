@@ -176,7 +176,11 @@ impl Site {
 
     pub(crate) fn wait(&mut self) -> Done {
         loop {
-            self.done.extend(self.steps.take_done());
+            let due = self.steps.due();
+            let done = self.steps.take_done();
+            // Whoever sleeps until it is due doesn't miss them.
+            assert!(done.is_empty() || due <= Instant::now());
+            self.done.extend(done);
             if let Some(done) = self.done.pop_front() {
                 return done;
             }
