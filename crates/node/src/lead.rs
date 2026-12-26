@@ -19,6 +19,12 @@ const MAX_UNDER_WAY: usize = 32 << 20;
 /// Who owns a partition can't change yet.
 const OWNER: OwnerCount = OwnerCount(1);
 
+pub(crate) fn encode(record: &Record, now: Time) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    encode_record(OWNER, now, record, &mut bytes);
+    bytes
+}
+
 pub(crate) struct Lead {
     pub(crate) term: u64,
     /// None until the first entry of the term is applied.
@@ -61,11 +67,10 @@ impl Lead {
         self.bytes >= MAX_UNDER_WAY
     }
 
-    pub(crate) fn propose(&mut self, record: &Record, now: Time, who: Option<Who>) {
-        let mut bytes = Vec::new();
-        encode_record(OWNER, now, record, &mut bytes);
-        self.bytes += bytes.len();
-        self.queue.push((bytes, who));
+    /// Takes a record as [`encode`] makes it.
+    pub(crate) fn propose(&mut self, record: Vec<u8>, who: Option<Who>) {
+        self.bytes += record.len();
+        self.queue.push((record, who));
     }
 
     /// Puts everything that waits into the log. False if there was nothing, or if the lead is about
