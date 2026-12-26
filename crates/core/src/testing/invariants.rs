@@ -300,8 +300,32 @@ fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
         asked.count(),
         "questions"
     );
-    let requests = count(rows, |part| matches!(part, Part::Request(_)));
-    assert_eq!(head.calls, requests, "the requests of the calls");
+    check_sent(head, rows);
+}
+
+/// Each call has its request, and the open turn keeps its longest.
+fn check_sent(head: &Agent, rows: &AgentRows<'_>) {
+    let mut wanted: BTreeSet<_> = calls(rows)
+        .filter_map(|(part, _)| match part {
+            Part::Call(effect) => Some(*effect),
+            _ => None,
+        })
+        .collect();
+    let mut found = BTreeMap::new();
+    for (part, row) in rows {
+        if let (Part::Request(effect), Row::Request(request)) = (part, row) {
+            found.insert(*effect, crate::event::length(&request.content));
+        }
+    }
+    if let Stage::Open(turn) = head.stage {
+        let of_turn = found.iter().filter(|(effect, _)| effect.turn == head.turn);
+        let longest = of_turn.max_by_key(|(effect, bytes)| (**bytes, **effect));
+        let longest = longest.map(|(call, bytes)| (*call, *bytes));
+        let noted = turn.longest.map(|it| (it.call, it.bytes));
+        assert_eq!(noted, longest, "the longest request of the turn");
+        wanted.extend(turn.longest.map(|it| it.call));
+    }
+    assert!(found.keys().eq(&wanted), "the requests of the calls");
 }
 
 fn check_lists(head: &Agent, rows: &AgentRows<'_>) {

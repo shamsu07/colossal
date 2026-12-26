@@ -124,6 +124,7 @@ impl Changes<'_> {
         if let Some(effect) = turn.receiving {
             self.close_wait(CallName { agent, effect })?;
         }
+        self.forget_longest(agent)?;
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Idle;
             agent.inbox.events += turn.events;

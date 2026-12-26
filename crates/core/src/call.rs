@@ -79,7 +79,7 @@ impl ToolRequest {
     }
 }
 
-/// Exists until its last attempt is settled. Its request is a row of its own.
+/// Exists until its last attempt is settled. Its request is a row of its own, and may outlive it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Call {
     pub terms: Terms,

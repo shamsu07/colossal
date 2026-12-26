@@ -14,7 +14,7 @@
 
 use std::io;
 
-use crate::agent::{Agent, Deed};
+use crate::agent::{Agent, Deed, Longest, Stage};
 use crate::call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, WaitOn};
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
@@ -73,7 +73,8 @@ impl Changes<'_> {
             return Err(Breach::TooManyWaits.into());
         }
         self.update_agent(name.agent, |agent| agent.calls += 1)?;
-        self.write(Key::Agent(name.agent, Part::Request(name.effect)), request)?;
+        let bytes = length(&request.content);
+        self.write(request_row(name), request)?;
         let call = Call {
             terms,
             attempt: 0,
@@ -81,7 +82,43 @@ impl Changes<'_> {
             was_lost: false,
             state: CallState::Paused { until: self.now },
         };
-        Ok(self.write(row(name), call)?)
+        self.write(row(name), call)?;
+        Ok(self.note_longest(name, bytes)?)
+    }
+
+    /// Keeps this new request in the place of the turn's longest, unless that is longer.
+    fn note_longest(&mut self, name: CallName, bytes: u64) -> io::Result<()> {
+        if self
+            .longest(name.agent)?
+            .is_some_and(|longest| longest.bytes > bytes)
+        {
+            return Ok(());
+        }
+        self.forget_longest(name.agent)?;
+        let call = name.effect;
+        self.update_turn(name.agent, |turn| {
+            turn.longest = Some(Longest { call, bytes });
+        })
+    }
+
+    /// Lets go of the open turn's longest request. Its row stays for as long as its call.
+    pub(super) fn forget_longest(&mut self, agent: AgentRef) -> io::Result<()> {
+        let Some(Longest { call: effect, .. }) = self.longest(agent)? else {
+            return Ok(());
+        };
+        self.update_turn(agent, |turn| turn.longest = None)?;
+        let name = CallName { agent, effect };
+        match read::<Call>(self, &row(name))? {
+            Some(_) => Ok(()),
+            None => self.delete(&request_row(name)),
+        }
+    }
+
+    fn longest(&self, agent: AgentRef) -> io::Result<Option<Longest>> {
+        Ok(match state::agent(self, agent)?.stage {
+            Stage::Open(turn) => turn.longest,
+            Stage::Idle | Stage::Ended => None,
+        })
     }
 
     /// Makes the next attempt, if the agent still has the tool.
@@ -95,8 +132,7 @@ impl Changes<'_> {
     /// Whether the call may go out as things are now.
     fn check_tool(&self, name: CallName) -> io::Result<Result<(), NoCall>> {
         let call: Call = read_known(self, &row(name))?;
-        let request = Key::Agent(name.agent, Part::Request(name.effect));
-        let request: ToolRequest = read_known(self, &request)?;
+        let request: ToolRequest = read_known(self, &request_row(name))?;
         let found = find_tool(self, name.agent, &request.address, Some(&request.tool))?;
         Ok(found.and_then(|found| found.tool.check(call.terms)))
     }
@@ -281,7 +317,10 @@ impl Changes<'_> {
     fn remove_call(&mut self, name: CallName) -> io::Result<()> {
         self.clear_task(name)?;
         self.delete(&row(name))?;
-        self.delete(&Key::Agent(name.agent, Part::Request(name.effect)))?;
+        let longest = self.longest(name.agent)?;
+        if longest.is_none_or(|longest| longest.call != name.effect) {
+            self.delete(&request_row(name))?;
+        }
         self.update_agent(name.agent, |agent: &mut Agent| agent.calls -= 1)
     }
 
@@ -296,4 +335,8 @@ impl Changes<'_> {
 
 fn row(name: CallName) -> Key {
     Key::Agent(name.agent, Part::Call(name.effect))
+}
+
+fn request_row(name: CallName) -> Key {
+    Key::Agent(name.agent, Part::Request(name.effect))
 }

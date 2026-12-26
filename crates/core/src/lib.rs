@@ -39,6 +39,9 @@
 //! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
 //!     and never behind a private wall. Someone with every right is always at home in the outermost
 //!     boundary and in each private one.
+//! 15. As long as the same step of an open turn comes next, the turn's longest request, its saved
+//!     steps and the first of its events stay as they are, and new events come after those. So the
+//!     record of that step can be packed against these rows, and unpacked when it is applied.
 
 mod address;
 mod agent;
@@ -71,8 +74,8 @@ mod walls;
 
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
-    Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
-    Waiting,
+    Agent, Deed, Failure, Given, Held, Inbox, Left, Longest, OpenTurn, Reason, SavedStep, Span,
+    Stage, Waiting,
 };
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Life, Prefix, Privacy};

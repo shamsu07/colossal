@@ -87,6 +87,16 @@ pub struct OpenTurn {
     pub chain: u16,
     /// The wait for the next message, if the code asked for it.
     pub receiving: Option<EffectId>,
+    /// The longest request that it made, and the newest of those. Its row stays when its call has
+    /// ended, because the next one mostly repeats it and is saved as what is new in it.
+    pub longest: Option<Longest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Longest {
+    pub call: EffectId,
+    /// Of its content.
+    pub bytes: u64,
 }
 
 /// Why an agent takes no steps until someone resumes it.
