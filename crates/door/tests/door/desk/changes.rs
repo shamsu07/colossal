@@ -62,7 +62,15 @@ pub(crate) fn plan(
             key: NewKey::Drawn(key) | NewKey::Theirs(key),
             ..
         }) => Then::Person(own_boundary(&at)?, *key),
-        _ => Then::Accepted,
+        Change::Person(PersonChange::Remove(_))
+        | Change::Agent(..)
+        | Change::Program(..)
+        | Change::Tool(..)
+        | Change::MakeBoundary(..)
+        | Change::Boundary(_)
+        | Change::Door(..)
+        | Change::Look
+        | Change::Call(..) => Then::Accepted,
     };
     let command = match wanted(rows, visitor, &at, change)? {
         Wanted::Command(command) => command,

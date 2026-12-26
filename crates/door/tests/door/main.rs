@@ -5,6 +5,7 @@
 mod agents;
 mod calls;
 mod client;
+mod cost;
 mod desk;
 mod docs;
 mod live;

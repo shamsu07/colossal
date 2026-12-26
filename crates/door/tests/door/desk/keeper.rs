@@ -365,18 +365,16 @@ fn question_of(
     question: Question,
     machines: &Machines,
 ) -> Result<Reaction> {
-    let subject = match &question {
-        Question::Reply(name) => match questions::state_of(rows, visitor.caller, name.id())? {
-            Some(view::RequestState::Waiting) => Some(Subject::Reply(*name)),
-            Some(_) | None => None,
-        },
-        Question::Watch(name) => {
-            visitor.check(Right::Read)?;
-            let inside = visitor.find_inside(rows, Right::Read, path)?;
-            let agent = visitor::find_agent(rows, &inside, name)?;
-            Some(Subject::Agent(agent, Json(Vec::new())))
-        }
-        _ => None,
+    let subject = if let Question::Reply(name) = &question {
+        let state = questions::state_of(rows, visitor.caller, name.id())?;
+        (state == Some(view::RequestState::Waiting)).then_some(Subject::Reply(*name))
+    } else if let Question::Watch(name) = &question {
+        visitor.check(Right::Read)?;
+        let inside = visitor.find_inside(rows, Right::Read, path)?;
+        let agent = visitor::find_agent(rows, &inside, name)?;
+        Some(Subject::Agent(agent, Json(Vec::new())))
+    } else {
+        None
     };
     let answer = questions::answer(rows, visitor, path, question, machines)?;
     Ok(match (subject, answer) {

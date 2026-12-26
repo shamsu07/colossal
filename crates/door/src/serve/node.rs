@@ -44,8 +44,9 @@ struct Asker {
     signature: Signature,
     /// Whether more comes after an [`Answer::Open`].
     follows: bool,
-    answers: mpsc::UnboundedSender<Said>,
-    live: mpsc::Sender<(Live, Held)>,
+    // These set aside 32 places before anything is said, so they hold boxes.
+    answers: mpsc::UnboundedSender<Box<Said>>,
+    live: mpsc::Sender<Box<(Live, Held)>>,
     missed: Rc<Cell<bool>>,
 }
 
@@ -59,8 +60,8 @@ pub(super) struct Said {
 pub(super) struct Asked {
     number: u64,
     node: Rc<Node>,
-    answers: mpsc::UnboundedReceiver<Said>,
-    live: mpsc::Receiver<(Live, Held)>,
+    answers: mpsc::UnboundedReceiver<Box<Said>>,
+    live: mpsc::Receiver<Box<(Live, Held)>>,
     missed: Rc<Cell<bool>>,
 }
 
@@ -149,7 +150,7 @@ impl Node {
                     Problem::busy().into()
                 };
                 // Whoever asked may just have left.
-                let _ = asker.answers.send(Said { answer, held });
+                let _ = asker.answers.send(Box::new(Said { answer, held }));
                 if !goes_on {
                     open.remove(number);
                 }
@@ -159,7 +160,8 @@ impl Node {
                     return;
                 };
                 let held = self.room.take(bytes);
-                let is_told = held.is_some_and(|held| asker.live.try_send((live, held)).is_ok());
+                let is_told =
+                    held.is_some_and(|held| asker.live.try_send(Box::new((live, held))).is_ok());
                 if !is_told {
                     asker.missed.set(true);
                 }
@@ -191,22 +193,18 @@ impl Open {
 
 impl Asked {
     pub(super) async fn answer(&mut self) -> Said {
-        let gone = || Said {
-            answer: Problem::ask_again().into(),
-            held: None,
-        };
-        self.answers.recv().await.unwrap_or_else(gone)
+        said_or_gone(self.answers.recv().await)
     }
 
     /// Whatever was said first comes first.
     pub(super) async fn next(&mut self) -> Next {
         tokio::select! {
             biased;
-            Some((live, held)) = self.live.recv() => Next::Live(live, held),
-            said = self.answers.recv() => Next::Answer(said.unwrap_or_else(|| Said {
-                answer: Problem::ask_again().into(),
-                held: None,
-            })),
+            Some(piece) = self.live.recv() => {
+                let (live, held) = *piece;
+                Next::Live(live, held)
+            }
+            said = self.answers.recv() => Next::Answer(said_or_gone(said)),
         }
     }
 
@@ -214,6 +212,15 @@ impl Asked {
     pub(super) fn has_missed(&self) -> bool {
         self.missed.take()
     }
+}
+
+/// An answer, or word that the node is gone.
+fn said_or_gone(said: Option<Box<Said>>) -> Said {
+    let gone = || Said {
+        answer: Problem::ask_again().into(),
+        held: None,
+    };
+    said.map_or_else(gone, |said| *said)
 }
 
 impl Drop for Asked {

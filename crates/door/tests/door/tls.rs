@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::town::Town;
 
-/// A town with a certificate of its own, and the file that `curl` knows it by.
-fn town(folder: &Path) -> (Town, String) {
+/// A new certificate for this machine, which signs itself. It is also in the file `cert.pem`.
+pub(crate) fn identity(folder: &Path) -> Identity {
     let made = Command::new("openssl")
         .current_dir(folder)
         .args(["req", "-x509", "-newkey", "ec", "-pkeyopt"])
@@ -17,18 +17,21 @@ fn town(folder: &Path) -> (Town, String) {
         .args(["-keyout", "key.pem", "-out", "cert.pem"])
         .args(["-subj", "/CN=localhost"])
         .args(["-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"])
+        .args(["-addext", "basicConstraints=critical,CA:FALSE"])
         .output()
         .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    let error = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{error}");
     let read = |name| std::fs::read_to_string(folder.join(name)).unwrap();
-    let town = Town::with_identity(Some(Identity {
+    Identity {
         certificates: read("cert.pem"),
         key: read("key.pem"),
-    }));
+    }
+}
+
+/// A town with a certificate of its own, and the file that `curl` knows it by.
+fn town(folder: &Path) -> (Town, String) {
+    let town = Town::with_identity(Some(identity(folder)));
     let certificate = folder.join("cert.pem");
     (town, certificate.to_str().unwrap().to_owned())
 }

@@ -1,9 +1,16 @@
 //! Messages to agents, and their replies.
 
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use colossal_door::RequestName;
 use serde_json::{Value, json};
 
+use crate::desk::clock;
+use crate::strangers::answer;
 use crate::town::Town;
-use crate::world::Fault;
+use crate::world::{Fault, wait_until};
 
 const ANNA: &str = "/v1/agents/anna/messages";
 
@@ -125,21 +132,75 @@ fn a_node_that_is_busy_or_unsure_says_so() {
     client.post(ANNA, &text("one")).expect(202);
 }
 
+/// The number of the process that is no more.
+fn kill_door(town: &Town) -> u32 {
+    let door = town.desk.process().unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &door.to_string()])
+        .status();
+    assert!(killed.unwrap().success());
+    door
+}
+
 #[test]
 fn a_door_that_dies_takes_nobodys_work_with_it() {
     let town = town_with_anna();
     let mut client = town.client();
     let id = id(&client.post(ANNA, &text("sleep")).expect(202));
     client.send("GET", &format!("/v1/requests/{id}?wait=30"), &[], "");
-    let door = town.desk.process().unwrap();
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &door.to_string()])
-        .status();
-    assert!(killed.unwrap().success());
+    let door = kill_door(&town);
     assert!(client.is_closed());
     // The system takes connections meanwhile, and the next door answers them.
     let mut client = town.client();
     let request = client.get(&format!("/v1/requests/{id}"));
     assert_eq!(request.expect(200)["state"], "waiting");
     assert_ne!(town.desk.process(), Some(door));
+}
+
+/// Sends messages to an agent of its own one after the other, each until its reply is there.
+fn talk((address, key): (SocketAddr, &str), sender: usize, replies: &AtomicUsize) {
+    for index in 0..MESSAGES {
+        let number = u64::try_from(sender * MESSAGES + index).unwrap();
+        let name = RequestName::new(clock(), number);
+        let body = json!({"text": index.to_string(), "program": "assistant"}).to_string();
+        let request = format!(
+            "POST /v1/agents/a{sender}/messages?wait=30 HTTP/1.1\r\nHost: x\r\n\
+             Authorization: Bearer {key}\r\nIdempotency-Key: {name}\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let reply = format!("you said: {index}");
+        wait_until(|| answer(address, request.as_bytes()).contains(&reply));
+        replies.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+const SENDERS: usize = 16;
+/// As many turns as are shown.
+const MESSAGES: usize = 20;
+
+#[test]
+fn doors_that_die_under_load_lose_and_repeat_no_message() {
+    let town = town_with_anna();
+    let replies = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for sender in 0..SENDERS {
+            let (someone, replies) = ((town.address, &*town.key), &replies);
+            scope.spawn(move || talk(someone, sender, replies));
+        }
+        for deaths in 1..4 {
+            wait_until(|| replies.load(Ordering::Relaxed) >= 80 * deaths - 40);
+            let door = kill_door(&town);
+            wait_until(|| town.desk.process().is_some_and(|other| other != door));
+        }
+    });
+    for sender in 0..SENDERS {
+        let path = format!("/v1/agents/a{sender}/turns");
+        let page = town.client().get(&path).expect(200);
+        let turns = page["items"].as_array().unwrap().iter();
+        let mut said: Vec<_> = turns.map(|turn| turn["reply"].clone()).collect();
+        said.reverse();
+        let right = (0..MESSAGES).map(|index| json!(format!("you said: {index}")));
+        assert_eq!(said, right.collect::<Vec<_>>());
+    }
 }

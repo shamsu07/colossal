@@ -38,10 +38,12 @@ fn look_with(rows: &dyn Rows, visitor: &Visitor, subject: &Subject) -> Result<Lo
                 return Ok(Look::Last(problem.into()));
             };
             let json = Json::of(&detail);
-            Ok(match detail.agent.state {
-                AgentState::Ended => Look::Last(Answer::Found(json)),
-                _ if json == *last => Look::Same,
-                _ => Look::Agent(json),
+            Ok(if detail.agent.state == AgentState::Ended {
+                Look::Last(Answer::Found(json))
+            } else if json == *last {
+                Look::Same
+            } else {
+                Look::Agent(json)
             })
         }
     }

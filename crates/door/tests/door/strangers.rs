@@ -2,7 +2,7 @@
 //! HTTP at all, and a door that says things that ours never would.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 
 use colossal_core::limits::PROGRAM;
 use serde_json::json;
@@ -22,8 +22,8 @@ fn town() -> Town {
 }
 
 /// All that comes back for these bytes until the connection ends.
-fn answer(town: &Town, bytes: &[u8]) -> String {
-    let mut stream = TcpStream::connect(town.address).unwrap();
+pub(crate) fn answer(address: SocketAddr, bytes: &[u8]) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     // It may end before all is written.
     let _ = stream.write_all(bytes);
@@ -50,7 +50,7 @@ fn a_head_that_is_too_long_is_refused() {
     let many = format!("GET /v1/me HTTP/1.1\r\n{}\r\n", "X-Many: x\r\n".repeat(100));
     let address = format!("GET /{} HTTP/1.1\r\n\r\n", "x".repeat(20_000));
     for head in [long, many, address] {
-        let answer = answer(&town, head.as_bytes());
+        let answer = answer(town.address, head.as_bytes());
         assert!(answer.starts_with("HTTP/1.1 431 "), "{answer:.200}");
     }
     assert_unharmed(&town, door);
@@ -70,7 +70,7 @@ fn what_is_no_http_is_refused() {
         hello_of_tls,
         two_lengths,
     ] {
-        let answer = answer(&town, &[bytes, b"\r\n\r\n"].concat());
+        let answer = answer(town.address, &[bytes, b"\r\n\r\n"].concat());
         assert!(
             answer.is_empty() || answer.starts_with("HTTP/1.1 400 "),
             "{answer}"
