@@ -3,8 +3,8 @@
 use std::iter;
 
 use colossal_core::{
-    AgentChange, Body, Breach, Caller, Effect, Event, Limits, Part, Place, Reason, Record, Refusal,
-    Request, limits,
+    AgentChange, Body, Breach, Caller, Effect, Event, Limits, Part, Place, Reason, Recipient,
+    Record, Refusal, Request, limits,
 };
 
 use crate::by_hand::one_agent;
@@ -103,7 +103,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     world.finishes(2, vec![]);
     let large = |text: &str| Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: format!("{text}{}", "x".repeat(900_000)).into_bytes(),
     };
     world.finishes(
@@ -116,7 +116,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     );
     // Four fit into the share of a sender. This one would too, but must not overtake the fifth.
     let small = Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: b"f".to_vec(),
     };
     let mut world = world.with_message(1, "more");
@@ -152,7 +152,7 @@ fn a_message_that_waits_for_long_is_tried_once_a_minute() {
     };
     world.change(second, AgentChange::Limit(full)).unwrap();
     let send = Effect::Send {
-        to: second.id,
+        to: Recipient::Agent(second.id),
         text: b"are you there?".to_vec(),
     };
     world.finishes(1, vec![send]);
@@ -174,23 +174,33 @@ fn a_message_that_waits_for_long_is_tried_once_a_minute() {
 fn a_message_that_waits_for_an_agent_that_ends_comes_back() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     let large = |first: u8| Effect::Send {
-        to: id(2),
+        to: Recipient::Agent(id(2)),
         text: [vec![first], vec![b'x'; MB - 1]].concat(),
     };
     world.finishes(1, (0..5).map(large).collect());
     let agent = world.agent(2);
     world.change(agent, AgentChange::End).unwrap();
     world.passes(limits::NO_ROOM);
-    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
+    assert_eq!(
+        world.input(1).events,
+        [Event::Returned {
+            to: Recipient::Agent(id(2))
+        }]
+    );
     world.finishes(1, vec![large(5)]);
-    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
+    assert_eq!(
+        world.input(1).events,
+        [Event::Returned {
+            to: Recipient::Agent(id(2))
+        }]
+    );
 }
 
 #[test]
 fn a_message_sets_off_a_thousand_others_at_most() {
     let mut world = one_agent(Limits::NONE);
     let on = || Effect::Send {
-        to: id(1),
+        to: Recipient::Agent(id(1)),
         text: b"on".to_vec(),
     };
     for _ in 0..limits::CHAIN {

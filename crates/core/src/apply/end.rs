@@ -55,7 +55,7 @@ impl Changes<'_> {
             self.leave_maker(&head.name, maker)?;
         }
         self.delete(&Key::Address(agent.id))?;
-        self.count_agent(&head.program, |agents| agents - 1)?;
+        self.count_agent(head.boundary, &head.program, |agents| agents - 1)?;
         if let Some(around) = tree::around(self, Place::Agent(agent))? {
             self.update_budgets(around, |budget| budget.agents -= 1)?;
         }

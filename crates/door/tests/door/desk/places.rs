@@ -1,8 +1,10 @@
 //! What someone sees of boundaries, and of what they hold but for agents.
 
+use std::collections::BTreeMap;
+
 use colossal_core::{
-    Agent, Boundary, BoundaryId, CodeVersion, Key, Life, Lock, Name, Part, Place, Privacy, Program,
-    RecordNumber, Row, Rows, Section, Time,
+    Agent, Boundary, BoundaryId, CodeVersion, Handed, Key, Life, Lock, Name, Part, Place, Privacy,
+    Program, RecordNumber, Row, Rows, Section, Time, named_tool, offered_program, offered_tool,
 };
 use colossal_door::view::{self, BoundaryState, Member};
 use colossal_door::{Code, Path, Problem};
@@ -31,6 +33,8 @@ pub(crate) fn boundary(
             Privacy::Private => view::Privacy::Private,
             Privacy::Shown => view::Privacy::Shown,
         },
+        // Those in the outermost always may.
+        own_tools: head.parent.is_none() || head.own_tools == Lock::Open,
         agents: head.budget.agents,
         bytes: head.budget.bytes,
         spent: view::Spent::of(&head.budget, now),
@@ -97,7 +101,7 @@ fn view_program(name: String, program: Program) -> view::Program {
 
 fn name_in(key: &Key) -> String {
     match key {
-        Key::Boundary(_, Section::Program(name) | Section::Tool(name)) => name.0.clone(),
+        Key::Boundary(_, Section::Program(name)) => name.0.clone(),
         _ => String::new(),
     }
 }
@@ -132,18 +136,62 @@ pub(crate) fn program(
     })
 }
 
+pub(crate) fn offered(
+    rows: &dyn Rows,
+    (boundary, path): (BoundaryId, &Path),
+    name: Name,
+) -> Result<view::Offered> {
+    match offered_program(rows, boundary, &name)? {
+        Some((_, program)) => Ok(view::Offered {
+            name: name.0,
+            version: program.current.0,
+        }),
+        None => Err(missing(Code::NoProgram, "program", path, &name).into()),
+    }
+}
+
 /// A boundary has at most a hundred.
 pub(crate) fn tools(rows: &dyn Rows, boundary: BoundaryId) -> Result<view::Tools> {
     let first = Key::Boundary(boundary, Section::Tool(Name::default()));
     let end = Key::Boundary(boundary, Section::Person(RecordNumber(0)));
-    let mut tools = std::collections::BTreeMap::new();
+    let (mut tools, mut handed) = (BTreeMap::new(), BTreeMap::new());
     for row in rows.scan(&first..&end) {
-        let (key, row) = row?;
-        if let Row::Tool(tool) = row {
-            tools.insert(name_in(&key), tool.into());
+        match row? {
+            (Key::Boundary(_, Section::Tool(name)), Row::Tool(own)) => {
+                tools.insert(name.0, own.tool.into());
+            }
+            (Key::Boundary(_, Section::Handed(name)), Row::Handed(row)) => {
+                let tool = handed_tool(rows, boundary, &name, row)?;
+                handed.insert(name.0, tool);
+            }
+            (key, _) => return Err(std::io::Error::other(format!("{key:?} is no tool")).into()),
         }
     }
-    Ok(view::Tools { tools })
+    Ok(view::Tools { tools, handed })
+}
+
+fn handed_tool(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    name: &Name,
+    Handed { accepted }: Handed,
+) -> Result<view::Handed> {
+    let (tool, why_not) = match named_tool(rows, boundary, name)? {
+        Ok(found) => (Some(found.tool.into()), None),
+        Err(why_not) => (None, Some(why_not.to_string())),
+    };
+    let head: Boundary = read(rows, &Key::Boundary(boundary, Section::Head))?;
+    let offered = match head.privacy {
+        Privacy::Shared => None,
+        Privacy::Private | Privacy::Shown => offered_tool(rows, boundary, name)?.ok(),
+    };
+    Ok(view::Handed {
+        tool,
+        why_not,
+        offered: offered
+            .filter(|line| accepted.as_ref() != Some(line))
+            .map(view::Line::from),
+    })
 }
 
 pub(crate) fn tool(
@@ -153,7 +201,7 @@ pub(crate) fn tool(
 ) -> Result<view::Tool> {
     let key = Key::Boundary(inside.0, Section::Tool(name.clone()));
     match rows.get(&key)? {
-        Some(Row::Tool(tool)) => Ok(tool.into()),
+        Some(Row::Tool(own)) => Ok(own.tool.into()),
         Some(_) | None => Err(missing(Code::NoTool, "tool", inside.1, name).into()),
     }
 }

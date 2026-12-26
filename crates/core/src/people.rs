@@ -201,6 +201,7 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
         }
         | Command::PutProgram { boundary, .. }
         | Command::UseVersion { boundary, .. }
+        | Command::TakeProgram { boundary, .. }
         | Command::RemoveProgram { boundary, .. } => (Right::Build, Subject::Inside(*boundary)),
         Command::PutTool { boundary, .. }
         | Command::RemoveTool { boundary, .. }
@@ -211,16 +212,19 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
             (Right::Write, Subject::Inside(*boundary))
         }
         Command::Boundary { id, change } => match change {
-            BoundaryChange::Limit(_) | BoundaryChange::Entrust(_) => {
-                (Right::Rule, Subject::Around(*id))
-            }
+            BoundaryChange::Limit(_)
+            | BoundaryChange::Hand(_)
+            | BoundaryChange::TakeBack(_)
+            | BoundaryChange::OwnTools(_)
+            | BoundaryChange::Entrust(_) => (Right::Rule, Subject::Around(*id)),
             BoundaryChange::Pause | BoundaryChange::Resume => {
                 (Right::Operate, Subject::Around(*id))
             }
             BoundaryChange::Delete => (Right::Build, Subject::Around(*id)),
-            BoundaryChange::Lock { .. } | BoundaryChange::Show | BoundaryChange::Hide => {
-                (Right::Rule, Subject::Inside(*id))
-            }
+            BoundaryChange::Lock { .. }
+            | BoundaryChange::Accept { .. }
+            | BoundaryChange::Show
+            | BoundaryChange::Hide => (Right::Rule, Subject::Inside(*id)),
         },
         Command::Agent { agent, change } => {
             let right = match change {

@@ -89,6 +89,7 @@ impl Partition {
             | Command::Boundary { .. }
             | Command::PutProgram { .. }
             | Command::UseVersion { .. }
+            | Command::TakeProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }

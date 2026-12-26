@@ -72,11 +72,12 @@ pub(crate) fn plan(
         Ok(()) => {}
         Err(colossal_core::Error::Refused(refusal)) => {
             let names_call = matches!(command, Command::Answer { .. } | Command::Settle { .. });
-            let refusal = if names_call && refusal == Refusal::NoAgent {
+            let refusal = match refusal {
                 // They named a call and no agent, whether that is missing or hidden.
-                Refusal::NoAttempt
-            } else {
-                refusal
+                Refusal::NoAgent if names_call => Refusal::NoAttempt,
+                // It is for those around their own boundary to decide.
+                Refusal::NoBoundary if about.place.is_home() => Refusal::NoRight(right),
+                other => other,
             };
             return Err(refuse(rows, visitor.caller, refusal, &about));
         }
@@ -124,6 +125,10 @@ fn right(change: &Change) -> Right {
             BoundaryChange::Delete => Right::Build,
             BoundaryChange::Limit(_)
             | BoundaryChange::Entrust(_)
+            | BoundaryChange::Hand(_)
+            | BoundaryChange::TakeBack(_)
+            | BoundaryChange::OwnTools(_)
+            | BoundaryChange::Accept { .. }
             | BoundaryChange::Lock { .. }
             | BoundaryChange::Show
             | BoundaryChange::Hide => Right::Rule,
@@ -142,6 +147,11 @@ fn subject(change: &Change) -> Name {
         | Change::Program(name, _)
         | Change::Tool(name, _)
         | Change::MakeBoundary(name, _)
+        | Change::Boundary(
+            BoundaryChange::Hand(name)
+            | BoundaryChange::TakeBack(name)
+            | BoundaryChange::Accept { tool: name, .. },
+        )
         | Change::Person(PersonChange::Add { name, .. }) => name.clone(),
         Change::Person(PersonChange::Remove(number)) => Name(number.0.to_string()),
         Change::Boundary(_)
@@ -236,6 +246,11 @@ fn program(boundary: BoundaryId, name: Name, change: ProgramChange) -> Command {
             text,
         },
         ProgramChange::Use(code) => Command::UseVersion {
+            boundary,
+            name,
+            code,
+        },
+        ProgramChange::Take(code) => Command::TakeProgram {
             boundary,
             name,
             code,

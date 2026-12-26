@@ -2,10 +2,11 @@
 // to wait at all: that one runs in the same step, once nothing else can.
 import { AsyncResource } from "./async-context.js";
 import { emit } from "./effects.js";
+import { nextTag } from "./waits.js";
 
 const timers = new Map();
 let last = 0;
-/// What the host knows. It keeps one time at which to wake the program.
+/// The one timer that the host has: the time of the first of these.
 let emitted;
 
 /// As in Node, code may tell a timer not to keep the program alive. Here that changes nothing.
@@ -71,15 +72,24 @@ export function runDueTimer() {
   return true;
 }
 
-/// Tells the host when to wake the program next, if that changed. The new time replaces the old one.
+/// Tells the host when to wake the program next, if that changed.
 export function emitTimer() {
-  const at = next()?.at ?? null;
-  if (at === (emitted ?? null)) return;
-  emitted = at;
-  emit({ timer: { at } });
+  const at = next()?.at;
+  if (at === emitted?.at) return;
+  dropTimer();
+  if (at === undefined) return;
+  emitted = { tag: nextTag(), at };
+  emit({ timer: emitted });
 }
 
-/// The time that the host knew has come.
-export function takeTimer() {
+export function dropTimer() {
+  if (emitted) emit({ cancel: { timer: emitted.tag } });
   emitted = undefined;
+}
+
+/// The host's timer has rung. Says whether it was this one.
+export function takeTimer(tag) {
+  if (emitted?.tag !== tag) return false;
+  emitted = undefined;
+  return true;
 }

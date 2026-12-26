@@ -4,13 +4,15 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BoundaryId, CodeVersion, Due, Key, Part, Place, ProgramRef, Row, Section, Stage, Task, Version,
+    BoundaryId, CodeVersion, Due, Key, Part, Place, Privacy, ProgramRef, Row, Section, Stage, Task,
+    Version,
 };
 
 use super::{State, levels};
 
 pub(super) fn check_programs(state: &State) {
     let mut agents: BTreeMap<Key, u64> = BTreeMap::new();
+    let mut borrowers: BTreeMap<BoundaryId, u64> = BTreeMap::new();
     for (key, row) in state {
         let (Key::Agent(agent, Part::Head), Row::Agent(head)) = (key, row) else {
             continue;
@@ -22,12 +24,28 @@ pub(super) fn check_programs(state: &State) {
                 around.contains(&Place::Boundary(boundary)),
                 "9: {agent} has {name:?}"
             );
+            for level in around
+                .into_iter()
+                .filter(|it| *it != Place::Boundary(boundary))
+            {
+                if let Place::Boundary(id) = level
+                    && id > boundary
+                {
+                    *borrowers.entry(id).or_default() += 1;
+                }
+            }
             let program = Key::Boundary(boundary, Section::Program(name));
             *agents.entry(program).or_default() += 1;
         }
     }
     for (key, row) in state {
         match (key, row) {
+            (Key::Boundary(id, Section::Head), Row::Boundary(head)) => {
+                let borrowers = borrowers.remove(id).unwrap_or_default();
+                assert_eq!(head.borrowers, borrowers, "9: who borrows in {id}");
+                let is_open = head.privacy == Privacy::Shared;
+                assert!(is_open || borrowers == 0, "9: code from outside {id}");
+            }
             (Key::Boundary(id, Section::Program(name)), Row::Program(program)) => {
                 let agents = agents.remove(key).unwrap_or_default();
                 assert_eq!(program.agents, agents, "9: who has {name:?}");

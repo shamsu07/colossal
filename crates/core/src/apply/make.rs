@@ -11,11 +11,11 @@ use crate::event::{Body, Message, Origin, length};
 use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, Caller, Digest, Name, Place};
 use crate::key::{Key, Part, Section};
 use crate::limits;
-use crate::names::{HashKey, Resident, find_helper, resident};
+use crate::names::{HashKey, Resident, find_helper, free_id, resident};
 use crate::people::{Person, Right};
 use crate::program::find_program;
 use crate::record::{NewAgent, Setup, Within};
-use crate::rows::{Row, Rows, damaged, read};
+use crate::rows::{Row, Rows, read};
 use crate::state;
 use crate::tree;
 
@@ -170,7 +170,7 @@ impl Changes<'_> {
             return Err(Breach::TooManyAgents(level).into());
         }
         self.count_inside(maker)?;
-        let id = self.free_id(maker, &new.name)?;
+        let id = free_id(self, maker, &new.name)?;
         let name = new.name;
         let helper = Agent::new(
             name.clone(),
@@ -189,16 +189,6 @@ impl Changes<'_> {
             Some(level) => Err(Breach::NoRoom(level).into()),
             None => Ok(Deed::Made { name, helper }),
         }
-    }
-
-    /// An id for a helper with this name. Its maker can't do anything about ids that are taken.
-    fn free_id(&self, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
-        for id in HashKey::of(self)?.helper(maker, name) {
-            if self.get(&Key::Address(id))?.is_none() {
-                return Ok(id);
-            }
-        }
-        Err(damaged("a family without a free id"))
     }
 
     /// Where in itself an agent makes something: the nearest boundary, and what is directly around.
@@ -302,7 +292,7 @@ impl Changes<'_> {
         let agent = AgentRef { id, birth };
         self.write(Key::Address(id), birth)?;
         self.write(member(boundary, Place::Agent(agent)), ())?;
-        self.count_agent(&head.program, |agents| agents + 1)?;
+        self.count_agent(boundary, &head.program, |agents| agents + 1)?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         if let Some(around) = tree::around(self, Place::Agent(agent))? {
             self.update_budgets(around, |budget| budget.agents += 1)?;

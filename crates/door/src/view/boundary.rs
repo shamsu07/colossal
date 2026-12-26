@@ -1,6 +1,6 @@
-//! Boundaries, and what they hold but for agents: programs, tools, doors and people.
+//! Boundaries, and what they hold but for agents and tools: programs, doors and people.
 
-use colossal_core::{Address, Budget, Millis, Money, Name, Period, Right, Sending, Time};
+use colossal_core::{Budget, Money, Period, Right, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::name::Part;
@@ -14,6 +14,8 @@ pub struct Boundary {
     pub place: String,
     pub state: BoundaryState,
     pub privacy: Privacy,
+    /// Whether people who are at home in it may bring tools of their own.
+    pub own_tools: bool,
     /// Living agents, at all depths.
     pub agents: u64,
     pub bytes: u64,
@@ -67,53 +69,19 @@ pub struct Versions {
     pub versions: Vec<Version>,
 }
 
+/// A program that a private boundary can take in from around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {
+    pub name: String,
+    pub version: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub version: u64,
     /// When it goes, unless it becomes current again. The current one stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes: Option<u64>,
-}
-
-/// As people put it and see it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tool {
-    pub address: Address,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<ToolKey>,
-    /// How often a call may go out.
-    #[serde(default = "once")]
-    pub sending: Sending,
-    pub price: Price,
-    /// The longest answer.
-    #[serde(default = "megabyte")]
-    pub answer_bytes: u64,
-    /// The longest that a call may take, with all its attempts.
-    #[serde(default = "hour")]
-    pub seconds: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolKey {
-    /// That of a key in the same boundary, put with `/v1/tool-keys`.
-    pub name: String,
-    pub header: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Price {
-    /// The same for each attempt.
-    Each(Dollars),
-    /// By a price list, and never more than `most`.
-    List { name: String, most: Dollars },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tools {
-    pub tools: std::collections::BTreeMap<String, Tool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,18 +121,6 @@ pub enum Door {
 #[serde(try_from = "String", into = "String")]
 pub struct Member(pub Part);
 
-fn once() -> Sending {
-    Sending::Once
-}
-
-fn megabyte() -> u64 {
-    1 << 20
-}
-
-fn hour() -> u64 {
-    3_600
-}
-
 impl Spent {
     pub fn of(budget: &Budget, now: Time) -> Self {
         let [day, month, all] = budget.spending;
@@ -191,49 +147,5 @@ impl TryFrom<String> for Member {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse().map(Self)
-    }
-}
-
-impl From<Tool> for colossal_core::Tool {
-    fn from(tool: Tool) -> Self {
-        Self {
-            address: tool.address,
-            key: tool.key.map(|key| colossal_core::ToolKey {
-                name: Name(key.name),
-                header: Name(key.header),
-            }),
-            sending: tool.sending,
-            price: match tool.price {
-                Price::Each(price) => colossal_core::Price::Fixed(price.into()),
-                Price::List { name, most } => colossal_core::Price::List {
-                    name: Name(name),
-                    worst: most.into(),
-                },
-            },
-            room: tool.answer_bytes,
-            patience: Millis(tool.seconds.saturating_mul(1_000)),
-        }
-    }
-}
-
-impl From<colossal_core::Tool> for Tool {
-    fn from(tool: colossal_core::Tool) -> Self {
-        Self {
-            address: tool.address,
-            key: tool.key.map(|key| ToolKey {
-                name: key.name.0,
-                header: key.header.0,
-            }),
-            sending: tool.sending,
-            price: match tool.price {
-                colossal_core::Price::Fixed(price) => Price::Each(price.into()),
-                colossal_core::Price::List { name, worst } => Price::List {
-                    name: name.0,
-                    most: worst.into(),
-                },
-            },
-            answer_bytes: tool.room,
-            seconds: tool.patience.0 / 1_000,
-        }
     }
 }

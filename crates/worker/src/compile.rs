@@ -1,5 +1,7 @@
 //! Compiling the engine, which is done once for each release and kind of machine.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
 use wasm_encoder::{Module, RawSection};
 use wasmparser::{DataKind, Operator, Parser, Payload};
 use wasmtime_48::{Engine, Result, bail, format_err};
@@ -23,6 +25,15 @@ pub fn compile(engine: &[u8]) -> Result<Compiled> {
         code: Engine::new(&compiler_config())?.precompile_module(&parts.code)?,
         blank: parts.memory,
     })
+}
+
+/// Names what [`compile`] makes here. Code that was made under another name may not run: it is for
+/// another version of wasmtime, other settings or another processor.
+pub fn compiler() -> Result<u64> {
+    let mut hash = DefaultHasher::new();
+    let engine = Engine::new(&compiler_config())?;
+    engine.precompile_compatibility_hash().hash(&mut hash);
+    Ok(hash.finish())
 }
 
 struct Parts {

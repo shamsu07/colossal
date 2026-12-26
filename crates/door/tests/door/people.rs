@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use crate::client::Client;
 use crate::town::Town;
 
-const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];
+pub(crate) const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];
 
 /// One request for each right that something needs, with a body that can be read.
-const NEEDS: [(&str, &str, &str, &str); 34] = [
+const NEEDS: [(&str, &str, &str, &str); 40] = [
     ("read", "GET", "/v1/agents", ""),
     ("read", "GET", "/v1/agents/anna", ""),
     ("read", "GET", "/v1/agents/anna/why", ""),
@@ -72,6 +72,37 @@ const NEEDS: [(&str, &str, &str, &str); 34] = [
         "/v1/boundary/doors/open",
         r#"{"door": "among"}"#,
     ),
+    (
+        "rule",
+        "POST",
+        "/v1/boundary/hand?in=support",
+        r#"{"tool": "claude"}"#,
+    ),
+    (
+        "rule",
+        "POST",
+        "/v1/boundary/take-back?in=support",
+        r#"{"tool": "claude"}"#,
+    ),
+    (
+        "rule",
+        "POST",
+        "/v1/boundary/own-tools/allow?in=support",
+        "",
+    ),
+    (
+        "rule",
+        "POST",
+        "/v1/tools/claude/accept",
+        r#"{"owner": 0, "address": "https://a.example/"}"#,
+    ),
+    (
+        "build",
+        "POST",
+        "/v1/programs/assistant/take",
+        r#"{"version": 1}"#,
+    ),
+    ("read", "GET", "/v1/programs/assistant/offered", ""),
     ("rule", "DELETE", "/v1/people/999", ""),
 ];
 
@@ -93,7 +124,7 @@ fn boundary(client: &mut Client, name: &str) {
 }
 
 /// Adds two people who have every right in a place, and puts it in their hands.
-fn entrust(town: &Town, place: &str) -> Vec<Client> {
+pub(crate) fn entrust(town: &Town, place: &str) -> Vec<Client> {
     let keys = ["clara", "dan"].map(|name| town.person(place, name, &RIGHTS));
     let numbers: Vec<u64> = keys
         .iter()

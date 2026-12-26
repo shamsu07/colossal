@@ -41,7 +41,7 @@ impl World {
         BoundaryId::made_by(RecordNumber(self.records), place)
     }
 
-    fn why_failed(&self, id: u64) -> &Reason {
+    pub(crate) fn why_failed(&self, id: u64) -> &Reason {
         &self.failure(id, self.by_id(id).turn.0).unwrap().reason
     }
 }

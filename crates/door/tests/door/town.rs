@@ -126,16 +126,8 @@ fn machines() -> Machines {
         save_seconds: Some(0.0021),
         ..view::Metrics::default()
     };
-    // Programs of tests are any text but this.
-    let compile = |text: &[u8]| {
-        if text.starts_with(b"syntax error") {
-            return Err("SyntaxError: line 1".to_owned());
-        }
-        Ok(Digest::of(text))
-    };
     Machines {
         cluster: Arc::new(cluster),
         metrics: Arc::new(metrics),
-        compile: Arc::new(compile),
     }
 }

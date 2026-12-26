@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use colossal_core::testing::State;
 use colossal_core::{
-    AgentRef, Attempt, Entry, Error, Evidence, GatewayId, Micros, Next, Record, RecordNumber,
-    Refusal, Rows, Seed, Step, StepResult, StuckCause, Task, apply, next_run, next_wake,
+    AgentRef, Attempt, BoundaryId, Digest, Entry, Error, Evidence, GatewayId, Micros, Next, Record,
+    RecordNumber, Refusal, Rows, Seed, Step, StepResult, StuckCause, Task, apply, next_run,
+    next_wake,
 };
 use colossal_node::{Answer, Submission};
 
@@ -18,10 +19,12 @@ use crate::script::{self, CRASH};
 
 type Submitter = Box<dyn FnOnce(Answer) + Send>;
 type Reader = Box<dyn FnOnce(Option<&dyn Rows>) + Send>;
+type Preparer = Box<dyn FnOnce(Result<Digest, String>) + Send>;
 
 enum News {
     Submit(Box<Submission>, Submitter),
     Read(Reader),
+    Prepare(String, Preparer),
     Settle(Attempt, Evidence),
     /// So many of the next changes hear this, and questions too if it isn't [`Fault::Busy`].
     Refuse(Fault, usize),
@@ -65,6 +68,16 @@ impl Handle {
         let _ = self
             .0
             .send(News::Submit(Box::new(submission), Box::new(then)));
+    }
+
+    /// What a program's start is like, or why it doesn't load, in words for its author.
+    pub(crate) fn prepare(
+        &self,
+        _owner: BoundaryId,
+        text: String,
+        then: impl FnOnce(Result<Digest, String>) + Send + 'static,
+    ) {
+        let _ = self.0.send(News::Prepare(text, Box::new(then)));
     }
 
     pub(crate) fn read(&self, then: impl FnOnce(Option<&dyn Rows>) + Send + 'static) {
@@ -170,6 +183,12 @@ impl Kernel {
                 Some(_) => then(None),
                 None => then(Some(&self.rows)),
             },
+            // Programs of tests are any text but this.
+            News::Prepare(text, then) => then(if text.starts_with("syntax error") {
+                Err("SyntaxError: line 1".to_owned())
+            } else {
+                Ok(Digest::of(text.as_bytes()))
+            }),
             News::Settle(attempt, evidence) => {
                 let _ = self.apply(Record::Settle { attempt, evidence });
             }

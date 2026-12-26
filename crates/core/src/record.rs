@@ -6,10 +6,9 @@ use crate::agent::Given;
 use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
-use crate::event::length;
+use crate::event::{Recipient, length};
 use crate::ids::{
-    AgentId, AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time,
-    TurnNumber,
+    AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time, TurnNumber,
 };
 use crate::limits;
 use crate::tool::Less;
@@ -199,7 +198,7 @@ pub enum Effect {
     },
 
     Send {
-        to: AgentId,
+        to: Recipient,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
@@ -223,6 +222,16 @@ pub enum Effect {
         within: Within,
         door: OwnDoor,
         lock: Lock,
+    },
+    /// Hands a tool that this agent has to a boundary that it made. If that is in another one, the
+    /// other needs the tool first.
+    Hand {
+        to: Name,
+        tool: Name,
+    },
+    TakeBack {
+        from: Name,
+        tool: Name,
     },
     /// Ends the agent itself, after this step.
     End,
@@ -251,6 +260,8 @@ impl Effect {
             | Self::EndHelper { .. }
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
             | Self::Lock { .. } => 0,
         }
     }
@@ -274,6 +285,8 @@ impl Effect {
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
             | Self::Lock { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
             | Self::End
             | Self::EndHelper { .. } => 0,
         }
@@ -295,10 +308,22 @@ impl Effect {
                 new: NewAgent { name, .. },
                 ..
             }
+            | Self::Send {
+                to: Recipient::Helper(name),
+                ..
+            }
             | Self::EndHelper { name }
             | Self::MakeBoundary { name, .. }
             | Self::DeleteBoundary { name } => Some(name),
-            Self::Send { .. } | Self::Lock { .. } | Self::End => None,
+            // A tool with another name isn't there.
+            Self::Send {
+                to: Recipient::Agent(_),
+                ..
+            }
+            | Self::Lock { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
+            | Self::End => None,
         }
     }
 }

@@ -70,6 +70,9 @@ codes! {
     Exists = "exists", 409;
     NameMeets = "name_meets", 409;
     InUse = "in_use", 409;
+    RunsOthersPrograms = "runs_others_programs", 409;
+    OtherTool = "other_tool", 409;
+    NoOwnTools = "no_own_tools", 409;
     Held = "held", 409;
     NotHeld = "not_held", 409;
     Past = "past", 409;
@@ -183,6 +186,9 @@ impl Code {
             Refusal::RequestExpired => Self::RequestExpired,
             Refusal::NoProgram => Self::NoProgram,
             Refusal::ProgramInUse => Self::InUse,
+            Refusal::RunsOthersPrograms => Self::RunsOthersPrograms,
+            Refusal::OtherTool => Self::OtherTool,
+            Refusal::NoOwnTools => Self::NoOwnTools,
             Refusal::NoVersion => Self::NoVersion,
             Refusal::NoTool => Self::NoTool,
             Refusal::BadTool => Self::BadTool,

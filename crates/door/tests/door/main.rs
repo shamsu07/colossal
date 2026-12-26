@@ -12,4 +12,5 @@ mod people;
 mod problems;
 mod script;
 mod town;
+mod walls;
 mod world;

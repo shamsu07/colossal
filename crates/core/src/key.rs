@@ -37,6 +37,8 @@ pub enum Section {
     /// What a version was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// A tool of the boundary around this one.
+    Handed(Name),
     /// Someone who is at home here.
     Person(RecordNumber),
     /// When someone above looked in.
@@ -111,6 +113,7 @@ impl Key {
                 | Section::Version(_)
                 | Section::Text(_)
                 | Section::Tool(_)
+                | Section::Handed(_)
                 | Section::Person(_)
                 | Section::Boundary(_)
                 | Section::Door(..),
@@ -139,7 +142,10 @@ impl Key {
             ) => 0,
             Self::Boundary(
                 _,
-                Section::Program(name) | Section::Tool(name) | Section::Boundary(name),
+                Section::Program(name)
+                | Section::Tool(name)
+                | Section::Handed(name)
+                | Section::Boundary(name),
             ) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };

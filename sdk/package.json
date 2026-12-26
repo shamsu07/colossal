@@ -1,0 +1,38 @@
+{
+  "name": "colossal",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Write agents that run in Colossal",
+  "license": "FSL-1.1-ALv2",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "colossal-bundle": "dist/bundle/cli.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./bundle": "./dist/bundle/index.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc --project tsconfig.build.json",
+    "check": "biome check --error-on-warnings && tsc",
+    "prepack": "npm run build && mkdir -p dist/engine && cp ../LICENSE ../NOTICE dist && cp ../engine/target/engine.wasm ../engine/target/adapter.js dist/engine",
+    "test": "node --test 'test/**/*.test.ts'"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "@ai-sdk/anthropic": "4.0.128",
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "24.19.5",
+    "ai": "7.1.20",
+    "typescript": "7.1.2",
+    "zod": "4.6.7"
+  }
+}

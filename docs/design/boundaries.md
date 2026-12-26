@@ -58,9 +58,9 @@ it. The tree can be 16 levels deep.
 So a team is a boundary with its inside open, and an isolated agent needs no setting at all.
 
 **A tool that is handed down can listen.** Whoever provides a tool or a model's address reads what is sent to it. So a
-private boundary sees the address, the version and the owner of each tool it was given, and accepts it by name. If the
-one above changes any of them, or the code that runs inside, the change waits until the inside agrees. Taking a tool
-away needs no yes.
+private boundary sees the address, the key's name and the owner of each tool it was given, and accepts exactly those. If
+the one above changes any of them, the change waits until the inside agrees, and calls go on as before until then. Code
+from above runs inside only once the inside has taken in that very version. Taking a tool away needs no yes.
 
 **A place to meet.** Agents of two clients would need seven yeses, one for each wall between them. Nobody will do that.
 Instead someone above both makes a boundary to meet in, and each side sends an agent there.

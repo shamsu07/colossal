@@ -25,7 +25,8 @@ use crate::limits;
 use crate::record::NewCall;
 use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state;
-use crate::tool::{NoCall, find_tool};
+use crate::tool::NoCall;
+use crate::toolbox::find_tool;
 use crate::tree;
 
 use super::step::Halt;
@@ -34,7 +35,10 @@ impl Changes<'_> {
     /// Makes a call and its first attempt. One that may not go out ends at once, and the code learns of
     /// it as of any other end, so that its turn runs again the same way.
     pub(super) fn make_call(&mut self, name: CallName, new: NewCall) -> Result<Deed, Halt> {
-        let found = find_tool(self, name.agent, &new.address, new.tool.as_ref())?;
+        let found = match &new.tool {
+            Some(_) => find_tool(self, name.agent, &new.address, new.tool.as_ref())?,
+            None => self.only_tool(name.agent, &new.address)?,
+        };
         let terms = found.and_then(|found| {
             let (terms, deadline) = found.tool.terms(&new.less, self.now)?;
             Ok((found.name, terms, deadline))

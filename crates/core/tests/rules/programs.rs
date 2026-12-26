@@ -1,14 +1,13 @@
 //! Programs: who gets which, how a new version reaches everyone, and when an old one goes.
 
 use colossal_core::{
-    AgentChange, AgentRef, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Key, Limits,
-    Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal, Reply, Row, Section, Seed,
-    Sending, StepResult, StuckCause, Time, Within, find_program, find_version, limits, next_input,
-    program_text, reply,
+    AgentChange, AgentRef, BoundaryChange, BoundaryId, Breach, Caller, CodeVersion, Command,
+    Digest, Effect, Key, Limits, Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal,
+    Reply, Right, Row, Section, Seed, Sending, StepResult, StuckCause, Time, Within, find_program,
+    find_version, limits, next_input, offered_program, program_text, reply,
 };
 
-use crate::by_hand::{one_agent, outcomes, set};
-
+use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
 use crate::replies::asked;
 use crate::scripts::{
     HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program, request, setup,
@@ -346,4 +345,110 @@ fn a_step_that_ran_another_program_is_stale() {
     let change = AgentChange::Program("new".into());
     world.change(agent, change).unwrap();
     world.apply(Record::Step(step)).unwrap();
+}
+
+/// Agent 2 in `ROOM` with a program of its own, and two people in charge there.
+fn private() -> (World, Caller) {
+    let mut world = one_agent(Limits::NONE);
+    world.put_program(ROOM, "own");
+    let new = new(2, "own");
+    let boundary = ROOM;
+    world.command(Command::MakeAgent { boundary, new }).unwrap();
+    let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
+    let change = BoundaryChange::Entrust(people.map(|it| it.number));
+    world
+        .command(Command::Boundary { id: ROOM, change })
+        .unwrap();
+    (world, people[0])
+}
+
+fn take(name: &str, code: CodeVersion) -> Command {
+    let (boundary, name) = (ROOM, name.into());
+    Command::TakeProgram {
+        boundary,
+        name,
+        code,
+    }
+}
+
+#[test]
+fn nothing_from_around_a_private_boundary_runs_in_it() {
+    let (mut world, inside) = private();
+    let above = find_program(&world.state, ROOM, &PROGRAM.into()).unwrap();
+    assert_eq!(above, None);
+    let agent = world.agent(2);
+    let change = AgentChange::Program(PROGRAM.into());
+    let command = Command::Agent { agent, change };
+    assert_eq!(world.ask(inside, command), Err(Refusal::NoProgram));
+    let boundary = ROOM;
+    let new = new(3, PROGRAM);
+    let command = Command::MakeAgent { boundary, new };
+    assert_eq!(world.ask(inside, command), Err(Refusal::NoProgram));
+}
+
+#[test]
+fn a_private_boundary_takes_in_a_version_that_its_people_agreed_to() {
+    let (mut world, inside) = private();
+    let old = world.put_program(TOP, "shared");
+    let offered = offered_program(&world.state, ROOM, &"shared".into()).unwrap();
+    let (from, program) = offered.unwrap();
+    assert_eq!((from.boundary, program.current), (TOP, old));
+    let new = world.put_program(TOP, "shared");
+    let late = world.ask(inside, take("shared", old));
+    assert_eq!(
+        late,
+        Err(Refusal::NoVersion),
+        "it changed since they looked"
+    );
+    world.ask(inside, take("shared", new)).unwrap();
+    let own = CodeVersion(world.records);
+    let (level, version) = find_version(&world.state, ROOM, own).unwrap().unwrap();
+    assert_eq!((level, version.program), (ROOM, "shared".into()));
+    let text = |boundary, code| program_text(&world.state, boundary, code).unwrap();
+    assert_eq!(text(ROOM, own), text(TOP, new));
+    assert_eq!(world.ask(inside, take("no", new)), Err(Refusal::NoProgram));
+
+    let newest = world.put_program(TOP, "shared");
+    assert_eq!(world.program(ROOM, "shared").current, own, "it waits");
+    world.ask(inside, take("shared", newest)).unwrap();
+    assert_ne!(world.program(ROOM, "shared").current, own);
+}
+
+#[test]
+fn nobody_is_put_in_charge_over_code_from_outside() {
+    let mut world = one_agent(Limits::NONE);
+    world.command(make(2, ROOM, "hello")).unwrap();
+    let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
+    let change = BoundaryChange::Entrust(people.map(|it| it.number));
+    let entrust = Command::Boundary { id: ROOM, change };
+    let refused = Err(Refusal::RunsOthersPrograms);
+    assert_eq!(world.command(entrust.clone()), refused);
+    let agent = world.agent(2);
+    world.put_program(ROOM, "own");
+    let own = AgentChange::Program("own".into());
+    world.change(agent, own).unwrap();
+    world.command(entrust).unwrap();
+}
+
+/// It was begun when that was allowed, and what it holds must not go on through other hands.
+#[test]
+fn a_turn_on_code_from_outside_ends_when_its_boundary_becomes_private() {
+    let mut world = one_agent(Limits::NONE);
+    world.command(make(2, ROOM, "hello")).unwrap();
+    let ask = call("it", Sending::Repeat, world.time);
+    world.opens(2, vec![ask]);
+    let agent = world.agent(2);
+    world.put_program(ROOM, PROGRAM);
+    let own = AgentChange::Program(PROGRAM.into());
+    world.change(agent, own).unwrap();
+    assert_eq!(world.outdated(agent), None);
+    let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
+    let change = BoundaryChange::Entrust(people.map(|it| it.number));
+    world
+        .command(Command::Boundary { id: ROOM, change })
+        .unwrap();
+    let sent = attempt(&world, 2, 1, 1, 0);
+    world.settle(sent, answered(5)).unwrap();
+    let stuck = world.outdated(agent).unwrap();
+    world.apply(stuck).unwrap();
 }

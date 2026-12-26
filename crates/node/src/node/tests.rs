@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::action::Errand;
 
+mod bounds;
 mod copies;
 
 // What the groundwork makes. The first entry of the log is the leader's own.

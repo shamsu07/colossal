@@ -3,6 +3,9 @@ import { agent } from "colossal";
 
 const tests = [];
 
+/// The events that nothing waited for.
+export const heard = [];
+
 export const test = (name, run) => tests.push({ name, run });
 
 export function equal(is, should) {
@@ -19,14 +22,18 @@ export async function rejects(promise, name) {
   return error;
 }
 
-agent(async (_, { state, limits }) => {
+async function runAll(_, context) {
   const failed = [];
   for (const { name, run } of tests) {
     try {
-      await run({ state, limits });
+      await run(context);
     } catch (error) {
       failed.push(`${name}: ${error}\n${error.stack}`);
     }
   }
   return { passed: tests.length - failed.length, failed };
+}
+
+agent(runAll, (event) => {
+  heard.push(event);
 });

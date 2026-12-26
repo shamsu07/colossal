@@ -49,8 +49,9 @@ record the same confirmation from the contributor in the review.
 | `colossal-core`, in `crates/core` | The rules of agents, turns, calls and money, as one state machine without I/O. |
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
 | `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
-| `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
+| `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
+| `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
 | `colossal-door`, in `crates/door` | The way in for people and programs of the new kernel, which `src` doesn't use yet: what can be asked and what comes back, and the program of a door, which speaks HTTP with everyone out there and decides nothing. |
@@ -77,6 +78,7 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
+| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.
@@ -85,11 +87,13 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `runtime`, `store`, `worker` and `colossal-log`; `runtime` uses `agent`,
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
-`partition` and `store` use `agent`. A lower module never reaches up, and a crate in `crates` never
+`partition` and `store` use `agent`. `server` uses none of these, and the crates `colossal-core`,
+`colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and `colossal-worker`. A lower module never reaches up, and a crate in `crates` never
 uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker`,
 `colossal-gateway` and `colossal-door` use `colossal-core`. `colossal-node` also uses `colossal-store`
 and `colossal-log`, `colossal-worker`, `colossal-gateway` and `colossal-door` also use `colossal-lock`,
-and `colossal-worker` also uses `colossal-loader`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
+and `colossal-worker` also uses `colossal-loader`. `colossal-steps` uses `colossal-core`, `colossal-node`, `colossal-worker` and
+`colossal-gateway`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
 discuss the design first.
 
 ### Principles
@@ -177,6 +181,17 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
 - When tests outgrow the code they test, move them to a `tests.rs` beside it.
 - Look for a helper before writing one. Move it to the lowest module that all its callers use.
 
+## TypeScript conventions
+
+The library for agents and its bundler are in [`sdk`](sdk/README.md). The rules above hold there too, and these:
+
+- Biome formats and lints with its defaults, two spaces and 120 columns. `tsc` checks types with `strict`.
+- ES modules only, and no `any` where `unknown` does. The library itself uses no packages.
+- What an author sees has one line of documentation, and a type that a wrong use breaks.
+  `test/types.ts` has the uses that must not compile.
+- Tests run with `node --test`. Those of the library run it in the engine, in `test/world.ts`, which throws the
+  program away at every wait.
+
 ## Comments and docs
 
 Write for a reader who knows Rust and has the design open.
@@ -203,6 +218,10 @@ Write for a reader who knows Rust and has the design open.
   `COLOSSAL_SEED=7 cargo test simulation` runs that seed again, and `COLOSSAL_SEEDS=200` runs more.
 - `crates/node/tests/simulation` does the same with three whole machines of the new kernel, their
   disks, gateways and people. It takes the same variables.
+- `tests/server` runs servers of the new kernel as programs of their own, on real disks and sockets, and
+  kills and freezes them and their workers under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
+  does so for an hour. What happens when is seeded, but how the programs take it is up to the machine. It is
+  a program of its own too, which takes nothing but a part of a test's name.
 - For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
   purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
@@ -245,7 +264,7 @@ cargo clippy --package colossal-worker --bins -- -D warnings
 cargo test
 ```
 
-If you change `engine/`, `crates/worker` or `crates/loader`, also build the engine and run the agents in it.
+If you change `engine/`, `crates/worker`, `crates/loader` or `crates/steps`, also build the engine and run the agents in it.
 The build needs Node.js 24. [Its README](engine/README.md) says what each step makes.
 
 ```sh
@@ -253,6 +272,22 @@ cd engine
 quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js
 (cd rig && cargo clippy --all-targets -- -D warnings && cargo test --release)
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
+cargo test --release --package colossal --lib server::engine -- --ignored
+cargo test --release --package colossal --test server javascript
+```
+
+`engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or
+`crates/steps`, run its clippy at least, which needs no engine:
+
+```sh
+cd engine/rig && cargo clippy --all-targets -- -D warnings
+```
+
+If you change `engine/` or `sdk/`, check the library in the engine that you built:
+
+```sh
+cd sdk
+npm ci --ignore-scripts && npm run check && npm test
 ```
 
 CI runs these on pull requests and pushes to `main`, along with checks of the counter agent and

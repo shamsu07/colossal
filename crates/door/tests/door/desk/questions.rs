@@ -51,6 +51,9 @@ pub(crate) fn answer(
 
         Question::Programs(page) => Json::of(&places::programs(rows, own()?, split(&page))?),
         Question::Program(name) => Json::of(&places::program(rows, (own()?, &inside.path), name)?),
+        Question::OfferedProgram(name) => {
+            Json::of(&places::offered(rows, (own()?, &inside.path), name)?)
+        }
         Question::Tools => Json::of(&places::tools(rows, own()?)?),
         Question::Tool(name) => Json::of(&places::tool(rows, (own()?, &inside.path), &name)?),
         Question::Boundaries(page) => {

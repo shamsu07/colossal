@@ -407,6 +407,11 @@ The model is the one in [boundaries.md](boundaries.md). In short:
   read. A message passes when both sides allow it. A new boundary is closed on both, but for the line to its maker.
 - **Power only shrinks.** A boundary gets at most what its maker has. Taking something away takes it from everything
   below, and stopping a boundary stops everything in it.
+- **Tools go down one wall at a time.** A boundary hands a tool that it has to a boundary inside, by its name, and each
+  call goes back the whole way to where the tool is. A boundary has at most 100, and its own come before those of others.
+  People can bring tools of their own only where every boundary from their own outwards allows it.
+- **Programs stop at a private wall.** What an agent runs decides what happens to all that it sees. So nothing from
+  around a private boundary runs in it, until its people take that very version in as a program of their own.
 - **Checked every time.** Each message, call and reading passes the check, at most 31 records and 3 µs (e). With one
   log the rules are always the newest. With several, a machine works from copies that hold for ten seconds (3.10).
 

@@ -419,8 +419,8 @@ GET /v1/tools/bookings
 | `answer_bytes` | The longest answer. 1 MB if it is left out, and 8 MB at most. |
 | `seconds` | The longest that a call may take, with all attempts. An hour if it is left out. |
 
-`GET /v1/tools` has all of a boundary's tools by name, as `{"tools": {"bookings": {…}}}`, and there are a
-hundred at most.
+`GET /v1/tools` has all of a boundary's tools by name: `tools` are its own, and `handed` those that it [was
+handed](#tools-for-those-inside). There are a hundred at most.
 
 A key can be put and removed, and never read again:
 
@@ -466,7 +466,7 @@ GET /v1/boundary?in=support
 
 200
 {
-  "name": "support", "state": "running", "privacy": "shared", "agents": 0, "bytes": 0,
+  "name": "support", "state": "running", "privacy": "shared", "own_tools": false, "agents": 0, "bytes": 0,
   "spent": {"day": "0.00", "month": "0.00", "all": "0.00", "set_aside": "0.00"},
   "limits": {"month": "500.00"}
 }
@@ -498,6 +498,58 @@ POST /v1/boundary/resume?in=support
 200
 {"id": "019b5a10-0c00-7000-8000-000000000022", "record": 220}
 ```
+
+### Tools for those inside
+
+A boundary has none of the tools of the one around it, until it is handed them by name:
+
+```http
+PUT /v1/tools/bookings
+{"address": "https://bookings.example/v1/", "sending": "once", "price": {"each": "0.0125"}}
+
+200
+{"id": "019b5a10-0c00-7000-8000-000000000036", "record": 234}
+```
+
+```http
+POST /v1/boundary/hand?in=support
+{"tool": "bookings"}
+
+200
+{"id": "019b5a10-0c00-7000-8000-000000000037", "record": 235}
+```
+
+```http
+GET /v1/tools?in=support
+
+200
+{
+  "tools": {},
+  "handed": {
+    "bookings": {
+      "tool": {
+        "address": "https://bookings.example/v1/", "sending": "once", "price": {"each": "0.0125"},
+        "answer_bytes": 1048576, "seconds": 3600
+      }
+    }
+  }
+}
+```
+
+If it can't be used, `why_not` says so in place of `tool`. What changes in a tool changes for everyone who
+was handed it, and what is taken back is gone for all further inside too:
+
+```http
+POST /v1/boundary/take-back?in=support
+{"tool": "bookings"}
+
+200
+{"id": "019b5a10-0c00-7000-8000-000000000038", "record": 236}
+```
+
+People who are at home in a boundary can bring tools of their own only while those around it allow it, with
+`POST /v1/boundary/own-tools/allow` and `POST /v1/boundary/own-tools/forbid`. If it is forbidden, the tools
+that they brought can't be used. `own_tools` of a boundary says how it is.
 
 ### Doors
 
@@ -589,6 +641,18 @@ GET /v1/agents?in=support
 Those inside may let the ones above read, with `POST /v1/boundary/show`, and end that with
 `POST /v1/boundary/hide`. Whoever is above has to say each hour that they look, with `POST /v1/boundary/look`,
 and those inside can see that they did.
+
+Whoever provides a tool can read what is sent to it, and a program decides what happens to all that an
+agent sees. So neither comes through a private wall until the people inside agree to it:
+
+- **Tools.** In `GET /v1/tools`, a handed tool has `offered` until they accept it as it is there now:
+  `{"owner": 0, "address": "https://bookings.example/v1/"}`, with the `key` that goes along if there is one.
+  `owner` is the number of the boundary whose tool it is. They send just that back with
+  `POST /v1/tools/bookings/accept`. If it has changed meanwhile, the answer is `other_tool`. Later changes
+  are `offered` in the same way, and calls go on as before until then.
+- **Programs.** `GET /v1/programs/assistant/offered` has the `version` that is current around the wall.
+  `POST /v1/programs/assistant/take` with `{"version": 213}` makes a program of the boundary's own from it. A
+  new version has to be taken in again.
 
 `DELETE` ends everything in a boundary and deletes it:
 
@@ -786,6 +850,9 @@ silence.
 | 409 | `exists` | Another one has this name. |
 | 409 | `name_meets` | The name can't be used, by a rare accident. Take another one. |
 | 409 | `in_use` | An agent has the program. |
+| 409 | `runs_others_programs` | Agents inside run a program from around the boundary, so it can't be private. Put the program into it first, and give it to them. |
+| 409 | `other_tool` | The tool has changed since you looked. |
+| 409 | `no_own_tools` | People who are at home there may not bring tools of their own. |
 | 409 | `held`, `not_held` | The agent is held, or isn't. |
 | 409 | `past` | The turn isn't the one that is open or next. |
 | 409 | `wrong_state` | It can't be done as things are. |

@@ -1,6 +1,6 @@
 //! Programs, tools and the keys of tools.
 
-use colossal_core::CodeVersion;
+use colossal_core::{BoundaryChange, CodeVersion};
 
 use crate::ask::{Change, ProgramChange, Question, ToolChange, ToolSecret};
 use crate::form;
@@ -34,6 +34,16 @@ pub(super) fn use_version(form: &mut Form) -> Result<Change> {
     Ok(Change::Program(form.name(), change))
 }
 
+pub(super) fn offered(form: &mut Form) -> Result<Question> {
+    Ok(Question::OfferedProgram(form.name()))
+}
+
+pub(super) fn take(form: &mut Form) -> Result<Change> {
+    let form::Version { version } = form.json()?;
+    let change = ProgramChange::Take(CodeVersion(version));
+    Ok(Change::Program(form.name(), change))
+}
+
 pub(super) fn tools(_: &mut Form) -> Result<Question> {
     Ok(Question::Tools)
 }
@@ -49,6 +59,14 @@ pub(super) fn put_tool(form: &mut Form) -> Result<Change> {
 
 pub(super) fn remove_tool(form: &mut Form) -> Result<Change> {
     Ok(Change::Tool(form.name(), ToolChange::Remove))
+}
+
+pub(super) fn accept_tool(form: &mut Form) -> Result<Change> {
+    let line: view::Line = form.json()?;
+    Ok(Change::Boundary(BoundaryChange::Accept {
+        tool: form.name(),
+        line: line.into(),
+    }))
 }
 
 pub(super) fn put_key(form: &mut Form) -> Result<Change> {

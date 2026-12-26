@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Caller, Command, Name, Right, Rows};
+use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Right, Rows};
 use colossal_door::{
     Answer, Ask, Change, Code, Follow, Heard, How, Json, Live, Path, Problem, Question,
     RequestName, Signature, ToolSecret, What, view,
@@ -76,6 +76,9 @@ impl Keeper {
         match news {
             News::Door(door, heard) => self.hear_door(door, heard),
             News::Came(id, reaction) => self.react(id, reaction),
+            News::Prepared(id, submission, accepted, made) => {
+                self.prepared(id, submission, accepted, made);
+            }
             News::Submitted(id, accepted, answer) => self.submitted(id, accepted, answer),
             News::Settled(caller, request) => {
                 let waiting = self.followers.waiting_for(caller, request);
@@ -174,7 +177,7 @@ impl Keeper {
                 }
                 self.followers.add(id, follower, Instant::now());
             }
-            Reaction::Submit(submission, accepted) => self.submit(id, submission, accepted),
+            Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
             Reaction::ToolKey(name, boundary, tool, key) => {
                 let place = (boundary, tool);
                 match key {
@@ -190,18 +193,41 @@ impl Keeper {
         }
     }
 
-    fn submit(&self, id: AskId, mut submission: Box<Submission>, accepted: Accepted) {
-        if let Command::PutProgram { start, text, .. } = &mut submission.command {
-            match (self.machines.compile)(text) {
-                Ok(made) => *start = made,
-                Err(error) => {
-                    let problem = Problem::new(Code::BadProgram, error);
-                    return self
-                        .post
-                        .send(News::Came(id, Reaction::Answer(problem.into())));
-                }
+    /// Finds out first what a new program's start is like, which the command has to say.
+    fn prepare(&mut self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
+        let Command::PutProgram { boundary, text, .. } = &submission.command else {
+            return self.submit(id, submission, accepted);
+        };
+        let Ok(text) = String::from_utf8(text.clone()) else {
+            let problem = Problem::new(Code::BadProgram, "the program isn't in UTF-8");
+            return self.answer(id, problem.into());
+        };
+        let post = self.post.clone();
+        self.handle.prepare(*boundary, text, move |made| {
+            post.send(News::Prepared(id, submission, accepted, made));
+        });
+    }
+
+    fn prepared(
+        &mut self,
+        id: AskId,
+        mut submission: Box<Submission>,
+        accepted: Accepted,
+        made: std::result::Result<Digest, String>,
+    ) {
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                return self.answer(id, Problem::new(Code::BadProgram, error).into());
             }
+        };
+        if let Command::PutProgram { start, .. } = &mut submission.command {
+            *start = made;
         }
+        self.submit(id, submission, accepted);
+    }
+
+    fn submit(&self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
         if accepted.how == How::Try {
             return self.read(id, move |rows| {
                 match dry::refusal(rows, *submission, clock())? {

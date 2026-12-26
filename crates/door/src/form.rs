@@ -46,7 +46,7 @@ pub struct Turn {
     pub turn: u64,
 }
 
-/// `PUT /v1/programs/NAME/current`
+/// `PUT /v1/programs/NAME/current` and `POST /v1/programs/NAME/take`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Version {
@@ -67,6 +67,13 @@ pub struct NewBoundary {
     pub name: String,
     #[serde(default)]
     pub limits: Limits,
+}
+
+/// `POST /v1/boundary/hand` and `/take-back`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub tool: String,
 }
 
 /// `POST /v1/boundary/entrust`

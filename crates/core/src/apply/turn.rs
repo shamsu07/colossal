@@ -5,7 +5,7 @@ use std::io;
 use crate::agent::{Agent, Failure, Held, Reason, Stage};
 use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
-use crate::event::{Body, Outgoing, Queued};
+use crate::event::{Body, Outgoing, Queued, Recipient};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
@@ -36,8 +36,7 @@ impl Changes<'_> {
             let steps = (1..open.step.0).map(|step| Part::Step(head.turn, StepNumber(step)));
             self.delete_unread(steps.map(|part| Key::Agent(agent, part)), open.saved);
         }
-        self.close_turn(agent)?;
-        Ok(self.update_agent(agent, |agent| agent.failed = 0)?)
+        Ok(self.close_turn(agent)?)
     }
 
     /// The step that had these events failed, and with it its turn.
@@ -110,6 +109,7 @@ impl Changes<'_> {
             sent: self.now,
             turn,
             chain: chain.saturating_add(1),
+            to: Recipient::Agent(maker.id),
             body: Body::HelperFailed(turn),
         };
         self.post(agent, maker, word)

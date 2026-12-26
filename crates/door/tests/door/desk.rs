@@ -39,15 +39,11 @@ use looks::Look;
 /// Pieces that the desk hasn't looked at. Beyond that they are lost, and those who listen hear it.
 const PIECES: usize = 10_000;
 
-/// Makes the start of a machine of a program's text, or says what is wrong with it.
-pub(crate) type Compile = Arc<dyn Fn(&[u8]) -> std::result::Result<Digest, String> + Send + Sync>;
-
 /// What a desk needs of its node besides the rows.
 #[derive(Clone)]
 pub(crate) struct Machines {
     pub(crate) cluster: Arc<dyn Fn() -> view::Cluster + Send + Sync>,
     pub(crate) metrics: Arc<dyn Fn() -> view::Metrics + Send + Sync>,
-    pub(crate) compile: Compile,
 }
 
 /// Tells the desk something, from any thread.
@@ -62,6 +58,13 @@ pub(crate) struct Inbox(Receiver<News>);
 enum News {
     Door(u64, Heard),
     Came(AskId, Reaction),
+    /// What a program's start is like, or what is wrong with it.
+    Prepared(
+        AskId,
+        Box<Submission>,
+        Accepted,
+        std::result::Result<Digest, String>,
+    ),
     Submitted(AskId, Accepted, colossal_node::Answer),
     Settled(Caller, RequestId),
     Piece(Piece),

@@ -43,6 +43,25 @@ pub(super) fn resume(_: &mut Form) -> Result<Change> {
     Ok(Change::Boundary(BoundaryChange::Resume))
 }
 
+pub(super) fn hand(form: &mut Form) -> Result<Change> {
+    let form::Tool { tool } = form.json()?;
+    Ok(Change::Boundary(BoundaryChange::Hand(tool.as_str().into())))
+}
+
+pub(super) fn take_back(form: &mut Form) -> Result<Change> {
+    let form::Tool { tool } = form.json()?;
+    let change = BoundaryChange::TakeBack(tool.as_str().into());
+    Ok(Change::Boundary(change))
+}
+
+pub(super) fn allow_own_tools(_: &mut Form) -> Result<Change> {
+    Ok(Change::Boundary(BoundaryChange::OwnTools(Lock::Open)))
+}
+
+pub(super) fn forbid_own_tools(_: &mut Form) -> Result<Change> {
+    Ok(Change::Boundary(BoundaryChange::OwnTools(Lock::Shut)))
+}
+
 pub(super) fn entrust(form: &mut Form) -> Result<Change> {
     let form::People { people } = form.json()?;
     let people = people.map(RecordNumber);

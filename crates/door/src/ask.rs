@@ -80,6 +80,8 @@ pub enum Question {
 
     Programs(Page),
     Program(Name),
+    /// What a private boundary can take in under this name.
+    OfferedProgram(Name),
     Tools,
     Tool(Name),
     Boundaries(Page),
@@ -144,6 +146,8 @@ pub enum ProgramChange {
     Put(#[serde(with = "serde_bytes")] Vec<u8>),
     /// Makes an earlier version current again.
     Use(CodeVersion),
+    /// Takes this version in from around a private boundary.
+    Take(CodeVersion),
     Remove,
 }
 
