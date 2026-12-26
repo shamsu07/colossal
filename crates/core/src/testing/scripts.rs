@@ -3,7 +3,7 @@
 use crate::{
     AgentId, Body, BoundaryChange, BoundaryId, Command, Digest, Door, Effect, Event, HashKey,
     Input, Less, Limits, Lock, Millis, Money, Name, NewAgent, NewCall, Outcome, Prefix, Price,
-    Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
+    Recipient, Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -254,7 +254,7 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     let is_first = input.agent.id == id(1);
     if !is_first {
         effects.push(Effect::Send {
-            to: id(1),
+            to: Recipient::Agent(id(1)),
             text: format!("reply {}", input.turn.0).into_bytes(),
         });
         return done(effects);
@@ -265,7 +265,7 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     });
     if inputs.len() == 1 && from_outside {
         effects.push(Effect::Send {
-            to: id(2),
+            to: Recipient::Agent(id(2)),
             text: format!("ask {}", input.turn.0).into_bytes(),
         });
         effects.push(Effect::Receive {

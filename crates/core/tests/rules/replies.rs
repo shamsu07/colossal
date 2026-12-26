@@ -1,8 +1,8 @@
 //! What someone outside can learn about what they asked for.
 
 use colossal_core::{
-    AgentChange, Breach, Caller, Command, Effect, Limits, Part, Reason, Record, Refusal, Reply,
-    Request, Sending, StepResult, Time, TurnNumber, limits, reply,
+    AgentChange, Breach, Caller, Command, Effect, Limits, Part, Reason, Recipient, Record, Refusal,
+    Reply, Request, Sending, StepResult, Time, TurnNumber, limits, reply,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, set};
@@ -160,7 +160,7 @@ fn a_reply_that_nobody_outside_asked_for_is_not_kept() {
     let world = world.with_agent(2, "hello");
     let mut world = world.with_message(1, "write to 2");
     world.finishes(2, vec![]);
-    let to = id(2);
+    let to = Recipient::Agent(id(2));
     let text = b"hi".to_vec();
     world.finishes(1, vec![Effect::Send { to, text }, set("a", "b")]);
     let before = world.count(|part| matches!(part, Part::Reply(_)));

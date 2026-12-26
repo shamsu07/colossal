@@ -44,6 +44,8 @@ pub enum Refusal {
     Private,
     #[error("nobody can take back their own key")]
     OwnKey,
+    #[error("agents inside run a program from around the boundary")]
+    RunsOthersPrograms,
     #[error("two people with every right in the boundary have to be in charge")]
     NotInCharge,
 
@@ -74,6 +76,11 @@ pub enum Refusal {
     BadTool,
     #[error("the boundary has 100 tools")]
     TooManyTools,
+    #[error("the tool isn't what was agreed to any more")]
+    OtherTool,
+    /// Those around the boundary where they are at home don't allow it.
+    #[error("no tools of one's own here")]
+    NoOwnTools,
 
     #[error("no such agent")]
     NoAgent,
@@ -147,24 +154,14 @@ pub enum Breach {
     NoBoundary,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
-    #[error("the boundary belongs to an agent")]
-    MadeByAgent,
-
-    #[error("no such person, or the key was taken back")]
-    NoPerson,
-    #[error("no right for this: {0:?}")]
-    NoRight(Right),
-    #[error("the boundary is private")]
-    Private,
-    #[error("nobody can take back their own key")]
-    OwnKey,
-    #[error("two people with every right in the boundary have to be in charge")]
-    NotInCharge,
-
     #[error("the agent made another boundary with this name")]
     BoundaryExists,
     #[error("boundaries and agents nest too deep")]
     TooDeep,
+    #[error("no such tool")]
+    NoTool,
+    #[error("the boundary has 100 tools")]
+    TooManyTools,
     #[error("no such program in the helper's boundary or around it")]
     NoProgram,
     #[error("boundary {0} has its number of agents")]

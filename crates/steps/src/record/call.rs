@@ -1,12 +1,8 @@
 //! Calls: which tool one goes to, and what it can cost at most.
 
-use std::io;
-
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use colossal_core::{
-    Key, Less, Money, Name, NewCall, Price, RequestAddress, Section, Tool, find_tool,
-};
+use colossal_core::{Less, Money, Name, NewCall, Price, RequestAddress, find_tool, named_tool};
 use colossal_gateway::{Headers, Method, Request, is_for_code, tool_of_key};
 use colossal_worker::Content;
 
@@ -77,10 +73,10 @@ impl Asking<'_> {
         let end = below.find(['/', '?']).unwrap_or(below.len());
         let (name, rest) = below.split_at(end);
         let name = Name::from(name);
-        let address = match self.tool(&name)? {
-            None => NOWHERE.to_owned(),
-            Some(tool) => {
-                let address = tool.address.to_string();
+        let address = match named_tool(self.rows, self.boundary, &name)? {
+            Err(_) => NOWHERE.to_owned(),
+            Ok(found) => {
+                let address = found.tool.address.to_string();
                 match rest.strip_prefix('/') {
                     Some(rest) => format!("{}/{rest}", address.trim_end_matches('/')),
                     None => address + rest,
@@ -88,11 +84,6 @@ impl Asking<'_> {
             }
         };
         Ok((name, address))
-    }
-
-    fn tool(&self, name: &Name) -> io::Result<Option<Tool>> {
-        let key = Key::Boundary(self.boundary, Section::Tool(name.clone()));
-        self.rows.get(&key)?.map(Tool::try_from).transpose()
     }
 
     /// The most that this request can cost, if its tool goes by the price list and that knows.

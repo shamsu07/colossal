@@ -22,7 +22,7 @@ const NOBODY: AgentRef = AgentRef {
 fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
     let boundary = id;
     let name = || Name::from(PROGRAM);
-    let [version, no_program] = [
+    let [version, no_program, taken] = [
         Command::UseVersion {
             boundary,
             name: name(),
@@ -31,6 +31,11 @@ fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
         Command::RemoveProgram {
             boundary,
             name: name(),
+        },
+        Command::TakeProgram {
+            boundary,
+            name: name(),
+            code: CodeVersion(1),
         },
     ];
     let [tool, no_tool] = [
@@ -54,6 +59,7 @@ fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
         (Right::Build, put_program(id, PROGRAM)),
         (Right::Build, version),
         (Right::Build, no_program),
+        (Right::Build, taken),
         (Right::Build, make_boundary(id, "more")),
         (Right::Build, change(id, BoundaryChange::Delete)),
         (Right::Rule, limit(id, Limits::NONE)),
@@ -107,6 +113,7 @@ fn commands(id: BoundaryId, agent: AgentRef, someone: Caller) -> Vec<(Right, Com
 /// Agent 1 in `HOME` and agent 2 in `ROOM`, which two people are in charge of.
 fn private() -> (World, [Caller; 2]) {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    world.command(put_program(ROOM, PROGRAM)).unwrap();
     world.command(make(3, ROOM, "hello")).unwrap();
     let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
     let entrust = BoundaryChange::Entrust(people.map(|it| it.number));
@@ -171,7 +178,7 @@ fn nobody_decides_about_the_boundary_they_are_at_home_in() {
         entrust,
     ];
     for it in changes {
-        let refused = world.ask(caller, change(HOME, it));
+        let refused = world.ask(caller, change(HOME, it.clone()));
         assert_eq!(refused, Err(Refusal::NoBoundary), "{it:?}");
     }
     world
@@ -299,6 +306,15 @@ fn a_boundary_is_read_from_above_only_while_it_is_shown_and_someone_says_they_lo
     assert_eq!(reads(&world, other, ROOM), Err(Denied::Private));
     let write = world.ask(caller, to(ROOM, 3, vec![]));
     assert_eq!(write, Err(Refusal::Private), "it is only shown");
+
+    let full = Limits {
+        bytes: world.boundary(ROOM).budget.bytes,
+        ..Limits::NONE
+    };
+    let mut full_world = world.clone();
+    full_world.command(limit(ROOM, full)).unwrap();
+    let no_room = Err(Refusal::NoRoom(Place::Boundary(ROOM)));
+    assert_eq!(full_world.ask(other, look.clone()), no_room);
 
     let end = Time(world.time.0 + limits::LOOK.0);
     let at = |time| may(&world.state, caller, Right::Read, ROOM, time).unwrap();

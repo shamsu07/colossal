@@ -104,11 +104,9 @@ pub(crate) fn resident(
     name: &Name,
 ) -> io::Result<Resident> {
     let id = HashKey::of(rows)?.agent(boundary, prefix, name);
-    let birth: Option<RecordNumber> = read(rows, &Key::Address(id))?;
-    let Some(birth) = birth else {
+    let Some(agent) = find_address(rows, id)? else {
         return Ok(Resident::Nobody(id));
     };
-    let agent = AgentRef { id, birth };
     let head = state::agent(rows, agent)?;
     if head.maker.is_none() && head.boundary == boundary && head.name == *name {
         return Ok(Resident::TheAgent(agent));
@@ -154,12 +152,14 @@ pub fn path(rows: &dyn Rows, place: Place) -> io::Result<Option<Vec<Name>>> {
     Ok(Some(names.skip(1).collect()))
 }
 
+/// The living agent with this address.
+pub(crate) fn find_address(rows: &dyn Rows, id: AgentId) -> io::Result<Option<AgentRef>> {
+    let birth: Option<RecordNumber> = read(rows, &Key::Address(id))?;
+    Ok(birth.map(|birth| AgentRef { id, birth }))
+}
+
 /// What an agent made with this name and hasn't ended.
-pub(crate) fn find_helper(
-    rows: &dyn Rows,
-    maker: AgentRef,
-    name: &Name,
-) -> io::Result<Option<AgentRef>> {
+pub fn find_helper(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<Option<AgentRef>> {
     read(rows, &Key::Agent(maker, Part::Helper(name.clone())))
 }
 
@@ -171,13 +171,4 @@ pub(crate) fn free_id(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Resu
         }
     }
     Err(damaged("a family without a free id"))
-}
-
-/// Where the helper with this name lives, or will if its maker makes it now. So a step can write to
-/// one that it makes itself.
-pub fn helper_id(rows: &dyn Rows, maker: AgentRef, name: &Name) -> io::Result<AgentId> {
-    match find_helper(rows, maker, name)? {
-        Some(helper) => Ok(helper.id),
-        None => free_id(rows, maker, name),
-    }
 }

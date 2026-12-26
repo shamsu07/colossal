@@ -225,6 +225,31 @@ fn three_failed_turns_in_a_row_hold_an_agent_until_someone_resumes_it() {
     assert_eq!(world.by_id(1).held, None);
 }
 
+/// The end of a call that a failed turn left open begins a turn, in which such an agent does nothing.
+#[test]
+fn an_agent_that_only_cleans_up_between_its_failures_is_held_too() {
+    let fails = |effects: Vec<Effect>| {
+        let mut world = one_agent(Limits::NONE);
+        for turn in 0..3 {
+            let ask = call(&turn.to_string(), Sending::Repeat, world.time);
+            let timer = timer(&world, "soon", 1);
+            world.opens(1, vec![ask, timer]);
+            world.passes(Millis(60_000));
+            world.does(1, StepResult::Failed("no".to_owned()));
+            let sent = attempt(&world, 1, 2 * turn + 1, 1, 0);
+            if turn < 2 {
+                world.settle(sent, answered(5)).unwrap();
+                world.finishes(1, effects.clone());
+                world = world.with_message(1, &format!("again {turn}"));
+            }
+        }
+        world.by_id(1).held
+    };
+    assert_eq!(fails(vec![]), Some(Held::FailedTurns));
+    // One that does something works again.
+    assert_eq!(fails(vec![set("cleaned", "up")]), None);
+}
+
 #[test]
 fn a_step_that_ends_its_worker_is_held_with_its_event() {
     let mut world = one_agent(Limits::NONE);

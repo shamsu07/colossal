@@ -2,13 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
-use colossal_core::testing::{Dice, NAMES, Provider, State, about, any_setup, crowded, people};
+use colossal_core::testing::scripts::{
+    PROGRAM, PROVIDER, TOP, groundwork_in, name, provider, put_program,
+};
+use colossal_core::testing::{
+    Dice, NAMES, Provider, State, about, any_setup, crowded, levels, people,
+};
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
     CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
-    Person, Record, RecordNumber, Request, RequestId, Right, Row, Section, Sending, Stage, Time,
-    Tool, WaitOn,
+    Person, Place, Record, RecordNumber, Request, RequestId, Right, Row, Section, Sending, Stage,
+    Time, Tool, WaitOn, offered_tool,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -235,7 +239,7 @@ impl People {
                 code: dice.pick(&versions(&truth.state())),
             },
             16 => Command::PutTool {
-                boundary,
+                boundary: dice.pick(&[TOP, boundary]),
                 name,
                 tool: Tool {
                     sending: dice.pick(&[Sending::Repeat, Sending::Repeat, Sending::Once]),
@@ -245,7 +249,7 @@ impl People {
             17 => Command::RemoveTool { boundary, name },
             18 => Command::Boundary {
                 id: boundary,
-                change: change_boundary(dice),
+                change: change_boundary(&truth.state(), boundary, dice),
             },
             _ => Command::Message {
                 boundary,
@@ -273,13 +277,15 @@ fn about_people(truth: &Truth, boundary: BoundaryId, dice: &mut Dice) -> Command
             person: dice.pick(&callers),
         },
         1 => Command::Look { boundary },
-        2 | 3 => Command::Boundary {
-            id: boundary,
-            change: match in_charge[..] {
-                [one, two, ..] => BoundaryChange::Entrust([one, two]),
-                _ => BoundaryChange::Show,
-            },
-        },
+        2..5 => {
+            let id = boundary;
+            let change = |change| Command::Boundary { id, change };
+            match (in_charge.as_slice(), borrower(&state, boundary)) {
+                ([_, _, ..], Some(agent)) => own_program(&state, boundary, agent),
+                ([one, two, ..], None) => change(BoundaryChange::Entrust([*one, *two])),
+                _ => change(BoundaryChange::Show),
+            }
+        }
         _ => {
             let rights = if dice.roll(2) == 0 {
                 Right::ALL.into()
@@ -294,9 +300,42 @@ fn about_people(truth: &Truth, boundary: BoundaryId, dice: &mut Dice) -> Command
     }
 }
 
-fn change_boundary(dice: &mut Dice) -> BoundaryChange {
+/// An agent inside that runs a program from outside.
+fn borrower(state: &State, boundary: BoundaryId) -> Option<AgentRef> {
+    state.iter().find_map(|(key, row)| match (key, row) {
+        (Key::Agent(agent, Part::Head), Row::Agent(head)) => {
+            let around = levels(state, Place::Agent(*agent));
+            let is_inside = around.contains(&Place::Boundary(boundary));
+            let is_borrower = head.stage != Stage::Ended && head.program.boundary < boundary;
+            (is_inside && is_borrower).then_some(*agent)
+        }
+        _ => None,
+    })
+}
+
+/// Lets it run a program from inside, which comes first.
+fn own_program(state: &State, boundary: BoundaryId, agent: AgentRef) -> Command {
+    let name = Name::from(PROGRAM);
+    let own = Key::Boundary(boundary, Section::Program(name.clone()));
+    if state.contains_key(&own) {
+        let change = AgentChange::Program(name);
+        Command::Agent { agent, change }
+    } else {
+        put_program(boundary, PROGRAM)
+    }
+}
+
+fn change_boundary(state: &State, id: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let lock = dice.pick(&[Lock::Open, Lock::Shut]);
-    match dice.roll(20) {
+    let tool = Name::from(dice.pick(&[PROVIDER, "other"]));
+    match dice.roll(28) {
+        20 | 21 => BoundaryChange::Hand(tool),
+        22 => BoundaryChange::TakeBack(tool),
+        23 => BoundaryChange::OwnTools(lock),
+        24.. => match offered_tool(state, id, &tool) {
+            Ok(Ok(line)) => BoundaryChange::Accept { tool, line },
+            Ok(Err(_)) | Err(_) => BoundaryChange::Hand(tool),
+        },
         0 => BoundaryChange::Delete,
         1..8 => BoundaryChange::Pause,
         8..16 => BoundaryChange::Resume,

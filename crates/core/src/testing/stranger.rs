@@ -2,7 +2,7 @@
 
 use crate::{
     AgentId, Body, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
-    NewCall, Origin, Outcome, OwnDoor, Sending, Setup, StepResult, Time, Within,
+    NewCall, Outcome, OwnDoor, Recipient, Sender, Sending, Setup, StepResult, Time, Within,
 };
 
 use super::hash;
@@ -47,7 +47,7 @@ fn heard_of(input: &Input) -> Vec<AgentId> {
         else {
             continue;
         };
-        if let Origin::Agent(from) = message.from {
+        if let Sender::Agent(from) = message.from.sender() {
             ids.push(from.id);
         }
         if let Body::Text(text) = &message.body {
@@ -60,11 +60,14 @@ fn heard_of(input: &Input) -> Vec<AgentId> {
 }
 
 /// Someone it has heard of, or a guess close to its own id.
-fn any_receiver(input: &Input, dice: &mut Dice) -> AgentId {
+fn any_receiver(input: &Input, dice: &mut Dice) -> Recipient {
+    if dice.roll(3) == 0 {
+        return Recipient::Helper(any_name(dice));
+    }
     let guess = input.agent.id.0 & !7 | u128::from(dice.roll(8));
     let mut ids = heard_of(input);
     ids.push(AgentId(guess));
-    dice.pick(&ids)
+    Recipient::Agent(dice.pick(&ids))
 }
 
 /// Its dice fall by all that it was given, so the slightest difference changes what it does.
@@ -123,7 +126,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let mut text =
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
-    match dice.roll(17) {
+    match dice.roll(18) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -168,12 +171,21 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
                 name: any_name(dice),
             },
         },
+        13 => any_hand(dice),
         12 => Effect::Lock {
             within: any_within(dice),
             door: any_door(dice),
             lock: dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]),
         },
         _ => any_wait(input, dice),
+    }
+}
+
+fn any_hand(dice: &mut Dice) -> Effect {
+    let (to, tool) = (any_name(dice), PROVIDER.into());
+    match dice.roll(3) {
+        0 => Effect::TakeBack { from: to, tool },
+        _ => Effect::Hand { to, tool },
     }
 }
 

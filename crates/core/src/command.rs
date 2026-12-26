@@ -13,6 +13,7 @@ use crate::names::HashKey;
 use crate::people::Person;
 use crate::record::{NewAgent, Setup};
 use crate::tool::Tool;
+use crate::toolbox::Line;
 use crate::walls::{Door, Lock};
 
 /// Lets a caller ask again until it has an answer, and be heard once.
@@ -58,6 +59,13 @@ pub enum Command {
     },
     /// Makes a version of the program that is still there current again.
     UseVersion {
+        boundary: BoundaryId,
+        name: Name,
+        code: CodeVersion,
+    },
+    /// Takes the current version of a program from around a private boundary into it, where it is a
+    /// program of its own from then on.
+    TakeProgram {
         boundary: BoundaryId,
         name: Name,
         code: CodeVersion,
@@ -123,8 +131,8 @@ pub enum Command {
     },
 }
 
-/// Locks, showing and hiding belong to those inside, the rest to those around.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Locks, accepting, showing and hiding belong to those inside, the rest to those around.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BoundaryChange {
     /// Limits below what is used up refuse whatever is new and take nothing back.
     Limit(Limits),
@@ -137,6 +145,16 @@ pub enum BoundaryChange {
     Lock {
         door: Door,
         lock: Lock,
+    },
+    /// Hands it a tool of the boundary around it.
+    Hand(Name),
+    TakeBack(Name),
+    /// Whether people who are at home in it may bring tools of their own.
+    OwnTools(Lock),
+    /// Agrees to a tool that a private boundary was handed, as it is now.
+    Accept {
+        tool: Name,
+        line: Line,
     },
     /// Puts these two people in charge, who are at home in it and have every right. It becomes
     /// private.

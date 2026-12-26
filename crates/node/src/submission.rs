@@ -19,6 +19,7 @@ impl Submission {
             Command::Begin { .. }
             | Command::MakeBoundary { .. }
             | Command::PutProgram { .. }
+            | Command::TakeProgram { .. }
             | Command::PutTool { .. }
             | Command::AddPerson { .. }
             | Command::Look { .. }

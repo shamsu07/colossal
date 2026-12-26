@@ -1,16 +1,18 @@
 //! What always holds, by the numbers of the list in the crate's documentation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use crate::{
-    Agent, AgentRef, Budget, Call, Due, Event, Key, Money, Name, Part, Period, Place, Row, Section,
-    Share, Span, Stage, Task, Wait, WaitOn, limits,
+    Agent, AgentRef, Budget, Call, Due, Event, Key, Money, Name, Origin, Outcome, Part, Period,
+    Place, Row, Section, Sender, Share, Span, Stage, Task, Wait, WaitOn, limits,
 };
 
 use super::State;
 use super::people::check_people;
 use super::programs::check_programs;
 use super::requests::check_requests;
+use super::tools::check_tools;
 use super::tree::{check_tree, levels};
 
 /// Checks the rows against each other.
@@ -40,9 +42,11 @@ pub fn check(state: &State) {
         }
     }
     check_addresses(state);
+    check_senders(state);
     check_requests(state);
     check_people(state);
     check_programs(state);
+    check_tools(state);
     check_tree(state);
     check_budgets(state, sums);
     let found = state.keys().filter_map(|key| match key {
@@ -65,6 +69,44 @@ pub fn check(state: &State) {
         _ => None,
     });
     assert_eq!(found.collect::<BTreeSet<_>>(), tasks, "7: the tasks");
+}
+
+/// An agent hears the name of those that it made, and of nobody else.
+fn check_senders(state: &State) {
+    for (key, row) in state {
+        let Key::Agent(receiver, _) = key else {
+            continue;
+        };
+        let events = match row {
+            Row::Queued(queued) => slice::from_ref(&queued.event),
+            Row::Step(step) => &step.events,
+            Row::Failure(failure) => &failure.events,
+            _ => continue,
+        };
+        for event in events {
+            let (Event::Message(message)
+            | Event::Resolved {
+                outcome: Outcome::Received(message),
+                ..
+            }) = event
+            else {
+                continue;
+            };
+            let Sender::Agent(sender) = message.from.sender() else {
+                continue;
+            };
+            // It may be gone by now.
+            if let Some(Row::Agent(head)) = state.get(&Key::Agent(sender, Part::Head)) {
+                let is_helper = head.maker == Some(*receiver);
+                let from = if is_helper {
+                    Origin::Helper(sender, head.name.clone())
+                } else {
+                    Origin::Agent(sender)
+                };
+                assert_eq!(message.from, from, "12: what {receiver} hears");
+            }
+        }
+    }
 }
 
 fn check_addresses(state: &State) {

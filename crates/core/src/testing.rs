@@ -20,6 +20,7 @@ mod provider;
 mod requests;
 pub mod scripts;
 mod stranger;
+mod tools;
 mod tree;
 
 pub use history::{History, check_named_state};

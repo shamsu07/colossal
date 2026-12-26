@@ -22,6 +22,8 @@ mod cost;
 mod doors;
 #[path = "../../../core/tests/rules/explore.rs"]
 mod explore;
+#[path = "../../../core/tests/rules/handing.rs"]
+mod handing;
 #[path = "../../../core/tests/rules/limits.rs"]
 mod limits;
 #[path = "../../../core/tests/rules/mail.rs"]

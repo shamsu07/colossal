@@ -1,6 +1,6 @@
 use colossal_core::{
-    AgentId, Less, Limits, Millis, Money, Name, NewCall, NoCall, Price, Sending, Tool, ToolKey,
-    find_tool, helper_id,
+    AgentId, BoundaryChange, Command, Less, Limits, Millis, Money, Name, NewCall, NoCall, Price,
+    Recipient, Sending, Tool, ToolKey, find_tool,
 };
 use colossal_gateway::{Method, Request};
 use colossal_worker::Content;
@@ -44,10 +44,10 @@ impl Office {
     fn new() -> Self {
         let mut world = World::new(1, Limits::NONE);
         let crm = "https://crm.example/v1";
-        world.put_tool("crm", tool(crm, Price::Fixed(Money(5))));
+        world.put_tool(HOME, "crm", tool(crm, Price::Fixed(Money(5))));
         let models = "https://api.anthropic.com/";
-        world.put_tool("claude", tool(models, by_list(PRICE_LIST)));
-        world.put_tool("spare", tool(models, by_list("another")));
+        world.put_tool(HOME, "claude", tool(models, by_list(PRICE_LIST)));
+        world.put_tool(HOME, "spare", tool(models, by_list("another")));
         let program = world.add_program(colossal_core::Digest([0; 32]), "a program");
         let agent = world.make_agent("boss", &program, "1");
         let prices = listed();
@@ -166,9 +166,25 @@ fn an_address_below_a_tool_is_the_one_that_the_tool_has_now() {
         assert!(matches!(refusal, Some(NoCall::BadAddress(_))), "{url}");
     }
     let moved = tool("https://new.example/", Price::Fixed(Money(5)));
-    office.world.put_tool("crm", moved);
+    office.world.put_tool(HOME, "crm", moved);
     let resolved = "https://new.example/customers".to_owned();
     assert_eq!(address(&office, "tool:crm/customers"), (resolved, None));
+}
+
+#[test]
+fn an_address_below_a_tool_is_known_where_the_tool_was_handed_down() {
+    let mut office = Office::new();
+    let mail = tool("https://mail.example/", Price::Fixed(Money(5)));
+    office.world.put_tool(BoundaryId::OUTERMOST, "mail", mail);
+    let refusal = |office: &Office| {
+        let call = office.call("tool:mail/send", &[], "");
+        office.refusal(&call)
+    };
+    assert_eq!(refusal(&office), Some(NoCall::UnknownTool));
+    let change = BoundaryChange::Hand("mail".into());
+    let hand = Command::Boundary { id: HOME, change };
+    office.world.command(hand).unwrap();
+    assert_eq!(refusal(&office), None);
 }
 
 #[test]
@@ -287,23 +303,21 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
         make(&"p".into(), within)
     );
     let text = b"1".to_vec();
-    let send = |to: String, id| {
+    let send = |to: &str, recipient| {
         let asked = Asked::Send {
-            to,
+            to: to.to_owned(),
             text: text.clone(),
         };
         let send = Effect::Send {
-            to: id,
+            to: recipient,
             text: text.clone(),
         };
         assert_eq!(office.effect(asked), send);
     };
-    let id = helper_id(&office.world.state, office.agent, &"h".into()).unwrap();
-    send("h".to_owned(), id);
-    send("000000000000000000000000000000B1".to_owned(), AgentId(0xb1));
-    for name in ["b1", "", "+00000000000000000000000000000b1"] {
-        let helper = helper_id(&office.world.state, office.agent, &name.into()).unwrap();
-        send(name.to_owned(), helper);
+    let agent = Recipient::Agent(AgentId(0xb1));
+    send("000000000000000000000000000000B1", agent);
+    for name in ["h", "b1", "", "+00000000000000000000000000000b1"] {
+        send(name, Recipient::Helper(name.into()));
     }
     let end = |name: Option<&str>| {
         let name = name.map(str::to_owned);

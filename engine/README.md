@@ -139,9 +139,9 @@ processor the turn may still run.
 
 | Event | |
 |---|---|
-| `{"message": {"from", "body"}}` | `from` is `{"caller"}`, someone outside, always with the same text, or `{"agent"}` |
+| `{"message": {"from", "body"}}` | `from` is `{"caller"}`, someone outside, always with the same text, or `{"agent"}`. If this agent made that one, `from` has `helper` too, the name that it gave |
 | `{"message": {"from", "failed"}}` | A helper failed in the turn with this number |
-| `{"returned": {"to"}}` | A message came back, since this agent isn't there |
+| `{"returned": {"to"}}` | A message came back, since nobody is there. `to` is as it was in `send` |
 | `{"call": {"tag", "status", "headers", "body"}}` | The answer to a call. `headers` is an array of pairs, and `body` a text. If it is none, `bytes` has it in base64 instead |
 | `{"ask": {"tag", "body"}}` | What a person said |
 | `{"receive": {"tag", "from", "body"}}` | The message that the turn waited for, or one with `failed` |

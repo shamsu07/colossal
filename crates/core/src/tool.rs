@@ -1,16 +1,11 @@
 //! Tools: where calls may go, with whose key, and on what terms.
 
-use std::io;
-
 use serde::{Deserialize, Serialize};
 
-use crate::address::{Address, BadAddress, RequestAddress};
+use crate::address::{Address, BadAddress};
 use crate::call::{Sending, Terms};
 use crate::event::length;
-use crate::ids::{AgentRef, BoundaryId, Millis, Money, Name, Time};
-use crate::key::{Key, Section};
-use crate::rows::{Rows, read, walk};
-use crate::state;
+use crate::ids::{Millis, Money, Name, Time};
 
 /// An entry in a boundary, under a name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -69,6 +64,10 @@ pub enum NoCall {
     UnknownTool,
     #[error("the tool with this name is for another address")]
     OtherAddress,
+    #[error("the tool changed, or is new, and the people of the boundary haven't accepted it yet")]
+    NotAccepted,
+    #[error("a boundary around the tool doesn't allow it any more")]
+    NotAllowed,
     #[error("the call asks for more than its tool allows: {0}")]
     TooMuch(Term),
 }
@@ -85,79 +84,19 @@ pub enum Term {
     Time,
 }
 
-/// A tool as an agent has it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Found {
-    pub name: Name,
-    /// The boundary whose key it is.
-    pub owner: BoundaryId,
-    pub tool: Tool,
-}
-
-/// The tool that `agent` has for a request to this address. If it has several, the name that the
-/// request has in place of a key decides.
-pub fn find_tool(
-    rows: &dyn Rows,
-    agent: AgentRef,
-    address: &str,
-    name: Option<&Name>,
-) -> io::Result<Result<Found, NoCall>> {
-    let address: RequestAddress = match address.parse() {
-        Ok(address) => address,
-        Err(bad) => return Ok(Err(NoCall::BadAddress(bad))),
-    };
-    let owner = state::agent(rows, agent)?.boundary;
-    if let Some(name) = name {
-        let tool: Option<Tool> = read(rows, &Key::Boundary(owner, Section::Tool(name.clone())))?;
-        return Ok(match tool {
-            None => Err(NoCall::UnknownTool),
-            Some(tool) if !tool.address.covers(&address) => Err(NoCall::OtherAddress),
-            Some(tool) => Ok(Found {
-                name: name.clone(),
-                owner,
-                tool,
-            }),
-        });
+impl ToolKey {
+    pub(crate) fn bytes(&self) -> u64 {
+        length(self.name.0.as_bytes()) + length(self.header.0.as_bytes())
     }
-    let mut found = Err(NoCall::NoTool);
-    for tool in tools(rows, owner) {
-        let (name, tool) = tool?;
-        if !tool.address.covers(&address) {
-            continue;
-        }
-        if found.is_ok() {
-            return Ok(Err(NoCall::SeveralTools));
-        }
-        found = Ok(Found { name, owner, tool });
-    }
-    Ok(found)
-}
-
-/// The tools of a boundary itself.
-pub(crate) fn tools(
-    rows: &dyn Rows,
-    boundary: BoundaryId,
-) -> impl Iterator<Item = io::Result<(Name, Tool)>> {
-    let keys = boundary.rows_from(Section::Tool(Name::default()));
-    walk(rows, &keys.start..&keys.end, |key| {
-        if let Key::Boundary(_, Section::Tool(name)) = key {
-            Some(name)
-        } else {
-            None
-        }
-    })
 }
 
 impl Tool {
     pub(crate) fn bytes(&self) -> u64 {
-        let mut texts = vec![self.address.to_string()];
-        if let Price::List { name, .. } = &self.price {
-            texts.push(name.0.clone());
-        }
-        if let Some(key) = &self.key {
-            texts.extend([key.name.0.clone(), key.header.0.clone()]);
-        }
-        texts.iter().map(|text| length(text.as_bytes())).sum()
+        let list = match &self.price {
+            Price::Fixed(_) => 0,
+            Price::List { name, .. } => length(name.0.as_bytes()),
+        };
+        self.address.bytes() + self.key.as_ref().map_or(0, ToolKey::bytes) + list
     }
 
     fn worst(&self) -> Money {

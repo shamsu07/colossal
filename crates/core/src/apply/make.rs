@@ -292,7 +292,7 @@ impl Changes<'_> {
         let agent = AgentRef { id, birth };
         self.write(Key::Address(id), birth)?;
         self.write(member(boundary, Place::Agent(agent)), ())?;
-        self.count_agent(&head.program, |agents| agents + 1)?;
+        self.count_agent(boundary, &head.program, |agents| agents + 1)?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         if let Some(around) = tree::around(self, Place::Agent(agent))? {
             self.update_budgets(around, |budget| budget.agents += 1)?;

@@ -67,9 +67,8 @@ impl World {
         self.save(Record::Outside { request, command })
     }
 
-    pub fn put_tool(&mut self, name: &str, tool: Tool) {
+    pub fn put_tool(&mut self, boundary: BoundaryId, name: &str, tool: Tool) {
         let name = name.into();
-        let boundary = HOME;
         let put = Command::PutTool {
             boundary,
             name,

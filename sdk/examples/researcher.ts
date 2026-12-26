@@ -30,9 +30,9 @@ async function research(question: string, { helpers, receive }: MessageContext):
   const notes: string[] = [];
   for (let open = parts.length; open > 0; ) {
     const news = await receive("10 minutes");
-    if (news.from.agent) open -= 1;
+    if (news.from.helper) open -= 1;
     // Whatever people say meanwhile belongs to the question, too.
-    notes.push("failed" in news ? "One helper found nothing." : String(news.message));
+    notes.push("failed" in news ? `Nothing was found for ${news.from.helper}.` : String(news.message));
   }
   for (const index of parts.keys()) helpers.end(`part ${index}`);
 

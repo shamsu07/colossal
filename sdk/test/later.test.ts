@@ -101,10 +101,10 @@ test("a message that comes back doesn't disturb the handler that sent it", async
 
 test("helpers that fail and messages that come back are events", async () => {
   const world = await agentWith(() => {}, keep);
-  await world.turn({ message: { from: { agent: "b" }, failed: 3 } });
+  await world.turn({ message: { from: { agent: "b", helper: "part 1" }, failed: 3 } });
   await world.turn({ returned: { to: "c" } });
   assert.deepEqual(world.lists.came, [
-    { kind: "failed", helper: "b", turn: 3 },
+    { kind: "failed", helper: "part 1", turn: 3 },
     { kind: "returned", to: "c" },
   ]);
 });

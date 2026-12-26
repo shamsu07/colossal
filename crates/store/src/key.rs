@@ -147,11 +147,12 @@ enums! {
         2 Version(code),
         3 Text(code),
         4 Tool(name),
-        5 Person(number),
-        6 Look(caller),
-        7 Boundary(name),
-        8 Member(member),
-        9 Door(member, door),
+        5 Handed(name),
+        6 Person(number),
+        7 Look(caller),
+        8 Boundary(name),
+        9 Member(member),
+        10 Door(member, door),
     }
     Part {
         0 Head,

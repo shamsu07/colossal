@@ -4,8 +4,10 @@ json {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{
 words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"5120-7"},"body":"no \"JSON\""}}
 no-words {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"caller":"5120-7"},"body":"�"}}
 agent {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"body":1}}
-helper-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
+helper-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1","helper":"the \"h\""},"failed":4}}
+helper {"left":{"money":2500000000,"bytes":1000,"time":900000},"message":{"from":{"agent":"000000000000000000000000000000b1","helper":"the \"h\""},"body":1}}
 returned {"left":{"money":2500000000,"bytes":1000,"time":900000},"returned":{"to":"000000000000000000000000000000b1"}}
+returned-helper {"left":{"money":2500000000,"bytes":1000,"time":900000},"returned":{"to":"h"}}
 response {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"status":200,"headers":[["content-type","café"]],"body":"café"}}
 response-bytes {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"status":200,"headers":[["content-type","café"]],"bytes":"/wA="}}
 too-long {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the answer is larger than its room","code":"tooLarge"}}
@@ -16,7 +18,7 @@ timed-out {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"ta
 unknown {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it went out, and nobody knows what became of it","code":"unknown"}}
 said {"left":{"money":2500000000,"bytes":1000,"time":900000},"ask":{"tag":"the \"boss\"","body":"yes"}}
 received {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"caller":"5120-7"},"body":[1]}}
-received-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"agent":"000000000000000000000000000000b1"},"failed":4}}
+received-failed {"left":{"money":2500000000,"bytes":1000,"time":900000},"receive":{"tag":4,"from":{"agent":"000000000000000000000000000000b1","helper":"h"},"failed":4}}
 fired {"left":{"money":2500000000,"bytes":1000,"time":900000},"timer":{"tag":"the \"boss\""}}
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address is over 8 KB long","code":"refused"}}
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address doesn't start with https:// or http://","code":"refused"}}
@@ -36,6 +38,8 @@ refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the tool doesn't cover the request's address","code":"refused"}}
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"a GET or HEAD request can't have a body","code":"refused"}}
 refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the address belongs to a network that the tool may not reach","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"the tool changed, or is new, and the people of the boundary haven't accepted it yet","code":"refused"}}
+refused {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"a boundary around the tool doesn't allow it any more","code":"refused"}}
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this day","code":"noMoney"}}
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left for this month","code":"noMoney"}}
 no-money {"left":{"money":2500000000,"bytes":1000,"time":900000},"call":{"tag":3,"error":"it could cost more than boundary 8 has left in all","code":"noMoney"}}

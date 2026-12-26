@@ -22,8 +22,14 @@ impl Changes<'_> {
     pub(super) fn outside(&mut self, request: Request, command: Command) -> Result<()> {
         self.check_new(request)?;
         check_right(self, request.caller, &command, self.now)?;
+        let has_reply = matches!(command, Command::MakeAgent { .. } | Command::Message { .. });
+        self.obey(request, command)?;
+        let fate = if has_reply { Fate::Waiting } else { Fate::Done };
+        Ok(self.remember(request, fate)?)
+    }
+
+    fn obey(&mut self, request: Request, command: Command) -> Result<()> {
         let origin = Origin::Outside(request.caller, request.id);
-        let mut fate = Fate::Done;
         match command {
             Command::Begin {
                 hash_key,
@@ -48,6 +54,11 @@ impl Changes<'_> {
                 name,
                 code,
             } => self.use_version(&ProgramRef { boundary, name }, code)?,
+            Command::TakeProgram {
+                boundary,
+                name,
+                code,
+            } => self.take_program(boundary, name, code)?,
             Command::RemoveProgram { boundary, name } => {
                 self.remove_program(&ProgramRef { boundary, name })?;
             }
@@ -55,31 +66,25 @@ impl Changes<'_> {
                 boundary,
                 name,
                 tool,
-            } => self.put_tool(boundary, name, tool)?,
-            Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
+            } => self.put_tool(request.caller, boundary, &name, tool)?,
+            Command::RemoveTool { boundary, name } => self.remove_tool(boundary, &name)?,
             Command::AddPerson { boundary, person } => {
                 self.add_person(request.caller, boundary, person)?;
             }
             Command::RemovePerson { person } => self.remove_person(request.caller, person)?,
             Command::Look { boundary } => self.look(request.caller, boundary)?,
-            Command::MakeAgent { boundary, new } => {
-                self.make_agent(origin, boundary, new)?;
-                fate = Fate::Waiting;
-            }
+            Command::MakeAgent { boundary, new } => self.make_agent(origin, boundary, new)?,
             Command::Agent { agent, change } => self.change_agent(agent, change)?,
             Command::Message {
                 boundary,
                 name,
                 text,
                 otherwise_make,
-            } => {
-                self.message(origin, (boundary, &name), text, otherwise_make)?;
-                fate = Fate::Waiting;
-            }
+            } => self.message(origin, (boundary, &name), text, otherwise_make)?,
             Command::Answer { question, text } => self.answer(question, text)?,
             Command::Settle { attempt, evidence } => self.settle_unknown(attempt, evidence)?,
         }
-        Ok(self.remember(request, fate)?)
+        Ok(())
     }
 
     /// Whether the request is of now and wasn't accepted before.
@@ -117,6 +122,13 @@ impl Changes<'_> {
                 let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
                 turned.map_err(|NotInside| Refusal::NotInside.into())
             }
+            BoundaryChange::Hand(tool) => Ok(self.hand(id, &tool)??),
+            BoundaryChange::TakeBack(tool) => Ok(self.take_back(id, &tool)??),
+            BoundaryChange::OwnTools(lock) => {
+                let key = Key::Boundary(id, Section::Head);
+                Ok(self.update(key, |boundary: &mut Boundary| boundary.own_tools = lock)?)
+            }
+            BoundaryChange::Accept { tool, line } => self.accept(id, &tool, line),
             BoundaryChange::Entrust(people) => self.entrust(id, people),
             BoundaryChange::Show => self.turn_privacy(id, Privacy::Private, Privacy::Shown),
             BoundaryChange::Hide => self.turn_privacy(id, Privacy::Shown, Privacy::Private),

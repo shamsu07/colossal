@@ -5,6 +5,7 @@
 //! the bytes of agents and boundaries follow from their rows, and an agent's row among the tasks and
 //! the users of its programs from its head.
 
+use crate::toolbox::Found;
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
@@ -13,7 +14,7 @@ use std::ops::Range;
 use crate::agent::Agent;
 use crate::apply::Applied;
 use crate::budget::Budget;
-use crate::ids::{AgentRef, Place, RecordNumber, Time};
+use crate::ids::{AgentRef, BoundaryId, Place, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::limits;
 use crate::receipt::Fate;
@@ -38,6 +39,8 @@ pub(crate) struct Changes<'a> {
     pub(crate) now: Time,
     /// See [`Applied`].
     pub(crate) look_again: bool,
+    /// All tools of the boundary that a call without a tool's name was made in.
+    pub(crate) tools: Option<(BoundaryId, Vec<Found>)>,
 }
 
 /// Whether there may be more to do after one go.
@@ -70,6 +73,7 @@ impl<'a> Changes<'a> {
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
             look_again: false,
+            tools: None,
         };
         if clock != Some(changes.now) {
             changes.write(Key::Clock, changes.now)?;

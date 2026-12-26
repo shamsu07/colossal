@@ -16,9 +16,9 @@ export type Event =
   | { kind: "wake"; name: string }
   /** A call or a question of `later` came to nothing. */
   | { kind: "lost"; name: string; reason: Reason; error: string }
-  /** The turn with this number failed in a helper, whose id this is. */
+  /** The turn with this number failed in the helper with this name. */
   | { kind: "failed"; helper: string; turn: number }
-  /** A message came back, since there is no agent with this id. */
+  /** A message came back, since there is no agent with this id, or no helper with this name. */
   | { kind: "returned"; to: string };
 
 /** Things to start in this turn whose end comes as an event of its own, also after the turn. */
@@ -102,7 +102,7 @@ const nameIn = (tag: string) => tag.replace(/^\d+\.\d+\//, "");
 
 /** Puts into our words what no program waits for any more. */
 export function eventOf(raw: RawEvent): Event {
-  if ("message" in raw) return { kind: "failed", helper: raw.message.from.agent ?? "", turn: raw.message.failed };
+  if ("message" in raw) return { kind: "failed", helper: raw.message.from.helper ?? "", turn: raw.message.failed };
   if ("returned" in raw) return { kind: "returned", to: raw.returned.to };
   if ("timer" in raw) return { kind: "wake", name: nameIn(raw.timer.tag) };
   const end = "call" in raw ? raw.call : raw.ask;

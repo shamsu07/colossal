@@ -4,13 +4,13 @@ use crate::agent::{Deed, Stage, Waiting};
 use crate::call::{Wait, WaitOn};
 use crate::changes::Changes;
 use crate::error::Breach;
-use crate::event::{Body, Event, Outgoing, Queued};
-use crate::ids::{AgentId, AgentRef, CallName, Name, RecordNumber, Time};
+use crate::event::{Body, Event, Outgoing, Queued, Recipient};
+use crate::ids::{AgentRef, CallName, Name, Time};
 use crate::key::{Key, Part};
 use crate::limits;
-use crate::names::find_helper;
+use crate::names::{find_address, find_helper};
 use crate::record::Effect;
-use crate::rows::read;
+
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -50,7 +50,7 @@ impl Changes<'_> {
             }
 
             Effect::Send { to, text } => {
-                self.send(name, to, text)?;
+                self.send(name, to.clone(), text)?;
                 return Ok(Some(Deed::Sent { to }));
             }
             Effect::Make { within, new } => return self.make_helper(agent, &within, new).map(Some),
@@ -68,8 +68,11 @@ impl Changes<'_> {
                 return Ok(Some(Deed::DeletedBoundary { boundary }));
             }
             Effect::Lock { within, door, lock } => {
-                self.turn_own_lock(agent, &within, &door, lock)?;
-                return Ok(Some(Deed::TurnedLock));
+                return self.turn_own_lock(agent, &within, &door, lock).map(Some);
+            }
+            Effect::Hand { to, tool } => return self.hand_own(agent, &to, &tool).map(Some),
+            Effect::TakeBack { from, tool } => {
+                return self.take_back_own(agent, &from, &tool).map(Some);
             }
             Effect::End => return self.end_soon(agent).map(Some),
             Effect::EndHelper { name } => {
@@ -116,11 +119,14 @@ impl Changes<'_> {
         Ok(deed)
     }
 
-    fn send(&mut self, name: CallName, to: AgentId, text: Vec<u8>) -> Result<(), Halt> {
+    fn send(&mut self, name: CallName, to: Recipient, text: Vec<u8>) -> Result<(), Halt> {
         let chain = self.next_chain(name.agent)?;
         let turn = name.effect.turn;
-        let birth: Option<RecordNumber> = read(self, &Key::Address(to))?;
-        let Some(birth) = birth else {
+        let receiver = match &to {
+            Recipient::Agent(id) => find_address(self, *id)?,
+            Recipient::Helper(helper) => find_helper(self, name.agent, helper)?,
+        };
+        let Some(receiver) = receiver else {
             let event = Event::Returned { to };
             self.answer_to(name.agent, turn, Queued { chain, event })?;
             return Ok(());
@@ -131,9 +137,10 @@ impl Changes<'_> {
             turn,
             sent,
             chain,
+            to,
             body,
         };
-        Ok(self.post(name.agent, AgentRef { id: to, birth }, mail)?)
+        Ok(self.post(name.agent, receiver, mail)?)
     }
 
     /// Ends an agent after this record.

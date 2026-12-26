@@ -65,13 +65,13 @@ test("a person's words and the next messages come into the turn", async () => {
   ]);
   world.inbox = [
     { from: { agent: "b" }, body: { found: 1 } },
-    { from: { agent: "c" }, failed: 4 },
+    { from: { agent: "c", helper: "d" }, failed: 4 },
   ];
   const { result } = await world.message("");
   assert.deepEqual(result, [
     "yes",
     { from: { agent: "b" }, message: { found: 1 } },
-    { from: { agent: "c" }, failed: 4 },
+    { from: { agent: "c", helper: "d" }, failed: 4 },
   ]);
 });
 

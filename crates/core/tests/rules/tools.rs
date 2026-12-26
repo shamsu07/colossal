@@ -9,14 +9,14 @@ use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
 use crate::scripts::{HOME, PROVIDER, ROOM, TOP, limit, make, provider};
 use crate::world::World;
 
-fn at(address: &str) -> Tool {
+pub(crate) fn at(address: &str) -> Tool {
     Tool {
         address: address.parse().unwrap(),
         ..provider()
     }
 }
 
-fn to(address: &str) -> NewCall {
+pub(crate) fn to(address: &str) -> NewCall {
     NewCall {
         tag: "it".into(),
         tool: None,

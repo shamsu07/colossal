@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use colossal_core::testing::{Dice, State};
 use colossal_core::{AgentRef, Key, Millis, Money, Part, Price, Row, Sending, Tool};
 use colossal_node::Ran;
+use colossal_steps::testing::HOME;
 
 use crate::Test;
 use crate::site::Site;
@@ -99,7 +100,7 @@ fn whatever_a_worker_says_the_record_is_one_that_the_core_takes() {
         room: 1_000,
         patience: Millis(1_000),
     };
-    site.world.put_tool("crm", tool);
+    site.world.put_tool(HOME, "crm", tool);
     let quiet = site.add(r#"{"status":"open","effects":[{"timer":{"tag":"t","at":9000000000000000}},{"set":{"name":"v","value":1}}]}"#);
     let (victim, run) = site.agent(0, &quiet);
     let ran = site.run(&run).ran;
