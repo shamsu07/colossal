@@ -1,0 +1,167 @@
+//! The starts of programs: made once, kept in files, and checked before they are used.
+
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::time::Instant;
+
+use colossal_core::{Digest, Run};
+use colossal_node::Ran;
+use colossal_steps::Fault;
+
+use crate::site::Site;
+use crate::{MARK, Test};
+
+/// A program's start in these tests takes this much.
+const START: u64 = 2 << 16;
+
+pub(crate) const TESTS: &[Test] = &[
+    (
+        "a_program_that_does_not_load_says_why",
+        a_program_that_does_not_load_says_why,
+    ),
+    (
+        "a_start_is_made_once_on_a_machine",
+        a_start_is_made_once_on_a_machine,
+    ),
+    (
+        "a_start_that_is_lost_or_damaged_is_made_again",
+        a_start_that_is_lost_or_damaged_is_made_again,
+    ),
+    (
+        "a_program_that_begins_otherwise_than_it_did_is_not_run",
+        a_program_that_begins_otherwise_than_it_did_is_not_run,
+    ),
+    (
+        "a_job_that_waits_for_its_start_holds_up_no_other",
+        a_job_that_waits_for_its_start_holds_up_no_other,
+    ),
+    (
+        "too_many_jobs_for_one_start_are_turned_away",
+        too_many_jobs_for_one_start_are_turned_away,
+    ),
+    (
+        "the_starts_that_were_used_least_go",
+        the_starts_that_were_used_least_go,
+    ),
+];
+
+fn a_program_that_does_not_load_says_why() {
+    let mut site = Site::new();
+    match site.prepare("!line 3: not fine") {
+        Err(Fault::Program(why)) => assert_eq!(why, "!line 3: not fine"),
+        other => panic!("{other:?}"),
+    }
+    assert!(site.files().is_empty());
+}
+
+fn inode(site: &Site) -> u64 {
+    fs::metadata(&site.files()[0]).unwrap().ino()
+}
+
+fn a_start_is_made_once_on_a_machine() {
+    let mut site = Site::new();
+    let code = site.add(MARK);
+    let made = inode(&site);
+    for id in 1..3 {
+        site.restart();
+        let (_, run) = site.agent(id, code);
+        assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+        assert_eq!(site.files().len(), 1);
+        assert_eq!(inode(&site), made);
+    }
+}
+
+fn a_start_that_is_lost_or_damaged_is_made_again() {
+    let mut site = Site::new();
+    let code = site.add(MARK);
+    let file = site.files().remove(0);
+    let good = fs::read(&file).unwrap();
+    let mut other = good.clone();
+    other[5_000] ^= 1;
+    let damages: [Option<&[u8]>; 4] = [None, Some(b""), Some(&good[..1 << 16]), Some(&other)];
+    for (id, damage) in (1..).zip(damages) {
+        fs::remove_file(&file).unwrap();
+        if let Some(bytes) = damage {
+            fs::write(&file, bytes).unwrap();
+        }
+        // As if a process had ended while it wrote.
+        fs::write(file.with_extension("9.new"), b"half").unwrap();
+        site.restart();
+        let (_, run) = site.agent(id, code);
+        assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+        assert_eq!(site.files(), [&*file]);
+        assert_eq!(fs::read(&file).unwrap(), good);
+    }
+}
+
+fn a_program_that_begins_otherwise_than_it_did_is_not_run() {
+    let mut site = Site::new();
+    let code = site.world.add_program(Digest([9; 32]), MARK);
+    let (_, run) = site.agent(1, code);
+    let done = site.run(&run);
+    assert_eq!(done.ran, Ran::NotRun);
+    assert_eq!(done.log.trouble, Some(Fault::OtherStart.to_string()));
+    assert!(site.files().is_empty());
+}
+
+fn a_job_that_waits_for_its_start_holds_up_no_other() {
+    let mut site = Site::new();
+    let quick = site.add(MARK);
+    let slow = site.add(r#"{"status":"done","effects":[]}"#);
+    site.restart();
+    let runs: Vec<Run> = [(1, slow), (2, slow), (3, quick)]
+        .map(|(id, code)| site.agent(id, code).1)
+        .into();
+    let tickets: Vec<_> = runs
+        .iter()
+        .map(|run| site.steps.start(&site.world.state, run).unwrap())
+        .collect();
+    // One look for each program, and the first one's disk is slow.
+    let held = site.steps.take_chore().unwrap();
+    assert_eq!(Some(site.wait().ticket), tickets[2]);
+    assert!(site.steps.take_chore().is_none());
+    site.steps.did(held.run());
+    let mut both = [site.wait().ticket, site.wait().ticket].map(Some);
+    both.sort_unstable();
+    assert_eq!(both, tickets[..2]);
+}
+
+fn too_many_jobs_for_one_start_are_turned_away() {
+    let mut site = Site::new();
+    let code = site.add(MARK);
+    site.restart();
+    let (_, run) = site.agent(1, code);
+    let mut start = || site.steps.start(&site.world.state, &run).unwrap();
+    let mut waiting = 0;
+    while start().is_some() {
+        waiting += 1;
+        assert!(waiting < 100_000);
+    }
+    assert!(waiting >= 1_000);
+    // There is work for the caller, so it must not sleep.
+    assert!(site.steps.due() <= Instant::now());
+    site.wait();
+    assert!(site.steps.start(&site.world.state, &run).unwrap().is_some());
+}
+
+fn the_starts_that_were_used_least_go() {
+    let mut site = Site::with_room(2 * START);
+    let program = |number: u32| format!(r#"{{"status":"done","effects":[],"result":{number}}}"#);
+    let first = site.add(&program(1));
+    let [first_file] = &site.files()[..] else {
+        panic!("not one file");
+    };
+    let first_file = first_file.clone();
+    site.add(&program(2));
+    // Now the second is the one that was used least.
+    let (_, run) = site.agent(1, first);
+    site.run(&run);
+    site.add(&program(3));
+    while site.files().len() > 2 {
+        site.go_on();
+    }
+    assert!(site.files().contains(&first_file));
+    let second = site.add(&program(2));
+    let (_, run) = site.agent(2, second);
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+}

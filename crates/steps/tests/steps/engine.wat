@@ -34,6 +34,11 @@
   (func (export "step") (param i32) (param i32) (result i64)
     ;; ~: breaks.
     (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 126)) (then unreachable))
+    ;; @: never ends.
+    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 64)) (then (loop $on (br $on))))
+    ;; +: takes 80 MiB, and breaks if it doesn't get them.
+    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 43))
+      (then (if (i32.eq (memory.grow (i32.const 1280)) (i32.const -1)) (then unreachable))))
     ;; ?: logs what it reads.
     (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 63))
       (then
