@@ -42,18 +42,26 @@ pub enum Command {
         change: BoundaryChange,
     },
 
-    /// The record's number becomes the program's version.
-    AddProgram {
+    /// Makes a program, or gives it a new version. That is current from now on, for all its agents.
+    /// The record's number becomes the version.
+    PutProgram {
         boundary: BoundaryId,
+        name: Name,
         /// The hash of the machine's start that was made of its text.
         start: Digest,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
-    /// Only one that no agent runs.
+    /// Makes a version of the program that is still there current again.
+    UseVersion {
+        boundary: BoundaryId,
+        name: Name,
+        code: CodeVersion,
+    },
+    /// Only one that no agent has.
     RemoveProgram {
         boundary: BoundaryId,
-        code: CodeVersion,
+        name: Name,
     },
 
     /// Adds a tool, or puts it in the place of the one with this name.
@@ -81,8 +89,8 @@ pub enum Command {
         name: Name,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
-        /// If there is no such agent, one is made that runs this.
-        otherwise_make: Option<CodeVersion>,
+        /// If there is no such agent, one is made with this program.
+        otherwise_make: Option<Name>,
     },
     /// A person's answer to an agent's question.
     Answer {
@@ -115,10 +123,10 @@ pub enum BoundaryChange {
 }
 
 /// What someone outside may do with an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentChange {
-    /// The code that its next turn runs.
-    Upgrade(CodeVersion),
+    /// Gives it another program, from its next turn on.
+    Program(Name),
     /// Its helpers end with it.
     End,
     /// It takes no steps until someone resumes it.

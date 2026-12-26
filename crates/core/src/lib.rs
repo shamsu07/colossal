@@ -24,7 +24,8 @@
 //! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
-//! 9. Every agent's programs are there for as long as it runs them.
+//! 9. Every living agent's program is there, and so is its current version. Any other version goes
+//!    after a while, and a turn that is open on it can't go on.
 //! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
@@ -78,13 +79,13 @@ pub use ids::{
 };
 pub use key::{Key, Part, Section};
 pub use names::{HashKey, find_agent, find_boundary};
-pub use program::{Program, program, program_text};
+pub use program::{Program, ProgramRef, Version, find_program, find_version, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{
-    Effect, Entry, HoldCause, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, Within,
+    Effect, Entry, Member, NewAgent, NewCall, OwnDoor, Record, Step, StepResult, StuckCause, Within,
 };
 pub use rows::{Row, Rows, merge};
-pub use run::{Input, Run, Start, next_input, next_run};
+pub use run::{Input, Next, Run, Start, next_input, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};

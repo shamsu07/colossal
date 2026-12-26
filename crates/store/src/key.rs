@@ -143,12 +143,13 @@ enums! {
     }
     Section {
         0 Head,
-        1 Program(code),
-        2 Text(code),
-        3 Tool(name),
-        4 Boundary(name),
-        5 Member(member),
-        6 Door(member, door),
+        1 Program(name),
+        2 Version(code),
+        3 Text(code),
+        4 Tool(name),
+        5 Boundary(name),
+        6 Member(member),
+        7 Door(member, door),
     }
     Part {
         0 Head,
@@ -207,8 +208,9 @@ enums! {
         6 End(agent),
         7 GiveUp(agent),
         8 DropReply(agent, turn),
-        9 Clear(boundary, first),
-        10 Erase(agent),
+        9 DropVersion(boundary, code),
+        10 Clear(boundary, first),
+        11 Erase(agent),
     }
 }
 

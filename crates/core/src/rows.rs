@@ -14,7 +14,7 @@ use crate::event::{Body, Event, Outgoing, Queued, Share, length};
 use crate::ids::{AgentRef, BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
 use crate::names::HashKey;
-use crate::program::Program;
+use crate::program::{Program, Version};
 use crate::receipt::Receipt;
 use crate::tool::Tool;
 
@@ -75,6 +75,7 @@ rows! {
     Made(BoundaryId),
     Helper(AgentRef),
     Program(Program),
+    Version(Version),
     Tool(Tool),
     Receipt(Receipt),
     Birth(RecordNumber),
@@ -127,7 +128,11 @@ impl Row {
             Self::Step(step) => ROW + step.bytes(),
             Self::Failure(failure) => failure.events.iter().map(Event::bytes).sum(),
             Self::Bytes(bytes) | Self::Draft(Some(bytes)) => ROW + length(bytes),
-            Self::Draft(None) | Self::Span(_) | Self::Program(_) | Self::Helper(_) => ROW,
+            Self::Draft(None)
+            | Self::Span(_)
+            | Self::Program(_)
+            | Self::Version(_)
+            | Self::Helper(_) => ROW,
         }
     }
 }

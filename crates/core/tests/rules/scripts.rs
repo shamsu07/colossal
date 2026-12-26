@@ -2,14 +2,14 @@
 
 use colossal_core::{
     AgentChange, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Door, Effect,
-    HashKey, Key, Limits, Lock, Money, NewAgent, Record, Refusal, Request, RequestId, Within,
+    HashKey, Key, Limits, Lock, Money, Record, Refusal, Request, RequestId, Within,
 };
 
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    CODE, HOME, KEY, PROVIDER, ROOM, Script, TOP, begin, booker, call, done, groundwork, id, name,
-    picky, provider, racer, talker, thinker, to,
+    HOME, KEY, PROGRAM, PROVIDER, ROOM, Script, TOP, begin, booker, call, done, groundwork, id,
+    make, name, new_agent, picky, provider, put_program, racer, talker, thinker, to,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.
@@ -60,16 +60,6 @@ pub(crate) fn message(request: Request, text: Vec<u8>) -> Record {
     }
 }
 
-/// Makes an agent.
-pub(crate) fn make(id: u64, boundary: BoundaryId, text: &str) -> Command {
-    let new = NewAgent {
-        name: name(id),
-        code: CODE,
-        text: text.into(),
-    };
-    Command::MakeAgent { boundary, new }
-}
-
 pub(crate) fn limit(id: BoundaryId, limits: Limits) -> Command {
     let change = BoundaryChange::Limit(limits);
     Command::Boundary { id, change }
@@ -87,11 +77,7 @@ pub(crate) fn unlock(at: BoundaryId, door: Door) -> Command {
 pub(crate) fn helper(id: u64) -> Effect {
     Effect::Make {
         within: Within::Itself,
-        new: NewAgent {
-            name: name(id),
-            code: CODE,
-            text: b"help".to_vec(),
-        },
+        new: new_agent(id, "help"),
     }
 }
 

@@ -11,9 +11,23 @@ use crate::error::Result;
 use crate::event::Event;
 use crate::ids::{AgentRef, Digest, EffectId, Name, Seed, StepNumber, Time, TurnNumber};
 use crate::key::{Key, Part};
+use crate::program::{is_outdated, next_code};
 use crate::rows::{Rows, read, walk_agent};
 use crate::state::{self, Listing};
 use crate::tree;
+
+/// What an agent does next.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Next<T> {
+    /// Nothing for now: there is nothing to do, or it is held or in a boundary that is stopped.
+    Nothing,
+    Step(T),
+    /// Its open turn can't go on, because the version that it runs is gone. The leader says so with
+    /// [`StuckCause::Outdated`].
+    ///
+    /// [`StuckCause::Outdated`]: crate::StuckCause::Outdated
+    Outdated(TurnNumber, StepNumber),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
@@ -42,28 +56,25 @@ pub struct Start {
     pub lists: Listing<u64>,
 }
 
-/// What the agent's next step is given, or None if there is nothing to do, or the agent is held or in
-/// a boundary that is stopped. `time` is the leader's clock.
+/// What the agent's next step is given. `time` is the leader's clock.
 ///
 /// It takes as long for the last step of a long turn as for the first.
-pub fn next_input(
-    rows: &dyn Rows,
-    agent: AgentRef,
-    time: Time,
-    seed: Seed,
-) -> Result<Option<Input>> {
+pub fn next_input(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Next<Input>> {
     let head = state::living(rows, agent)?;
     if !head.is_ready() || !tree::is_running(rows, head.boundary)? {
-        return Ok(None);
+        return Ok(Next::Nothing);
+    }
+    let (turn, step) = head.next_step();
+    if is_outdated(rows, &head)? {
+        return Ok(Next::Outdated(turn, step));
     }
     let time = read(rows, &Key::Clock)?.map_or(time, |clock: Time| clock.max(time));
-    let (turn, step) = head.next_step();
     let waits = match head.stage {
         Stage::Open(_) => Vec::new(),
         Stage::Idle | Stage::Ended => open_waits(rows, agent)?,
     };
     let given = Given {
-        code: head.next_code(),
+        code: next_code(rows, &head)?,
         time,
         seed,
         left: state::left(rows, &head, time)?,
@@ -71,13 +82,16 @@ pub fn next_input(
     };
     let events = state::next_events(rows, agent, &head)?;
     let events = events.into_iter().map(|(_, queued)| queued.event).collect();
-    Ok(Some(input(rows, agent, (turn, step), (given, events))?))
+    let input = input(rows, agent, (turn, step), (given, events))?;
+    Ok(Next::Step(input))
 }
 
 /// The same with all steps of the open turn, for a worker that doesn't have the turn in its memory.
-pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Option<Run>> {
-    let Some(next) = next_input(rows, agent, time, seed)? else {
-        return Ok(None);
+pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Result<Next<Run>> {
+    let next = match next_input(rows, agent, time, seed)? {
+        Next::Nothing => return Ok(Next::Nothing),
+        Next::Step(next) => next,
+        Next::Outdated(turn, step) => return Ok(Next::Outdated(turn, step)),
     };
     let past = saved_steps(rows, agent, next.turn).map(|saved| {
         let (step, saved) = saved?;
@@ -85,7 +99,7 @@ pub fn next_run(rows: &dyn Rows, agent: AgentRef, time: Time, seed: Seed) -> Res
         Ok((input(rows, agent, (next.turn, step), given)?, saved.digest))
     });
     let past = past.collect::<io::Result<_>>()?;
-    Ok(Some(Run { past, next }))
+    Ok(Next::Step(Run { past, next }))
 }
 
 fn input(

@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
+use colossal_core::testing::scripts::{PROGRAM, PROVIDER, TOP, groundwork_in, name, provider};
 use colossal_core::testing::{Dice, NAMES, Provider, State, about};
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
-    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, NewAgent, Part, Record,
-    RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
+    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
+    Record, RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -183,25 +183,34 @@ impl People {
         }
         let text = text.into_bytes();
         let agent = name(dice.roll(NAMES));
-        let code = dice.pick(&programs(&truth.state()));
+        let program = dice.pick(&[PROGRAM, PROGRAM, "other"]).into();
         let boundary = self.boundary(dice.pick(&[0, 0, 1]));
         let name = dice.pick(&[PROVIDER, "other"]).into();
         Some(match dice.roll(32) {
-            0..8 => return meddle(truth, code, dice),
+            0..8 => return meddle(truth, program, dice),
             8..14 => Command::MakeAgent {
                 boundary,
                 new: NewAgent {
                     name: agent,
-                    code,
+                    program,
                     text,
                 },
             },
-            14 => Command::AddProgram {
-                boundary,
+            14 => Command::PutProgram {
+                boundary: dice.pick(&[TOP, boundary]),
+                name: program,
                 start: Digest([0; 32]),
                 text,
             },
-            15 => Command::RemoveProgram { boundary, code },
+            15 => Command::RemoveProgram {
+                boundary,
+                name: program,
+            },
+            19 => Command::UseVersion {
+                boundary: dice.pick(&[TOP, boundary]),
+                name: program,
+                code: dice.pick(&versions(&truth.state())),
+            },
             16 => Command::PutTool {
                 boundary,
                 name,
@@ -219,7 +228,7 @@ impl People {
                 boundary,
                 name: agent,
                 text,
-                otherwise_make: dice.pick(&[None, None, Some(code)]),
+                otherwise_make: (dice.roll(3) == 0).then_some(program),
             },
         })
     }
@@ -239,12 +248,12 @@ fn change_boundary(dice: &mut Dice) -> BoundaryChange {
 }
 
 /// All that there are, and one that never was.
-fn programs(state: &State) -> Vec<CodeVersion> {
-    let programs = state.keys().filter_map(|key| match key {
-        Key::Boundary(_, Section::Program(code)) => Some(*code),
+fn versions(state: &State) -> Vec<CodeVersion> {
+    let versions = state.keys().filter_map(|key| match key {
+        Key::Boundary(_, Section::Version(code)) => Some(*code),
         _ => None,
     });
-    programs.chain([CodeVersion(0)]).collect()
+    versions.chain([CodeVersion(0)]).collect()
 }
 
 /// Those that live, and those that ended lately.
@@ -257,7 +266,7 @@ fn agents(state: &State) -> Vec<AgentRef> {
 }
 
 /// What a person may do to an agent at any time.
-fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> {
+fn meddle(truth: &Truth, program: Name, dice: &mut Dice) -> Option<Command> {
     let state = truth.state();
     let agents: Vec<_> = state
         .iter()
@@ -275,7 +284,7 @@ fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> 
     let change = match dice.roll(24) {
         0 => AgentChange::End,
         1..6 => AgentChange::Hold,
-        6..12 => AgentChange::Upgrade(code),
+        6..12 => AgentChange::Program(program),
         _ if matches!(stage, Stage::Ended) => return None,
         _ => AgentChange::EndTurn(turn),
     };

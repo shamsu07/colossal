@@ -61,7 +61,7 @@ impl Changes<'_> {
         match record {
             Record::Outside { request, command } => self.outside(request, command),
             Record::Step(step) => self.step(step),
-            Record::Hold {
+            Record::Stuck {
                 agent,
                 turn,
                 step,

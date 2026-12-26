@@ -2,11 +2,13 @@
 
 use colossal_core::testing::{Dice, NAMES, about, stranger};
 use colossal_core::{
-    AgentChange, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, HashKey, Key,
-    Limits, Lock, Money, NewAgent, Place, Price, Section, Sending, Tool,
+    AgentChange, BoundaryChange, BoundaryId, CodeVersion, Command, Door, HashKey, Key, Limits,
+    Lock, Money, NewAgent, Place, Price, Section, Sending, Tool, limits,
 };
 
-use crate::scripts::{HOME, KEY, PROVIDER, TOP, name, provider, world_with_key};
+use crate::scripts::{
+    HOME, KEY, PROGRAM, PROVIDER, TOP, name, provider, put_program, world_with_key,
+};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -54,6 +56,24 @@ fn run(seed: u64, moves: u32) {
     world.check_end();
 }
 
+/// What a person does to a program.
+fn any_program(world: &World, boundary: BoundaryId, dice: &mut Dice) -> Command {
+    let above = dice.pick(&[TOP, boundary]);
+    let name = dice.pick(&[PROGRAM, PROGRAM, "other"]);
+    match dice.roll(3) {
+        0 => Command::UseVersion {
+            boundary: above,
+            name: name.into(),
+            code: dice.pick(&world.versions()),
+        },
+        1 => put_program(above, name),
+        _ => Command::RemoveProgram {
+            boundary,
+            name: name.into(),
+        },
+    }
+}
+
 /// Someone outside wants something done, which may be refused.
 pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
     let living = world.living();
@@ -62,7 +82,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
         text = format!("{text} about {}", about(dice.pick(&living).id));
     }
     let text = text.into_bytes();
-    let code = dice.pick(&world.programs());
+    let program = dice.pick(&[PROGRAM, PROGRAM, "other"]).into();
     let boundary = dice.pick(&world.boundaries());
     let named = dice.pick(&[HOME, boundary]);
     // Boundaries that are deleted take their agents along.
@@ -72,22 +92,22 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             boundary: named,
             new: NewAgent {
                 name: name(dice.roll(NAMES)),
-                code,
+                program,
                 text,
             },
         },
-        3 => Command::AddProgram {
-            boundary,
-            start: Digest([0; 32]),
-            text,
-        },
-        4 => Command::RemoveProgram { boundary, code },
+        1 => {
+            // Whatever turn is open now has lost its version then.
+            let _ = world.command(put_program(TOP, PROGRAM));
+            return world.passes(limits::VERSION);
+        }
+        2..5 => any_program(world, boundary, dice),
         5 => {
             if living.is_empty() {
                 return;
             }
             let agent = dice.pick(&living);
-            let change = AgentChange::Upgrade(code);
+            let change = AgentChange::Program(program);
             Command::Agent { agent, change }
         }
         6 => Command::PutTool {
@@ -112,7 +132,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             boundary: named,
             name: name(dice.roll(NAMES)),
             text,
-            otherwise_make: dice.pick(&[None, None, None, Some(code)]),
+            otherwise_make: (dice.roll(4) == 0).then_some(program),
         },
     };
     let _ = world.command(command);
@@ -177,12 +197,12 @@ impl World {
         boundaries.collect()
     }
 
-    fn programs(&self) -> Vec<CodeVersion> {
-        let programs = self.state.keys().filter_map(|key| match key {
-            Key::Boundary(_, Section::Program(code)) => Some(*code),
+    fn versions(&self) -> Vec<CodeVersion> {
+        let versions = self.state.keys().filter_map(|key| match key {
+            Key::Boundary(_, Section::Version(code)) => Some(*code),
             _ => None,
         });
-        programs.collect()
+        versions.collect()
     }
 }
 

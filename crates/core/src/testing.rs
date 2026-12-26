@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::{AgentRef, Key, Part, RecordNumber, Row, Rows, Task, tasks};
+use crate::{AgentRef, Key, Next, Part, RecordNumber, Result, Row, Rows, Task, tasks};
 
 mod history;
 mod invariants;
@@ -33,6 +33,15 @@ pub fn hash(it: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     it.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The next step of an agent that has something to do.
+pub fn expect_step<T>(next: Result<Next<T>>) -> T {
+    match next.unwrap() {
+        Next::Step(step) => step,
+        Next::Nothing => panic!("the agent has nothing to do"),
+        Next::Outdated(turn, _) => panic!("the version of {turn:?} is gone"),
+    }
 }
 
 /// Compares every row by its key, and what scans find of each agent and among the tasks.

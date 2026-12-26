@@ -8,7 +8,7 @@ use crate::ids::{
     AgentId, AgentRef, BoundaryId, CodeVersion, Digest, EffectId, Micros, Money, Name, Seed,
     StepNumber, Time, TurnNumber,
 };
-use crate::program::Used;
+use crate::program::ProgramRef;
 use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -18,8 +18,8 @@ pub struct Agent {
     pub boundary: BoundaryId,
     /// The agent that made it as its helper.
     pub maker: Option<AgentRef>,
-    /// What its next turn runs. An open turn stays on the version it began with.
-    pub code: CodeVersion,
+    /// Its next turn runs the version that is current then.
+    pub program: ProgramRef,
     /// The last turn begun, 0 before the first.
     pub turn: TurnNumber,
     pub stage: Stage,
@@ -64,6 +64,7 @@ pub enum Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OpenTurn {
+    /// The version it began with, and stays on.
     pub code: CodeVersion,
     /// The last step accepted.
     pub step: StepNumber,
@@ -99,13 +100,13 @@ impl Agent {
         name: Name,
         boundary: BoundaryId,
         maker: Option<AgentRef>,
-        code: CodeVersion,
+        program: ProgramRef,
     ) -> Self {
         Self {
             name,
             boundary,
             maker,
-            code,
+            program,
             turn: TurnNumber(0),
             stage: Stage::Idle,
             held: None,
@@ -130,26 +131,6 @@ impl Agent {
             Stage::Ended => 0,
         };
         self.held.is_none() && events > 0
-    }
-
-    /// What the next step runs.
-    pub fn next_code(&self) -> CodeVersion {
-        match self.stage {
-            Stage::Open(turn) => turn.code,
-            Stage::Idle | Stage::Ended => self.code,
-        }
-    }
-
-    /// Those that have to stay for it.
-    pub(crate) fn programs(&self) -> Used {
-        match self.stage {
-            Stage::Idle => [Some(self.code), None],
-            Stage::Open(turn) => [
-                Some(self.code),
-                (turn.code != self.code).then_some(turn.code),
-            ],
-            Stage::Ended => [None, None],
-        }
     }
 
     /// The turn and step that come next.
@@ -248,6 +229,8 @@ pub enum Reason {
     Broke(Breach),
     /// A person ended it.
     Ended,
+    /// The version that it ran is gone.
+    Outdated,
 }
 
 /// A list's items are numbered as they are added and keep their numbers.

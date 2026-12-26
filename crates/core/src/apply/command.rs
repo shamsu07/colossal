@@ -10,6 +10,7 @@ use crate::event::Origin;
 use crate::ids::{AgentRef, Attempt, BoundaryId, Place};
 use crate::key::{Key, Section};
 use crate::limits;
+use crate::program::ProgramRef;
 use crate::receipt::{Fate, Receipt};
 use crate::rows::read;
 use crate::state;
@@ -29,12 +30,20 @@ impl Changes<'_> {
                 limits,
             } => self.make_boundary(parent, name, limits)?,
             Command::Boundary { id, change } => self.change_boundary(id, change)?,
-            Command::AddProgram {
+            Command::PutProgram {
                 boundary,
+                name,
                 start,
                 text,
-            } => self.add_program(boundary, start, text)?,
-            Command::RemoveProgram { boundary, code } => self.remove_program(boundary, code)?,
+            } => self.put_program(&ProgramRef { boundary, name }, start, text)?,
+            Command::UseVersion {
+                boundary,
+                name,
+                code,
+            } => self.use_version(&ProgramRef { boundary, name }, code)?,
+            Command::RemoveProgram { boundary, name } => {
+                self.remove_program(&ProgramRef { boundary, name })?;
+            }
             Command::PutTool {
                 boundary,
                 name,
@@ -100,12 +109,7 @@ impl Changes<'_> {
     fn change_agent(&mut self, agent: AgentRef, change: AgentChange) -> Result<()> {
         let head = state::living(self, agent)?;
         match change {
-            AgentChange::Upgrade(code) => {
-                if !self.has_program(head.boundary, code)? {
-                    return Err(Refusal::NoProgram.into());
-                }
-                self.update_agent(agent, |agent| agent.code = code)?;
-            }
+            AgentChange::Program(name) => self.change_program(agent, &name)?,
             AgentChange::End => self.end(agent)?,
             AgentChange::Hold => self.hold(agent, Held::ByPerson)?,
             AgentChange::Resume => self.resume(agent)?,

@@ -2,8 +2,8 @@
 
 use colossal_core::{
     AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
-    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Reason, Record, RecordNumber, Refusal,
-    Reply, Section, Sending, StepResult, Task, Within, limits, reply,
+    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Next, Reason, Record, RecordNumber,
+    Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
@@ -174,12 +174,12 @@ fn nothing_moves_in_a_boundary_that_is_paused() {
     assert_eq!(twice, Err(Refusal::WrongState));
     let refused = stopped.apply(Record::Step(step.clone()));
     assert_eq!(refused, Err(Refusal::Stopped));
-    assert_eq!(stopped.run(stopped.agent(1)), None);
+    assert_eq!(stopped.run(stopped.agent(1)), Next::Nothing);
     stopped
         .change_boundary(TOP, BoundaryChange::Resume)
         .unwrap();
     assert!(stopped.look_again);
-    assert!(stopped.run(stopped.agent(1)).is_some());
+    assert!(matches!(stopped.run(stopped.agent(1)), Next::Step(_)));
 
     // A call that is on its way comes back, and its next attempt waits.
     world.apply_unchecked(Record::Step(once));
@@ -262,7 +262,7 @@ fn a_deleted_boundary_leaves_nothing_behind() {
         world.command(make(9, inner, "hi")),
         Err(Refusal::NoBoundary)
     );
-    assert_eq!(world.run(world.agent(11)), None);
+    assert_eq!(world.run(world.agent(11)), Next::Nothing);
     // The task that drops a reply is there for an hour.
     for wait in [Millis(0), limits::REQUEST] {
         world.passes(wait);

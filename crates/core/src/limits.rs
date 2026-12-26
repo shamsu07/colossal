@@ -60,6 +60,8 @@ pub const CHAIN: u16 = 1_000;
 pub const REQUEST: Millis = Millis(3_600_000);
 /// How long a failed turn and an ended agent are kept.
 pub const HISTORY: Millis = Millis(7 * 86_400_000);
+/// How long a version of a program stays that isn't current any more.
+pub const VERSION: Millis = Millis(14 * 86_400_000);
 /// Until something that had no room is tried again.
 pub const NO_ROOM: Millis = Millis(1_000);
 /// Until a call in a boundary that is paused is tried again.

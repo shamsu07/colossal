@@ -9,7 +9,7 @@ use std::io;
 use crate::boundary::{Boundary, Life};
 use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
-use crate::ids::{BoundaryId, CodeVersion, Place, Time};
+use crate::ids::{BoundaryId, Name, Place, Time};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::rows::{Rows, read};
@@ -114,7 +114,7 @@ impl Changes<'_> {
             return self.clear_later(id, Place::FIRST);
         }
         // Before these comes the head.
-        let rest = id.rows_from(Section::Program(CodeVersion(0)));
+        let rest = id.rows_from(Section::Program(Name::default()));
         if self.delete_some(&rest)? == Rest::Something {
             return self.clear_later(id, Place::FIRST);
         }

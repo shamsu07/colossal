@@ -124,7 +124,7 @@ pub fn decode_record(bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
 
 #[cfg(test)]
 mod tests {
-    use colossal_core::{AgentId, AgentRef, HoldCause, RecordNumber, StepNumber, TurnNumber};
+    use colossal_core::{AgentId, AgentRef, RecordNumber, StepNumber, StuckCause, TurnNumber};
 
     use super::*;
 
@@ -134,13 +134,13 @@ mod tests {
             birth: RecordNumber(7),
         };
         let mut bytes = Vec::new();
-        let hold = Record::Hold {
+        let stuck = Record::Stuck {
             agent,
             turn: TurnNumber(1),
             step: StepNumber(1),
-            cause: HoldCause::Crashed,
+            cause: StuckCause::Crashed,
         };
-        encode_record(OwnerCount(1), Time(5), &hold, &mut bytes);
+        encode_record(OwnerCount(1), Time(5), &stuck, &mut bytes);
         bytes
     }
 

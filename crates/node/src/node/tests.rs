@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, name, to};
+use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, make, to};
 use colossal_core::{
-    AgentChange, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
-    Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
+    AgentChange, Attempt, BoundaryId, Caller, Command, Digest, Key, Limits, Micros, Money,
+    RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
 use tempfile::TempDir;
@@ -16,7 +16,6 @@ mod copies;
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
 const ROOM: BoundaryId = BoundaryId::made_by(RecordNumber(4), 0);
-const CODE: CodeVersion = CodeVersion(5);
 
 const NOW: Time = Time(1_798_329_540_000);
 const DAY: u64 = 24 * 60 * 60 * 1_000;
@@ -207,14 +206,7 @@ fn submission(nonce: u64, command: Command) -> Submission {
 }
 
 fn agent(id: u64) -> Command {
-    Command::MakeAgent {
-        boundary: HOME,
-        new: NewAgent {
-            name: name(id),
-            code: CODE,
-            text: b"book it".to_vec(),
-        },
-    }
+    make(id, HOME, "book it")
 }
 
 #[test]

@@ -1,12 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, Body, CodeVersion, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name,
-    NewAgent, NewCall, Origin, Outcome, OwnDoor, Sending, StepResult, Time, Within,
+    AgentId, Body, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name, NewAgent,
+    NewCall, Origin, Outcome, OwnDoor, Sending, StepResult, Time, Within,
 };
 
 use super::hash;
-use super::scripts::{CODE, PROVIDER, done, seen};
+use super::scripts::{PROGRAM, PROVIDER, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -130,7 +130,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
             within: any_within(dice),
             new: NewAgent {
                 name: any_name(dice),
-                code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+                program: dice.pick(&[PROGRAM, PROGRAM, PROGRAM, "other"]).into(),
                 text,
             },
         },

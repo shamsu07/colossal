@@ -31,8 +31,10 @@ pub enum Key {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     Head,
-    Program(CodeVersion),
-    /// What a program was made of.
+    Program(Name),
+    /// Of any of its programs.
+    Version(CodeVersion),
+    /// What a version was made of.
     Text(CodeVersion),
     Tool(Name),
     /// What people call a boundary that they made in this one.
@@ -102,6 +104,7 @@ impl Key {
             Self::Boundary(
                 boundary,
                 Section::Program(_)
+                | Section::Version(_)
                 | Section::Text(_)
                 | Section::Tool(_)
                 | Section::Boundary(_)
@@ -122,14 +125,15 @@ impl Key {
             | Self::Boundary(
                 _,
                 Section::Head
-                | Section::Program(_)
+                | Section::Version(_)
                 | Section::Text(_)
                 | Section::Member(_)
                 | Section::Door(..),
             ) => 0,
-            Self::Boundary(_, Section::Tool(name) | Section::Boundary(name)) => {
-                length(name.0.as_bytes())
-            }
+            Self::Boundary(
+                _,
+                Section::Program(name) | Section::Tool(name) | Section::Boundary(name),
+            ) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };
         match row.bytes() {

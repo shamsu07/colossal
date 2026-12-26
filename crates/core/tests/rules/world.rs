@@ -6,9 +6,10 @@ use std::hash::Hash;
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Call, CallName, Caller,
-    Command, Digest, Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Less, Life, Micros,
-    Millis, Money, Part, Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage,
-    Step, StepResult, Task, Terms, Time, find_tool, next_run, tasks,
+    Command, Digest, Entry, Error, Evidence, GatewayId, Input, Key, Less, Life, Micros, Millis,
+    Money, Next, Part, Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage,
+    Step, StepNumber, StepResult, StuckCause, Task, Terms, Time, TurnNumber, find_tool, next_run,
+    tasks,
 };
 
 use crate::moves::Move;
@@ -133,11 +134,15 @@ impl World {
 
     pub(crate) fn make(&mut self, it: Move) {
         match it {
-            Move::Run(agent) => {
-                if let Some(step) = self.run(agent) {
+            Move::Run(agent) => match self.run(agent) {
+                Next::Nothing => {}
+                Next::Step(step) => {
                     self.running.insert(agent, step);
                 }
-            }
+                Next::Outdated(turn, step) => {
+                    self.offer_stuck(agent, (turn, step), StuckCause::Outdated);
+                }
+            },
             Move::Save(agent) => {
                 let step = self.running.remove(&agent).unwrap();
                 self.offer(Record::Step(step));
@@ -198,12 +203,7 @@ impl World {
             }
             Move::Kill(agent) => {
                 let Step { turn, step, .. } = self.running.remove(&agent).unwrap();
-                self.offer(Record::Hold {
-                    agent,
-                    turn,
-                    step,
-                    cause: HoldCause::Crashed,
-                });
+                self.offer_stuck(agent, (turn, step), StuckCause::Crashed);
             }
             Move::Crash => {
                 self.new_leader();
@@ -226,6 +226,20 @@ impl World {
             Move::Hold(agent) => self.offer_change(agent, AgentChange::Hold),
             quiet => unreachable!("{quiet:?} does no harm"),
         }
+    }
+
+    fn offer_stuck(
+        &mut self,
+        agent: AgentRef,
+        (turn, step): (TurnNumber, StepNumber),
+        cause: StuckCause,
+    ) {
+        self.offer(Record::Stuck {
+            agent,
+            turn,
+            step,
+            cause,
+        });
     }
 
     /// Proposes a record that may come too late.
@@ -299,10 +313,13 @@ impl World {
 
     /// Runs the agent's turn again from its start, compares each step with what was saved, and then
     /// runs the next one.
-    pub(crate) fn run(&self, agent: AgentRef) -> Option<Step> {
+    pub(crate) fn run(&self, agent: AgentRef) -> Next<Step> {
         let seed = Seed([u8::try_from(self.time.0 % 251).unwrap(); 32]);
-        let run = next_run(&self.state, agent, self.time, seed).unwrap()?;
-        let Run { past, next } = run;
+        let Run { past, next } = match next_run(&self.state, agent, self.time, seed).unwrap() {
+            Next::Nothing => return Next::Nothing,
+            Next::Step(run) => run,
+            Next::Outdated(turn, step) => return Next::Outdated(turn, step),
+        };
         let mut inputs = Vec::new();
         for (input, saved) in past {
             inputs.push(input);
@@ -317,7 +334,7 @@ impl World {
         let events = u32::try_from(next.events.len()).unwrap();
         inputs.push(next);
         let result = (self.script)(&inputs);
-        Some(Step {
+        Next::Step(Step {
             agent,
             turn,
             step,

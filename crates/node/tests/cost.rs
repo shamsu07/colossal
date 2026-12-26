@@ -6,10 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use colossal_core::testing::scripts::{done, groundwork_in, name, to};
+use colossal_core::testing::scripts::{done, groundwork_in, make, to};
 use colossal_core::{
-    BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent,
-    RecordNumber, Request, RequestId, Time,
+    BoundaryId, Caller, Command, Digest, Effect, Limits, Micros, RecordNumber, Request, RequestId,
+    Time,
 };
 use colossal_node::{Action, Answer, Asker, Config, Message, Node, NodeId, Ran, Submission};
 use colossal_store::Memory;
@@ -19,7 +19,6 @@ const AGENTS: u64 = 10_000;
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
 const ROOM: BoundaryId = BoundaryId::made_by(RecordNumber(4), 0);
-const CODE: CodeVersion = CodeVersion(5);
 const NOW: Time = Time(1_798_329_540_000);
 
 struct Cluster {
@@ -162,14 +161,7 @@ impl Cluster {
 fn cost_of_records_through_three_nodes() {
     let mut cluster = Cluster::new();
     for id in 0..AGENTS {
-        cluster.submit(Command::MakeAgent {
-            boundary: HOME,
-            new: NewAgent {
-                name: name(id),
-                code: CODE,
-                text: Vec::new(),
-            },
-        });
+        cluster.submit(make(id, HOME, ""));
     }
     cluster.settle();
     cluster.run_steps();

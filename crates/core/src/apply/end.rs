@@ -54,6 +54,7 @@ impl Changes<'_> {
             self.leave_maker(&head.name, maker)?;
         }
         self.delete(&Key::Address(agent.id))?;
+        self.count_agent(&head.program, |agents| agents - 1)?;
         for (level, _) in state::levels(self, head.boundary)? {
             self.update(
                 Key::Boundary(level, Section::Head),

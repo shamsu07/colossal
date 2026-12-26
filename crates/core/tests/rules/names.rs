@@ -7,7 +7,7 @@ use colossal_core::{
 
 use crate::by_hand::one_agent;
 use crate::scripts::{
-    CODE, HOME, KEY, ROOM, TOP, booker, helper, make, name, to, world, world_with_key,
+    HOME, KEY, PROGRAM, ROOM, TOP, booker, helper, make, name, to, world, world_with_key,
 };
 use crate::tree::{boundary, inside, own_boundary};
 use crate::world::World;
@@ -48,7 +48,7 @@ fn a_name_that_meets_another_s_never_reaches_its_agent() {
             text: b"for me alone".to_vec(),
             otherwise_make,
         };
-        for otherwise_make in [None, Some(CODE)] {
+        for otherwise_make in [None, Some(PROGRAM.into())] {
             let sent = world.command(mail(otherwise_make));
             assert_eq!(sent, Err(Refusal::NameMeets));
         }
@@ -74,12 +74,15 @@ fn an_agent_with_the_same_name_from_elsewhere_is_never_the_one() {
         assert!(found.is_none_or(|agent| world.head(agent).boundary == *room));
     }
 
-    let mut world = world_with_key(booker, Limits::NONE, HashKey::WEAK).with_agent(100, "hello");
-    world.finishes(100, (0..9).map(helper).collect());
-    for agent in 0..9 {
-        assert_eq!(find(&world, agent), None);
-        let sent = world.command(to(HOME, agent, b"for me alone".to_vec()));
-        assert!(matches!(sent, Err(Refusal::NoAgent | Refusal::NameMeets)));
+    for maker in 100..110 {
+        let world = world_with_key(booker, Limits::NONE, HashKey::WEAK);
+        let mut world = world.with_agent(maker, "hello");
+        world.finishes(maker, (0..9).map(helper).collect());
+        for agent in 0..9 {
+            assert_eq!(find(&world, agent), None);
+            let sent = world.command(to(HOME, agent, b"for me alone".to_vec()));
+            assert!(matches!(sent, Err(Refusal::NoAgent | Refusal::NameMeets)));
+        }
     }
 }
 
@@ -98,13 +101,23 @@ fn a_helper_whose_id_is_taken_gets_the_next_free_one() {
 
 /// Whoever knows a name and where it was given can't work out the id without the key.
 #[test]
-fn ids_differ_with_the_key() {
+fn an_id_depends_on_the_key_and_on_who_gave_the_name() {
     let id = |key| {
         let world = world_with_key(booker, Limits::NONE, HashKey([key; 32]));
         world.with_agent(1, "hello").agent(1).id.0
     };
     let (one, other) = (id(1), id(2));
     assert!(one >> 96 != other >> 96 && one << 64 != other << 64);
+
+    let mut world = one_agent(Limits::NONE);
+    world.finishes(1, vec![helper(2)]);
+    let outer = world.agent(2);
+    world.finishes(2, vec![helper(2)]);
+    let inner = world.living().into_iter().find(|agent| {
+        let head = world.head(*agent);
+        head.maker == Some(outer)
+    });
+    assert!(inner.unwrap().id.0.abs_diff(outer.id.0) > 1);
 }
 
 #[test]
@@ -179,7 +192,7 @@ fn a_message_makes_its_agent_if_there_is_none() {
         boundary: HOME,
         name: name(7),
         text: text.into(),
-        otherwise_make: Some(CODE),
+        otherwise_make: Some(PROGRAM.into()),
     };
     world.command(first("one")).unwrap();
     let agent = find(&world, 7).unwrap();
@@ -218,7 +231,7 @@ fn a_new_thing_has_a_name_of_1_to_256_bytes() {
             boundary: HOME,
             name,
             text: vec![],
-            otherwise_make: Some(CODE),
+            otherwise_make: Some(PROGRAM.into()),
         };
         assert_eq!(world.command(message), expected);
     }

@@ -18,11 +18,12 @@ impl Submission {
         match self.command {
             Command::Begin { .. }
             | Command::MakeBoundary { .. }
-            | Command::AddProgram { .. }
+            | Command::PutProgram { .. }
             | Command::PutTool { .. }
             | Command::MakeAgent { .. }
             | Command::Message { .. } => true,
             Command::Boundary { .. }
+            | Command::UseVersion { .. }
             | Command::RemoveProgram { .. }
             | Command::RemoveTool { .. }
             | Command::Agent { .. }

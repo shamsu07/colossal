@@ -30,7 +30,7 @@ const EXPECTED: [&str; 14] = [
     "not done",
     "claims",
     "ticks",
-    "holds",
+    "stuck",
     "refused",
     "settled",
     "kills",

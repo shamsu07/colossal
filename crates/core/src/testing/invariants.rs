@@ -63,6 +63,7 @@ pub fn check(state: &State) {
             | Due::Trim(..)
             | Due::GiveUp(_)
             | Due::Clear(..)
+            | Due::DropVersion(..)
             | Due::Erase(_)
             // `requests` checks these.
             | Due::Forget(..)

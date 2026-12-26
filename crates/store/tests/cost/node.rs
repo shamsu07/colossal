@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use colossal_core::testing::expect_step;
 use colossal_core::testing::scripts::done;
 use colossal_core::{
     AgentRef, Caller, Digest, Effect, Entry, Micros, Record, RecordNumber, Request, RequestId,
@@ -192,7 +193,7 @@ pub(crate) fn step(node: &mut Node, agent: AgentRef, effects: Vec<Effect>) {
 pub(crate) fn next_step(node: &mut Node, agent: AgentRef, result: StepResult) -> Record {
     let start = Instant::now();
     let input = next_input(node.store.rows(), agent, node.time, Seed([7; 32]));
-    let input = input.unwrap().unwrap();
+    let input = expect_step(input);
     node.spent.run += start.elapsed();
     Record::Step(Step {
         agent,

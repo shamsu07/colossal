@@ -46,11 +46,12 @@ pub enum Refusal {
     #[error("the request is over an hour old, or from the future")]
     RequestExpired,
 
-    /// No program that agents in this boundary may run.
     #[error("no such program")]
     NoProgram,
-    #[error("an agent runs the program")]
+    #[error("an agent has the program")]
     ProgramInUse,
+    #[error("the program has no such version, or none any more")]
+    NoVersion,
 
     #[error("no such tool")]
     NoTool,

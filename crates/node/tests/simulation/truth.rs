@@ -199,7 +199,7 @@ impl Truth {
                 },
                 (Record::Claim { .. }, _) => "claims",
                 (Record::Tick, _) => "ticks",
-                (Record::Hold { .. }, _) => "holds",
+                (Record::Stuck { .. }, _) => "stuck",
                 _ => "others",
             };
             *seen.entry(what).or_default() += 1;

@@ -128,9 +128,8 @@ impl<'a> Changes<'a> {
         change: impl FnOnce(&mut Agent),
     ) -> io::Result<()> {
         let mut head = state::agent(self, agent)?;
-        let (was_ready, programs) = (head.is_ready(), head.programs());
+        let was_ready = head.is_ready();
         change(&mut head);
-        self.count_users(head.boundary, programs, head.programs())?;
         let task = Key::Task(Task::Step(agent));
         if head.is_ready() {
             self.write(task, ())?;

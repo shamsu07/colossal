@@ -141,6 +141,8 @@ otherwise a turn that runs again could take another path. The **effects** are:
    code asks for the next one. Every wait has a deadline, so two agents can't wait for each other for ever, and a
    person with the right to do so can end the turn.
 6. New code starts with the next turn. An open turn finishes on the version it began with.
+   A program has a name, and an agent keeps that name and no version. So one record brings a new version to all agents
+   of a program, however many there are, and another one goes back to an earlier version.
 
 Rule 4 lets a program with a plain `await` in the middle wait three days for a person and cost nothing. The saved
 order matters. We ran 300 turns in plain JavaScript with up to eight calls open at once, cancelled calls and time
@@ -532,8 +534,8 @@ otherwise throw away what others use.
 - **Upgrade** one machine at a time: hand over the lead, stop, start, catch up; 5 to 30 s each (e). A new release
   first works by the old rules. A record switches the new ones on after every machine has run it for a healthy day,
   and until then you can go back. After a security fix nothing goes back by itself.
-- **An agent's new version** starts with its next turn. The old one is kept up to 14 days for open turns. Then the
-  turn is ended, and its answers go to the next one.
+- **A program's new version** starts with each agent's next turn. The old one is kept for 14 days, for open turns and
+  to go back to. A turn that is open for longer ends at its next event, which begins the next turn.
 - **Watch** seven numbers: partitions that answer within 10 s, message to step (99th percentile under 10 ms), time to
   save (under 4 ms), agents held, days until the disk is full, hours since the last proven restore (under 26), seconds
   the upload is behind (under 30). They carry no names of customers.
@@ -553,7 +555,7 @@ plans and books one journey. Saving a record takes 1.4 to 1.9 ms each time (m). 
 
 | | What happens | What is written | Time | If the machine dies right then |
 |---|---|---|---|---|
-| 1 | **It is made**, with a first message | One record: id, name, code version, limits, message. 0.8 KB | 3 ms for the caller (e) | Not saved yet: the caller asks again under the same request id and gets one agent. Saved: it goes on elsewhere |
+| 1 | **It is made**, with a first message | One record: name, program, limits, message. 0.8 KB | 3 ms for the caller (e) | Not saved yet: the caller asks again under the same request id and gets one agent. Saved: it goes on elsewhere |
 | 2 | **First step.** A worker starts, the code runs to its first model call | Effects, the first request squeezed, $0.05 set aside. 6 KB | 10 ms from message to call (e) | Before the record: nobody saw anything, the step runs again. After it: the new leader sends the call |
 | 3 | **The model thinks.** Pieces of the answer appear on the screen | Nothing. The open call is a few KB in the gateway | 4 to 60 s | The call is made again and about 12,500 tokens are paid twice. The screen says it starts over |
 | 4 | **The answer is in** | Answer and true cost. 1 KB | 2 ms | It is never asked again |
@@ -566,7 +568,7 @@ plans and books one journey. Saving a record takes 1.4 to 1.9 ms each time (m). 
 | 11 | **It moves to another machine** with its partition | Six records, 1 KB, and at most 256 KB for the whole partition | 6 ms standing still, 33 at the 99th percentile (e) | One owner at every point (3.10) |
 | 12 | **Its machine dies** | Nothing | 2.0 to 2.4 s (m) | An open model call is made again, an open `once` call becomes `unknown` |
 | 13 | **We bring out an upgrade** | The lead is handed over first | 5 to 30 s a machine (e) | The open turn keeps its code, runs again on the new engine, and is compared |
-| 14 | **Its own code gets a new version** | One record for the version | Next turn | The open turn ends on the old version |
+| 14 | **Its own code gets a new version** | One record for the version, whatever number of agents run it | Next turn | The open turn ends on the old version |
 | 15 | **It ends** | The result. 0.2 KB and up | 2 ms | The ending goes on from the record: open calls are cancelled, helpers end, and the vendor is told to end the computer until it says it has. State and result are deleted after 7 days |
 
 A round of model and tool writes 6.4 KB, so a job of 20 rounds leaves 128 KB in the log, where whole requests would

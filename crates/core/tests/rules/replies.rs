@@ -11,7 +11,7 @@ use crate::scripts::{call, id, message};
 use crate::world::World;
 
 /// Agent 1 has done its first turn and got a message under this request.
-fn asked() -> (World, Request) {
+pub(crate) fn asked() -> (World, Request) {
     let mut world = one_agent(Limits::NONE);
     world.finishes(1, vec![]);
     let request = from(1, &world, 50);
@@ -27,7 +27,7 @@ fn replies(text: &str) -> StepResult {
 }
 
 impl World {
-    fn reply(&self, request: Request) -> Option<Reply> {
+    pub(crate) fn reply(&self, request: Request) -> Option<Reply> {
         let found = reply(&self.state, request.caller, request.id).unwrap();
         found.map(|(_, reply)| reply)
     }

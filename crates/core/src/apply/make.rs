@@ -7,10 +7,11 @@ use crate::boundary::{Boundary, Life, Limits, Prefix};
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Body, Message, Origin, length};
-use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, CodeVersion, Name, Place};
+use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, Name, Place};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::names::{HashKey, Resident, find_helper, resident};
+use crate::program::find_program;
 use crate::record::{NewAgent, Within};
 use crate::rows::{Row, Rows, damaged, read};
 use crate::state;
@@ -101,9 +102,6 @@ impl Changes<'_> {
         new: NewAgent,
     ) -> Result<()> {
         let prefix = self.boundary(boundary)?.prefix;
-        if !new.name.is_proper() {
-            return Err(Refusal::BadName.into());
-        }
         match resident(self, boundary, prefix, &new.name)? {
             Resident::Nobody(id) => self.make_agent_at(id, from, boundary, new),
             Resident::TheAgent(_) => Err(Refusal::AgentExists.into()),
@@ -118,16 +116,18 @@ impl Changes<'_> {
         boundary: BoundaryId,
         new: NewAgent,
     ) -> Result<()> {
-        if !self.has_program(boundary, new.code)? {
-            return Err(Refusal::NoProgram.into());
+        if !new.name.is_proper() {
+            return Err(Refusal::BadName.into());
         }
+        let program = find_program(self, boundary, &new.program)?;
+        let (program, _) = program.ok_or(Refusal::NoProgram)?;
         if self.is_too_deep(Place::Boundary(boundary))? {
             return Err(Refusal::TooDeep.into());
         }
         if let Some(level) = self.full_of_agents(boundary)? {
             return Err(Refusal::TooManyAgents(level).into());
         }
-        let agent = self.settle_in(id, Agent::new(new.name, boundary, None, new.code))?;
+        let agent = self.settle_in(id, Agent::new(new.name, boundary, None, program))?;
         self.arrive_from_outside(agent, from, new.text)
     }
 
@@ -143,9 +143,8 @@ impl Changes<'_> {
         if find_helper(self, maker, &new.name)?.is_some() {
             return Err(Breach::HelperExists.into());
         }
-        if !self.has_program(boundary, new.code)? {
-            return Err(Breach::NoProgram.into());
-        }
+        let program = find_program(self, boundary, &new.program)?;
+        let (program, _) = program.ok_or(Breach::NoProgram)?;
         if self.is_too_deep(place)? {
             return Err(Breach::TooDeep.into());
         }
@@ -155,7 +154,7 @@ impl Changes<'_> {
         self.count_inside(maker)?;
         let id = self.free_id(maker, &new.name)?;
         let name = new.name;
-        let helper = Agent::new(name.clone(), boundary, Some(maker), new.code);
+        let helper = Agent::new(name.clone(), boundary, Some(maker), program);
         let helper = self.settle_in(id, helper)?;
         self.write(Key::Agent(maker, Part::Helper(name.clone())), helper)?;
         let message = Message {
@@ -215,14 +214,19 @@ impl Changes<'_> {
         from: Origin,
         (boundary, name): (BoundaryId, &Name),
         text: Vec<u8>,
-        otherwise_make: Option<CodeVersion>,
+        otherwise_make: Option<Name>,
     ) -> Result<()> {
         let prefix = self.boundary(boundary)?.prefix;
         match (resident(self, boundary, prefix, name)?, otherwise_make) {
             (Resident::TheAgent(agent), _) => self.arrive_from_outside(agent, from, text),
-            (Resident::Nobody(_), Some(code)) => {
+            (Resident::Nobody(id), Some(program)) => {
                 let name = name.clone();
-                self.make_agent(from, boundary, NewAgent { name, code, text })
+                let new = NewAgent {
+                    name,
+                    program,
+                    text,
+                };
+                self.make_agent_at(id, from, boundary, new)
             }
             (Resident::Nobody(_), None) => Err(Refusal::NoAgent.into()),
             (Resident::Another, _) => Err(Refusal::NameMeets.into()),
@@ -275,7 +279,7 @@ impl Changes<'_> {
         let agent = AgentRef { id, birth };
         self.write(Key::Address(id), birth)?;
         self.write(member(boundary, Place::Agent(agent)), ())?;
-        self.count_users(boundary, [None; 2], head.programs())?;
+        self.count_agent(&head.program, |agents| agents + 1)?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         for (level, _) in state::levels(self, boundary)? {
             self.update(
