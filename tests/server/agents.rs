@@ -9,8 +9,8 @@ use colossal_core::{BoundaryId, Command, Digest, Limits, Name, Setup};
 
 use super::agreement::STILL;
 use super::faults::{Faults, setting};
-use super::machines::{Machines, PATIENCE};
-use super::people::{People, ask_one};
+use super::machines::Machines;
+use super::people::{People, ask_one, ask_within};
 use super::wire::{Outcome, Wish};
 use super::{Needs, Test};
 
@@ -114,14 +114,15 @@ fn tell_while_all_goes_wrong(machines: &mut Machines, people: &mut People) -> To
 
 /// Waits until each machine says that all agents heard as much as they were told. Returns what each
 /// of them heard.
-fn heard(machines: &mut Machines, told: &Told) -> Vec<Vec<String>> {
+fn heard(machines: &mut Machines, people: &People, told: &Told) -> Vec<Vec<String>> {
     let start = Instant::now();
+    let patience = people.patience();
     let agents: Vec<_> = told.keys().map(|agent| name(*agent)).collect();
     let counts: Vec<_> = told.values().map(Vec::len).collect();
     let mut heard = None;
     for id in machines.all() {
         let lists = loop {
-            let outcome = ask_one(machines, id, || Wish::ReadLists {
+            let outcome = ask_within(machines, id, patience, || Wish::ReadLists {
                 agents: agents.clone(),
                 list: "heard".into(),
             });
@@ -134,7 +135,7 @@ fn heard(machines: &mut Machines, told: &Told) -> Vec<Vec<String>> {
             if missing == 0 {
                 break lists;
             }
-            assert!(start.elapsed() < PATIENCE, "{missing} messages are missing");
+            assert!(start.elapsed() < patience, "{missing} messages are missing");
             // Whoever asks more often keeps a machine awake that may have fallen asleep.
             thread::sleep(Duration::from_millis(500));
         };
@@ -144,10 +145,12 @@ fn heard(machines: &mut Machines, told: &Told) -> Vec<Vec<String>> {
 }
 
 /// Checks that each agent heard as many messages as it was told.
-fn check_counts(machines: &mut Machines, told: &Told) {
-    heard(machines, told);
+fn check_counts(machines: &mut Machines, people: &People, told: &Told) {
+    heard(machines, people, told);
     // One that is heard twice may come late.
-    let heard = heard(machines, told).into_iter().map(|list| list.len());
+    let heard = heard(machines, people, told)
+        .into_iter()
+        .map(|list| list.len());
     assert!(heard.eq(told.values().map(Vec::len)));
 }
 
@@ -156,7 +159,7 @@ fn agents_hear_every_message_once_while_machines_and_workers_die() {
     let mut people = People::new(&mut machines, setting("COLOSSAL_SEED", 1));
     put_program(&mut machines, &mut people, COUNTS);
     let told = tell_while_all_goes_wrong(&mut machines, &mut people);
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
 }
 
 fn agents_wait_while_no_worker_starts() {
@@ -176,7 +179,7 @@ fn agents_wait_while_no_worker_starts() {
     // Now all of them are ready at once.
     machines.kill(1);
     machines.begin(1);
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
 }
 
 fn an_agent_goes_from_turn_to_turn_without_a_pause() {
@@ -188,7 +191,7 @@ fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     for _ in 0..300 {
         tell(&mut machines, &mut people, &mut told, 0);
     }
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
     // If each turn waited for a tick, it would take 30 seconds.
     assert!(start.elapsed() < Duration::from_secs(10));
 }
@@ -201,7 +204,9 @@ fn agents_in_javascript_hear_every_message_once() {
     let mut people = People::new(&mut machines, setting("COLOSSAL_SEED", 1));
     put_program(&mut machines, &mut people, WRITES);
     let told = tell_while_all_goes_wrong(&mut machines, &mut people);
-    for (mut told, mut heard) in iter::zip(told.values().cloned(), heard(&mut machines, &told)) {
+    for (mut told, mut heard) in
+        iter::zip(told.values().cloned(), heard(&mut machines, &people, &told))
+    {
         // Two that were on their way at once may have come in any order.
         heard.sort_unstable();
         told.sort_unstable();
