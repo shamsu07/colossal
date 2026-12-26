@@ -149,7 +149,6 @@ const LONGEST = 2 ** 31 - 1;
 
 async function sleep(until: When) {
   const at = momentOf(until);
-  if (Number.isNaN(at)) throw new RangeError("sleep needs a time that there is");
   const pause = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
   while (at - Date.now() > LONGEST) await pause(LONGEST);
   await pause(at - Date.now());

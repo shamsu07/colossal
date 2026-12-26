@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Answer, agentWith, type Call } from "./world.ts";
+import { bundle } from "../src/bundle/index.ts";
+import { inTurn, models, say, use } from "./model.ts";
+import { type Answer, agentWith, type Call, worldOf } from "./world.ts";
 
 const search = {
   name: "repo.search",
@@ -195,4 +197,19 @@ test("a server gets the parts of the input that it wants in headers", async () =
     log.map((line) => line.match(/the tool (\w+) of sql is left out/)?.[1]),
     wrong.map(({ name }) => name),
   );
+});
+
+test("the AI SDK takes the tools as they are", async () => {
+  const { text } = await bundle(new URL("programs/tools.ts", import.meta.url).pathname);
+  const world = await worldOf(text);
+  const contents = [[use("a", "github_repo_search", { query: "x" })], [say("Found it.")]];
+  world.answer = inTurn(contents, modern(results));
+  const { result, reason } = await world.message("look for x");
+  assert.equal(result, "Found it.", reason);
+  const [first, second] = models(world);
+  const { inputSchema, description } = search;
+  // That it takes nothing else is what the AI SDK adds.
+  const input_schema = { ...inputSchema, additionalProperties: false };
+  assert.deepEqual(first?.tools, [{ name: "github_repo_search", description, input_schema }]);
+  assert.match(JSON.stringify(second?.messages.at(-1)), /found \{.*query.*x/);
 });

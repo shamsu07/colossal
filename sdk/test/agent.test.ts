@@ -88,17 +88,21 @@ test("sleep has no upper limit, and wakes at a date too", async () => {
 });
 
 test("a time that is none is an error that says how to write one", async () => {
-  const world = await agentWith(async (_, { sleep }) => {
-    const errors = ["3 dayz", "soon", "constructor", new Date("never")].map((time) =>
-      sleep(time as Date).catch(({ name, message }) => `${name}: ${message}`),
-    );
-    return Promise.all(errors);
+  const world = await agentWith(async (_, { sleep, ask, receive }) => {
+    const [wrong, never] = [Number.NaN, new Date("never")];
+    const waits = [
+      ...["3 dayz", "soon", "constructor"].map((time) => sleep(time as "3 days")),
+      sleep(wrong),
+      ask("", never),
+      receive(never),
+    ];
+    return Promise.all(waits.map((wait) => wait.catch(({ name, message }) => `${name}: ${message}`)));
   });
   assert.deepEqual((await world.message("")).result, [
     'RangeError: "3 dayz" is no time. Write it as in "3 days" or "90 seconds".',
     'RangeError: "soon" is no time. Write it as in "3 days" or "90 seconds".',
     'RangeError: "constructor" is no time. Write it as in "3 days" or "90 seconds".',
-    "RangeError: sleep needs a time that there is",
+    ...Array(3).fill("RangeError: this is no time, but a Date or a number that went wrong"),
   ]);
 });
 

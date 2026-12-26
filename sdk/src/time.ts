@@ -21,5 +21,7 @@ function milliseconds(duration: Duration): number {
 
 /** In whole milliseconds since 1970, as the kernel has times. */
 export function momentOf(when: When): number {
-  return when instanceof Date ? when.getTime() : Date.now() + Math.ceil(milliseconds(when));
+  const moment = when instanceof Date ? when.getTime() : Date.now() + Math.ceil(milliseconds(when));
+  if (Number.isNaN(moment)) throw new RangeError("this is no time, but a Date or a number that went wrong");
+  return moment;
 }
