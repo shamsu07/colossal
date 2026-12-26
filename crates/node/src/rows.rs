@@ -22,6 +22,7 @@ pub(crate) fn claimed_by(rows: &dyn Rows, attempt: Attempt) -> io::Result<Option
     Ok(last.and_then(|call| match call.state {
         CallState::Claimed { gateway, .. } => Some(gateway),
         CallState::Paused { .. }
+        | CallState::Asking
         | CallState::Ready { .. }
         | CallState::Sent { .. }
         | CallState::Unknown { .. } => None,

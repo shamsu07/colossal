@@ -167,6 +167,7 @@ fn tool(address: &str) -> Result<Tool> {
         price: Price::Fixed(COST),
         room: 1 << 20,
         patience: Millis(120_000),
+        ask_first: false,
     })
 }
 

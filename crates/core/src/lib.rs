@@ -27,7 +27,8 @@
 //! 9. Every living agent's program is there, and so is its current version. Any other version goes
 //!    after a while, and a turn that is open on it can't go on. What runs in a private boundary is a
 //!    program from inside it.
-//! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
+//! 10. A call goes out only through a tool that its agent has at that moment, and within its terms. If
+//!     the tool asks first, someone agreed to this very request, and not too long ago.
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
 //!     is paused or being deleted.
@@ -77,7 +78,9 @@ pub use agent::{
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Life, Prefix, Privacy};
 pub use budget::{Budget, Limits, Period, Short, Tally};
-pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
+pub use call::{
+    Call, CallState, Decision, Evidence, Sending, Terms, ToolRequest, Verdict, Wait, WaitOn,
+};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
 pub use error::{Breach, Error, Refusal, Result};
 pub use event::{

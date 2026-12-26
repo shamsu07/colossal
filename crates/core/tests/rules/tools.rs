@@ -31,7 +31,7 @@ pub(crate) fn to(address: &str) -> NewCall {
 }
 
 impl World {
-    fn put_tool(&mut self, name: &str, tool: Tool) {
+    pub(crate) fn put_tool(&mut self, name: &str, tool: Tool) {
         let (boundary, name) = (HOME, name.into());
         self.command(Command::PutTool {
             boundary,

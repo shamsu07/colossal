@@ -82,6 +82,7 @@ impl Changes<'_> {
                 otherwise_make,
             } => self.message(origin, (boundary, &name), text, otherwise_make)?,
             Command::Answer { question, text } => self.answer(question, text)?,
+            Command::Decide(decision) => self.decide(decision)?,
             Command::Settle { attempt, evidence } => self.settle_unknown(attempt, evidence)?,
         }
         Ok(())
@@ -155,6 +156,7 @@ impl Changes<'_> {
         match self.last_attempt(attempt)?.state {
             CallState::Unknown { .. } => self.settle(attempt, evidence),
             CallState::Paused { .. }
+            | CallState::Asking
             | CallState::Ready { .. }
             | CallState::Sent { .. }
             | CallState::Claimed { .. } => Err(Refusal::WrongState.into()),

@@ -235,6 +235,7 @@ fn any_tool(dice: &mut Dice) -> Tool {
             let name = "prices".into();
             Price::List { name, worst }
         },
+        ask_first: dice.roll(4) == 0,
         ..provider()
     }
 }

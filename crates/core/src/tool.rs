@@ -19,8 +19,11 @@ pub struct Tool {
     pub price: Price,
     /// The longest answer, in bytes.
     pub room: u64,
-    /// The longest that a call may take, with all its attempts.
+    /// The longest that a call may take, with all its attempts, and with the time that a person takes to
+    /// agree to it.
     pub patience: Millis,
+    /// Whether a person has to agree to each request before it goes out.
+    pub ask_first: bool,
 }
 
 /// Names a key of the boundary that has the tool, which no code ever sees.
@@ -70,6 +73,8 @@ pub enum NoCall {
     NotAllowed,
     #[error("the call asks for more than its tool allows: {0}")]
     TooMuch(Term),
+    #[error("a person was asked, and said no")]
+    SaidNo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]

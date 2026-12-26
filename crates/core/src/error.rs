@@ -113,6 +113,8 @@ pub enum Refusal {
     NoAttempt,
     #[error("the call is in no state for this")]
     WrongState,
+    #[error("the call sends another request than the one that was agreed to")]
+    OtherRequest,
 }
 
 /// The rule that a step broke. Its turn fails, and the code's maker can read why.

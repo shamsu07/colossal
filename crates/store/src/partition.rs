@@ -101,6 +101,7 @@ impl Partition {
             | Command::Message { .. } => return Self::SHARED,
             Command::Agent { agent, .. } => agent.id,
             Command::Answer { question, .. } => question.agent.id,
+            Command::Decide(decision) => decision.call.agent.id,
             Command::Settle { attempt, .. } => attempt.call.agent.id,
         };
         Self::of(agent)

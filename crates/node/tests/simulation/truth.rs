@@ -11,9 +11,9 @@ use colossal_core::testing::{
     History, State, assert_same, check, check_named_state, check_right_of, is_allowed, who_may,
 };
 use colossal_core::{
-    Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, Caller, Command, Entry, Error, Evidence,
-    Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending,
-    Task, Time, apply,
+    Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, Command, Digest, Entry,
+    Error, Evidence, Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row, Rows,
+    Section, Sending, Task, Time, Verdict, apply, find_tool,
 };
 use colossal_node::Submission;
 
@@ -30,6 +30,8 @@ pub(crate) struct Truth {
     history: History,
     /// The attempts that a record allowed to go out, and where their money counts.
     allowed: BTreeMap<Attempt, BoundaryId>,
+    /// The calls that someone agreed to, with the hash of the request, and until when.
+    agreed: BTreeMap<CallName, (Digest, Time)>,
     accepted: BTreeMap<(Caller, RequestId), RecordNumber>,
     /// The attempts that were said not to have happened.
     denied: BTreeSet<Attempt>,
@@ -109,6 +111,7 @@ impl Truth {
         let result = apply(&mut after, entry.clone());
         let result = match result {
             Ok(applied) => {
+                self.note_yes(&entry.record, clock(&after));
                 self.note(&after, &applied.tasks);
                 Ok(())
             }
@@ -176,6 +179,34 @@ impl Truth {
             let boundary = head(after, attempt.call.agent).boundary;
             let twice = self.allowed.insert(attempt, boundary);
             assert_eq!(twice, None, "{attempt:?} was allowed twice");
+            self.check_yes(after, attempt.call);
+        }
+    }
+
+    fn note_yes(&mut self, record: &Record, now: Time) {
+        if let Record::Outside { command, .. } = record
+            && let Command::Decide(decision) = command
+            && let Verdict::Yes { lasts } = decision.verdict
+        {
+            let agreed = (decision.digest, now.after(lasts));
+            self.agreed.insert(decision.call, agreed);
+        }
+    }
+
+    /// If its tool asks first, someone agreed to what goes out now.
+    fn check_yes(&self, after: &State, call: CallName) {
+        let part = |part| after.get(&Key::Agent(call.agent, part));
+        let (Some(Row::Request(request)), Some(Row::Call(sent))) = (
+            part(Part::Request(call.effect)),
+            part(Part::Call(call.effect)),
+        ) else {
+            panic!("{call:?} goes out and isn't there");
+        };
+        let tool = find_tool(after, call.agent, &request.address, Some(&request.tool));
+        if tool.unwrap().unwrap().tool.ask_first {
+            let (digest, until) = self.agreed[&call];
+            assert_eq!(digest, request.digest(sent.terms.worst));
+            assert!(until > clock(after), "{call:?} goes out by an old yes");
         }
     }
 
@@ -228,6 +259,13 @@ impl Truth {
                     },
                     _,
                 ) => "private",
+                (
+                    Record::Outside {
+                        command: Command::Decide(_),
+                        ..
+                    },
+                    _,
+                ) => "decided",
                 _ => "others",
             };
             *seen.entry(what).or_default() += 1;
