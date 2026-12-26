@@ -10,7 +10,7 @@ own process.
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
 npm ci --ignore-scripts                 # what the adapter and the rig's agents are bundled from
 node rig/strangers/fetch.js             # agents that others wrote, for the rig
-node build.js                           # target/adapter.js and the rig's agents
+node build.js                           # target/adapter.js and the rig's agents, bundled as sdk/ does it
 cd rig
 cargo test --release                    # the adapter's tests, and what the rig has to notice
 cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 and with 20 open
@@ -206,8 +206,8 @@ What a program draws at random while its start is made is the same in every agen
 
 ## What a library builds on
 
-`process.getBuiltinModule("colossal")`, also `import ... from "colossal"`, has only what the kernel has. A library
-makes something nicer of it.
+`process.getBuiltinModule("colossal")`, which the rig's agents import as `colossal`, has only what the kernel has.
+[Our library](../sdk/README.md) makes something nicer of it.
 
 | | |
 |---|---|

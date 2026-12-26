@@ -14,7 +14,7 @@ has the proof that each one needs, and what would stop us.
 | 1. The turn holds | Agents with an `await` in the middle run again exactly; the rules of calls and money hold when a provider fails | [Proven on a Mac and on Linux](../engine/README.md#what-the-rig-found) |
 | 2. A bad agent stops only itself | An agent that crashes is held, and the machine goes on | Started |
 | 3. The new record | Named state, turns, timers, a million sleeping agents on a disk | Started |
-| 4. TypeScript | `colossal dev`, frameworks unchanged, two model providers, MCP tools | |
+| 4. TypeScript | `colossal dev`, frameworks unchanged, two model providers, MCP tools | Started: [the library](../sdk/README.md) |
 | 5. Door, walls, money, exit | **Release 0.2.0** on a laptop or three machines | |
 | 6. Programs stay in place | Frameworks at a fraction of the cost | |
 | 7. Calls outlive the node | Upgrades without cutting off answers | |

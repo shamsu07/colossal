@@ -177,6 +177,17 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
 - When tests outgrow the code they test, move them to a `tests.rs` beside it.
 - Look for a helper before writing one. Move it to the lowest module that all its callers use.
 
+## TypeScript conventions
+
+The library for agents and its bundler are in [`sdk`](sdk/README.md). The rules above hold there too, and these:
+
+- Biome formats and lints with its defaults, two spaces and 120 columns. `tsc` checks types with `strict`.
+- ES modules only, and no `any` where `unknown` does. The library itself uses no packages.
+- What an author sees has one line of documentation, and a type that a wrong use breaks.
+  `test/types.ts` has the uses that must not compile.
+- Tests run with `node --test`. Those of the library run it in the engine, in `test/world.ts`, which throws the
+  program away at every wait.
+
 ## Comments and docs
 
 Write for a reader who knows Rust and has the design open.
@@ -253,6 +264,13 @@ cd engine
 quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js
 (cd rig && cargo clippy --all-targets -- -D warnings && cargo test --release)
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
+```
+
+If you change `engine/` or `sdk/`, check the library in the engine that you built:
+
+```sh
+cd sdk
+npm ci --ignore-scripts && npm run check && npm test
 ```
 
 CI runs these on pull requests and pushes to `main`, along with checks of the counter agent and
