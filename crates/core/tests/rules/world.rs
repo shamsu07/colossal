@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::hash::Hash;
 
 use colossal_core::testing::{
-    Deed, History, Provider, check, check_named_state, check_right_of, hash, is_allowed, levels,
+    Deed, History, Provider, check, check_arrivals, check_named_state, check_right_of, hash,
+    is_allowed, levels,
 };
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Budget, Call, CallName,
@@ -111,6 +112,7 @@ impl World {
         self.note_verdict(&record);
         check(&self.state);
         check_named_state(&before, &self.state, &record);
+        check_arrivals(&before, &self.state, &record);
         self.history.note(&before, &self.state);
         self.check_ledger();
         for task in applied.tasks {

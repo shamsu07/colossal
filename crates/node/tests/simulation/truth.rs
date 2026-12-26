@@ -8,7 +8,8 @@ use std::mem;
 use std::rc::Rc;
 
 use colossal_core::testing::{
-    History, State, assert_same, check, check_named_state, check_right_of, is_allowed, who_may,
+    History, State, assert_same, check, check_arrivals, check_named_state, check_right_of,
+    is_allowed, who_may,
 };
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, Command, Digest, Due,
@@ -141,6 +142,7 @@ impl Truth {
         check(&after);
         self.history.note(&before, &after);
         check_named_state(&before, &after, &entry.record);
+        check_arrivals(&before, &after, &entry.record);
         self.entries.insert(number, (entry, result));
         self.states.insert(number, Rc::new(after));
         if self.states.len() > KEPT {

@@ -154,7 +154,7 @@ fn about_tools(boundary: BoundaryId, dice: &mut Dice) -> Command {
     }
 }
 
-fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Command {
+pub(crate) fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Command {
     let id = boundary;
     let people = world.people();
     let change = |change| Command::Boundary { id, change };
@@ -185,7 +185,7 @@ fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Com
     }
 }
 
-fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+pub(crate) fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let tool = Name::from(dice.pick(&[PROVIDER, "other"]));
     match dice.roll(15) {
         0 | 1 => BoundaryChange::Pause,
@@ -202,7 +202,7 @@ fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryC
 }
 
 /// Mostly a door for what is directly in the boundary.
-fn any_lock(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+pub(crate) fn any_lock(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let members = world.state.keys().filter_map(|key| match key {
         Key::Boundary(id, Section::Member(member)) if *id == boundary => Some(*member),
         _ => None,
@@ -261,7 +261,7 @@ impl World {
     }
 
     /// All but the outermost.
-    fn boundaries(&self) -> Vec<BoundaryId> {
+    pub(crate) fn boundaries(&self) -> Vec<BoundaryId> {
         let boundaries = self.state.keys().filter_map(|key| match key {
             Key::Boundary(id, Section::Head) if *id != TOP => Some(*id),
             _ => None,
