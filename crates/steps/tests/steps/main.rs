@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 
 use colossal_core::testing::State;
 use colossal_core::{
-    AgentChange, AgentRef, Body, Command, Event, Key, Message, Part, Row, StepResult, helper_id,
+    AgentChange, AgentRef, Body, Command, Event, Key, Message, Micros, Part, Row, helper_id,
 };
 use colossal_node::Ran;
-use colossal_steps::testing::HOME;
 use site::Site;
 
 mod hostile;
@@ -27,8 +26,12 @@ const MARK: &str = r#"{"status":"done","effects":[{"set":{"name":"ran","value":t
 const TESTS: &[Test] = &[
     ("a_step_becomes_a_record", a_step_becomes_a_record),
     (
-        "a_step_writes_to_the_helper_that_it_makes",
-        a_step_writes_to_the_helper_that_it_makes,
+        "a_program_writes_to_the_helpers_that_it_names",
+        a_program_writes_to_the_helpers_that_it_names,
+    ),
+    (
+        "a_step_has_more_time_the_longer_its_turn_ran_before",
+        a_step_has_more_time_the_longer_its_turn_ran_before,
     ),
     (
         "a_program_reads_the_state_as_the_turn_found_it",
@@ -79,7 +82,7 @@ fn a_step_becomes_a_record() {
     assert_eq!(value, Some(&Row::Bytes(b"true".to_vec())));
 }
 
-fn a_step_writes_to_the_helper_that_it_makes() {
+fn a_program_writes_to_the_helpers_that_it_names() {
     let mut site = Site::new();
     let code = site.add(
         r#"{"status":"done","effects":[{"make":{"name":"h","message":"go"}},
@@ -88,30 +91,28 @@ fn a_step_writes_to_the_helper_that_it_makes() {
     let (agent, run) = site.agent(1, code);
     let ran = site.run(&run).ran;
     site.save(&run, ran);
+    let again =
+        site.add(r#"{"status":"done","effects":[{"send":{"to":"h","message":"once more"}}]}"#);
+    let run = site.next_turn(agent, again);
+    let ran = site.run(&run).ran;
+    site.save(&run, ran);
+
     let state = &site.world.state;
     let helper = helper_id(state, agent, &"h".into()).unwrap();
     let texts = state.iter().filter_map(|(key, row)| match (key, row) {
-        (Key::Agent(to, Part::Inbox(_) | Part::Late(_) | Part::Event(..)), Row::Queued(queued)) => {
-            Some((to.id, &queued.event))
+        (Key::Agent(to, Part::Inbox(_)), Row::Queued(queued)) if to.id == helper => {
+            match &queued.event {
+                Event::Message(Message {
+                    body: Body::Text(text),
+                    ..
+                }) => Some(String::from_utf8(text.clone()).unwrap()),
+                other => panic!("{other:?}"),
+            }
         }
         _ => None,
     });
-    let events: Vec<_> = texts.collect();
-    let is_text = |event: &Event, right: &[u8]| {
-        matches!(
-            event,
-            Event::Message(Message { body: Body::Text(text), .. }) if text == right
-        )
-    };
-    let to_helper = events.iter().filter(|(to, _)| *to == helper);
-    let to_helper: Vec<_> = to_helper.map(|(_, event)| *event).collect();
-    let [first, second] = to_helper[..] else {
-        panic!("{events:?}");
-    };
-    assert!(is_text(first, br#""go""#) && is_text(second, br#""and then""#));
-    let returned =
-        |(to, event): &(_, &Event)| *to == agent.id && matches!(event, Event::Returned { .. });
-    assert_eq!(events.iter().filter(|event| returned(event)).count(), 1);
+    let texts: Vec<_> = texts.collect();
+    assert_eq!(texts, [r#""go""#, r#""and then""#, r#""once more""#]);
 }
 
 fn a_program_reads_the_state_as_the_turn_found_it() {
@@ -129,24 +130,36 @@ fn a_program_reads_the_state_as_the_turn_found_it() {
         (r#"{"length":"none"}"#, "0"),
         (r#"{"list":{"name":"l","from":1,"to":9}}"#, r#"["b",3]"#),
     ] {
-        let read = site.add(&format!("?{asked}"));
-        let change = AgentChange::Upgrade(read);
-        site.world
-            .command(Command::Agent { agent, change })
-            .unwrap();
-        let text = b"1".to_vec();
-        let message = Command::Message {
-            boundary: HOME,
-            name: "1".into(),
-            text,
-            otherwise_make: None,
-        };
-        site.world.command(message).unwrap();
-        let run = site.world.next_run(agent).unwrap();
-        let done = site.run(&run);
+        // Each turn writes to both, but is ended before that counts.
+        let read = site.add(&format!("&?{asked}"));
+        let first = site.next_turn(agent, read);
+        let second = site.second_step(&first, Micros(0));
+        let done = site.run(&second);
         assert_eq!(done.log.lines, [answer]);
-        site.save(&run, done.ran);
+        let change = AgentChange::EndTurn(second.next.turn);
+        let end = Command::Agent { agent, change };
+        site.world.command(end).unwrap();
     }
+}
+
+fn a_step_has_more_time_the_longer_its_turn_ran_before() {
+    let mut site = Site::new();
+    let code = site.add("&@");
+    let (_, first) = site.agent(1, code);
+    let second = site.second_step(&first, Micros(200_000));
+    let begun = Instant::now();
+    assert_eq!(site.run(&second).ran, Ran::Crashed);
+    // It has 150 ms of its own, and gets a second try.
+    assert!(begun.elapsed() >= 2 * Duration::from_millis(150 + 2 * 200));
+
+    let code = site.add(r#"&?{"length":"l"}"#);
+    let (_, first) = site.agent(2, code);
+    let second = site.second_step(&first, Micros(900_000));
+    let Ran::Step { ran, .. } = site.run(&second).ran else {
+        panic!("it didn't run");
+    };
+    // What the turn took before isn't the step's.
+    assert_eq!(ran, Micros(0));
 }
 
 fn a_step_gets_its_time_and_memory_and_no_more() {
@@ -171,6 +184,7 @@ fn a_step_that_breaks_its_worker_says_so() {
     let done = site.run(&run);
     assert_eq!(done.ran, Ran::Crashed);
     assert!(done.log.trouble.unwrap().contains("unreachable"));
+    assert_eq!(done.log.lines, ["~"]);
 }
 
 fn nothing_comes_of_what_nobody_wants() {
@@ -181,20 +195,15 @@ fn nothing_comes_of_what_nobody_wants() {
     let ticket = site.steps.start(&site.world.state, &run).unwrap().unwrap();
     site.steps.forget(ticket);
     let running = site.steps.start(&site.world.state, &late).unwrap();
-    // An agent that ends while its step runs leaves nothing to make a record from.
+    // Its agent ends meanwhile, and nothing is left to make a record from.
     let change = AgentChange::End;
     let agent = ended;
     site.world
         .command(Command::Agent { agent, change })
         .unwrap();
+    while site.world.wait() {}
     let done = site.wait();
     assert_eq!(Some(done.ticket), running);
-    assert!(!matches!(
-        done.ran,
-        Ran::Step {
-            result: StepResult::Open(_),
-            ..
-        }
-    ));
+    assert_eq!(done.ran, Ran::NotRun);
     assert!(site.steps.take_done().is_empty());
 }

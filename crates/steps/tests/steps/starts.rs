@@ -148,20 +148,20 @@ fn the_starts_that_were_used_least_go() {
     let mut site = Site::with_room(2 * START);
     let program = |number: u32| format!(r#"{{"status":"done","effects":[],"result":{number}}}"#);
     let first = site.add(&program(1));
-    let [first_file] = &site.files()[..] else {
-        panic!("not one file");
-    };
-    let first_file = first_file.clone();
-    site.add(&program(2));
-    // Now the second is the one that was used least.
     let (_, run) = site.agent(1, first);
     site.run(&run);
-    site.add(&program(3));
-    while site.files().len() > 2 {
-        site.go_on();
-    }
-    assert!(site.files().contains(&first_file));
+    let first_file = site.files();
     let second = site.add(&program(2));
+    let both_files = site.files();
+    // From the start that is open already. Now the second is the one that was used least.
+    site.run(&run);
+    site.add(&program(3));
+    site.do_chores();
+    let files = site.files();
+    assert_eq!(files.len(), 2);
+    let stayed: Vec<_> = both_files.iter().filter(|it| files.contains(it)).collect();
+    assert_eq!(stayed, first_file.iter().collect::<Vec<_>>());
+    // It is made again when somebody needs it.
     let (_, run) = site.agent(2, second);
     assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
 }

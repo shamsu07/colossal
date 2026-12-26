@@ -7,9 +7,11 @@
   (import "rt" "fail" (func $fail (param i32 i32)))
   (export "memory" (memory 0))
 
-  ;; 0: the end of what is allocated. 4: the length of the script, which is at 1024.
+  ;; 0: the end of what is allocated. 4: the length of the script, which is at 1024. 8: whether a
+  ;; step has run since the start.
   (data (i32.const 0) "\00\00\01\00\1e\00\00\00")
   (data (i32.const 512) "{\"status\":\"done\",\"effects\":[]}")
+  (data (i32.const 600) "{\"status\":\"open\",\"effects\":[{\"set\":{\"name\":\"v\",\"value\":2}},{\"append\":{\"name\":\"l\",\"items\":[4]}},{\"timer\":{\"tag\":\"t\",\"at\":0}}]}")
   (data (i32.const 1024) "{\"status\":\"done\",\"effects\":[]}")
 
   (func (export "_initialize"))
@@ -32,18 +34,32 @@
       (i64.extend_i32_u (local.get $len))))
 
   (func (export "step") (param i32) (param i32) (result i64)
-    ;; ~: breaks.
-    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 126)) (then unreachable))
+    (local $at i32)
+    (local $end i32)
+    (local.set $at (i32.const 1024))
+    (local.set $end (i32.add (local.get $at) (i32.load (i32.const 4))))
+    ;; &: writes and waits in the first step, and does what follows in the second.
+    (if (i32.eq (i32.load8_u (local.get $at)) (i32.const 38))
+      (then
+        (if (i32.eqz (i32.load (i32.const 8)))
+          (then
+            (i32.store (i32.const 8) (i32.const 1))
+            (return (call $text (i32.const 600) (i32.const 125)))))
+        (local.set $at (i32.add (local.get $at) (i32.const 1)))))
+    ;; ~: logs that, and breaks.
+    (if (i32.eq (i32.load8_u (local.get $at)) (i32.const 126))
+      (then (call $log (local.get $at) (i32.const 1)) unreachable))
     ;; @: never ends.
-    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 64)) (then (loop $on (br $on))))
+    (if (i32.eq (i32.load8_u (local.get $at)) (i32.const 64)) (then (loop $on (br $on))))
     ;; +: takes 80 MiB, and breaks if it doesn't get them.
-    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 43))
+    (if (i32.eq (i32.load8_u (local.get $at)) (i32.const 43))
       (then (if (i32.eq (memory.grow (i32.const 1280)) (i32.const -1)) (then unreachable))))
     ;; ?: logs what it reads.
-    (if (i32.eq (i32.load8_u (i32.const 1024)) (i32.const 63))
+    (if (i32.eq (i32.load8_u (local.get $at)) (i32.const 63))
       (then
+        (local.set $at (i32.add (local.get $at) (i32.const 1)))
         (call $log (i32.const 8192) (call $read
-          (i32.const 1025) (i32.sub (i32.load (i32.const 4)) (i32.const 1))
+          (local.get $at) (i32.sub (local.get $end) (local.get $at))
           (i32.const 8192) (i32.const 1000)))
         (return (call $text (i32.const 512) (i32.const 30)))))
-    (call $text (i32.const 1024) (i32.load (i32.const 4)))))
+    (call $text (local.get $at) (i32.sub (local.get $end) (local.get $at)))))

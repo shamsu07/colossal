@@ -8,12 +8,13 @@ use std::time::Instant;
 use std::{env, fs};
 
 use colossal_core::{
-    AgentRef, BoundaryId, CodeVersion, Digest, Limits, Micros, Record, Run, Seed, Step, Time,
+    Agent, AgentChange, AgentRef, BoundaryId, CodeVersion, Command, Digest, Key, Limits, Micros,
+    Part, Record, Run, Seed, Step, Time,
 };
 use colossal_loader::Code;
 use colossal_node::Ran;
 use colossal_steps::testing::{HOME, World};
-use colossal_steps::{Chore, Done, Fault, Steps, Workshop};
+use colossal_steps::{Done, Fault, Steps, Workshop};
 use colossal_worker::{Compiled, Input, Job, Probe, Setup, Start, Task, Turn, compile, digest};
 use rustix::event::{Timespec, poll};
 use sha2::{Digest as _, Sha256};
@@ -126,12 +127,47 @@ impl Site {
         (agent, run)
     }
 
-    /// Does what there is to do, or waits until there is something.
-    pub(crate) fn go_on(&mut self) {
-        let chores: Vec<Chore> = std::iter::from_fn(|| self.steps.take_chore()).collect();
-        for chore in chores {
+    /// Lets the agent run this program from now on, and begins a turn with it.
+    pub(crate) fn next_turn(&mut self, agent: AgentRef, code: CodeVersion) -> Run {
+        let change = AgentChange::Upgrade(code);
+        let upgrade = Command::Agent { agent, change };
+        let head = &self.world.state[&Key::Agent(agent, Part::Head)];
+        let message = Command::Message {
+            boundary: HOME,
+            name: Agent::try_from(head.clone()).unwrap().name,
+            text: b"1".to_vec(),
+            otherwise_make: None,
+        };
+        for command in [upgrade, message] {
+            self.world.command(command).unwrap();
+        }
+        self.world.next_run(agent).unwrap()
+    }
+
+    /// Runs a turn's first step, which is said to have taken this long, and waits for its timer.
+    pub(crate) fn second_step(&mut self, first: &Run, took: Micros) -> Run {
+        let mut done = self.run(first).ran;
+        if let Ran::Step { ran, .. } = &mut done {
+            *ran = took;
+        }
+        self.save(first, done);
+        loop {
+            if let Some(run) = self.world.next_run(first.next.agent) {
+                return run;
+            }
+            assert!(self.world.wait(), "the turn waits for nothing");
+        }
+    }
+
+    pub(crate) fn do_chores(&mut self) {
+        while let Some(chore) = self.steps.take_chore() {
             self.steps.did(chore.run());
         }
+    }
+
+    /// Does what there is to do, or waits until there is something.
+    pub(crate) fn go_on(&mut self) {
+        self.do_chores();
         let left = self.steps.due().saturating_duration_since(Instant::now());
         let left = Timespec::try_from(left).unwrap();
         poll(&mut self.steps.poll_fds().collect::<Vec<_>>(), Some(&left)).unwrap();
