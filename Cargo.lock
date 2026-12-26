@@ -203,6 +203,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "colossal-door"
+version = "0.1.0"
+dependencies = [
+ "colossal-core",
+ "getrandom 0.4.4",
+ "postcard",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "colossal-gateway"
 version = "0.1.0"
 dependencies = [
