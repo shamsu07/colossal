@@ -24,7 +24,7 @@ export default agent(async (message: string, { state }) => {
 
 | Name | What it does |
 |---|---|
-| `from` | Who wrote the message: `{ agent }` or `{ caller }` |
+| `from` | Who wrote the message: `{ agent }` or `{ caller }`. A helper of its own has its name in `helper`, too |
 | `id` | The agent's own id |
 | `state` | `get`, `set` and `delete` for values; `list(name)` with `all`, `append`, `cut` and `length` |
 | `ask(question, until?)` | Asks a person, and waits a week if you say nothing else |

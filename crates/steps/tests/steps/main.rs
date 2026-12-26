@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use colossal_core::testing::State;
 use colossal_core::{
-    AgentChange, AgentRef, Body, Command, Event, Key, Message, Micros, Part, Row, helper_id,
+    AgentChange, AgentRef, Body, Command, Event, Key, Message, Micros, Part, Row, find_helper,
 };
 use colossal_node::Ran;
 use site::Site;
@@ -101,9 +101,9 @@ fn a_program_writes_to_the_helpers_that_it_names() {
     site.save(&run, ran);
 
     let state = &site.world.state;
-    let helper = helper_id(state, agent, &"h".into()).unwrap();
+    let helper = find_helper(state, agent, &"h".into()).unwrap().unwrap();
     let texts = state.iter().filter_map(|(key, row)| match (key, row) {
-        (Key::Agent(to, Part::Inbox(_)), Row::Queued(queued)) if to.id == helper => {
+        (Key::Agent(to, Part::Inbox(_)), Row::Queued(queued)) if *to == helper => {
             match &queued.event {
                 Event::Message(Message {
                     body: Body::Text(text),

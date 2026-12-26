@@ -68,7 +68,7 @@ impl Asking<'_> {
             Asked::Effect(effect) => effect,
             Asked::Call { tag, request, less } => Effect::Call(self.call(tag, request, less)?),
             Asked::Send { to, text } => {
-                let to = names::agent(self.rows, self.agent, &to)?;
+                let to = names::recipient(to);
                 Effect::Send { to, text }
             }
             Asked::Make(helper) => self.make(helper),

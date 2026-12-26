@@ -3,6 +3,8 @@
 /** Who wrote a message: another agent, by its id, or a caller outside. */
 export interface Sender {
   agent?: string;
+  /** What this agent called it, if it made it as its helper. */
+  helper?: string;
   caller?: string;
 }
 

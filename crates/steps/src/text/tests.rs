@@ -1,9 +1,9 @@
 use std::iter::successors;
 
 use colossal_core::{
-    AgentRef, BadAddress, BoundaryId, Caller, CodeVersion, Digest, EffectId, Given, Listing,
-    Micros, Money, NoCall, Place, RecordNumber, RequestId, Seed, Short, StepNumber, Term, Time,
-    TurnNumber, Waiting,
+    AgentId, AgentRef, BadAddress, BoundaryId, Caller, CodeVersion, Digest, EffectId, Given,
+    Listing, Micros, Money, NoCall, Place, RecordNumber, RequestId, Seed, Short, StepNumber, Term,
+    Time, TurnNumber, Waiting,
 };
 use colossal_gateway::{Refusal, Response};
 
@@ -107,6 +107,8 @@ fn response(body: &[u8]) -> Event {
 
 fn messages() -> Vec<(&'static str, Event)> {
     let other = Origin::Agent(agent(0xb1));
+    let helper = Origin::Helper(agent(0xb1), "the \"h\"".into());
+    let returned = |to| Event::Returned { to };
     vec![
         (
             "json",
@@ -120,9 +122,14 @@ fn messages() -> Vec<(&'static str, Event)> {
         ),
         (
             "helper-failed",
-            Event::Message(message(other, Body::HelperFailed(TurnNumber(4)))),
+            Event::Message(message(helper.clone(), Body::HelperFailed(TurnNumber(4)))),
         ),
-        ("returned", Event::Returned { to: AgentId(0xb1) }),
+        (
+            "helper",
+            Event::Message(message(helper, Body::Text(b"1".to_vec()))),
+        ),
+        ("returned", returned(Recipient::Agent(AgentId(0xb1)))),
+        ("returned-helper", returned(Recipient::Helper("h".into()))),
     ]
 }
 
@@ -130,7 +137,7 @@ fn ends() -> Vec<(&'static str, Event)> {
     let named = || Tag::Name("the \"boss\"".to_owned());
     let receive = Wait::Receive(Tag::Number(4));
     let failed = Body::HelperFailed(TurnNumber(4));
-    let failed = message(Origin::Agent(agent(0xb1)), failed);
+    let failed = message(Origin::Helper(agent(0xb1), "h".into()), failed);
     vec![
         ("response", response("caf\u{e9}".as_bytes())),
         ("response-bytes", response(&[0xff, 0])),

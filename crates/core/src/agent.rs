@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::budget::{Budget, Limits};
 use crate::error::Breach;
-use crate::event::Event;
+use crate::event::{Event, Recipient};
 use crate::ids::{
-    AgentId, AgentRef, BoundaryId, CodeVersion, Digest, EffectId, Micros, Money, Name, Seed,
-    StepNumber, Time, TurnNumber,
+    AgentRef, BoundaryId, CodeVersion, Digest, EffectId, Micros, Money, Name, Seed, StepNumber,
+    Time, TurnNumber,
 };
 use crate::program::ProgramRef;
 use crate::walls::Lock;
@@ -204,7 +204,7 @@ pub enum Deed {
         wait: EffectId,
     },
     Sent {
-        to: AgentId,
+        to: Recipient,
     },
     Made {
         name: Name,

@@ -2,7 +2,7 @@
 
 use colossal_core::{
     BoundaryId, Breach, Door, Effect, Limits, Millis, Money, Outcome, Period, Place, Reason,
-    Refusal, Sending, Short,
+    Recipient, Refusal, Sending, Short,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
@@ -159,7 +159,7 @@ fn a_step_cannot_fill_its_boundary_through_another_agent() {
     // The step uses up a long message, so its own agent is shorter after it than before.
     let mut world = world.with_message(1, &"x".repeat(1_500));
     let send = Effect::Send {
-        to: world.agent(2).id,
+        to: Recipient::Agent(world.agent(2).id),
         text: vec![b'y'; 1_000],
     };
     world.finishes(1, vec![send, set("a", &"z".repeat(1_200))]);

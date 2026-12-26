@@ -5,7 +5,7 @@ use std::io;
 use crate::agent::{Agent, Failure, Held, Reason, Stage};
 use crate::changes::{Changes, Rest};
 use crate::error::{Refusal, Result};
-use crate::event::{Body, Outgoing, Queued};
+use crate::event::{Body, Outgoing, Queued, Recipient};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
@@ -109,6 +109,7 @@ impl Changes<'_> {
             sent: self.now,
             turn,
             chain: chain.saturating_add(1),
+            to: Recipient::Agent(maker.id),
             body: Body::HelperFailed(turn),
         };
         self.post(agent, maker, word)

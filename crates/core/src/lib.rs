@@ -32,7 +32,8 @@
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
 //!     is paused or being deleted.
 //! 12. A message arrives only if every wall between its sender and its receiver is open for it at that
-//!     moment. The sender can't tell a shut wall from an address where nobody lives.
+//!     moment. The sender can't tell a shut wall from an address where nobody lives. The receiver
+//!     hears the sender's name only if it gave it that name.
 //! 13. A record takes a bounded time, since all agents of a node wait for it: what a turn holds has
 //!     limits, and what goes with an agent or a boundary goes in several records.
 //! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
@@ -79,14 +80,16 @@ pub use budget::{Budget, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
 pub use error::{Breach, Error, Refusal, Result};
-pub use event::{Body, Event, Message, Origin, Outcome, Outgoing, Queued, Sender, Share};
+pub use event::{
+    Body, Event, Message, Origin, Outcome, Outgoing, Queued, Recipient, Sender, Share,
+};
 pub use ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, EffectId,
     GatewayId, Micros, Millis, Money, Name, Place, RecordNumber, RequestId, Seed, StepNumber, Time,
     TurnNumber,
 };
 pub use key::{Key, Part, Section};
-pub use names::{HashKey, find_agent, find_boundary, helper_id, path};
+pub use names::{HashKey, find_agent, find_boundary, find_helper, path};
 pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
 pub use program::{
     Program, ProgramRef, Version, find_program, find_version, offered_program, program_text,

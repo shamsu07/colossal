@@ -72,9 +72,9 @@ test("support pays nothing back without a yes, and doesn't try again when nobody
 
 test("the researcher gives each part to a helper, and answers from what they found", async () => {
   const world = await example("researcher");
-  const helper = { agent: "b".repeat(32) };
   world.heard = async ({ make }) => {
     if (!make) return;
+    const helper = { agent: "b".repeat(32), helper: make.name };
     if (make.message === "costs") return void world.inbox.push({ from: helper, failed: 1 });
     const other = await example("researcher");
     other.answer = inTurn([[use("a", "search", { query: "x" })], [say(`found ${make.message}`)]]);
@@ -88,7 +88,7 @@ test("the researcher gives each part to a helper, and answers from what they fou
   world.answer = inTurn([[say(parts)], [say("In short: yes.")]]);
   assert.equal((await world.message("Is it worth it?")).result, "In short: yes.");
   const notes = JSON.stringify(models(world).at(-1));
-  assert.match(notes, /found history.*One helper found nothing/);
+  assert.match(notes, /found history.*Nothing was found for part 1/);
   assert.deepEqual(
     world.did.map((effect) => Object.entries(effect).map(([kind, { name }]) => `${kind} ${name}`)[0]),
     ["make part 0", "make part 1", "end part 0", "end part 1"],

@@ -52,7 +52,7 @@ impl Changes<'_> {
         message: Message,
     ) -> io::Result<Option<Place>> {
         let head = state::agent(self, to)?;
-        let bytes = message.body.bytes();
+        let bytes = message.bytes();
         let key = Key::Agent(to, Part::Share(message.from.sender()));
         let mut share: Share = read(self, &key)?.unwrap_or_default();
         share.messages += 1;
@@ -96,7 +96,7 @@ impl Changes<'_> {
         let Event::Message(message) = event else {
             return Ok(());
         };
-        let bytes = message.body.bytes();
+        let bytes = message.bytes();
         let key = Key::Agent(agent, Part::Share(message.from.sender()));
         let mut share: Share = read_known(self, &key)?;
         share.messages -= 1;
@@ -174,8 +174,13 @@ impl Changes<'_> {
     /// whether nobody lives there or a wall is in the way.
     fn hand_over(&mut self, from: AgentRef, to: AgentRef, mail: Outgoing) -> io::Result<bool> {
         if state::find_living(self, to)?.is_some() && wall_between(self, from, to)?.is_none() {
+            let sender = state::agent(self, from)?;
             let message = Message {
-                from: Origin::Agent(from),
+                from: if sender.maker == Some(to) {
+                    Origin::Helper(from, sender.name)
+                } else {
+                    Origin::Agent(from)
+                },
                 body: mail.body,
             };
             return Ok(self.arrive(to, mail.chain, message)?.is_none());
@@ -184,7 +189,7 @@ impl Changes<'_> {
         if is_text && state::find_living(self, from)?.is_some() {
             let queued = Queued {
                 chain: mail.chain,
-                event: Event::Returned { to: to.id },
+                event: Event::Returned { to: mail.to },
             };
             self.answer_to(from, mail.turn, queued)?;
         }

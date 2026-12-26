@@ -130,7 +130,7 @@ impl Row {
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
             Self::Queued(queued) => ROW + queued.event.bytes(),
-            Self::Outgoing(outgoing) => ROW + outgoing.body.bytes(),
+            Self::Outgoing(outgoing) => ROW + outgoing.to.bytes() + outgoing.body.bytes(),
             Self::Step(step) => ROW + step.bytes(),
             Self::Failure(failure) => failure.events.iter().map(Event::bytes).sum(),
             Self::Bytes(bytes) | Self::Draft(Some(bytes)) => ROW + length(bytes),
@@ -154,8 +154,8 @@ impl SavedStep {
         let deeds = self.deeds.iter().map(|deed| match deed {
             Deed::Waited(wait) => waiting(wait),
             Deed::Made { name, .. } => DEED + length(name.0.as_bytes()),
+            Deed::Sent { to } => DEED + to.bytes(),
             Deed::Cancelled { .. }
-            | Deed::Sent { .. }
             | Deed::Ended { .. }
             | Deed::MadeBoundary { .. }
             | Deed::DeletedBoundary { .. }

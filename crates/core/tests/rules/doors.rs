@@ -2,7 +2,7 @@
 
 use colossal_core::{
     BoundaryChange, BoundaryId, Breach, Command, Door, Effect, Event, Limits, Lock, Member, Millis,
-    OwnDoor, Part, Place, Reason, Refusal, Wall, Within, limits, wall_between,
+    OwnDoor, Part, Place, Reason, Recipient, Refusal, Wall, Within, limits, wall_between,
 };
 
 use crate::by_hand::one_agent;
@@ -24,7 +24,7 @@ fn unlock_own(within: Within, door: OwnDoor) -> Effect {
 
 fn send(to: u64, text: &str) -> Effect {
     Effect::Send {
-        to: id(to),
+        to: Recipient::Agent(id(to)),
         text: text.into(),
     }
 }
@@ -50,7 +50,9 @@ fn shut_at(at: BoundaryId, door: Door) -> Wall {
 }
 
 fn returned(to: u64) -> Event {
-    Event::Returned { to: id(to) }
+    Event::Returned {
+        to: Recipient::Agent(id(to)),
+    }
 }
 
 /// Agent 1 in `HOME`, whose agents may not write to each other.

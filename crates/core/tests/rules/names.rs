@@ -1,8 +1,9 @@
 //! Names: whoever is asked for by name is the one with that name, or nobody.
 
 use colossal_core::{
-    AgentChange, AgentRef, Breach, Command, Digest, Effect, HashKey, Key, Limits, Millis, Name,
-    Part, Reason, Refusal, Row, find_agent, find_boundary, limits,
+    AgentChange, AgentRef, Breach, Command, Digest, Effect, Event, HashKey, Key, Limits, Millis,
+    Name, Origin, Part, Reason, Recipient, Refusal, Row, StepResult, find_agent, find_boundary,
+    limits,
 };
 
 use crate::by_hand::one_agent;
@@ -163,6 +164,79 @@ fn a_name_is_free_again_when_its_owner_ends() {
     world.command(make(1, HOME, "a new one")).unwrap();
     let after = find(&world, 1).unwrap();
     assert_eq!((after.id, after != before), (before.id, true));
+}
+
+fn send(to: Recipient, text: &str) -> Effect {
+    let text = text.into();
+    Effect::Send { to, text }
+}
+
+/// Whoever wrote the messages that an agent is given next.
+fn senders(world: &World, agent: u64) -> Vec<Origin> {
+    let events = world.input(agent).events.into_iter();
+    let messages = events.map(|event| match event {
+        Event::Message(message) => message.from,
+        other => panic!("{other:?}"),
+    });
+    messages.collect()
+}
+
+#[test]
+fn a_maker_hears_which_of_its_helpers_wrote_or_failed() {
+    let mut world = one_agent(Limits::NONE).with_agent(3, "hello");
+    world.finishes(1, vec![helper(2)]);
+    let [maker, by_its_maker, stranger] = [1, 2, 3].map(|id| world.agent(id));
+    assert_eq!(senders(&world, 2), [Origin::Agent(maker)]);
+    for (from, text) in [(2, "I am done"), (3, "hi")] {
+        world.finishes(from, vec![send(Recipient::Agent(maker.id), text)]);
+    }
+    let write = send(Recipient::Agent(by_its_maker.id), "fail");
+    let known = Origin::Helper(by_its_maker, name(2));
+    assert_eq!(senders(&world, 1), [known.clone(), Origin::Agent(stranger)]);
+    world.finishes(1, vec![write]);
+    world.does(2, StepResult::Failed("no".to_owned()));
+    assert_eq!(senders(&world, 1), [known]);
+}
+
+#[test]
+fn a_maker_writes_to_a_helper_by_the_name_that_it_gave() {
+    let mut world = one_agent(Limits::NONE);
+    let to = || Recipient::Helper(name(2));
+    world.finishes(1, vec![helper(2), send(to(), "first")]);
+    assert_eq!(world.input(2).events.len(), 2);
+    let mut world = world.with_message(1, "end it");
+    let end = Effect::EndHelper { name: name(2) };
+    world.finishes(1, vec![end]);
+    world.passes(Millis(0));
+    let mut world = world.with_message(1, "write to it");
+    world.finishes(1, vec![send(to(), "are you there?")]);
+    assert_eq!(world.input(1).events, [Event::Returned { to: to() }]);
+}
+
+/// Only its maker knows it by this name.
+#[test]
+fn nobody_else_writes_to_a_helper_by_its_name() {
+    let mut world = one_agent(Limits::NONE).with_agent(3, "hello");
+    world.finishes(1, vec![helper(2)]);
+    let to = Recipient::Helper(name(2));
+    world.finishes(3, vec![send(to.clone(), "hi")]);
+    assert_eq!(world.input(3).events, [Event::Returned { to }]);
+}
+
+#[test]
+fn a_message_that_waited_for_a_helper_comes_back_with_its_name() {
+    let mut world = one_agent(Limits::NONE);
+    let to = Recipient::Helper(name(2));
+    let large = |number: u8| send(to.clone(), &format!("{number}{}", "x".repeat(900_000)));
+    world.finishes(1, vec![helper(2)]);
+    let mut world = world.with_message(1, "write");
+    world.finishes(1, (0..5).map(large).collect());
+    assert_eq!(world.count(|part| matches!(part, Part::Outgoing(..))), 1);
+    let mut world = world.with_message(1, "end it");
+    world.finishes(1, vec![Effect::EndHelper { name: name(2) }]);
+    world.passes(limits::NO_ROOM);
+    world.passes(limits::NO_ROOM);
+    assert_eq!(world.input(1).events, [Event::Returned { to: to.clone() }]);
 }
 
 /// A boundary that is being deleted may be deleted again with the one around it.

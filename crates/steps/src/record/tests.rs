@@ -1,6 +1,6 @@
 use colossal_core::{
     AgentId, BoundaryChange, Command, Less, Limits, Millis, Money, Name, NewCall, NoCall, Price,
-    Sending, Tool, ToolKey, find_tool, helper_id,
+    Recipient, Sending, Tool, ToolKey, find_tool,
 };
 use colossal_gateway::{Method, Request};
 use colossal_worker::Content;
@@ -303,23 +303,21 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
         make(&"p".into(), within)
     );
     let text = b"1".to_vec();
-    let send = |to: String, id| {
+    let send = |to: &str, recipient| {
         let asked = Asked::Send {
-            to,
+            to: to.to_owned(),
             text: text.clone(),
         };
         let send = Effect::Send {
-            to: id,
+            to: recipient,
             text: text.clone(),
         };
         assert_eq!(office.effect(asked), send);
     };
-    let id = helper_id(&office.world.state, office.agent, &"h".into()).unwrap();
-    send("h".to_owned(), id);
-    send("000000000000000000000000000000B1".to_owned(), AgentId(0xb1));
-    for name in ["b1", "", "+00000000000000000000000000000b1"] {
-        let helper = helper_id(&office.world.state, office.agent, &name.into()).unwrap();
-        send(name.to_owned(), helper);
+    let agent = Recipient::Agent(AgentId(0xb1));
+    send("000000000000000000000000000000B1", agent);
+    for name in ["h", "b1", "", "+00000000000000000000000000000b1"] {
+        send(name, Recipient::Helper(name.into()));
     }
     let end = |name: Option<&str>| {
         let name = name.map(str::to_owned);

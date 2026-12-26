@@ -6,10 +6,9 @@ use crate::agent::Given;
 use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
-use crate::event::length;
+use crate::event::{Recipient, length};
 use crate::ids::{
-    AgentId, AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time,
-    TurnNumber,
+    AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time, TurnNumber,
 };
 use crate::limits;
 use crate::tool::Less;
@@ -199,7 +198,7 @@ pub enum Effect {
     },
 
     Send {
-        to: AgentId,
+        to: Recipient,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
@@ -309,11 +308,18 @@ impl Effect {
                 new: NewAgent { name, .. },
                 ..
             }
+            | Self::Send {
+                to: Recipient::Helper(name),
+                ..
+            }
             | Self::EndHelper { name }
             | Self::MakeBoundary { name, .. }
             | Self::DeleteBoundary { name } => Some(name),
             // A tool with another name isn't there.
-            Self::Send { .. }
+            Self::Send {
+                to: Recipient::Agent(_),
+                ..
+            }
             | Self::Lock { .. }
             | Self::Hand { .. }
             | Self::TakeBack { .. }

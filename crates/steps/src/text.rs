@@ -11,12 +11,14 @@ use std::io;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use colossal_core::{
-    AgentId, Body, Event, Input, Message, Name, Origin, Outcome, Period, Run, Start,
+    Body, Event, Input, Message, Name, Origin, Outcome, Period, Recipient, Run, Start,
 };
 use colossal_gateway::Answer;
 use colossal_worker::{Tag, Turn, Wait};
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
+
+use crate::names::id;
 
 #[cfg(test)]
 mod tests;
@@ -56,7 +58,7 @@ struct Beginning<'a> {
 #[serde(rename_all = "lowercase")]
 enum Told<'a> {
     Message(Said<'a>),
-    Returned { to: String },
+    Returned { to: Cow<'a, str> },
     Call(End<'a>),
     Ask(End<'a>),
     Receive(End<'a>),
@@ -98,17 +100,25 @@ enum Content {
 struct Said<'a> {
     /// None for a person, of whom the kernel knows nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
-    from: Option<Sender>,
+    from: Option<Sender<'a>>,
     #[serde(flatten)]
     what: What<'a>,
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Sender {
+#[serde(untagged)]
+enum Sender<'a> {
     /// The same text for the same person or program outside.
-    Caller(String),
-    Agent(String),
+    Outside {
+        caller: String,
+    },
+    Agent {
+        agent: String,
+    },
+    Helper {
+        agent: String,
+        helper: &'a str,
+    },
 }
 
 #[derive(Serialize)]
@@ -198,7 +208,12 @@ fn beginning<'a>(input: &Input, start: &'a Start) -> io::Result<Beginning<'a>> {
 fn told(event: &Event) -> io::Result<Told<'_>> {
     Ok(match event {
         Event::Message(message) => Told::Message(said(message)),
-        Event::Returned { to } => Told::Returned { to: id(*to) },
+        Event::Returned { to } => Told::Returned {
+            to: match to {
+                Recipient::Agent(agent) => id(*agent).into(),
+                Recipient::Helper(name) => (&*name.0).into(),
+            },
+        },
         Event::Resolved { tag, outcome, .. } => {
             let wait = wait(tag)?;
             let how = how(&wait, outcome)?;
@@ -277,11 +292,17 @@ fn lost(code: Code, error: impl Into<String>) -> How<'static> {
 }
 
 fn said(message: &Message) -> Said<'_> {
-    let from = match message.from {
-        Origin::Outside(caller, _) => {
-            Sender::Caller(format!("{}-{}", caller.home, caller.number.0))
-        }
-        Origin::Agent(agent) => Sender::Agent(id(agent.id)),
+    let from = match &message.from {
+        Origin::Outside(caller, _) => Sender::Outside {
+            caller: format!("{}-{}", caller.home, caller.number.0),
+        },
+        Origin::Agent(agent) => Sender::Agent {
+            agent: id(agent.id),
+        },
+        Origin::Helper(agent, name) => Sender::Helper {
+            agent: id(agent.id),
+            helper: &name.0,
+        },
     };
     let what = match &message.body {
         Body::Text(bytes) => What::Body(json(bytes)),
@@ -297,11 +318,6 @@ fn wait(tag: &Name) -> io::Result<Wait> {
 
 pub(crate) fn damaged(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
-}
-
-/// As programs write it, too.
-pub(crate) fn id(agent: AgentId) -> String {
-    format!("{:032x}", agent.0)
 }
 
 /// JSON as it is, and anything else as a string.
