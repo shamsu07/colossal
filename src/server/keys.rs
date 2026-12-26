@@ -112,3 +112,90 @@ fn bad(file: &Path, why: impl Display) -> Error {
         why: why.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{certify, keys_of};
+    use super::*;
+
+    /// The keys of machine `id`, as if these were all machines.
+    fn keys(root: &Path, id: u16, machines: impl IntoIterator<Item = u16>) -> Keys {
+        let machines = machines.into_iter().map(NodeId).collect();
+        Keys::open(&keys_of(root, id), NodeId(id), &machines).unwrap()
+    }
+
+    /// Lets both ends say all that they have to say before they trust each other.
+    fn meet(client: &mut Connection, server: &mut Connection) -> Result<(), rustls::Error> {
+        while client.wants_write() || server.wants_write() {
+            pass(client, server)?;
+            pass(server, client)?;
+        }
+        Ok(())
+    }
+
+    fn pass(from: &mut Connection, to: &mut Connection) -> Result<(), rustls::Error> {
+        let mut bytes = Vec::new();
+        while from.wants_write() {
+            from.write_tls(&mut bytes).unwrap();
+        }
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            to.read_tls(&mut rest).unwrap();
+            to.process_new_packets()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn two_machines_of_a_cluster_know_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        certify(root.path(), 2);
+        let [one, two] = [1, 2].map(|id| keys(root.path(), id, 1..=2));
+        let mut client = one.connect(NodeId(2)).unwrap();
+        let mut server = two.accept().unwrap();
+        meet(&mut client, &mut server).unwrap();
+        assert_eq!(one.identify(&client), Some(NodeId(2)));
+        assert_eq!(two.identify(&server), Some(NodeId(1)));
+    }
+
+    #[test]
+    fn whoever_has_only_a_good_signature_is_nobody() {
+        let root = tempfile::tempdir().unwrap();
+        certify(root.path(), 3);
+        let (one, stranger) = (keys(root.path(), 1, 1..=2), keys(root.path(), 3, 1..=3));
+        let mut client = stranger.connect(NodeId(1)).unwrap();
+        let mut server = one.accept().unwrap();
+        meet(&mut client, &mut server).unwrap();
+        assert_eq!(one.identify(&server), None);
+    }
+
+    #[test]
+    fn a_machine_in_the_place_of_another_is_turned_away() {
+        let root = tempfile::tempdir().unwrap();
+        certify(root.path(), 3);
+        let [one, three] = [1, 3].map(|id| keys(root.path(), id, 1..=3));
+        let mut client = one.connect(NodeId(2)).unwrap();
+        let mut server = three.accept().unwrap();
+        let error = meet(&mut client, &mut server).unwrap_err();
+        assert!(matches!(error, rustls::Error::InvalidCertificate(_)));
+    }
+
+    #[test]
+    fn whoever_speaks_only_another_protocol_is_turned_away() {
+        let root = tempfile::tempdir().unwrap();
+        certify(root.path(), 2);
+        let [one, mut two] = [1, 2].map(|id| keys(root.path(), id, 1..=2));
+        let speak = |two: &mut Keys, protocols: &[&[u8]]| {
+            let client = Arc::get_mut(&mut two.client).unwrap();
+            client.alpn_protocols = protocols.iter().map(|it| it.to_vec()).collect();
+            let mut client = two.connect(NodeId(1)).unwrap();
+            let mut server = one.accept().unwrap();
+            meet(&mut client, &mut server).map(|()| one.identify(&server))
+        };
+        let refused = rustls::Error::NoApplicationProtocol;
+        assert_eq!(speak(&mut two, &[b"colossal/2"]), Err(refused));
+        let both: &[&[u8]] = &[b"colossal/2", PROTOCOL];
+        assert_eq!(speak(&mut two, both), Ok(Some(NodeId(2))));
+        assert_eq!(speak(&mut two, &[]), Ok(None));
+    }
+}

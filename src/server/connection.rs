@@ -23,7 +23,7 @@ const BUDGET: usize = 256 << 10;
 /// What rustls asks a socket for at once. Less than that means that there was no more.
 const READ: usize = 4 << 10;
 /// Whoever hasn't proved by then who it is never does.
-const HANDSHAKE: Duration = Duration::from_secs(5);
+pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 
 pub(super) struct Connection {
     stream: TcpStream,
@@ -98,8 +98,8 @@ impl Connection {
     }
 
     /// Whether the other end takes too long to prove who it is.
-    pub(super) fn is_late(&self) -> bool {
-        matches!(self.stage, Stage::Handshake { since } if since.elapsed() >= HANDSHAKE)
+    pub(super) fn is_late(&self, now: Instant) -> bool {
+        matches!(self.stage, Stage::Handshake { since } if now.duration_since(since) >= HANDSHAKE)
     }
 
     /// The messages that are whole by now. After an error the connection is of no use any more.
@@ -207,6 +207,19 @@ impl Connection {
                 self.unsent.shrink_to(BUDGET);
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// The bytes that wait to be sent.
+    pub(super) fn unsent(&self) -> usize {
+        self.unsent.len()
+    }
+
+    /// The bytes of a message that isn't whole yet.
+    pub(super) fn received(&self) -> usize {
+        self.received.len()
     }
 }
 

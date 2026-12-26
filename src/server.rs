@@ -24,6 +24,8 @@ mod handle;
 mod inbox;
 mod keys;
 mod links;
+#[cfg(test)]
+mod testing;
 
 pub use error::{Error, Result};
 pub use handle::Handle;
@@ -200,8 +202,10 @@ impl Server {
                 News::Asked(question) => self.askers.ask(&mut self.node, question),
             }
         }
-        for (from, message) in self.links.iter_mut().flat_map(Links::receive) {
-            self.node.receive(from, message);
+        if let Some(links) = &mut self.links {
+            for (from, message) in links.receive(Instant::now()) {
+                self.node.receive(from, message);
+            }
         }
     }
 

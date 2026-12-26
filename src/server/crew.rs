@@ -117,3 +117,24 @@ impl Thread {
         Ok(Self { chores, handle })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::super::inbox::Inbox;
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "a chore that fails")]
+    fn a_panic_in_a_thread_goes_on_in_the_loop() {
+        let (_inbox, post) = Inbox::new().unwrap();
+        let mut crew = Crew::new(Duty::Other, 2, &post).unwrap();
+        crew.check();
+        crew.threads[1].handle = thread::spawn(|| panic!("a chore that fails"));
+        while !crew.threads[1].handle.is_finished() {
+            thread::yield_now();
+        }
+        crew.check();
+    }
+}

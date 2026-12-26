@@ -113,13 +113,13 @@ impl Links {
     }
 
     /// What the other machines have said.
-    pub(super) fn receive(&mut self) -> Vec<(NodeId, Message)> {
+    pub(super) fn receive(&mut self, now: Instant) -> Vec<(NodeId, Message)> {
         if self.is_called {
             self.let_in();
         }
         let mut heard = Vec::new();
         self.from.retain_mut(|link| {
-            let Ok(messages) = link.receive(&self.keys) else {
+            let Ok(messages) = link.receive(&self.keys, now) else {
                 return false;
             };
             if let Some(machine) = link.connection.machine() {
@@ -127,7 +127,6 @@ impl Links {
             }
             true
         });
-        let now = Instant::now();
         for (machine, _) in &heard {
             self.heard.insert(*machine, now);
         }
@@ -175,7 +174,7 @@ impl Links {
             let outcome = if last.is_none_or(|last| now.duration_since(*last) >= SILENCE) {
                 Err(ErrorKind::TimedOut.into())
             } else {
-                link.go_on(&self.keys, machine)
+                link.go_on(&self.keys, now, machine)
             };
             if !link.is_stranger() {
                 self.troubles.remove(&machine);
@@ -242,8 +241,8 @@ impl Link {
         self.connection.machine().is_none()
     }
 
-    fn receive(&mut self, keys: &Keys) -> io::Result<Vec<Message>> {
-        if self.connection.is_late() {
+    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Vec<Message>> {
+        if self.connection.is_late(now) {
             return Err(ErrorKind::TimedOut.into());
         }
         if !std::mem::take(&mut self.is_ready) {
@@ -254,8 +253,8 @@ impl Link {
 
     /// Reads what there is on a connection that this machine began to `machine`, on which nobody else
     /// has anything to say.
-    fn go_on(&mut self, keys: &Keys, machine: NodeId) -> io::Result<()> {
-        let messages = self.receive(keys)?;
+    fn go_on(&mut self, keys: &Keys, now: Instant, machine: NodeId) -> io::Result<()> {
+        let messages = self.receive(keys, now)?;
         let is_right = self.connection.machine().is_none_or(|it| it == machine);
         if is_right && messages.is_empty() {
             Ok(())
@@ -281,3 +280,6 @@ fn report(
     }
     true
 }
+
+#[cfg(test)]
+mod tests;
