@@ -135,9 +135,9 @@ fn too_many_jobs_for_one_start_are_turned_away() {
     let mut waiting = 0;
     while start().is_some() {
         waiting += 1;
-        assert!(waiting < 100_000);
+        assert!(waiting <= 1_000);
     }
-    assert!(waiting >= 1_000);
+    assert_eq!(waiting, 1_000);
     // There is work for the caller, so it must not sleep.
     assert!(site.steps.due() <= Instant::now());
     site.wait();
