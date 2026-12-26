@@ -6,9 +6,10 @@ use std::net::TcpListener;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{process, thread};
 
 use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
@@ -35,6 +36,19 @@ struct Running {
     is_frozen: bool,
 }
 
+/// A port that nothing uses. It is below those that a system gives to connections, or one of them
+/// could take it while its machine is down.
+fn free_port() -> u16 {
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let next = process::id() * 100 + TAKEN.fetch_add(1, Ordering::Relaxed);
+        let port = 20_000 + u16::try_from(next % 12_000).unwrap();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Machines {
     /// Starts so many machines, which know nothing yet.
     pub(crate) fn start(count: u16) -> Self {
@@ -42,15 +56,8 @@ impl Machines {
         if count > 1 {
             keys::certify(root.path(), count);
         }
-        // Nothing else on this machine should take these ports in the next moment.
-        let ports: Vec<_> = (0..count)
-            .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-            .collect();
-        let lines = ports
-            .iter()
-            .map(|port| format!("{}\n", port.local_addr().unwrap()));
+        let lines = (0..count).map(|_| format!("127.0.0.1:{}\n", free_port()));
         fs::write(machine::addresses(root.path()), lines.collect::<String>()).unwrap();
-        drop(ports);
         let (sender, reports) = channel();
         let mut machines = Self {
             root,
