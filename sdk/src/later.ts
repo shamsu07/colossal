@@ -34,37 +34,51 @@ export interface Later {
 }
 
 export function openLater({ turn }: BuiltinContext, take: (event: Event) => void): Later {
-  const open: Partial<Record<WaitKind, string>>[] = [...turn.waits];
+  /** How to stop each wait that is open, by its tag. */
+  const open = new Map<string, () => void>();
+  for (const wait of turn.waits) for (const tag of Object.values(wait)) open.set(tag, () => builtin.cancel(wait));
   let last = 0;
 
-  function start(kind: WaitKind, name: string, begin: (tag: string) => Promise<Event>) {
+  /** Once the turn is over, `eventOf` gets the end instead. */
+  async function start(kind: WaitKind, name: string, begin: (tag: string, signal: AbortSignal) => Promise<Event>) {
     last += 1;
     const tag = `${turn.number}.${last}/${name}`;
-    open.push({ [kind]: tag });
-    const lost = (error: Error): Event => {
+    const stopping = new AbortController();
+    open.set(tag, () => {
+      stopping.abort();
+      // A call hears of the signal, also if it isn't on its way yet.
+      if (kind !== "call") builtin.cancel({ [kind]: tag });
+    });
+    try {
+      const event = await begin(tag, stopping.signal);
+      open.delete(tag);
+      take(event);
+    } catch (error) {
+      if (stopping.signal.aborted) return;
+      open.delete(tag);
       const reason = reasonOf(error);
-      // The author's own mistake, which has to fail the turn.
-      if (!reason) throw error;
+      // The author's own mistake, which fails the turn since nobody handles it.
+      if (!reason || !(error instanceof Error)) throw error;
       const { message } = error.cause instanceof Error ? error.cause : error;
-      return { kind: "lost", name, reason, error: message };
-    };
-    // Once the turn is over, `eventOf` gets the end instead.
-    begin(tag).catch(lost).then(take);
+      take({ kind: "lost", name, reason, error: message });
+    }
   }
 
   return {
     fetch(name, input, init) {
       const request = new Request(input, init);
-      const call = (tag: string) => fetch(request, { colossal: { ...init?.colossal, name: tag } });
-      start("call", name, async (tag) => ({ kind: "answer", name, response: await call(tag) }));
+      start("call", name, async (tag, stopped) => {
+        const signal = AbortSignal.any([request.signal, stopped]);
+        const response = await fetch(request, { signal, colossal: { ...init?.colossal, name: tag } });
+        return { kind: "answer", name, response };
+      });
     },
     ask(name, question, until = "1 week") {
       const deadline = momentOf(until);
-      start("ask", name, async (tag) => ({
-        kind: "said",
-        name,
-        words: await builtin.ask(question, { deadline, name: tag }),
-      }));
+      start("ask", name, async (tag) => {
+        const words = await builtin.ask(question, { deadline, name: tag });
+        return { kind: "said", name, words };
+      });
     },
     wake(name, when) {
       const at = momentOf(when);
@@ -74,8 +88,11 @@ export function openLater({ turn }: BuiltinContext, take: (event: Event) => void
       });
     },
     cancel(name) {
-      const isIt = (wait: Partial<Record<WaitKind, string>>) => Object.values(wait).some((tag) => nameIn(tag) === name);
-      for (const wait of open.filter(isIt)) builtin.cancel(wait);
+      for (const [tag, stop] of open) {
+        if (nameIn(tag) !== name) continue;
+        open.delete(tag);
+        stop();
+      }
     },
   };
 }

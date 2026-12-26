@@ -144,11 +144,13 @@ async function openContext(context: BuiltinContext, take: (event: Event) => void
 
 const receivedOf = (said: Said): Received => ("failed" in said ? said : { from: said.from, message: said.body });
 
+/** The longest that a timer of JavaScript waits. */
+const LONGEST = 2 ** 31 - 1;
+
 async function sleep(until: When) {
   const at = momentOf(until);
   if (Number.isNaN(at)) throw new RangeError("sleep needs a time that there is");
-  // A timer of JavaScript can't wait longer than this.
-  const most = 2 ** 31 - 1;
-  do await new Promise((resolve) => setTimeout(resolve, Math.min(at - Date.now(), most)));
-  while (Date.now() < at);
+  const pause = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+  while (at - Date.now() > LONGEST) await pause(LONGEST);
+  await pause(at - Date.now());
 }
