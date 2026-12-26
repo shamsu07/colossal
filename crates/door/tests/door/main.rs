@@ -7,6 +7,7 @@ mod desk;
 mod docs;
 mod live;
 mod messages;
+mod people;
 mod script;
 mod town;
 mod world;

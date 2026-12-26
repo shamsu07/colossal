@@ -1,28 +1,37 @@
 //! The memory that bodies and answers share, so that many large ones can't take all there is.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use hyper::body::Bytes;
+
+/// It counts for one thread, but what goes to `hyper` has to be fit for several.
 pub(super) struct Room {
-    left: Cell<usize>,
+    left: AtomicUsize,
 }
 
 /// A part of the room, until it is dropped.
 pub(super) struct Held {
-    room: Rc<Room>,
+    room: Arc<Room>,
     bytes: usize,
 }
 
+struct Kept {
+    bytes: Vec<u8>,
+    _held: Held,
+}
+
 impl Room {
-    pub(super) fn new(bytes: usize) -> Rc<Self> {
-        Rc::new(Self {
-            left: Cell::new(bytes),
+    pub(super) fn new(bytes: usize) -> Arc<Self> {
+        Arc::new(Self {
+            left: AtomicUsize::new(bytes),
         })
     }
 
     /// None if there isn't so much.
-    pub(super) fn take(self: &Rc<Self>, bytes: usize) -> Option<Held> {
-        self.left.set(self.left.get().checked_sub(bytes)?);
+    pub(super) fn take(self: &Arc<Self>, bytes: usize) -> Option<Held> {
+        let take = |left: usize| left.checked_sub(bytes);
+        self.left.fetch_update(Relaxed, Relaxed, take).ok()?;
         Some(Held {
             room: self.clone(),
             bytes,
@@ -39,11 +48,22 @@ impl Held {
         self.bytes += std::mem::take(&mut more.bytes);
         true
     }
+
+    /// Lets the room go once the last of these bytes is written.
+    pub(super) fn keep(self, bytes: Vec<u8>) -> Bytes {
+        Bytes::from_owner(Kept { bytes, _held: self })
+    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.room.left.set(self.room.left.get() + self.bytes);
+        self.room.left.fetch_add(self.bytes, Relaxed);
+    }
+}
+
+impl AsRef<[u8]> for Kept {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
@@ -62,6 +82,17 @@ mod tests {
         drop(first);
         assert!(room.take(10).is_none());
         drop(second);
+        assert!(room.take(10).is_some());
+    }
+
+    #[test]
+    fn what_is_being_written_keeps_its_room() {
+        let room = Room::new(10);
+        let mut bytes = room.take(10).unwrap().keep(vec![1; 10]);
+        let rest = bytes.split_off(5);
+        drop(bytes);
+        assert!(room.take(1).is_none());
+        drop(rest);
         assert!(room.take(10).is_some());
     }
 }

@@ -33,6 +33,8 @@ tokio-rustls = { version = "0.26.6", default-features = false }
 colossal-core = { path = "../core", features = ["testing"] }
 colossal-gateway = { path = "../gateway" }
 colossal-node = { path = "../node" }
+# A clock that tests turn.
+tokio = { version = "1.55.0", features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -256,8 +256,9 @@ async fn respond(
             Stay::For(patience) => wait(asked, json, patience).await,
             Stay::Watching => {
                 let (events, reader) = mpsc::channel(1);
+                let first = (json, held);
                 tokio::task::spawn_local(async move {
-                    tell(json, asked, subject, events).await;
+                    tell(first, asked, subject, events).await;
                     drop(busy);
                 });
                 Ok(response::events(reader))

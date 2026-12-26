@@ -33,6 +33,8 @@ mod room;
 mod routes;
 mod speech;
 mod stream;
+#[cfg(test)]
+mod tests;
 
 /// Serves people at the socket at its stdout, for the node at its stdin, until that closes it.
 pub fn serve() -> io::Result<()> {

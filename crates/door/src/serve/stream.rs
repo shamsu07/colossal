@@ -20,6 +20,8 @@ use crate::view;
 
 use super::limits;
 use super::node::{Asked, Next};
+use super::response::bytes;
+use super::room::Held;
 use super::speech::Reader;
 
 /// So many calls are heard at once. For one more, the one that was made first is forgotten.
@@ -46,31 +48,44 @@ struct Heard<'a> {
 struct Calls(BTreeMap<EffectId, (u32, Reader)>);
 
 /// Writes events until the last answer, or until the reader is gone.
-pub(super) async fn tell(first: Json, mut asked: Asked, on: Subject, reader: mpsc::Sender<Bytes>) {
+pub(super) async fn tell(
+    (first, mut held): (Json, Option<Held>),
+    mut asked: Asked,
+    on: Subject,
+    reader: mpsc::Sender<Bytes>,
+) {
     let mut calls = Calls::default();
     let mut events = event(on.word(), &first.0);
     let mut is_over = false;
     loop {
-        let is_gone = !events.is_empty() && reader.send(events.into()).await.is_err();
+        let events_and_room = bytes(std::mem::take(&mut events), held.take());
+        let is_gone = !events_and_room.is_empty() && reader.send(events_and_room).await.is_err();
         if is_gone || is_over {
             return;
         }
-        events = match timeout(limits::BEAT, asked.next()).await {
+        let next = tokio::select! {
+            () = reader.closed() => return,
+            next = timeout(limits::BEAT, asked.next()) => next,
+        };
+        let Ok(next) = next else {
             // A comment.
-            Err(_) => b":\n\n".to_vec(),
-            Ok(Next::Live(live)) => {
-                let mut events = Vec::new();
-                if asked.has_missed() {
-                    events.extend(event("missed", b"{}"));
-                }
-                events.extend(match live {
+            events.extend(b":\n\n");
+            continue;
+        };
+        if asked.has_missed() {
+            events.extend(event("missed", b"{}"));
+        }
+        let more = match next {
+            Next::Live(live, room) => {
+                held = Some(room);
+                match live {
                     Live::Agent(json) => event(on.word(), &json.0),
                     piece @ Live::Piece { .. } => calls.hear(&piece),
-                });
-                events
+                }
             }
-            Ok(Next::Answer(said)) => {
+            Next::Answer(said) => {
                 is_over = true;
+                held = said.held;
                 match said.answer {
                     Answer::Found(json) | Answer::Open(json) => event(on.word(), &json.0),
                     Answer::Problem(problem) => event("error", &problem.to_json()),
@@ -78,6 +93,7 @@ pub(super) async fn tell(first: Json, mut asked: Asked, on: Subject, reader: mps
                 }
             }
         };
+        events.extend(more);
     }
 }
 

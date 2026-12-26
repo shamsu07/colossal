@@ -15,11 +15,8 @@ use crate::problem::{Code, Problem};
 use super::room::Held;
 
 pub(super) enum Body {
-    /// With the room that it takes until it is written.
-    Whole(
-        Option<Bytes>,
-        #[expect(dead_code, reason = "its drop gives the room back")] Option<Held>,
-    ),
+    /// None once it was handed on.
+    Whole(Option<Bytes>),
     Events(mpsc::Receiver<Bytes>),
 }
 
@@ -37,7 +34,7 @@ impl body::Body for Body {
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         match self.get_mut() {
-            Self::Whole(bytes, _) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
+            Self::Whole(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
             Self::Events(events) => {
                 let next = events.poll_recv(context);
                 next.map(|event| event.map(|event| Ok(Frame::data(event))))
@@ -46,12 +43,12 @@ impl body::Body for Body {
     }
 
     fn is_end_stream(&self) -> bool {
-        matches!(self, Self::Whole(None, _))
+        matches!(self, Self::Whole(None))
     }
 
     fn size_hint(&self) -> SizeHint {
         match self {
-            Self::Whole(bytes, _) => {
+            Self::Whole(bytes) => {
                 let len = bytes.as_ref().map_or(0, Bytes::len);
                 SizeHint::with_exact(len.try_into().expect("a length fits 64 bits"))
             }
@@ -69,16 +66,20 @@ fn response(status: StatusCode, kind: &'static str, body: Body) -> Response<Body
     response
 }
 
+/// What is ready to be written, and takes this room until then.
+pub(super) fn bytes(bytes: Vec<u8>, held: Option<Held>) -> Bytes {
+    match held {
+        Some(held) => held.keep(bytes),
+        None => bytes.into(),
+    }
+}
+
 pub(super) fn json(status: StatusCode, json: Vec<u8>, held: Option<Held>) -> Response<Body> {
-    response(status, JSON, Body::Whole(Some(json.into()), held))
+    response(status, JSON, Body::Whole(Some(bytes(json, held))))
 }
 
 pub(super) fn metrics(text: String) -> Response<Body> {
-    response(
-        StatusCode::OK,
-        METRICS,
-        Body::Whole(Some(text.into()), None),
-    )
+    response(StatusCode::OK, METRICS, Body::Whole(Some(text.into())))
 }
 
 pub(super) fn events(events: mpsc::Receiver<Bytes>) -> Response<Body> {

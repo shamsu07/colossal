@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -21,8 +22,14 @@ use super::room::{Held, Room};
 
 pub(super) struct Node {
     open: RefCell<Open>,
-    reports: mpsc::UnboundedSender<Vec<u8>>,
-    pub(super) room: Rc<Room>,
+    reports: mpsc::UnboundedSender<Unsent>,
+    pub(super) room: Arc<Room>,
+}
+
+/// A frame for the node, with the room that it takes until it is written.
+pub(super) struct Unsent {
+    frame: Vec<u8>,
+    _held: Option<Held>,
 }
 
 #[derive(Default)]
@@ -59,14 +66,14 @@ pub(super) struct Asked {
 
 /// What comes after an [`Answer::Open`].
 pub(super) enum Next {
-    Live(Live),
+    Live(Live, Held),
     /// The last.
     Answer(Said),
 }
 
 impl Node {
     /// Speaks to the node at the other end until that closes it.
-    pub(super) fn new(room: Rc<Room>) -> (Rc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
+    pub(super) fn new(room: Arc<Room>) -> (Rc<Self>, mpsc::UnboundedReceiver<Unsent>) {
         let (reports, unsent) = mpsc::unbounded_channel();
         let open = RefCell::default();
         (
@@ -80,7 +87,7 @@ impl Node {
     }
 
     pub(super) fn ready(&self) {
-        self.report(&Report::Ready);
+        self.send(encode(&Report::Ready), None);
     }
 
     pub(super) fn ask(self: &Rc<Self>, ask: Ask, follows: bool) -> Result<Asked, Problem> {
@@ -89,14 +96,17 @@ impl Node {
         if open.asks.len() >= limits::ASKS {
             return Err(Problem::busy());
         }
-        let of_key = open.by_key.entry(signature).or_default();
-        if *of_key >= limits::ASKS_OF_ONE_KEY {
+        let of_key = open.by_key.get(&signature).copied();
+        if of_key.unwrap_or_default() >= limits::ASKS_OF_ONE_KEY {
             let message = "this key has too many requests under way";
             return Err(Problem::new(Code::TooMany, message));
         }
-        *of_key += 1;
         open.last += 1;
         let number = open.last;
+        let frame = encode(&Report::Ask(number, Box::new(ask)));
+        // The node may be slow to read, and then this waits here.
+        let held = self.room.take(frame.len()).ok_or_else(Problem::busy)?;
+        *open.by_key.entry(signature).or_default() += 1;
         let (answers, heard) = mpsc::unbounded_channel();
         let (live, pieces) = mpsc::channel(limits::PIECES);
         let missed = Rc::new(Cell::new(false));
@@ -109,7 +119,7 @@ impl Node {
         };
         open.asks.insert(number, asker);
         drop(open);
-        self.report(&Report::Ask(number, Box::new(ask)));
+        self.send(frame, Some(held));
         Ok(Asked {
             number,
             node: self.clone(),
@@ -119,10 +129,9 @@ impl Node {
         })
     }
 
-    fn report(&self, report: &Report) {
-        let frame = wire::encode(report).expect("bodies are shorter than frames may be");
+    fn send(&self, frame: Vec<u8>, held: Option<Held>) {
         // If the node is gone, `listen` finds out.
-        let _ = self.reports.send(frame);
+        let _ = self.reports.send(Unsent { frame, _held: held });
     }
 
     fn hear(&self, order: Order, bytes: usize) {
@@ -161,6 +170,10 @@ impl Node {
     }
 }
 
+fn encode(report: &Report) -> Vec<u8> {
+    wire::encode(report).expect("bodies are shorter than frames may be")
+}
+
 impl Open {
     fn remove(&mut self, number: u64) -> bool {
         let Some(asker) = self.asks.remove(&number) else {
@@ -185,12 +198,11 @@ impl Asked {
         self.answers.recv().await.unwrap_or_else(gone)
     }
 
-    /// Whatever was said first comes first. Then `held` can go, since the next copy is in the
-    /// connection's hands.
+    /// Whatever was said first comes first.
     pub(super) async fn next(&mut self) -> Next {
         tokio::select! {
             biased;
-            Some((live, _held)) = self.live.recv() => Next::Live(live),
+            Some((live, held)) = self.live.recv() => Next::Live(live, held),
             said = self.answers.recv() => Next::Answer(said.unwrap_or_else(|| Said {
                 answer: Problem::ask_again().into(),
                 held: None,
@@ -207,7 +219,7 @@ impl Asked {
 impl Drop for Asked {
     fn drop(&mut self) {
         if self.node.open.borrow_mut().remove(self.number) {
-            self.node.report(&Report::Leave(self.number));
+            self.node.send(encode(&Report::Leave(self.number)), None);
         }
     }
 }
@@ -225,11 +237,11 @@ pub(super) async fn listen(node: Rc<Node>, mut stream: OwnedReadHalf) -> io::Res
 
 /// Passes on what is said to the node.
 pub(super) async fn speak(
-    mut unsent: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut unsent: mpsc::UnboundedReceiver<Unsent>,
     mut stream: OwnedWriteHalf,
 ) -> io::Result<()> {
-    while let Some(frame) = unsent.recv().await {
-        stream.write_all(&frame).await?;
+    while let Some(unsent) = unsent.recv().await {
+        stream.write_all(&unsent.frame).await?;
     }
     Ok(())
 }
