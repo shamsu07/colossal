@@ -12,9 +12,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use std::{fmt, io, mem};
 
-use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId, Millis, Money};
+use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId, Money};
 use rustix::event::PollFd;
 
+use crate::answer::LONGEST_PAUSE;
 use crate::call::{Call, Piece, never_left};
 use crate::wire::{Order, Report};
 
@@ -32,8 +33,6 @@ const MOST_BYTES: usize = 64 << 20;
 const START: Duration = Duration::from_secs(10);
 /// How soon to look again whether the system has cleaned up a process.
 const LOOK: Duration = Duration::from_millis(5);
-/// No provider may ask to be left alone for longer.
-const LONGEST_PAUSE: Millis = Millis(3_600_000);
 /// What a gateway says instead of an answer that is too long takes no more.
 const WORD: u64 = 16;
 

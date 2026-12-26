@@ -2,7 +2,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::thread;
 
-use colossal_core::Money;
+use colossal_core::{Millis, Money};
 
 use super::*;
 use crate::testing::{LONG, call_to};
