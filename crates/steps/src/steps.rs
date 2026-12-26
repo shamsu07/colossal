@@ -1,8 +1,8 @@
 //! Jobs on their way through a worker, from the run that the core gives to what its record says.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::time::Instant;
+use std::{io, mem};
 
 use colossal_core::{
     Agent, AgentRef, BoundaryId, CodeVersion, Digest, Input, Key, Micros, Name, Part, Rows, Run,
@@ -16,7 +16,7 @@ use rustix::event::PollFd;
 use serde::Deserialize;
 
 use crate::prices::listed;
-use crate::programs::{Chore, Did, Fault, MakingId, News, Programs, Wanted, Workshop};
+use crate::programs::{Chore, Did, Fault, Health, MakingId, News, Programs, Wanted, Workshop};
 use crate::record::Asking;
 use crate::text;
 
@@ -59,8 +59,22 @@ struct Job {
     boundary: BoundaryId,
     /// The boundary that has the program.
     owner: BoundaryId,
-    /// None once a worker has it.
-    turn: Option<Turn>,
+    stage: Stage,
+}
+
+enum Stage {
+    /// The start of its program isn't ready.
+    Waiting(Turn),
+    /// A worker runs it from this start.
+    Running(Start),
+    /// Nobody knows yet whether its start is at fault.
+    Failed(Failure),
+}
+
+struct Failure {
+    ran: Ran,
+    lines: Vec<String>,
+    trouble: String,
 }
 
 /// What came of a job.
@@ -152,7 +166,7 @@ impl Steps {
             next: run.next.clone(),
             boundary,
             owner,
-            turn: Some(text::turn(run)?),
+            stage: Stage::Waiting(text::turn(run)?),
         };
         if let Some(start) = self.programs.ready(code) {
             let ticket = self.ticket();
@@ -160,7 +174,8 @@ impl Steps {
             self.run(ticket, start);
             return Ok(Some(ticket));
         }
-        let waiting = self.jobs.values().filter(|job| job.turn.is_some());
+        let is_waiting = |job: &&Job| matches!(job.stage, Stage::Waiting(_));
+        let waiting = self.jobs.values().filter(is_waiting);
         if waiting.count() >= MOST_WAITING {
             return Ok(None);
         }
@@ -289,6 +304,7 @@ impl Steps {
                 }
             }
             Some(News::Prepared(ticket, start)) => self.prepared.push(Prepared { ticket, start }),
+            Some(News::Checked(ticket, health)) => self.checked(ticket, health),
         }
     }
 
@@ -296,8 +312,9 @@ impl Steps {
         let Some(job) = self.jobs.get_mut(&ticket) else {
             return;
         };
-        let Some(turn) = job.turn.take() else {
-            return;
+        let running = Stage::Running(start.clone());
+        let Stage::Waiting(turn) = mem::replace(&mut job.stage, running) else {
+            unreachable!("a job runs once");
         };
         let before = job.ran_before().0;
         let task = self.pool.start(colossal_worker::Job {
@@ -323,6 +340,7 @@ impl Steps {
         let Some(job) = self.jobs.remove(&ticket) else {
             return Ok(());
         };
+        let lines = ended.log;
         let (ran, trouble) = match ended.end {
             End::Ran(ran) => match self.result(rows, &job, ran.outcome)? {
                 None => (Ran::NotRun, None),
@@ -339,14 +357,62 @@ impl Steps {
             End::Diverged { step, outcomes } => {
                 let outcomes = outcomes.join("\n");
                 let trouble = format!("step {} came to something else: {outcomes}", step + 1);
-                (Ran::Diverged, Some(trouble))
+                let ran = Ran::Diverged;
+                self.suspect(
+                    ticket,
+                    job,
+                    Failure {
+                        ran,
+                        lines,
+                        trouble,
+                    },
+                );
+                return Ok(());
             }
-            End::Crashed(crash) => (Ran::Crashed, Some(crash.to_string())),
+            End::Crashed(crash) => {
+                let (ran, trouble) = (Ran::Crashed, crash.to_string());
+                self.suspect(
+                    ticket,
+                    job,
+                    Failure {
+                        ran,
+                        lines,
+                        trouble,
+                    },
+                );
+                return Ok(());
+            }
             End::NotRun => (Ran::NotRun, Some(Fault::NoWorker.to_string())),
             End::Loaded(_) => unreachable!("the pool ends a task with what the task is for"),
         };
-        self.done.push(job.done(ticket, ran, ended.log, trouble));
+        self.done.push(job.done(ticket, ran, lines, trouble));
         Ok(())
+    }
+
+    /// Has the start of a job that failed looked at before the program is blamed.
+    fn suspect(&mut self, ticket: Ticket, mut job: Job, failure: Failure) {
+        if let Stage::Running(start) = mem::replace(&mut job.stage, Stage::Failed(failure)) {
+            self.programs.check(ticket, start);
+            self.jobs.insert(ticket, job);
+        }
+    }
+
+    fn checked(&mut self, ticket: Ticket, health: Health) {
+        let Some(mut job) = self.jobs.remove(&ticket) else {
+            return;
+        };
+        let Stage::Failed(failure) = &mut job.stage else {
+            unreachable!("only the start of a job that failed is looked at");
+        };
+        let lines = mem::take(&mut failure.lines);
+        let (ran, trouble) = match health {
+            Health::Whole => (failure.ran.clone(), mem::take(&mut failure.trouble)),
+            Health::Damaged => {
+                self.programs.lose(job.next.given.code);
+                (Ran::NotRun, Fault::Damaged.to_string())
+            }
+        };
+        self.done.push(job.done(ticket, ran, lines, Some(trouble)));
     }
 
     /// None if the agent has ended since.

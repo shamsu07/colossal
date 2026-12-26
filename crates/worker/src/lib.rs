@@ -22,7 +22,7 @@ mod wire;
 mod compile;
 
 #[cfg(feature = "compiler")]
-pub use compile::{Compiled, compile};
+pub use compile::{Compiled, compile, compiler};
 pub use engine::THREAD_STACK;
 pub use outcome::{Asked, Content, Helper, Outcome, Ran, Request, Status};
 pub use pool::{Crash, Done, End, Job, Limits, Pool, Probe, Setup, Start, Task, Ticket};

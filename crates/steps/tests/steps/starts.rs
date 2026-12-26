@@ -1,10 +1,10 @@
 //! The starts of programs: made once, kept in files, and checked before they are used.
 
-use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::time::Instant;
 
-use colossal_core::{Digest, Run};
+use colossal_core::{Digest, Micros, Run};
 use colossal_node::Ran;
 use colossal_steps::Fault;
 
@@ -26,6 +26,10 @@ pub(crate) const TESTS: &[Test] = &[
     (
         "a_start_that_is_lost_or_damaged_is_made_again",
         a_start_that_is_lost_or_damaged_is_made_again,
+    ),
+    (
+        "a_program_is_not_blamed_for_a_start_that_was_damaged",
+        a_program_is_not_blamed_for_a_start_that_was_damaged,
     ),
     (
         "a_program_that_begins_otherwise_than_it_did_is_not_run",
@@ -92,6 +96,35 @@ fn a_start_that_is_lost_or_damaged_is_made_again() {
         assert_eq!(site.files(), [&*file]);
         assert_eq!(fs::read(&file).unwrap(), good);
     }
+}
+
+/// Changes one byte of the only start, while programs begin from it.
+fn damage(site: &Site, place: u64, byte: u8) {
+    let file = File::options().write(true).open(&site.files()[0]);
+    file.unwrap().write_all_at(&[byte], place).unwrap();
+}
+
+fn a_program_is_not_blamed_for_a_start_that_was_damaged() {
+    // The program's text, which now says that it should break.
+    let mut site = Site::new();
+    let program = site.add(MARK);
+    let (_, run) = site.agent(1, &program);
+    site.run(&run);
+    damage(&site, 1024, b'~');
+    let done = site.run(&run);
+    assert_eq!(done.ran, Ran::NotRun);
+    assert_eq!(done.log.trouble, Some(Fault::Damaged.to_string()));
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+
+    // What the first step of a turn comes to, once the second has to run it again.
+    let mut site = Site::new();
+    let program = site.add(&format!("&{MARK}"));
+    let (_, first) = site.agent(1, &program);
+    let second = site.second_step(&first, Micros(0));
+    damage(&site, 600, b' ');
+    assert_eq!(site.run(&second).ran, Ran::NotRun);
+    let again = site.run(&second);
+    assert!(matches!(again.ran, Ran::Step { .. }), "{again:?}");
 }
 
 fn a_program_that_begins_otherwise_than_it_did_is_not_run() {

@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::files::FileName;
 use super::{Fault, MakingId};
+use crate::steps::Ticket;
 
 /// The caller runs it on a thread of its own, beside any other, and gives the result to
 /// [`Steps::did`](crate::Steps::did).
@@ -22,6 +23,8 @@ pub(super) enum Work {
     Look(Look),
     Save(Save),
     Remove(PathBuf),
+    /// Finds out whether a program failed for what it began with.
+    Check(Ticket, Start),
 }
 
 /// Looks for the file of a start.
@@ -64,6 +67,14 @@ pub(super) enum Outcome {
         saved: Result<Found, Fault>,
     },
     Removed,
+    Checked(Ticket, Health),
+}
+
+/// What a start's file is like now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Health {
+    Whole,
+    Damaged,
 }
 
 /// A start whose file is as it should be.
@@ -87,6 +98,15 @@ impl Chore {
                 // If it stays, the next process finds it and counts it.
                 let _ = fs::remove_file(path);
                 Outcome::Removed
+            }
+            Work::Check(ticket, start) => {
+                let is_whole = start.is_whole().unwrap_or(false);
+                let health = if is_whole {
+                    Health::Whole
+                } else {
+                    Health::Damaged
+                };
+                Outcome::Checked(ticket, health)
             }
         })
     }

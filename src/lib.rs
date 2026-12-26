@@ -39,6 +39,7 @@ mod node;
 mod partition;
 mod record;
 mod runtime;
+pub mod server;
 mod store;
 #[cfg(test)]
 mod testing;

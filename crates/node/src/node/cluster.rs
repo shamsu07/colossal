@@ -86,7 +86,12 @@ impl Node {
             let mut bytes = entry.data.as_slice();
             bytes.is_empty() || decode_record(&mut bytes).is_ok() && bytes.is_empty()
         };
-        if message.from == from.raft() && has_state && message.entries.iter().all(is_record) {
+        let bytes = message.entries.iter().map(|entry| entry.data.len()).sum();
+        if message.from == from.raft()
+            && has_state
+            && message.entries.iter().all(is_record)
+            && self.log.make_room(bytes)
+        {
             self.log.replica.receive(message)?;
             if is_snapshot {
                 // Now the log knows that it starts there, so no piece takes the copy's place.
