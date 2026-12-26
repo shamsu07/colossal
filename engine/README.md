@@ -10,7 +10,7 @@ own process, and then in the kernel with real workers.
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
 npm ci --ignore-scripts                 # what the adapter and the rig's agents are bundled from
 node rig/strangers/fetch.js             # agents that others wrote, for the rig
-node build.js                           # target/adapter.js and the rig's agents
+node build.js                           # target/adapter.js and the rig's agents, bundled as sdk/ does it
 cd rig
 cargo test --release                    # the adapter's tests, and what the rig has to notice
 cargo run --release 1000 40 ai-sdk      # 1,000 turns of about 40 calls, with 2 and with 20 open
@@ -40,6 +40,7 @@ answer in 12 takes a minute, providers refuse 1 request in 16, and agents cancel
 | Anthropic SDK 1.25 | [ours](rig/agents/anthropic.js) | 0 | 2,000 | 100,338 | 34 | 0 |
 | LangGraph.js 1.8 | [ours](rig/agents/langgraph.js) | 0 | 2,000 | 99,909 | 34 | 0 |
 | OpenAI Agents SDK 0.25 | [ours](rig/agents/openai.js) | 0 | 2,000 | 100,009 | 33 | 0 |
+| [Our library](../sdk/README.md), on the AI SDK 7.1 | [ours](rig/agents/library.js) | 0 | 600 | 31,574 | 33 | 0 |
 | By hand, remembers what was left of its limits | [ours](rig/agents/budget.js) | 0 | 2,000 | 82,318 | 32 | 0 |
 | Deep research, on AI SDK 4 and Firecrawl | [dzhng/deep-research](https://github.com/dzhng/deep-research), MIT | 0 | 2,000 | 46,069 | 20 | 0 |
 | ResearchPilot, on AI SDK 6 and Firecrawl | [ajayerumeni/researchpilot](https://github.com/ajayerumeni/researchpilot), MIT | 0 | 300 | 41,683 | 6 | 0 |
@@ -49,9 +50,9 @@ answer in 12 takes a minute, providers refuse 1 request in 16, and agents cancel
 
 Half of the turns had 2 calls open at once and half 20, where the agent allows it: ResearchPilot opens 6, and the
 last two wait for each call. ResearchPilot takes about 140 events a turn, so it ran fewer. In 4 of its turns it
-gave up, since planning hit its own time limit. The commits are in [sources.json](rig/strangers/sources.json).
-Each stranger also has an `agent.js` and a `keys.js`, 8 to 17 lines together, in place of its own command line
-and environment.
+gave up, since planning hit its own time limit. The library came later, and ran only on the Mac, in the host of a
+worker. The commits are in [sources.json](rig/strangers/sources.json). Each stranger also has an `agent.js` and a
+`keys.js`, 8 to 17 lines together, in place of its own command line and environment.
 
 Nothing differed. A changed limit was noticed in the step in which the program looked at it. If it never looked,
 nothing it did could depend on it. These turns ran on wasmtime 51, before the rig had the host of a worker. In
@@ -100,8 +101,8 @@ The host compiles `engine.wasm` once. A program is then nothing but memory.
 1. **Split.** The host takes the data and the start function out of the engine's module, and makes a memory of
    that data. An engine that kept them would write over the memory of a saved start.
 2. **Save a start.** In a copy of that memory it calls `_initialize`, then `load` with the adapter, then
-   `load` with the program's text. The memory as it is then, byte for byte, is the start's file. No code
-   is compiled for a program.
+   `load` with the program's text. Errors call them `adapter.js` and `agent.js`. The memory as it is then,
+   byte for byte, is the start's file. No code is compiled for a program.
 3. **Run.** Each turn gets a new memory, which is that file, mapped so that what the turn writes stays its
    own. The engine's code is joined to it. The host hands in one event at a time with `step` and gets back
    what the step came to.
@@ -214,13 +215,14 @@ What a program draws at random while its start is made is the same in every agen
 
 ## What a library builds on
 
-`process.getBuiltinModule("colossal")`, also `import ... from "colossal"`, has only what the kernel has. A library
-makes something nicer of it.
+`process.getBuiltinModule("colossal")`, which the rig's agents import as `colossal`, has only what the kernel has.
+[Our library](../sdk/README.md) makes something nicer of it.
 
 | | |
 |---|---|
 | `agent(onMessage, onEvent)` | Called once, while the program loads. `onMessage(body, context)` gets each message that begins a turn, and what it returns is the turn's result. `onEvent(event, context)` gets every other event that nothing in the program waits for, as it is above |
 | `context` | `state`, `limits`, `turn` as above, and for a message `from` |
+| `limits` | `left()`, and `signal`, which aborts once half of the turn's time is spent |
 | `state` | `get`, `set`, `delete`, and `list(name)` with `length`, `all`, `append` and `cut` |
 | `fetch(url, {colossal: {name, sending, room, deadline}})` | `fetch` as everywhere, and what only a call here can say |
 | `ask(question, {deadline, room, name, signal})` | Promises what a person says |

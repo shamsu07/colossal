@@ -41,6 +41,7 @@ fn adapter_tests() {
         values: BTreeMap::from([("small".into(), json!({"a": 1}))]),
         lists: BTreeMap::from([("talk".into(), 3)]),
         complete: false,
+        waits: [],
     };
     let origin = Origin {
         engine: &engine,
@@ -223,6 +224,16 @@ fn the_log_shows_values_as_text() {
 }
 
 #[test]
+fn an_error_says_where_in_the_program_it_was_and_where_in_the_adapter() {
+    let turn = turn_of("() => {\n  new Headers({ get a() { throw new Error('here'); } });\n}");
+    let Status::Failed { reason } = turn.status else {
+        panic!("{:?}", turn.status);
+    };
+    assert!(reason.contains("(agent.js:2:"), "{reason}");
+    assert!(reason.contains("(adapter.js:"), "{reason}");
+}
+
+#[test]
 fn a_program_that_waits_for_nothing_fails() {
     assert_fails(
         "() => new Promise(() => {})",
@@ -275,6 +286,28 @@ fn what_has_no_name_ends_with_the_turn() {
     };
     assert_eq!(named.tag, Tag::Name("model".into()));
     assert_eq!(*wait, Wait::Call(Tag::Number(1)));
+}
+
+#[test]
+fn the_signal_aborts_what_waits_once_half_of_the_turns_time_is_spent() {
+    // Each step takes a two-hundredth of the time, and the first event comes before any.
+    let turn = turn_of(
+        "async (_, { limits }) => {
+            const { signal } = limits;
+            for (let calls = 0; ; calls += 1) {
+                try {
+                    await fetch('https://echo.example/', { signal });
+                } catch ({ name }) {
+                    return [name, calls, limits.left().time];
+                }
+            }
+        }",
+    );
+    let Status::Done { result } = turn.status else {
+        panic!("{:?}", turn.status);
+    };
+    // The answer that came with the hundredth step still counts.
+    assert_eq!(result, Some(json!(["TimeoutError", 100, 500_000])));
 }
 
 #[test]
