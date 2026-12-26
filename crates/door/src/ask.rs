@@ -55,7 +55,9 @@ pub enum Follow {
 pub enum Question {
     /// Whose key it is.
     Me,
-    Request(RequestName, Option<Follow>),
+    Request(RequestName),
+    /// The same, and once more when it is settled.
+    Reply(RequestName),
 
     Agents(Page),
     Agent(Name),
@@ -115,18 +117,8 @@ pub enum Change {
     },
     Agent(Name, AgentChange),
 
-    PutProgram {
-        name: Name,
-        #[serde(with = "serde_bytes")]
-        text: Vec<u8>,
-    },
-    UseVersion(Name, CodeVersion),
-    RemoveProgram(Name),
-
-    PutTool(Name, Tool),
-    RemoveTool(Name),
-    PutToolKey(Name, ToolSecret),
-    RemoveToolKey(Name),
+    Program(Name, ProgramChange),
+    Tool(Name, ToolChange),
 
     MakeBoundary(Name, Limits),
     Boundary(BoundaryChange),
@@ -134,12 +126,7 @@ pub enum Change {
     /// Says that someone looks into a boundary that is shown to them.
     Look,
 
-    AddPerson {
-        name: Name,
-        rights: Vec<Right>,
-        key: NewKey,
-    },
-    RemovePerson(RecordNumber),
+    Person(PersonChange),
 
     Answer {
         question: CallId,
@@ -149,6 +136,34 @@ pub enum Change {
         call: CallId,
         finding: Finding,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramChange {
+    /// Makes it, or gives it a new version of this text.
+    Put(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// Makes an earlier version current again.
+    Use(CodeVersion),
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolChange {
+    Put(Tool),
+    Remove,
+    /// The key with this name, which any tool of the boundary may use.
+    PutKey(ToolSecret),
+    RemoveKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonChange {
+    Add {
+        name: Name,
+        rights: Vec<Right>,
+        key: NewKey,
+    },
+    Remove(RecordNumber),
 }
 
 /// The hash of a new person's secret.
@@ -198,5 +213,22 @@ impl How {
             Self::Follow(follow) => Some(follow),
             Self::Make | Self::Try => None,
         }
+    }
+}
+
+impl Question {
+    /// Whether it matters in which boundary it is asked.
+    pub fn has_place(&self) -> bool {
+        !matches!(
+            self,
+            Self::Me | Self::Request(_) | Self::Reply(_) | Self::Cluster | Self::Metrics
+        )
+    }
+}
+
+impl Change {
+    /// Whether it matters in which boundary it is asked for.
+    pub fn has_place(&self) -> bool {
+        !matches!(self, Self::Answer { .. } | Self::Settle { .. })
     }
 }

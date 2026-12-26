@@ -1,0 +1,164 @@
+//! The code of the stand-in's agents. The first word of a message says what they do.
+
+use colossal_core::{
+    Body, Effect, Event, Input, Less, Limits, Message, Millis, Money, Name, NewAgent, NewCall,
+    Outcome, Price, Sending, Setup, StepResult, Time, Tool, Within, limits,
+};
+use colossal_gateway::{Answer, Response};
+
+/// What each call costs.
+pub(crate) const PRICE: Money = Money(12_500);
+/// The error of a step that ends its worker.
+pub(crate) const CRASH: &str = "crash";
+
+pub(crate) const MODEL: &str = "https://api.anthropic.com/v1/messages";
+pub(crate) const BOOKING: &str = "https://bookings.example/v1/book";
+
+/// What agents do with a message:
+///
+/// - `ask QUESTION` asks a person and replies with their answer
+/// - `think` calls a model, and `book` a tool that may be called only once
+/// - `sleep` waits for an hour
+/// - `keep NAME VALUE` keeps a value, and adds it to the list `kept`
+/// - `make NAME` makes a helper, `wall NAME` a boundary, and `inside NAME HELPER` a helper in that
+/// - `throw` fails, `break` breaks a rule, and `crash` ends its worker
+///
+/// They repeat anything else.
+pub(crate) fn run(inputs: &[Input]) -> StepResult {
+    let input = &inputs[inputs.len() - 1];
+    if let Some(said) = input.events.iter().find_map(outcome) {
+        return done(Vec::new(), &said);
+    }
+    let texts = input.events.iter().filter_map(text);
+    let text = texts.collect::<Vec<_>>().join(" and ");
+    let (word, rest) = text.split_once(' ').unwrap_or((&text, ""));
+    let hour = Time(input.given.time.0 + 3_600_000);
+    match word {
+        "ask" => StepResult::Open(vec![Effect::Ask {
+            tag: "it".into(),
+            deadline: hour,
+            question: rest.into(),
+            room: 1_000,
+        }]),
+        "think" => call(MODEL),
+        "book" => call(BOOKING),
+        "sleep" => StepResult::Open(vec![Effect::Timer {
+            tag: "nap".into(),
+            at: hour,
+        }]),
+        "keep" => keep(rest),
+        "make" => done(vec![make(Within::Itself, rest)], "made"),
+        "wall" => {
+            let boundary = Effect::MakeBoundary {
+                name: rest.into(),
+                within: Within::Itself,
+                limits: Limits::NONE,
+            };
+            done(vec![boundary], "made")
+        }
+        "inside" => {
+            let (boundary, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            done(vec![make(Within::Boundary(boundary.into()), name)], "made")
+        }
+        "throw" => StepResult::Failed("TypeError: x is undefined".to_owned()),
+        "break" => {
+            let name = Name("n".repeat(limits::NAME + 1));
+            done(vec![Effect::Delete { name }], "")
+        }
+        "crash" => StepResult::Failed(CRASH.to_owned()),
+        _ => done(Vec::new(), &format!("you said: {text}")),
+    }
+}
+
+fn done(effects: Vec<Effect>, reply: &str) -> StepResult {
+    StepResult::Done {
+        effects,
+        reply: reply.into(),
+    }
+}
+
+fn keep(rest: &str) -> StepResult {
+    let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+    let set = Effect::Set {
+        name: name.into(),
+        value: value.into(),
+    };
+    let append = Effect::Append {
+        list: "kept".into(),
+        item: value.into(),
+    };
+    done(vec![set, append], "kept")
+}
+
+fn make(within: Within, name: &str) -> Effect {
+    Effect::Make {
+        within,
+        new: NewAgent {
+            name: name.into(),
+            setup: Setup {
+                program: "assistant".into(),
+                limits: Limits::NONE,
+            },
+            text: b"hello".to_vec(),
+        },
+    }
+}
+
+fn call(address: &str) -> StepResult {
+    StepResult::Open(vec![Effect::Call(NewCall {
+        tag: "it".into(),
+        tool: None,
+        address: address.to_owned(),
+        content: Vec::new(),
+        less: Less::default(),
+    })])
+}
+
+fn text(event: &Event) -> Option<String> {
+    match event {
+        Event::Message(Message {
+            body: Body::Text(text),
+            ..
+        }) => Some(String::from_utf8_lossy(text).into_owned()),
+        Event::Message(_) | Event::Resolved { .. } | Event::Returned { .. } => None,
+    }
+}
+
+fn outcome(event: &Event) -> Option<String> {
+    let Event::Resolved { outcome, .. } = event else {
+        return None;
+    };
+    Some(match outcome {
+        Outcome::Answered(answer) => match Answer::decode(answer) {
+            Ok(Answer::Response(response)) => format!("it said: {}", view(&response.body)),
+            Ok(Answer::TooLong | Answer::Refused(_)) => "no answer".to_owned(),
+            Err(_) => format!("a person said: {}", view(answer)),
+        },
+        other => format!("it ended: {other:?}"),
+    })
+}
+
+fn view(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// An answer of a provider, as its gateway passes it on.
+pub(crate) fn response(body: &str) -> Vec<u8> {
+    let response = Response {
+        status: 200,
+        headers: Vec::new(),
+        body: body.into(),
+    };
+    Answer::Response(response).encode()
+}
+
+pub(crate) fn tool(address: &str, sending: Sending) -> Tool {
+    Tool {
+        address: address.parse().expect("the addresses of tests are good"),
+        key: None,
+        sending,
+        price: Price::Fixed(PRICE),
+        room: 1 << 20,
+        patience: Millis(600_000),
+    }
+}

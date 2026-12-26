@@ -1,0 +1,11 @@
+//! The door with a node behind it: its own program, the desk that will be the node's half, and a
+//! stand-in for the kernel.
+#![expect(clippy::unwrap_used, reason = "tests may unwrap")]
+
+mod client;
+mod desk;
+mod live;
+mod messages;
+mod script;
+mod town;
+mod world;

@@ -97,5 +97,5 @@ pub use run::{Input, Next, Run, Start, next_input, next_run};
 pub use state::{Listing, items, value};
 pub use task::{Due, Task, next_wake, tasks};
 pub use tool::{Found, Less, NoCall, Price, Term, Tool, ToolKey, find_tool};
-pub use tree::is_running;
+pub use tree::{around, is_running};
 pub use walls::{Door, Lock, Wall, wall_between};
