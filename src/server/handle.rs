@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use colossal_core::Rows;
+use colossal_core::{BoundaryId, Digest, Rows};
 use colossal_node::{Answer, Asker, Node, Submission};
+use colossal_steps::Fault;
 
 use super::inbox::{News, Post};
+use super::workers::Preparer;
 
 /// Asks a server something from any thread. What is to be done with the answer runs in the server's
 /// loop, so it has to be quick. It is dropped without a call if the server ends first.
@@ -27,6 +29,13 @@ pub(super) enum Question {
     Read(Reader),
 }
 
+/// A program that isn't in the state yet.
+pub(super) struct NewProgram {
+    pub(super) owner: BoundaryId,
+    pub(super) text: String,
+    pub(super) then: Preparer,
+}
+
 impl Handle {
     /// Asks for this to be accepted. See [`Answer`] for what may come of it.
     pub fn submit(&self, submission: Submission, then: impl FnOnce(Answer) + Send + 'static) {
@@ -37,6 +46,18 @@ impl Handle {
     /// can say now whether they do. Ask again then.
     pub fn read(&self, then: impl FnOnce(Option<&dyn Rows>) + Send + 'static) {
         self.ask(Question::Read(Box::new(then)));
+    }
+
+    /// Finds out whether a program for this boundary loads, and what its start is like, which
+    /// [`Command::PutProgram`](colossal_core::Command::PutProgram) has to say.
+    pub fn prepare(
+        &self,
+        owner: BoundaryId,
+        text: String,
+        then: impl FnOnce(Result<Digest, Fault>) + Send + 'static,
+    ) {
+        let then = Box::new(then);
+        self.0.send(News::Program(NewProgram { owner, text, then }));
     }
 
     fn ask(&self, question: Question) {

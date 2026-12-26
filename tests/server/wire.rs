@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 
-use colossal_core::Name;
+use colossal_core::{Digest, Name};
 use colossal_node::Submission;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,13 @@ pub(crate) enum Wish {
     FindBoundaries(Vec<Name>),
     /// The hash of the text of the outermost boundary's program that this record added.
     HashProgram(u64),
+    /// Whether the outermost boundary's program loads.
+    Prepare(String),
+    /// What one of the outermost boundary's agents has in a list.
+    ReadList {
+        agent: Name,
+        list: Name,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,6 +45,8 @@ pub(crate) enum Outcome {
     AskAgain,
     Boundaries(Vec<Option<u64>>),
     Hash(Option<[u8; 32]>),
+    Start(Digest),
+    List(Vec<String>),
 }
 
 pub(crate) fn send(socket: &mut impl Write, message: &impl Serialize) -> io::Result<()> {

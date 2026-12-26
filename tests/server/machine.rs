@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::{env, fs, io, process, thread};
 
-use colossal::server::{Cluster, Handle, Server, Setup};
-use colossal_core::{BoundaryId, CodeVersion, Rows, find_boundary, program_text};
+use colossal::server::{Cluster, Engine, Handle, Probe, Server, Setup, Workers};
+use colossal_core::{
+    BoundaryId, CodeVersion, Rows, StepNumber, find_agent, find_boundary, items, program_text,
+};
 use colossal_node::{Answer, NodeId};
 use colossal_store::Memory;
 use sha2::{Digest as _, Sha256};
@@ -16,13 +18,10 @@ use sha2::{Digest as _, Sha256};
 use super::keys;
 use super::wire::{self, Order, Outcome, Report, Wish};
 
-/// Where the test keeps everything, and which machine this is.
-pub(crate) const ROOT: &str = "COLOSSAL_TEST_ROOT";
-pub(crate) const MACHINE: &str = "COLOSSAL_TEST_MACHINE";
+/// Tells this program to be a machine. The folder of the test and the machine's number follow.
+pub(crate) const ROLE: &str = "machine";
 /// How much may change before a machine needs a checkpoint to go on.
 pub(crate) const CHANGES: usize = 32 << 20;
-/// The name of the test below.
-pub(crate) const TEST: &str = "machine::runs_until_it_is_killed";
 
 pub(crate) fn socket(root: &Path, machine: u16) -> PathBuf {
     root.join(format!("{machine}.sock"))
@@ -37,19 +36,23 @@ pub(crate) fn addresses(root: &Path) -> PathBuf {
     root.join("machines")
 }
 
-#[test]
-#[ignore = "the other tests start it"]
-fn runs_until_it_is_killed() {
-    let (Ok(root), Ok(machine)) = (env::var(ROOT), env::var(MACHINE)) else {
-        return;
-    };
-    let (root, machine) = (PathBuf::from(root), machine.parse().unwrap());
+pub(crate) fn module(root: &Path) -> PathBuf {
+    root.join("engine.wasm")
+}
+
+pub(crate) fn adapter(root: &Path) -> PathBuf {
+    root.join("adapter.js")
+}
+
+/// Runs until it is killed, or until the test is over.
+pub(crate) fn run(mut arguments: impl Iterator<Item = String>) {
+    let root = PathBuf::from(arguments.next().unwrap());
+    let machine = arguments.next().unwrap().parse().unwrap();
     let server = Server::open(setup(&root, machine)).unwrap();
     let handle = server.handle();
     let orders = UnixStream::connect(socket(&root, machine)).unwrap();
     thread::spawn(move || {
         let _ = obey(&handle, orders);
-        // The test is over.
         process::exit(0);
     });
     server.run().unwrap();
@@ -77,6 +80,17 @@ fn setup(root: &Path, machine: u16) -> Setup {
         },
         // So little that a machine soon lacks what the others have trimmed.
         log: 1 << 20,
+        workers: Workers {
+            program: env::current_exe().unwrap(),
+            engine: Engine {
+                module: module(root),
+                adapter: adapter(root),
+                probe: Probe::new(),
+            },
+            processors: 2,
+            processes: 20,
+            starts: 1 << 30,
+        },
     }
 }
 
@@ -118,6 +132,19 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let find = |name| find_boundary(rows, BoundaryId::OUTERMOST, name).unwrap();
             let record = |BoundaryId(id)| id >> 10;
             Outcome::Boundaries(names.iter().map(|name| find(name).map(record)).collect())
+        }),
+        Wish::Prepare(text) => handle.prepare(BoundaryId::OUTERMOST, text, |start| {
+            reporter.say(match start {
+                Ok(start) => Outcome::Start(start),
+                Err(fault) => Outcome::Refused(fault.to_string()),
+            });
+        }),
+        Wish::ReadList { agent, list } => read(handle, reporter, move |rows| {
+            let agent = find_agent(rows, BoundaryId::OUTERMOST, &agent).unwrap();
+            let items =
+                agent.map(|agent| items(rows, agent, &list, 0..u64::MAX, StepNumber(1)).unwrap());
+            let items = items.unwrap_or_default().into_iter();
+            Outcome::List(items.map(|item| String::from_utf8(item).unwrap()).collect())
         }),
         Wish::HashProgram(record) => read(handle, reporter, move |rows| {
             let text = program_text(rows, BoundaryId::OUTERMOST, CodeVersion(record)).unwrap();

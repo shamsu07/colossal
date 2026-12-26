@@ -158,7 +158,9 @@ impl People {
                 }
             }
             Outcome::Refused(why) => panic!("request {number} was refused: {why}"),
-            Outcome::Boundaries(_) | Outcome::Hash(_) => panic!("nobody asked for {outcome:?}"),
+            Outcome::Boundaries(_) | Outcome::Hash(_) | Outcome::Start(_) | Outcome::List(_) => {
+                panic!("nobody asked for {outcome:?}")
+            }
         }
     }
 
@@ -169,6 +171,11 @@ impl People {
             assert!(start.elapsed() < PATIENCE, "{} are open", self.open.len());
             self.go_on(machines, Duration::from_millis(50));
         }
+    }
+
+    /// How many requests have no answer yet.
+    pub(crate) fn open_count(&self) -> usize {
+        self.open.len()
     }
 
     /// The record that accepted a request.

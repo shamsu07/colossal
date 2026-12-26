@@ -1,26 +1,49 @@
 //! Machines that agree on everything they ever said, whatever happens to them.
 
-use std::env;
 use std::time::{Duration, Instant};
 
 use colossal_core::{BoundaryId, Command, Digest, Name};
 use sha2::{Digest as _, Sha256};
 
+use super::faults::{Faults, setting};
 use super::machine::CHANGES;
 use super::machines::Machines;
 use super::people::{People, ask_one};
 use super::wire::{Outcome, Wish};
+use super::{Needs, Test};
+
+pub(crate) const TESTS: &[Test] = &[
+    (
+        "a_machine_alone_forgets_nothing",
+        Needs::Nothing,
+        a_machine_alone_forgets_nothing,
+    ),
+    (
+        "nothing_is_lost_or_done_twice_when_machines_die_and_freeze",
+        Needs::Nothing,
+        nothing_is_lost_or_done_twice_when_machines_die_and_freeze,
+    ),
+    (
+        "another_machine_leads_soon_after_the_leader_dies",
+        Needs::Nothing,
+        another_machine_leads_soon_after_the_leader_dies,
+    ),
+    (
+        "a_program_of_16_mb_reaches_every_machine_as_one_record",
+        Needs::Nothing,
+        a_program_of_16_mb_reaches_every_machine_as_one_record,
+    ),
+    (
+        "a_machine_that_was_away_for_long_gets_a_copy",
+        Needs::Nothing,
+        a_machine_that_was_away_for_long_gets_a_copy,
+    ),
+];
 
 /// Two machines that are there go on after an election, which takes one to two seconds. This leaves
 /// room for another one and for a busy computer.
-const STILL: Duration = Duration::from_secs(10);
+pub(crate) const STILL: Duration = Duration::from_secs(10);
 
-/// A variable for a run that is longer or other than usual.
-fn setting(name: &str, usual: u64) -> u64 {
-    env::var(name).map_or(usual, |value| value.parse().unwrap())
-}
-
-#[test]
 fn a_machine_alone_forgets_nothing() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
@@ -38,58 +61,21 @@ fn a_machine_alone_forgets_nothing() {
 }
 
 /// `COLOSSAL_SECONDS=3600` runs it for an hour, and `COLOSSAL_SEED` changes what happens when.
-#[test]
 fn nothing_is_lost_or_done_twice_when_machines_die_and_freeze() {
-    let seconds = setting("COLOSSAL_SECONDS", 15);
     let mut machines = Machines::start(3);
     let mut people = People::new(&mut machines, setting("COLOSSAL_SEED", 1));
-    let end = Instant::now() + Duration::from_secs(seconds);
-    let mut next_fault = Instant::now() + Duration::from_secs(1);
-    let mut next_repair: [Option<Instant>; 3] = [None; 3];
-    let mut faults = 0;
-    while Instant::now() < end {
+    let seconds = Duration::from_secs(setting("COLOSSAL_SECONDS", 15));
+    let mut faults = Faults::new(seconds);
+    while faults.go_on(&mut machines, &mut people) {
         people.make_boundaries(&mut machines, 20);
         people.go_on(&mut machines, Duration::from_millis(20));
-        let now = Instant::now();
-        if now >= next_fault {
-            next_fault = now + people.time_between(500, 4_000);
-            if let Some(id) = people.choose(&machines.awake()) {
-                faults += 1;
-                if people.choose(&[0, 0, 1]) == Some(1) {
-                    machines.freeze(id, true);
-                } else {
-                    machines.kill(id);
-                }
-                people.has_happened();
-                next_repair[usize::from(id) - 1] = Some(now + people.time_between(10, 5_000));
-            }
-        }
-        for (id, repair) in (1..).zip(&mut next_repair) {
-            if repair.take_if(|at| now >= *at).is_some() {
-                repair_one(&mut machines, id);
-                people.has_happened();
-            }
-        }
     }
-    for id in machines.all() {
-        repair_one(&mut machines, id);
-    }
-    people.has_happened();
     people.wait(&mut machines);
-    println!("{faults} faults, at most {:?} still", people.longest_wait);
+    println!("{faults}, at most {:?} still", people.longest_wait);
     assert!(people.longest_wait < STILL);
     people.check_boundaries(&mut machines);
 }
 
-fn repair_one(machines: &mut Machines, id: u16) {
-    if machines.is_frozen(id) {
-        machines.freeze(id, false);
-    } else if !machines.is_running(id) {
-        machines.begin(id);
-    }
-}
-
-#[test]
 fn another_machine_leads_soon_after_the_leader_dies() {
     let mut machines = Machines::start(3);
     let mut people = People::new(&mut machines, 1);
@@ -126,7 +112,6 @@ fn program(size: usize, first: u8) -> (Command, [u8; 32]) {
     (command, hash)
 }
 
-#[test]
 fn a_program_of_16_mb_reaches_every_machine_as_one_record() {
     let mut machines = Machines::start(3);
     let mut people = People::new(&mut machines, 1);
@@ -140,7 +125,6 @@ fn a_program_of_16_mb_reaches_every_machine_as_one_record() {
     }
 }
 
-#[test]
 fn a_machine_that_was_away_for_long_gets_a_copy() {
     let mut machines = Machines::start(3);
     let mut people = People::new(&mut machines, 1);

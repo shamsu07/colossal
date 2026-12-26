@@ -173,10 +173,13 @@ name = "colossal"
 version = "0.1.0"
 dependencies = [
  "colossal-core",
+ "colossal-loader",
  "colossal-lock",
  "colossal-log",
  "colossal-node",
+ "colossal-steps",
  "colossal-store",
+ "colossal-worker",
  "crc32fast",
  "getrandom 0.4.4",
  "postcard",

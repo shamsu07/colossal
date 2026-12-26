@@ -5,8 +5,6 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::{Builder, JoinHandle};
 use std::{io, panic};
 
-use colossal_node::{Chore, Done};
-
 use super::inbox::{News, Post};
 
 /// Who did a chore.
@@ -20,8 +18,31 @@ pub(super) struct Hand {
 pub(super) enum Duty {
     /// Batches for the journal.
     Journal,
-    /// Everything else, which may take many seconds.
+    /// The node's other work, which may take many seconds.
     Other,
+    /// What programs begin with. Customers can ask for much of it.
+    Starts,
+}
+
+/// Work that waits for a disk.
+pub(super) enum Chore {
+    Node(colossal_node::Chore),
+    Steps(colossal_steps::Chore),
+}
+
+/// What came of a [`Chore`].
+pub(super) enum Done {
+    Node(colossal_node::Done),
+    Steps(colossal_steps::Did),
+}
+
+impl Chore {
+    fn run(self) -> Done {
+        match self {
+            Self::Node(chore) => Done::Node(chore.run()),
+            Self::Steps(chore) => Done::Steps(chore.run()),
+        }
+    }
 }
 
 pub(super) struct Crew {
@@ -109,8 +130,7 @@ impl Thread {
         let (chores, queue) = channel::<Chore>();
         let work = move || {
             for chore in queue {
-                let done: Done = chore.run();
-                post.send(News::Done(hand, done));
+                post.send(News::Done(hand, chore.run()));
             }
         };
         let handle = Builder::new().name("chores".into()).spawn(work)?;

@@ -5,16 +5,16 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use colossal_node::Done;
 use rustix::event::{PollFd, PollFlags};
 
-use super::crew::Hand;
-use super::handle::Question;
+use super::crew::{Done, Hand};
+use super::handle::{NewProgram, Question};
 
 pub(super) enum News {
     /// This hand has done its chore.
     Done(Hand, Done),
     Asked(Question),
+    Program(NewProgram),
 }
 
 pub(super) struct Inbox {

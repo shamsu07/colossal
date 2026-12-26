@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,12 +12,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use std::{process, thread};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
 use super::wire::{self, Order, Report};
 use super::{keys, machine};
 
+/// Its programs are what their steps come to.
+const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
 /// How long a test gives a machine for anything that isn't about time.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -50,9 +53,15 @@ fn free_port() -> u16 {
 }
 
 impl Machines {
-    /// Starts so many machines, which know nothing yet.
+    /// Starts so many machines, which know nothing yet, with an engine that is made up.
     pub(crate) fn start(count: u16) -> Self {
+        Self::with_engine(count, &wat::parse_str(ENGINE).unwrap(), "an adapter")
+    }
+
+    pub(crate) fn with_engine(count: u16, module: &[u8], adapter: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
+        fs::write(machine::module(root.path()), module).unwrap();
+        fs::write(machine::adapter(root.path()), adapter).unwrap();
         if count > 1 {
             keys::certify(root.path(), count);
         }
@@ -87,9 +96,11 @@ impl Machines {
         listener.set_nonblocking(true).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         let command = command
-            .args([machine::TEST, "--exact", "--ignored", "--nocapture"])
-            .env(machine::ROOT, root)
-            .env(machine::MACHINE, id.to_string())
+            .arg(machine::ROLE)
+            .arg(root)
+            .arg(id.to_string())
+            // Its workers belong to it.
+            .process_group(0)
             .stdout(Stdio::null())
             .stderr(
                 File::options()
@@ -134,6 +145,30 @@ impl Machines {
         let mut running = self.running.remove(&id).unwrap();
         running.process.kill().unwrap();
         running.process.wait().unwrap();
+        // macOS doesn't end the workers with it. Usually there are none left.
+        let _ = kill_process_group(Pid::from_child(&running.process), Signal::KILL);
+    }
+
+    /// Ends one of a machine's workers, if it has any.
+    pub(crate) fn kill_worker(&mut self, id: u16) -> bool {
+        let machine = self.running[&id].process.id().to_string();
+        let children = Command::new("pgrep").args(["-P", &machine]).output();
+        let children = String::from_utf8(children.unwrap().stdout).unwrap();
+        let Some(worker) = children.lines().last() else {
+            return false;
+        };
+        let worker = Pid::from_raw(worker.parse().unwrap()).unwrap();
+        // It may have ended by itself meanwhile.
+        kill_process(worker, Signal::KILL).is_ok()
+    }
+
+    /// Lets a machine go on that is frozen or dead.
+    pub(crate) fn repair(&mut self, id: u16) {
+        if self.is_frozen(id) {
+            self.freeze(id, false);
+        } else if !self.running.contains_key(&id) {
+            self.begin(id);
+        }
     }
 
     /// Stops a machine as if its power management had put it to sleep, or lets it go on.
@@ -148,11 +183,7 @@ impl Machines {
         running.is_frozen = is_frozen;
     }
 
-    pub(crate) fn is_running(&self, id: u16) -> bool {
-        self.running.contains_key(&id)
-    }
-
-    pub(crate) fn is_frozen(&self, id: u16) -> bool {
+    fn is_frozen(&self, id: u16) -> bool {
         self.running.get(&id).is_some_and(|it| it.is_frozen)
     }
 
@@ -188,9 +219,10 @@ impl Machines {
 
 impl Drop for Machines {
     fn drop(&mut self) {
-        for running in self.running.values_mut() {
-            let _ = running.process.kill();
-            let _ = running.process.wait();
+        for id in self.all() {
+            if self.running.contains_key(&id) {
+                self.kill(id);
+            }
         }
         if thread::panicking() {
             for id in self.all() {

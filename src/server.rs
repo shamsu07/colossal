@@ -19,6 +19,7 @@ use rustix::io::Errno;
 
 mod connection;
 mod crew;
+mod engine;
 mod error;
 mod handle;
 mod inbox;
@@ -26,14 +27,18 @@ mod keys;
 mod links;
 #[cfg(test)]
 mod testing;
+mod workers;
 
+pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
+pub use workers::Workers;
 
-use crew::{Crew, Duty};
-use handle::Askers;
+use crew::{Chore, Crew, Done, Duty};
+use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
 use links::Links;
+use workers::Shift;
 
 /// As the node wants it. A leader that is gone is replaced after one to two seconds.
 const TICK: Duration = Duration::from_millis(100);
@@ -46,6 +51,8 @@ const BATCHES: usize = 3;
 const BETWEEN_BATCHES: Duration = Duration::from_micros(333);
 /// While one writes a checkpoint, the other goes on with copies and the journal's next file.
 const OTHER_CHORES: usize = 2;
+/// Each reads or writes up to 256 MiB, so more of them would only wait for each other.
+const START_CHORES: usize = 2;
 
 /// What a server has to know at its start.
 #[derive(Clone, Debug)]
@@ -57,6 +64,7 @@ pub struct Setup {
     pub memory: Memory,
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
+    pub workers: Workers,
 }
 
 /// Where the machines of a cluster are. It can't change yet.
@@ -83,6 +91,8 @@ pub struct Server {
     links: Option<Links>,
     journal: Crew,
     others: Crew,
+    starts: Crew,
+    shift: Shift,
     inbox: Inbox,
     post: Post,
     askers: Askers,
@@ -109,6 +119,7 @@ impl Server {
             cluster,
             memory,
             log,
+            workers,
         } = setup;
         let (members, links) = match cluster {
             Cluster::Alone => (BTreeSet::from([id]), None),
@@ -134,6 +145,8 @@ impl Server {
             links,
             journal: Crew::new(Duty::Journal, BATCHES, &post)?,
             others: Crew::new(Duty::Other, OTHER_CHORES, &post)?,
+            starts: Crew::new(Duty::Starts, START_CHORES, &post)?,
+            shift: Shift::open(&directory, workers)?,
             inbox,
             post,
             askers: Askers::default(),
@@ -152,9 +165,10 @@ impl Server {
         loop {
             self.wait()?;
             self.node.set_time(now());
-            self.hear();
+            self.hear()?;
             self.tick();
             self.act()?;
+            self.begin_steps()?;
             self.begin_batch()?;
             if let Some(links) = &mut self.links {
                 links.flush();
@@ -167,11 +181,13 @@ impl Server {
         let left = Timespec::try_from(self.time_left()).map_err(io::Error::other)?;
         let mut fds = vec![self.inbox.poll_fd()];
         fds.extend(self.links.iter().flat_map(Links::poll_fds));
+        let links = fds.len();
+        fds.extend(self.shift.poll_fds());
         match event::poll(&mut fds, Some(&left)) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(io::Error::from(error).into()),
         }
-        let ready = fds.iter().skip(1).map(|fd| !fd.revents().is_empty());
+        let ready = fds[1..links].iter().map(|fd| !fd.revents().is_empty());
         let ready: Vec<bool> = ready.collect();
         if let Some(links) = &mut self.links {
             links.woken(ready);
@@ -186,22 +202,30 @@ impl Server {
         let wake = self.node.next_wake();
         let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
         let others = [batch, wake].into_iter().flatten();
-        others.fold(until(self.next_tick), Duration::min)
+        let first = self.next_tick.min(self.shift.due());
+        others.fold(until(first), Duration::min)
     }
 
     /// Tells the node what happened. What the disks have done comes first, since it may let go what
     /// others wait for.
-    fn hear(&mut self) {
+    fn hear(&mut self) -> Result<()> {
         for news in self.inbox.take() {
             match news {
                 News::Done(hand, done) => {
-                    self.node.did(done);
+                    match done {
+                        Done::Node(done) => self.node.did(done),
+                        Done::Steps(did) => self.shift.did(did),
+                    }
                     match hand.duty {
                         Duty::Journal => self.journal.is_back(hand),
                         Duty::Other => self.others.is_back(hand),
+                        Duty::Starts => self.starts.is_back(hand),
                     }
                 }
                 News::Asked(question) => self.askers.ask(&mut self.node, question),
+                News::Program(NewProgram { owner, text, then }) => {
+                    self.shift.prepare(owner, text, then);
+                }
             }
         }
         if let Some(links) = &mut self.links {
@@ -209,6 +233,7 @@ impl Server {
                 self.node.receive(from, message);
             }
         }
+        Ok(self.shift.hear(&mut self.node)?)
     }
 
     fn tick(&mut self) {
@@ -219,6 +244,7 @@ impl Server {
         self.node.tick();
         self.journal.check();
         self.others.check();
+        self.starts.check();
         self.next_tick += TICK;
         if self.next_tick <= now {
             // Those that were missed don't come all at once, which would look like a silent leader.
@@ -236,14 +262,20 @@ impl Server {
                     }
                 }
                 Action::Answer(asker, answer) => self.askers.answer(&self.node, asker, answer),
-                Action::Do(chore) => self.others.give(chore),
-                // There are no workers and gateways here, so agents wait.
-                Action::Settled(..)
-                | Action::Forget(_)
-                | Action::Claim(_)
-                | Action::Call(_)
-                | Action::Stop(_) => {}
+                Action::Do(chore) => self.others.give(Chore::Node(chore)),
+                Action::Forget(job) => self.shift.forget(job),
+                // There are no gateways here, so calls wait.
+                Action::Settled(..) | Action::Claim(_) | Action::Call(_) | Action::Stop(_) => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Gives the workers what they have room for.
+    fn begin_steps(&mut self) -> Result<()> {
+        self.shift.begin(&mut self.node)?;
+        while let Some(chore) = self.shift.take_chore() {
+            self.starts.give(Chore::Steps(chore));
         }
         Ok(())
     }
@@ -258,7 +290,7 @@ impl Server {
         if !self.journal.is_idle() && now < self.next_batch {
             self.is_batch_late = true;
         } else if let Some(batch) = self.node.take_batch()? {
-            self.journal.give(batch);
+            self.journal.give(Chore::Node(batch));
             self.next_batch = now + BETWEEN_BATCHES;
         }
         Ok(())
