@@ -7,13 +7,13 @@ use std::mem;
 
 use colossal_core::testing::{Dice, State, check};
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Entry, Error,
-    Evidence, GatewayId, Key, Limits, NewAgent, Part, Record, RecordNumber, Refusal, Request,
-    RequestId, Run, Seed, Task, Time, Tool, ToolRequest, apply, next_run, next_wake,
+    AgentRef, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Entry, Error, Evidence,
+    GatewayId, HashKey, Key, Limits, Name, NewAgent, Part, Record, RecordNumber, Refusal, Request,
+    RequestId, Run, Seed, Task, Time, Tool, ToolRequest, apply, find_agent, next_run, next_wake,
 };
 
 /// Where the agents live, inside of an outermost boundary.
-pub const HOME: BoundaryId = BoundaryId(2);
+pub const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(2), 0);
 
 #[derive(Debug)]
 pub struct World {
@@ -37,11 +37,17 @@ impl World {
             calls: Vec::new(),
             flights: Vec::new(),
         };
-        let top = BoundaryId(1);
-        for (id, parent, limits) in [(top, None, Limits::NONE), (HOME, Some(top), limits)] {
-            world
-                .command(Command::MakeBoundary { id, parent, limits })
-                .unwrap();
+        let begin = Command::Begin {
+            key: HashKey([7; 32]),
+            limits: Limits::NONE,
+        };
+        let make_home = Command::MakeBoundary {
+            parent: BoundaryId::OUTERMOST,
+            name: "home".into(),
+            limits,
+        };
+        for command in [begin, make_home] {
+            world.command(command).unwrap();
         }
         world
     }
@@ -79,16 +85,16 @@ impl World {
         CodeVersion(self.command(add).unwrap().0)
     }
 
-    pub fn make_agent(&mut self, id: u128, code: CodeVersion, text: &str) -> AgentRef {
-        let id = AgentId(id);
-        let make = Command::MakeAgent(NewAgent {
-            id,
-            boundary: HOME,
+    pub fn make_agent(&mut self, name: &str, code: CodeVersion, text: &str) -> AgentRef {
+        let name = Name::from(name);
+        let new = NewAgent {
+            name: name.clone(),
             code,
             text: text.into(),
-        });
-        let birth = self.command(make).unwrap();
-        AgentRef { id, birth }
+        };
+        let boundary = HOME;
+        self.command(Command::MakeAgent { boundary, new }).unwrap();
+        find_agent(&self.state, HOME, &name).unwrap().unwrap()
     }
 
     /// Saves a record, and does at once what a leader then does.

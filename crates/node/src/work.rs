@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::{io, mem};
 
 use colossal_core::{
-    AgentChange, AgentRef, Attempt, Command, GatewayId, Record, Rows, Task, Time, next_wake, tasks,
+    AgentChange, AgentRef, Applied, Attempt, Command, GatewayId, Record, Rows, Task, Time,
+    next_wake, tasks,
 };
 
 use crate::action::Action;
@@ -92,13 +93,14 @@ impl From<&Command> for News {
             },
             // Nobody works on a call any more that a person has to look into.
             Command::Settle { .. }
+            | Command::Begin { .. }
             | Command::MakeBoundary { .. }
-            | Command::SetLimits { .. }
+            | Command::Boundary { .. }
             | Command::AddProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }
-            | Command::MakeAgent(_)
+            | Command::MakeAgent { .. }
             | Command::Message { .. }
             | Command::Answer { .. } => Self::Other,
         }
@@ -135,13 +137,12 @@ impl Work {
         Ok(work)
     }
 
-    /// Takes in a record that was applied to `rows`, and the tasks that came of it. None came if it
-    /// was refused.
+    /// Takes in a record that was applied to `rows`, and what came of it: nothing if it was refused.
     pub(crate) fn applied(
         &mut self,
         rows: &dyn Rows,
         news: News,
-        tasks: &[Task],
+        applied: &Applied,
     ) -> io::Result<()> {
         match news {
             News::Report(agent) => self.reported(rows, agent)?,
@@ -150,13 +151,30 @@ impl Work {
             News::Tick => self.wake = Wake::first(rows)?,
             News::Other => {}
         }
-        for task in tasks {
+        for task in &applied.tasks {
             match *task {
                 Task::Step(agent) => self.step(agent),
                 Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
                 Task::Send(attempt) => self.send(rows, attempt)?,
                 Task::Stop(attempt) => self.stop(rows, attempt)?,
                 Task::Wake(time, _) => self.wake = self.wake.or_at(time),
+            }
+        }
+        if applied.look_again {
+            self.look_at_all(rows)?;
+        }
+        Ok(())
+    }
+
+    /// Agents and calls that stood still may go on.
+    fn look_at_all(&mut self, rows: &dyn Rows) -> io::Result<()> {
+        for task in tasks(rows) {
+            match task? {
+                Task::Step(agent) => self.step(agent),
+                Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
+                // What was on its way stayed so.
+                Task::Send(_) | Task::Stop(_) => {}
+                Task::Wake(..) => break,
             }
         }
         Ok(())

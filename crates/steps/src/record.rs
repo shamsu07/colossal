@@ -6,7 +6,7 @@
 use std::io;
 
 use colossal_core::{
-    AgentRef, BoundaryId, CodeVersion, Effect, NewAgent, Rows, StepResult, limits,
+    AgentRef, BoundaryId, CodeVersion, Effect, Name, NewAgent, Rows, StepResult, Within, limits,
 };
 use colossal_gateway::Prices;
 use colossal_worker::{Asked, Helper, Outcome, Status};
@@ -68,32 +68,31 @@ impl Asking<'_> {
             Asked::Effect(effect) => effect,
             Asked::Call { tag, request, less } => Effect::Call(self.call(tag, request, less)?),
             Asked::Send { to, text } => {
-                let to = names::agent(self.agent, &to);
+                let to = names::agent(self.rows, self.agent, &to)?;
                 Effect::Send { to, text }
             }
-            Asked::Make(helper) => Effect::Make(self.helper(helper)?),
-            Asked::End { name } => Effect::End {
-                id: name.map_or(self.agent.id, |name| names::helper(self.agent, &name)),
-            },
+            Asked::Make(helper) => self.make(helper)?,
+            Asked::End { name: None } => Effect::End,
+            Asked::End { name: Some(name) } => Effect::EndHelper { name: Name(name) },
         })
     }
 
-    fn helper(&self, helper: Helper) -> Result<NewAgent, Halt> {
-        if helper.within.is_some() {
-            let why = "a helper can't live in a boundary of its own yet";
-            return Err(Halt::Turn(why.to_owned()));
-        }
+    fn make(&self, helper: Helper) -> Result<Effect, Halt> {
         let code = match helper.program {
             None => self.code,
             Some(name) => names::program(&name)
                 .ok_or_else(|| Halt::Turn(format!("there is no program {name:?}")))?,
         };
-        Ok(NewAgent {
-            id: names::helper(self.agent, &helper.name),
-            boundary: self.boundary,
+        let within = match helper.within {
+            None => Within::Itself,
+            Some(name) => Within::Boundary(Name(name)),
+        };
+        let new = NewAgent {
+            name: Name(helper.name),
             code,
             text: helper.text,
-        })
+        };
+        Ok(Effect::Make { within, new })
     }
 }
 

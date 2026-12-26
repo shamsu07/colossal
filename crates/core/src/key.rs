@@ -1,5 +1,6 @@
 //! The keys of the rows.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 
 use crate::event::{Sender, length};
@@ -9,12 +10,14 @@ use crate::ids::{
 };
 use crate::rows::Row;
 use crate::task::Task;
+use crate::walls::Door;
 
 /// The order of the variants and their fields is the order of the rows, and scans rely on it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     /// The time of the last record.
     Clock,
+    HashKey,
     Boundary(BoundaryId, Section),
     /// The receipt of a request.
     Request(Caller, RequestId),
@@ -32,6 +35,12 @@ pub enum Section {
     /// What a program was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// What people call a boundary that they made in this one.
+    Boundary(Name),
+    /// An agent or boundary that has this one as the nearest around it.
+    Member(Place),
+    /// A door that is open for this one, which is directly inside.
+    Door(Place, Door),
 }
 
 /// The rows of one agent, side by side.
@@ -42,30 +51,42 @@ pub enum Part {
     Call(EffectId),
     /// What a call sends, and where.
     Request(EffectId),
+    /// What a person was asked.
+    Question(EffectId),
     Wait(EffectId),
     /// The newest wait with this tag.
     Tag(Name),
-    /// By their numbers, the events for a turn that hasn't begun.
+    /// By their numbers, the messages for a turn that hasn't begun.
     Inbox(u64),
-    /// By their numbers, the events for the open turn.
-    Event(u64),
+    /// By their numbers, other events that came too late for the turn that asked for them.
+    Late(u64),
+    /// By their numbers, the ends of what the open turn waits for, and its messages that came back.
+    /// Those that a turn ended without are for the next one, like the inbox.
+    Event(TurnNumber, u64),
     Share(Sender),
     /// By receiver and number, the messages that wait with this agent.
     Outgoing(AgentRef, u64),
-    Helper(AgentRef),
+    /// What the agent calls a helper that it made.
+    Helper(Name),
+    /// What the agent calls a boundary that it made.
+    Boundary(Name),
+    /// A door that is open for this one, which is directly inside.
+    Door(Place, Door),
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),
     /// What a turn that is done said to those outside.
     Reply(TurnNumber),
+    /// A request whose message the open turn took in.
+    Taken(Caller, RequestId),
     Value(Name),
     List(Name),
     /// The items of a list by number. Those from its span's end on belong to the open turn.
     Item(Name, u64),
-    /// What the open turn made of a value in this step; the last one counts.
-    ValueDraft(Name, StepNumber),
-    /// What the open turn made of a list in this step; the last one counts.
-    ListDraft(Name, StepNumber),
+    /// What the open turn made of a value in this step. The newest one comes first, and counts.
+    ValueDraft(Name, Reverse<StepNumber>),
+    /// The same for a list.
+    ListDraft(Name, Reverse<StepNumber>),
 }
 
 impl Key {
@@ -73,13 +94,19 @@ impl Key {
     pub fn owner(&self) -> Option<Place> {
         match self {
             Self::Clock
-            | Self::Boundary(_, Section::Head)
+            | Self::HashKey
+            | Self::Boundary(_, Section::Head | Section::Member(_))
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
-            Self::Boundary(boundary, Section::Program(_) | Section::Text(_) | Section::Tool(_)) => {
-                Some(Place::Boundary(*boundary))
-            }
+            Self::Boundary(
+                boundary,
+                Section::Program(_)
+                | Section::Text(_)
+                | Section::Tool(_)
+                | Section::Boundary(_)
+                | Section::Door(..),
+            ) => Some(Place::Boundary(*boundary)),
             Self::Agent(agent, _) => Some(Place::Agent(*agent)),
         }
     }
@@ -88,11 +115,21 @@ impl Key {
     pub fn bytes(&self, row: &Row) -> u64 {
         let name = match self {
             Self::Clock
+            | Self::HashKey
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_)
-            | Self::Boundary(_, Section::Head | Section::Program(_) | Section::Text(_)) => 0,
-            Self::Boundary(_, Section::Tool(name)) => length(name.0.as_bytes()),
+            | Self::Boundary(
+                _,
+                Section::Head
+                | Section::Program(_)
+                | Section::Text(_)
+                | Section::Member(_)
+                | Section::Door(..),
+            ) => 0,
+            Self::Boundary(_, Section::Tool(name) | Section::Boundary(name)) => {
+                length(name.0.as_bytes())
+            }
             Self::Agent(_, part) => part.bytes(),
         };
         match row.bytes() {
@@ -134,7 +171,9 @@ impl Part {
     /// What the names in it count.
     pub fn bytes(&self) -> u64 {
         match self {
-            Self::Value(name)
+            Self::Helper(name)
+            | Self::Boundary(name)
+            | Self::Value(name)
             | Self::List(name)
             | Self::Item(name, _)
             | Self::ValueDraft(name, _)
@@ -142,16 +181,19 @@ impl Part {
             Self::Head
             | Self::Call(_)
             | Self::Request(_)
+            | Self::Question(_)
             | Self::Wait(_)
             | Self::Tag(_)
             | Self::Inbox(_)
-            | Self::Event(_)
+            | Self::Late(_)
+            | Self::Event(..)
             | Self::Share(_)
             | Self::Outgoing(..)
-            | Self::Helper(_)
+            | Self::Door(..)
             | Self::Step(..)
             | Self::Failure(_)
-            | Self::Reply(_) => 0,
+            | Self::Reply(_)
+            | Self::Taken(..) => 0,
         }
     }
 }

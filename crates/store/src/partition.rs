@@ -44,7 +44,7 @@ impl Partition {
 
     pub(crate) fn of_key(key: &Key) -> Self {
         match key {
-            Key::Clock | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
+            Key::Clock | Key::HashKey | Key::Boundary(..) | Key::Request(..) => Self::SHARED,
             Key::Address(id) => Self::of(*id),
             Key::Agent(agent, _) => Self::of(agent.id),
             Key::Task(task) => Self::of_task(task),
@@ -56,13 +56,13 @@ impl Partition {
             Task::Step(agent) => agent,
             Task::Claim(attempt) | Task::Send(attempt) | Task::Stop(attempt) => &attempt.call.agent,
             Task::Wake(_, due) => match due {
-                Due::Forget(..) => return Self::SHARED,
+                Due::Forget(..) | Due::Clear(..) => return Self::SHARED,
                 Due::Deadline(agent, _)
                 | Due::Deliver(agent, _)
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)
                 | Due::End(agent)
-                | Due::GiveUp(agent, _)
+                | Due::GiveUp(agent)
                 | Due::DropReply(agent, _)
                 | Due::Erase(agent) => agent,
                 Due::Retry(call) => &call.agent,
@@ -84,15 +84,17 @@ impl Partition {
 
     fn of_command(command: &Command) -> Self {
         let agent = match command {
-            Command::MakeBoundary { .. }
-            | Command::SetLimits { .. }
+            Command::Begin { .. }
+            | Command::MakeBoundary { .. }
+            | Command::Boundary { .. }
             | Command::AddProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
-            | Command::RemoveTool { .. } => return Self::SHARED,
-            Command::MakeAgent(new) => new.id,
+            | Command::RemoveTool { .. }
+            // These go by a name, and the key that makes it an id is among the shared rows.
+            | Command::MakeAgent { .. }
+            | Command::Message { .. } => return Self::SHARED,
             Command::Agent { agent, .. } => agent.id,
-            Command::Message { to, .. } => *to,
             Command::Answer { question, .. } => question.agent.id,
             Command::Settle { attempt, .. } => attempt.call.agent.id,
         };

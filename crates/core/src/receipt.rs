@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{Failure, Reason};
 use crate::ids::{AgentRef, Caller, Digest, RecordNumber, RequestId, TurnNumber};
 use crate::key::{Key, Part};
-use crate::rows::{Rows, read, read_known};
+use crate::rows::{Rows, read};
 
 /// The proof that a request was accepted. It is kept until the request's id is too old to be used
 /// again, and for as long after the request was settled.
@@ -41,6 +41,8 @@ pub enum Reply {
     Answered(Vec<u8>),
     Failed(Reason),
     PutAside,
+    /// The agent was deleted, and its answer with it.
+    Deleted,
 }
 
 /// The record that accepted a request, and what came of it. None if it was refused, never came or is
@@ -58,11 +60,14 @@ pub fn reply(
         Fate::Done => Reply::Done,
         Fate::Waiting => Reply::Waiting,
         Fate::Answered(agent, turn) => {
-            Reply::Answered(read_known(rows, &Key::Agent(agent, Part::Reply(turn)))?)
+            let text = read(rows, &Key::Agent(agent, Part::Reply(turn)))?;
+            text.map_or(Reply::Deleted, Reply::Answered)
         }
         Fate::Failed(agent, turn) => {
-            let failure: Failure = read_known(rows, &Key::Agent(agent, Part::Failure(turn)))?;
-            Reply::Failed(failure.reason)
+            let failure = read(rows, &Key::Agent(agent, Part::Failure(turn)))?;
+            failure.map_or(Reply::Deleted, |failure: Failure| {
+                Reply::Failed(failure.reason)
+            })
         }
         Fate::PutAside => Reply::PutAside,
     };

@@ -70,23 +70,22 @@ impl Node {
     /// Tells everyone here what came of a record.
     fn pass_on(&mut self, applied: &Applied) -> Result<()> {
         let rows = self.state.rows();
-        let (tasks, settled) = match &applied.result {
-            Ok(it) => (it.tasks.as_slice(), it.settled.as_slice()),
-            Err(_) => (&[][..], &[][..]),
-        };
-        let settled = settled
+        let nothing = colossal_core::Applied::default();
+        let done = applied.result.as_ref().unwrap_or(&nothing);
+        let settled = done
+            .settled
             .iter()
             .map(|&(caller, id)| Action::Settled(caller, id));
         self.actions.extend(settled);
         let calls = self
             .claimed
-            .applied(rows, (applied.news, tasks), self.now)?;
+            .applied(rows, (applied.news, &done.tasks), self.now)?;
         self.actions.extend(calls);
         let Some(lead) = &mut self.lead else {
             return Ok(());
         };
         if let Some(work) = &mut lead.work {
-            work.applied(rows, applied.news, tasks)?;
+            work.applied(rows, applied.news, done)?;
         }
         if let Some(who) = lead.applied(applied.number.0) {
             let reply = match &applied.result {

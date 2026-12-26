@@ -1,12 +1,12 @@
 //! Messages between agents and from outside, by 3.1 and 3.6 of the design.
 
 use colossal_core::{
-    AgentChange, AgentId, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason,
-    Refusal, Request, limits,
+    AgentChange, Body, Breach, Caller, Effect, Event, Level, Limits, Part, Reason, Refusal,
+    Request, limits,
 };
 
 use crate::by_hand::one_agent;
-use crate::scripts::{message, request};
+use crate::scripts::{id, message, request};
 use crate::world::World;
 
 const MB: usize = 1 << 20;
@@ -93,7 +93,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     world.finishes(2, vec![]);
     let large = |text: &str| Effect::Send {
-        to: AgentId(2),
+        to: id(2),
         text: format!("{text}{}", "x".repeat(900_000)).into_bytes(),
     };
     world.finishes(
@@ -106,7 +106,7 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
     );
     // Four fit into the share of a sender. This one would too, but must not overtake the fifth.
     let small = Effect::Send {
-        to: AgentId(2),
+        to: id(2),
         text: b"f".to_vec(),
     };
     let mut world = world.with_message(1, "more");
@@ -135,23 +135,23 @@ fn messages_without_room_wait_with_their_sender_and_arrive_in_order() {
 fn a_message_that_waits_for_an_agent_that_ends_comes_back() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
     let large = |first: u8| Effect::Send {
-        to: AgentId(2),
+        to: id(2),
         text: [vec![first], vec![b'x'; MB - 1]].concat(),
     };
     world.finishes(1, (0..5).map(large).collect());
     let agent = world.agent(2);
     world.change(agent, AgentChange::End).unwrap();
     world.passes(limits::NO_ROOM);
-    assert_eq!(world.input(1).events, [Event::Returned { to: AgentId(2) }]);
+    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
     world.finishes(1, vec![large(5)]);
-    assert_eq!(world.input(1).events, [Event::Returned { to: AgentId(2) }]);
+    assert_eq!(world.input(1).events, [Event::Returned { to: id(2) }]);
 }
 
 #[test]
 fn a_message_sets_off_a_thousand_others_at_most() {
     let mut world = one_agent(Limits::NONE);
     let on = || Effect::Send {
-        to: AgentId(1),
+        to: id(1),
         text: b"on".to_vec(),
     };
     for _ in 0..limits::CHAIN {

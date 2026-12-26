@@ -1,14 +1,14 @@
 //! Programs: who may run them, and when they can go.
 
 use colossal_core::{
-    AgentChange, AgentId, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Level, Limits,
-    NewAgent, Reason, Record, Refusal, Reply, Sending, StepResult, limits, program, program_text,
+    AgentChange, BoundaryId, Breach, CodeVersion, Command, Digest, Effect, Level, Limits, NewAgent,
+    Reason, Record, Refusal, Reply, Sending, StepResult, Within, limits, program, program_text,
     reply,
 };
 
 use crate::by_hand::one_agent;
 use crate::mail::from;
-use crate::scripts::{CODE, HOME, ROOM, TOP, call};
+use crate::scripts::{CODE, HOME, ROOM, TOP, call, name};
 use crate::world::World;
 
 impl World {
@@ -32,10 +32,14 @@ fn add(boundary: BoundaryId, text: &[u8]) -> Command {
     }
 }
 
-fn agent(id: u128, boundary: BoundaryId, code: CodeVersion) -> NewAgent {
+fn agent(id: u64, boundary: BoundaryId, code: CodeVersion) -> Command {
+    let new = new(id, code);
+    Command::MakeAgent { boundary, new }
+}
+
+fn new(id: u64, code: CodeVersion) -> NewAgent {
     NewAgent {
-        id: AgentId(id),
-        boundary,
+        name: name(id),
         code,
         text: b"hello".to_vec(),
     }
@@ -63,24 +67,25 @@ fn whoever_adds_a_program_learns_its_version_from_the_receipt() {
 fn agents_run_the_programs_of_their_boundary_and_of_those_around_it() {
     let mut world = one_agent(Limits::NONE);
     let inner = world.add_program(ROOM);
-    let outside = Command::MakeAgent(agent(2, HOME, inner));
+    let outside = agent(2, HOME, inner);
     assert_eq!(world.command(outside), Err(Refusal::NoProgram));
-    let nothing = Command::MakeAgent(agent(2, ROOM, CodeVersion(999)));
+    let nothing = agent(2, ROOM, CodeVersion(999));
     assert_eq!(world.command(nothing), Err(Refusal::NoProgram));
     let first = world.agent(1);
     let upgrade = AgentChange::Upgrade(inner);
     assert_eq!(world.change(first, upgrade), Err(Refusal::NoProgram));
 
     for (id, code) in [(2, inner), (3, CODE)] {
-        let inside = Command::MakeAgent(agent(id, ROOM, code));
+        let inside = agent(id, ROOM, code);
         world.command(inside).unwrap();
     }
     let mut failed = world.clone();
-    failed.finishes(1, vec![Effect::Make(agent(4, HOME, inner))]);
+    let within = Within::Itself;
+    let new = new(4, inner);
+    failed.finishes(1, vec![Effect::Make { within, new }]);
     let broke = Reason::Broke(Breach::NoProgram);
     assert_eq!(failed.failure(1, 1).unwrap().reason, broke);
-    world.finishes(1, vec![Effect::Make(agent(4, ROOM, inner))]);
-    assert_eq!(world.users(ROOM, inner), 2);
+    assert_eq!(world.users(ROOM, inner), 1);
 }
 
 #[test]
@@ -112,7 +117,7 @@ fn a_program_stays_while_an_agent_runs_it() {
 #[test]
 fn a_program_counts_against_the_bytes_of_its_boundary() {
     let limits = Limits {
-        bytes: 1_000,
+        bytes: 1_600,
         ..Limits::NONE
     };
     let mut world = one_agent(limits);

@@ -1,8 +1,9 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryId, CodeVersion, Command, Digest, Effect, Event, Input, Less, Limits,
-    Millis, Money, Name, NewCall, Outcome, Price, Sending, StepResult, Time, Tool, ToolKey, limits,
+    AgentId, Body, BoundaryChange, BoundaryId, CodeVersion, Command, Digest, Door, Effect, Event,
+    HashKey, Input, Less, Limits, Lock, Millis, Money, Name, NewCall, Outcome, Prefix, Price,
+    Sending, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -12,9 +13,12 @@ pub type Script = fn(&[Input]) -> StepResult;
 /// What every call in these scripts may cost, and does.
 pub const PRICE: Money = Money(5);
 /// The outermost boundary, the one in which the agents live, and one inside that.
-pub const TOP: BoundaryId = BoundaryId(1);
-pub const HOME: BoundaryId = BoundaryId(2);
-pub const ROOM: BoundaryId = BoundaryId(3);
+pub const TOP: BoundaryId = BoundaryId::OUTERMOST;
+pub const HOME: BoundaryId = BoundaryId(2 << 10);
+pub const ROOM: BoundaryId = BoundaryId(3 << 10);
+
+/// Makes the ids of tests.
+pub const KEY: HashKey = HashKey([7; 32]);
 
 /// What agents run in tests, and nothing looks into. The fourth record adds it.
 pub const CODE: CodeVersion = CodeVersion(4);
@@ -22,27 +26,73 @@ pub const CODE: CodeVersion = CodeVersion(4);
 const MINUTE: u64 = 60_000;
 
 /// What the first records of a test do: they make the boundaries, where the limits are those of
-/// `HOME`, and add a program that all may run and a tool for each.
+/// `HOME`, and add a program that all may run and a tool for each. The agents in `HOME` may write to
+/// each other.
 pub fn groundwork(limits: Limits) -> Vec<Command> {
-    let boundary = |id, parent, limits| Command::MakeBoundary { id, parent, limits };
+    groundwork_in(limits, HOME, ROOM)
+}
+
+/// The same in a log with other records too, so that the boundaries get other ids. The second and the
+/// third command make them.
+pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<Command> {
+    let inside = |parent, name: &str, limits| Command::MakeBoundary {
+        parent,
+        name: name.into(),
+        limits,
+    };
     let tool = |boundary| Command::PutTool {
         boundary,
         name: PROVIDER.into(),
         tool: provider(),
     };
     vec![
-        boundary(TOP, None, Limits::NONE),
-        boundary(HOME, Some(TOP), limits),
-        boundary(ROOM, Some(HOME), Limits::NONE),
+        begin(),
+        inside(TOP, "home", limits),
+        inside(home, "room", Limits::NONE),
         Command::AddProgram {
             boundary: TOP,
             start: Digest([0; 32]),
             text: b"a program".to_vec(),
         },
         tool(TOP),
-        tool(HOME),
-        tool(ROOM),
+        tool(home),
+        tool(room),
+        Command::Boundary {
+            id: home,
+            change: BoundaryChange::Lock {
+                door: Door::Among,
+                lock: Lock::Open,
+            },
+        },
     ]
+}
+
+pub fn begin() -> Command {
+    Command::Begin {
+        key: KEY,
+        limits: Limits::NONE,
+    }
+}
+
+/// Agents that tests make outside have numbers for names.
+pub fn name(agent: u64) -> Name {
+    Name(agent.to_string())
+}
+
+/// A message to an agent that is there.
+pub fn to(boundary: BoundaryId, agent: u64, text: Vec<u8>) -> Command {
+    Command::Message {
+        boundary,
+        name: name(agent),
+        text,
+        otherwise_make: None,
+    }
+}
+
+/// The id of an agent that was made from outside in `HOME`.
+pub fn id(agent: u64) -> AgentId {
+    let prefix = Prefix::NONE.inside(KEY.number(HOME));
+    KEY.agent(HOME, prefix, &name(agent))
 }
 
 /// The name of the tool that [`call`] uses.
@@ -173,10 +223,10 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     let received = inputs.iter().flat_map(|input| &input.events).any(|event| {
         matches!(event, Event::Resolved { outcome, .. } if matches!(outcome, Outcome::Received(_)))
     });
-    let is_first = input.agent.id == AgentId(1);
+    let is_first = input.agent.id == id(1);
     if !is_first {
         effects.push(Effect::Send {
-            to: AgentId(1),
+            to: id(1),
             text: format!("reply {}", input.turn.0).into_bytes(),
         });
         return done(effects);
@@ -187,7 +237,7 @@ pub fn talker(inputs: &[Input]) -> StepResult {
     });
     if inputs.len() == 1 && from_outside {
         effects.push(Effect::Send {
-            to: AgentId(2),
+            to: id(2),
             text: format!("ask {}", input.turn.0).into_bytes(),
         });
         effects.push(Effect::Receive {

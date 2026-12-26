@@ -11,7 +11,7 @@ use std::io;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use colossal_core::{
-    AgentId, Body, Event, Input, Message, Name, Origin, Outcome, Period, Run, StepNumber,
+    AgentId, Body, Event, Input, Message, Name, Origin, Outcome, Period, Run, Start,
 };
 use colossal_gateway::Answer;
 use colossal_worker::{Tag, Turn, Wait};
@@ -148,10 +148,14 @@ fn input(input: &Input) -> io::Result<colossal_worker::Input> {
         bytes: left.bytes,
         time: left.time.0,
     };
-    let is_first = input.step == StepNumber(1);
-    let mut turn = is_first.then(|| beginning(input)).transpose()?;
+    let start = input.start.as_ref();
+    let mut turn = start.map(|start| beginning(input, start)).transpose()?;
     // A turn begins with one event, whatever else is waiting.
-    let most = if is_first { 1 } else { input.events.len() };
+    let most = if start.is_some() {
+        1
+    } else {
+        input.events.len()
+    };
     let events = input.events.iter().take(most).map(|event| {
         let handed = Handed {
             left,
@@ -167,11 +171,11 @@ fn input(input: &Input) -> io::Result<colossal_worker::Input> {
     })
 }
 
-fn beginning(input: &Input) -> io::Result<Beginning<'_>> {
-    let values = input.values.first.iter();
-    let lists = input.lists.first.iter();
+fn beginning<'a>(input: &Input, start: &'a Start) -> io::Result<Beginning<'a>> {
+    let values = start.values.first.iter();
+    let lists = start.lists.first.iter();
     let mut waits = Vec::new();
-    for waiting in &input.waits {
+    for waiting in &input.given.waits {
         let wait = wait(&waiting.tag)?;
         // Whoever waited for a number is gone.
         if let Tag::Name(_) = wait.tag() {
@@ -186,7 +190,7 @@ fn beginning(input: &Input) -> io::Result<Beginning<'_>> {
             .map(|(name, value)| (&*name.0, json(value)))
             .collect(),
         lists: lists.map(|(name, len)| (&*name.0, *len)).collect(),
-        complete: input.values.complete && input.lists.complete,
+        complete: start.values.complete && start.lists.complete,
         waits,
     })
 }

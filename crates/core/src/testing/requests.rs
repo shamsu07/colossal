@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    AgentRef, Caller, Due, Event, Fate, Key, Part, Receipt, RequestId, Row, Stage, Task, limits,
-};
+use crate::{Caller, Due, Event, Fate, Key, Part, Receipt, RequestId, Row, Stage, Task, limits};
 
 use super::State;
+use super::tree::is_deleted;
 
 type Id = (Caller, RequestId);
 
@@ -36,7 +35,7 @@ pub(super) fn check_requests(state: &State) {
             );
         }
     }
-    assert_eq!(waiting, asked(state, &dues), "8: the requests that wait");
+    assert_eq!(waiting, asked(state), "8: the requests that wait");
     for key in state.keys() {
         if let Key::Agent(agent, Part::Reply(turn)) = key {
             let drop = Due::DropReply(*agent, *turn);
@@ -45,31 +44,31 @@ pub(super) fn check_requests(state: &State) {
     }
 }
 
-/// What a settled request points to is there.
+/// What a settled request points to is there, unless it was deleted with a boundary.
 fn check_proof(state: &State, receipt: &Receipt) {
-    let proof = match receipt.fate {
+    let (agent, proof) = match receipt.fate {
         Fate::Done | Fate::Waiting | Fate::PutAside => return,
-        Fate::Answered(agent, turn) => Key::Agent(agent, Part::Reply(turn)),
-        Fate::Failed(agent, turn) => Key::Agent(agent, Part::Failure(turn)),
+        Fate::Answered(agent, turn) => (agent, Part::Reply(turn)),
+        Fate::Failed(agent, turn) => (agent, Part::Failure(turn)),
     };
-    assert!(state.contains_key(&proof), "8: {receipt:?} without a proof");
+    let is_there = state.contains_key(&Key::Agent(agent, proof));
+    assert!(
+        is_there || is_deleted(state, agent),
+        "8: {receipt:?} without a proof"
+    );
 }
 
 /// The requests whose messages are in an inbox or an open turn.
-fn asked<T>(state: &State, dues: &BTreeMap<&Due, T>) -> BTreeSet<Id> {
+fn asked(state: &State) -> BTreeSet<Id> {
     let mut asked = BTreeSet::new();
     for (key, row) in state {
         let Key::Agent(agent, part) = key else {
             continue;
         };
         let events: Vec<&Event> = match (part, row) {
-            (Part::Inbox(number), Row::Queued(queued)) => {
-                if is_given_up(state, dues, *agent, *number) {
-                    continue;
-                }
+            (Part::Inbox(_) | Part::Late(_) | Part::Event(..), Row::Queued(queued)) => {
                 vec![&queued.event]
             }
-            (Part::Event(_), Row::Queued(queued)) => vec![&queued.event],
             (Part::Step(turn, _), Row::Step(step)) => {
                 let is_open = matches!(
                     state.get(&Key::Agent(*agent, Part::Head)),
@@ -88,16 +87,4 @@ fn asked<T>(state: &State, dues: &BTreeMap<&Due, T>) -> BTreeSet<Id> {
         }
     }
     asked
-}
-
-/// Whether the agent ended, and the caller was told so.
-fn is_given_up<T>(state: &State, dues: &BTreeMap<&Due, T>, agent: AgentRef, number: u64) -> bool {
-    let has_ended = matches!(
-        state.get(&Key::Agent(agent, Part::Head)),
-        Some(Row::Agent(head)) if head.stage == Stage::Ended
-    );
-    let is_left = dues
-        .keys()
-        .any(|due| matches!(due, Due::GiveUp(of, first) if *of == agent && *first <= number));
-    has_ended && !is_left
 }

@@ -6,8 +6,8 @@
 use std::io;
 
 use crate::ids::{
-    AgentId, AgentRef, Attempt, CallName, Caller, EffectId, Name, RecordNumber, RequestId, Time,
-    TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, EffectId, Name, Place, RecordNumber,
+    RequestId, Time, TurnNumber,
 };
 use crate::key::Key;
 use crate::rows::{Rows, walk};
@@ -47,10 +47,12 @@ pub enum Due {
     Discard(AgentRef, TurnNumber),
     /// The end of a helper, by its maker's wish or because its maker ended.
     End(AgentRef),
-    /// The messages from this number on that an ended agent never took in.
-    GiveUp(AgentRef, u64),
+    /// What is left in the inbox of an ended agent.
+    GiveUp(AgentRef),
     /// The reply of a turn, when the last request that it answered is forgotten.
     DropReply(AgentRef, TurnNumber),
+    /// The members of a boundary that is being deleted, from this one on, or its own rows.
+    Clear(BoundaryId, Place),
     /// The rows of an ended agent.
     Erase(AgentRef),
 }

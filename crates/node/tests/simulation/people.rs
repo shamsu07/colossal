@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{HOME, PROVIDER, ROOM, groundwork, provider};
-use colossal_core::testing::{ADDRESSES, Dice, Provider, State};
+use colossal_core::testing::scripts::{PROVIDER, TOP, groundwork_in, name, provider};
+use colossal_core::testing::{Dice, NAMES, Provider, State, about};
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Attempt, CallName, CallState, Caller, CodeVersion, Command,
-    Digest, Key, Limits, Money, NewAgent, Part, Record, RecordNumber, Request, RequestId, Row,
-    Section, Sending, Stage, Time, Tool, WaitOn,
+    AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
+    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, NewAgent, Part, Record,
+    RecordNumber, Request, RequestId, Row, Section, Sending, Stage, Time, Tool, WaitOn,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -30,8 +30,11 @@ pub(crate) struct People {
     open: BTreeMap<Asker, (NodeId, Question)>,
     /// What has to be asked again.
     again: Vec<Submission>,
-    /// What has to be there before anything else, the last first.
-    first: Vec<Command>,
+    is_tight: bool,
+    /// How much was asked for of what has to be there before anything else.
+    laid: usize,
+    /// The boundaries that it made: one in the outermost, and one in that.
+    boundaries: Vec<BoundaryId>,
 }
 
 enum Question {
@@ -43,24 +46,41 @@ enum Question {
 impl People {
     /// Agents need boundaries, tools and programs.
     pub(crate) fn begin(&mut self, dice: &mut Dice) {
-        let is_tight = dice.roll(2) == 0;
-        self.first = groundwork(if is_tight { TIGHT } else { Limits::NONE });
-        self.first.reverse();
+        self.is_tight = dice.roll(2) == 0;
     }
 
     pub(crate) fn have_begun(&self) -> bool {
-        self.first.is_empty() && self.are_done()
+        self.groundwork().is_none() && self.are_done()
     }
 
     /// The next of the first things, once the one before is there.
     pub(crate) fn begin_next(&mut self) -> Option<Command> {
-        self.are_done().then(|| self.first.pop())?
+        let command = self.are_done().then(|| self.groundwork())??;
+        self.laid += 1;
+        Some(command)
+    }
+
+    fn groundwork(&self) -> Option<Command> {
+        let limits = if self.is_tight { TIGHT } else { Limits::NONE };
+        let all = groundwork_in(limits, self.boundary(0), self.boundary(1));
+        all.into_iter().nth(self.laid)
+    }
+
+    /// One that the groundwork made, or the outermost before that.
+    fn boundary(&self, index: usize) -> BoundaryId {
+        self.boundaries.get(index).copied().unwrap_or(TOP)
     }
 
     /// Asks for room for whatever still waits for some.
     pub(crate) fn raise_limits(&mut self, now: Time) {
-        let (id, limits) = (HOME, Limits::NONE);
-        let submission = self.word(Command::SetLimits { id, limits }, now);
+        let change = BoundaryChange::Limit(Limits::NONE);
+        let submission = self.word(
+            Command::Boundary {
+                id: self.boundary(0),
+                change,
+            },
+            now,
+        );
         self.again.push(submission);
     }
 
@@ -142,6 +162,9 @@ impl People {
             Answer::Done(number) => {
                 let (entry, result) = truth.entry(number);
                 let Submission { request, command } = submission;
+                if matches!(command, Command::MakeBoundary { .. }) {
+                    self.boundaries.push(BoundaryId::made_by(number, 0));
+                }
                 let record = Record::Outside { request, command };
                 assert_eq!((&entry.record, result), (&record, &Ok(())));
             }
@@ -153,19 +176,26 @@ impl People {
 
     /// Something new that someone wants.
     pub(crate) fn wish(&self, truth: &Truth, dice: &mut Dice) -> Option<Command> {
-        let text = format!("from outside {}", self.requests).into_bytes();
-        let id = AgentId(dice.roll(ADDRESSES).into());
+        let mut text = format!("from outside {}", self.requests);
+        let agents = agents(&truth.state());
+        if !agents.is_empty() {
+            text = format!("{text} about {}", about(dice.pick(&agents).id));
+        }
+        let text = text.into_bytes();
+        let agent = name(dice.roll(NAMES));
         let code = dice.pick(&programs(&truth.state()));
-        let boundary = dice.pick(&[HOME, HOME, ROOM]);
+        let boundary = self.boundary(dice.pick(&[0, 0, 1]));
         let name = dice.pick(&[PROVIDER, "other"]).into();
         Some(match dice.roll(32) {
             0..8 => return meddle(truth, code, dice),
-            8..14 => Command::MakeAgent(NewAgent {
-                id,
+            8..14 => Command::MakeAgent {
                 boundary,
-                code,
-                text,
-            }),
+                new: NewAgent {
+                    name: agent,
+                    code,
+                    text,
+                },
+            },
             14 => Command::AddProgram {
                 boundary,
                 start: Digest([0; 32]),
@@ -181,8 +211,30 @@ impl People {
                 },
             },
             17 => Command::RemoveTool { boundary, name },
-            _ => Command::Message { to: id, text },
+            18 => Command::Boundary {
+                id: boundary,
+                change: change_boundary(dice),
+            },
+            _ => Command::Message {
+                boundary,
+                name: agent,
+                text,
+                otherwise_make: dice.pick(&[None, None, Some(code)]),
+            },
         })
+    }
+}
+
+fn change_boundary(dice: &mut Dice) -> BoundaryChange {
+    let lock = dice.pick(&[Lock::Open, Lock::Shut]);
+    match dice.roll(20) {
+        0 => BoundaryChange::Delete,
+        1..8 => BoundaryChange::Pause,
+        8..16 => BoundaryChange::Resume,
+        _ => BoundaryChange::Lock {
+            door: Door::Among,
+            lock,
+        },
     }
 }
 
@@ -193,6 +245,15 @@ fn programs(state: &State) -> Vec<CodeVersion> {
         _ => None,
     });
     programs.chain([CodeVersion(0)]).collect()
+}
+
+/// Those that live, and those that ended lately.
+fn agents(state: &State) -> Vec<AgentRef> {
+    let agents = state.keys().filter_map(|key| match key {
+        Key::Agent(agent, Part::Head) => Some(*agent),
+        _ => None,
+    });
+    agents.collect()
 }
 
 /// What a person may do to an agent at any time.
@@ -224,11 +285,15 @@ fn meddle(truth: &Truth, code: CodeVersion, dice: &mut Dice) -> Option<Command> 
 /// What agents and calls wait for a person to do.
 pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Command> {
     let state = truth.state();
-    let chores = state.iter().filter_map(|(key, row)| {
-        let Key::Agent(agent, part) = key else {
-            return None;
-        };
-        chore(*agent, part, row, provider)
+    let chores = state.iter().filter_map(|(key, row)| match (key, row) {
+        (Key::Agent(agent, part), row) => chore(*agent, part, row, provider),
+        (Key::Boundary(id, Section::Head), Row::Boundary(boundary))
+            if boundary.life == Life::Paused =>
+        {
+            let change = BoundaryChange::Resume;
+            Some(Command::Boundary { id: *id, change })
+        }
+        _ => None,
     });
     chores.collect()
 }
@@ -239,7 +304,7 @@ fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option
             let change = AgentChange::Resume;
             Some(Command::Agent { agent, change })
         }
-        (Part::Wait(effect), Row::Wait(wait)) if matches!(wait.on, WaitOn::Person(_)) => {
+        (Part::Wait(effect), Row::Wait(wait)) if wait.on == WaitOn::Person => {
             let effect = *effect;
             let question = CallName { agent, effect };
             let text = b"yes".to_vec();

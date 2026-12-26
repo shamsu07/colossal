@@ -1,6 +1,6 @@
 use colossal_core::{
     AgentId, Less, Limits, Millis, Money, Name, NewCall, NoCall, Price, Sending, Tool, ToolKey,
-    find_tool,
+    find_tool, helper_id,
 };
 use colossal_gateway::{Method, Request};
 use colossal_worker::Content;
@@ -48,7 +48,7 @@ impl Office {
         world.put_tool("claude", tool(models, by_list(PRICE_LIST)));
         world.put_tool("spare", tool(models, by_list("another")));
         let code = world.add_program(colossal_core::Digest([0; 32]), "a program");
-        let agent = world.make_agent(0xabc0_0000_0000, code, "1");
+        let agent = world.make_agent("boss", code, "1");
         let prices = listed();
         Self {
             world,
@@ -264,14 +264,23 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
             text: b"go".to_vec(),
         })
     };
-    let Effect::Make(made) = office.effect(helper("h", None, None)) else {
-        panic!("no agent");
+    let make = |code, within| Effect::Make {
+        within,
+        new: NewAgent {
+            name: "h".into(),
+            code: CodeVersion(code),
+            text: b"go".to_vec(),
+        },
     };
-    assert_eq!((made.boundary, made.code), (HOME, CodeVersion(3)));
-    let Effect::Make(other) = office.effect(helper("h", Some("9"), None)) else {
-        panic!("no agent");
-    };
-    assert_eq!((other.id, other.code), (made.id, CodeVersion(9)));
+    assert_eq!(
+        office.effect(helper("h", None, None)),
+        make(3, Within::Itself)
+    );
+    let within = Within::Boundary("b".into());
+    assert_eq!(
+        office.effect(helper("h", Some("9"), Some("b"))),
+        make(9, within)
+    );
     let text = b"1".to_vec();
     let send = |to: String, id| {
         let asked = Asked::Send {
@@ -284,22 +293,21 @@ fn a_helper_is_made_told_and_ended_by_its_name() {
         };
         assert_eq!(office.effect(asked), send);
     };
-    send("h".to_owned(), made.id);
-    send(format!("{:032x}", 5), AgentId(5));
+    let id = helper_id(&office.world.state, office.agent, &"h".into()).unwrap();
+    send("h".to_owned(), id);
+    send("000000000000000000000000000000B1".to_owned(), AgentId(0xb1));
+    for name in ["b1", "", "+00000000000000000000000000000b1"] {
+        let helper = helper_id(&office.world.state, office.agent, &name.into()).unwrap();
+        send(name.to_owned(), helper);
+    }
     let end = |name: Option<&str>| {
         let name = name.map(str::to_owned);
         office.effect(Asked::End { name })
     };
-    assert_eq!(end(Some("h")), Effect::End { id: made.id });
-    assert_eq!(
-        end(None),
-        Effect::End {
-            id: office.agent.id
-        }
-    );
-    for asked in [helper("h", Some("p"), None), helper("h", None, Some("b"))] {
-        assert!(matches!(office.open(vec![asked]), StepResult::Failed(_)));
-    }
+    assert_eq!(end(Some("h")), Effect::EndHelper { name: "h".into() });
+    assert_eq!(end(None), Effect::End);
+    let nameless = office.open(vec![helper("h", Some("p"), None)]);
+    assert!(matches!(nameless, StepResult::Failed(_)));
 }
 
 #[test]

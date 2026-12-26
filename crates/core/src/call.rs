@@ -21,11 +21,11 @@ pub struct Wait {
     pub on: WaitOn,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WaitOn {
     Call,
-    /// A person's answer to this question.
-    Person(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// A person's answer.
+    Person,
     /// The agent's next message, which else would wait for the next turn.
     Message,
     Timer,
@@ -33,11 +33,7 @@ pub enum WaitOn {
 
 impl Wait {
     pub(crate) fn bytes(&self) -> u64 {
-        let question = match &self.on {
-            WaitOn::Person(question) => length(question),
-            WaitOn::Call | WaitOn::Message | WaitOn::Timer => 0,
-        };
-        length(self.tag.0.as_bytes()) + question + self.room
+        length(self.tag.0.as_bytes()) + self.room
     }
 }
 

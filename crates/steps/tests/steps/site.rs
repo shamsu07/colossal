@@ -120,8 +120,8 @@ impl Site {
     }
 
     /// A new agent, and what it takes to run its first step.
-    pub(crate) fn agent(&mut self, id: u128, code: CodeVersion) -> (AgentRef, Run) {
-        let agent = self.world.make_agent(id, code, "1");
+    pub(crate) fn agent(&mut self, id: u32, code: CodeVersion) -> (AgentRef, Run) {
+        let agent = self.world.make_agent(&id.to_string(), code, "1");
         let run = self.world.next_run(agent).unwrap();
         (agent, run)
     }

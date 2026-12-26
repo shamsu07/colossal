@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use colossal_core::testing::scripts::{HOME, Script, TOP, booker, done, groundwork};
+use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, name, to};
 use colossal_core::{
-    AgentChange, AgentId, Attempt, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
+    AgentChange, Attempt, BoundaryId, Caller, CodeVersion, Command, Digest, Key, Limits, Micros,
     Money, NewAgent, RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
 };
 use colossal_store::faults::SimulatedDisk;
@@ -13,7 +13,9 @@ use crate::action::Errand;
 
 mod copies;
 
-/// The program of the groundwork. The first entry of the log is the leader's own.
+// What the groundwork makes. The first entry of the log is the leader's own.
+const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
+const ROOM: BoundaryId = BoundaryId::made_by(RecordNumber(4), 0);
 const CODE: CodeVersion = CodeVersion(5);
 
 const NOW: Time = Time(1_798_329_540_000);
@@ -142,7 +144,7 @@ impl Machines {
 
     /// Makes the groundwork and an agent with this code, and runs its first step.
     fn run_agent(&mut self, script: Script) {
-        for command in groundwork(Limits::NONE) {
+        for command in groundwork_in(Limits::NONE, HOME, ROOM) {
             assert!(matches!(self.ask(1, command), Answer::Done(_)));
         }
         assert!(matches!(self.ask(1, agent(1)), Answer::Done(_)));
@@ -205,20 +207,20 @@ fn submission(nonce: u64, command: Command) -> Submission {
 }
 
 fn agent(id: u64) -> Command {
-    Command::MakeAgent(NewAgent {
-        id: AgentId(id.into()),
+    Command::MakeAgent {
         boundary: HOME,
-        code: CODE,
-        text: b"book it".to_vec(),
-    })
+        new: NewAgent {
+            name: name(id),
+            code: CODE,
+            text: b"book it".to_vec(),
+        },
+    }
 }
 
 #[test]
 fn a_machine_alone_is_its_own_majority() {
     let mut machines = Machines::new(1);
-    let limits = Limits::NONE;
-    let (id, parent) = (TOP, None);
-    let command = Command::MakeBoundary { id, parent, limits };
+    let command = begin();
     assert!(matches!(machines.ask(1, command), Answer::Done(_)));
     machines.node(1).read(Asker(0));
     machines.settle();
@@ -228,12 +230,11 @@ fn a_machine_alone_is_its_own_majority() {
 #[test]
 fn any_machine_takes_questions_and_the_leaders_answer_comes_back() {
     let mut machines = Machines::new(3);
-    let (id, parent, limits) = (TOP, None, Limits::NONE);
-    let command = Command::MakeBoundary { id, parent, limits };
+    let command = begin();
     let Answer::Done(number) = machines.ask(2, command.clone()) else {
         panic!("it was refused");
     };
-    let refusal = Answer::Refused(Refusal::BoundaryExists);
+    let refusal = Answer::Refused(Refusal::HasBegun);
     assert_eq!(machines.ask(3, command), refusal);
     machines.node(2).read(Asker(0));
     machines.settle();
@@ -352,10 +353,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    let large = Command::Message {
-        to: agent.id,
-        text: vec![0; 1 << 20],
-    };
+    let large = to(HOME, 1, vec![0; 1 << 20]);
     for _ in 0..32 {
         machines.submit(1, large.clone());
     }
@@ -412,9 +410,7 @@ fn a_node_whose_disk_fails_has_to_be_opened_again() {
 #[test]
 fn what_is_no_record_and_no_piece_harms_nobody() {
     let mut machines = Machines::new(3);
-    let limits = Limits::NONE;
-    let (id, parent) = (TOP, None);
-    machines.submit(1, Command::MakeBoundary { id, parent, limits });
+    machines.submit(1, begin());
     let actions = machines.node(1).take_actions().unwrap();
     let append = actions.into_iter().find_map(|action| match action {
         Action::Tell(NodeId(2), Message(Word::Raft(message))) if !message.entries.is_empty() => {

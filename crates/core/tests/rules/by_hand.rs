@@ -1,35 +1,35 @@
 //! Worlds in which a test says what each step does, for the rules that need an exact course.
 
 use colossal_core::{
-    Agent, AgentId, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId,
-    Entry, Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome,
-    Part, Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task,
-    TurnNumber, next_run, tasks,
+    Agent, AgentRef, Attempt, Boundary, BoundaryId, CallName, Digest, Effect, EffectId, Entry,
+    Error, Event, Evidence, Failure, Input, Key, Limits, Micros, Millis, Money, Outcome, Part,
+    Record, RecordNumber, Refusal, Row, Section, Seed, Step, StepNumber, StepResult, Task, Time,
+    TurnNumber, next_input, tasks,
 };
 
-use crate::scripts::{booker, done, world};
+use crate::scripts::{booker, done, name, world};
 use crate::state::{State, apply};
 use crate::world::World;
 
-/// A world with one agent, whose id is 1 and which has a message.
+/// A world with one agent, whose name is 1 and which has a message.
 pub(crate) fn one_agent(limits: Limits) -> World {
     world(booker, limits).with_agent(1, "hello")
 }
 
 impl World {
-    pub(crate) fn agent(&self, id: u128) -> AgentRef {
-        let living = self.living();
-        *living.iter().find(|agent| agent.id == AgentId(id)).unwrap()
+    pub(crate) fn agent(&self, id: u64) -> AgentRef {
+        let is_it = |agent: &AgentRef| self.head(*agent).name == name(id);
+        self.living().into_iter().find(is_it).unwrap()
     }
 
     /// What the next step of an agent would be given.
-    pub(crate) fn input(&self, id: u128) -> Input {
-        let run = next_run(&self.state, self.agent(id), self.time, Seed([0; 32]));
-        run.unwrap().expect("the agent has something to do").next
+    pub(crate) fn input(&self, id: u64) -> Input {
+        let input = next_input(&self.state, self.agent(id), self.time, Seed([0; 32]));
+        input.unwrap().expect("the agent has something to do")
     }
 
     /// What `result` would be saved as, if the agent's next step gave it.
-    pub(crate) fn step(&self, id: u128, result: StepResult) -> Step {
+    pub(crate) fn step(&self, id: u64, result: StepResult) -> Step {
         step_of(self.input(id), result)
     }
 
@@ -55,16 +55,16 @@ impl World {
         }
     }
 
-    pub(crate) fn does(&mut self, id: u128, result: StepResult) {
+    pub(crate) fn does(&mut self, id: u64, result: StepResult) {
         let step = self.step(id, result);
         self.apply(Record::Step(step)).unwrap();
     }
 
-    pub(crate) fn opens(&mut self, id: u128, effects: Vec<Effect>) {
+    pub(crate) fn opens(&mut self, id: u64, effects: Vec<Effect>) {
         self.does(id, StepResult::Open(effects));
     }
 
-    pub(crate) fn finishes(&mut self, id: u128, effects: Vec<Effect>) {
+    pub(crate) fn finishes(&mut self, id: u64, effects: Vec<Effect>) {
         self.does(id, done(effects));
     }
 
@@ -81,7 +81,7 @@ impl World {
         tasks(&self.state).any(|task| task.unwrap() == *wanted)
     }
 
-    pub(crate) fn by_id(&self, id: u128) -> &Agent {
+    pub(crate) fn by_id(&self, id: u64) -> &Agent {
         self.head(self.agent(id))
     }
 
@@ -92,7 +92,7 @@ impl World {
         }
     }
 
-    pub(crate) fn failure(&self, id: u128, turn: u64) -> Option<&Failure> {
+    pub(crate) fn failure(&self, id: u64, turn: u64) -> Option<&Failure> {
         let part = Part::Failure(TurnNumber(turn));
         match self.state.get(&Key::Agent(self.agent(id), part)) {
             Some(Row::Failure(failure)) => Some(failure),
@@ -124,7 +124,7 @@ pub(crate) fn step_of(input: Input, result: StepResult) -> Step {
 }
 
 /// The first attempt of the call that this effect made.
-pub(crate) fn attempt(world: &World, id: u128, turn: u64, step: u32, place: u16) -> Attempt {
+pub(crate) fn attempt(world: &World, id: u64, turn: u64, step: u32, place: u16) -> Attempt {
     Attempt {
         call: CallName {
             agent: world.agent(id),
@@ -166,6 +166,13 @@ pub(crate) fn outcomes(input: &Input) -> Vec<Outcome> {
         Event::Message(_) | Event::Returned { .. } => None,
     });
     ends.collect()
+}
+
+pub(crate) fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
+    Effect::Timer {
+        tag: tag.into(),
+        at: Time(world.time.0 + minutes * 60_000),
+    }
 }
 
 pub(crate) fn set(name: &str, value: &str) -> Effect {

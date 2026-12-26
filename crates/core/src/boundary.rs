@@ -1,22 +1,74 @@
-//! Boundaries: a parent, limits, and what is used up of them.
+//! Boundaries: where they are, their limits, and what is used up of them.
 //!
 //! What an agent uses counts in its own boundary and in every one around it.
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{BoundaryId, Money, Time};
+use crate::ids::{AgentRef, BoundaryId, Money, Name, Time};
+use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Boundary {
-    /// None for the outermost.
+    /// What its maker or the people around it call it. The outermost has none.
+    pub name: Name,
+    /// The nearest boundary around it. None for the outermost.
     pub parent: Option<BoundaryId>,
+    /// The agent that made it, if one did. It is inside that agent.
+    pub maker: Option<AgentRef>,
+    pub life: Life,
+    /// [`Door::Among`].
+    ///
+    /// [`Door::Among`]: crate::Door::Among
+    pub among: Lock,
+    pub prefix: Prefix,
     pub limits: Limits,
     /// How many agents live in it.
     pub agents: u64,
-    /// What they store, with the room set aside for answers.
+    /// What they and the boundaries themselves store, with the room set aside for answers.
     pub bytes: u64,
     /// By [`Period::ALL`].
     pub spending: [Tally; 3],
+}
+
+/// Whether what is inside may go on. It has to be `Running` at every level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Life {
+    Running,
+    Paused,
+    /// It is being deleted. The rows of its agents are kept until this time.
+    Ending {
+        keep: Time,
+    },
+}
+
+/// How the ids of a boundary's agents begin: with the numbers of a client and of a customer. 0 is none.
+/// The first boundary that people make on a way into the tree is a client's, the second a customer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Prefix {
+    pub client: u32,
+    pub customer: u32,
+}
+
+impl Prefix {
+    pub const NONE: Self = Self {
+        client: 0,
+        customer: 0,
+    };
+
+    /// That of a boundary inside, to which `number` belongs if one is missing.
+    pub(crate) fn inside(self, number: u32) -> Self {
+        match self {
+            Self { client: 0, .. } => Self {
+                client: number,
+                ..self
+            },
+            Self { customer: 0, .. } => Self {
+                customer: number,
+                ..self
+            },
+            Self { .. } => self,
+        }
+    }
 }
 
 /// The largest number is no limit.
@@ -115,9 +167,20 @@ pub struct Short {
 }
 
 impl Boundary {
-    pub(crate) fn new(parent: Option<BoundaryId>, limits: Limits) -> Self {
+    /// One that people make.
+    pub(crate) fn new(
+        parent: Option<BoundaryId>,
+        name: Name,
+        prefix: Prefix,
+        limits: Limits,
+    ) -> Self {
         Self {
+            name,
             parent,
+            maker: None,
+            life: Life::Running,
+            among: Lock::Shut,
+            prefix,
             limits,
             agents: 0,
             bytes: 0,

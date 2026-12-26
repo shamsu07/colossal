@@ -2,7 +2,8 @@ use std::iter::successors;
 
 use colossal_core::{
     AgentRef, BadAddress, BoundaryId, Caller, CodeVersion, Digest, EffectId, Given, Listing,
-    Micros, Money, NoCall, RecordNumber, RequestId, Seed, Short, Term, Time, TurnNumber, Waiting,
+    Micros, Money, NoCall, RecordNumber, RequestId, Seed, Short, StepNumber, Term, Time,
+    TurnNumber, Waiting,
 };
 use colossal_gateway::{Refusal, Response};
 
@@ -40,19 +41,22 @@ fn input(step: u32, events: Vec<Event>) -> Input {
                 money: Money(2_500_000_000),
                 bytes: 1_000,
                 time: Micros(900_000),
+                steps: 1,
+                writes: 1,
             },
             waits: Vec::new(),
         },
         events,
-        values: Listing {
-            first: Vec::new(),
-            complete: true,
-        },
-        lists: Listing {
-            first: Vec::new(),
-            complete: true,
-        },
-        waits: Vec::new(),
+        start: (step == 1).then(|| Start {
+            values: Listing {
+                first: Vec::new(),
+                complete: true,
+            },
+            lists: Listing {
+                first: Vec::new(),
+                complete: true,
+            },
+        }),
     }
 }
 
@@ -198,13 +202,14 @@ fn beginning() -> Input {
     };
     let named = |wait: fn(Tag) -> Wait| waiting(&wait(Tag::Name("w".to_owned())));
     let mut input = input(1, vec![Event::Message(outside(b"0"))]);
-    input.values.first = vec![
+    let start = input.start.as_mut().unwrap();
+    start.values.first = vec![
         ("a".into(), b"{\"b\": 1}".to_vec()),
         ("\u{e9}".into(), b"null".to_vec()),
     ];
-    input.lists.first = vec![("talk".into(), 41)];
-    input.lists.complete = false;
-    input.waits = vec![
+    start.lists.first = vec![("talk".into(), 41)];
+    start.lists.complete = false;
+    input.given.waits = vec![
         named(Wait::Call),
         named(Wait::Ask),
         named(Wait::Receive),
@@ -216,10 +221,11 @@ fn beginning() -> Input {
 
 fn examples() -> Vec<String> {
     let mut plain = beginning();
-    plain.values.first.clear();
-    plain.lists.first.clear();
-    plain.lists.complete = true;
-    plain.waits.clear();
+    let start = plain.start.as_mut().unwrap();
+    start.values.first.clear();
+    start.lists.first.clear();
+    start.lists.complete = true;
+    plain.given.waits.clear();
     // Not quite none, since something was spent.
     plain.given.left.money = Money(u64::MAX - 5);
     let mut examples = vec![("turn", beginning()), ("turn-of-a-new-agent", plain)];

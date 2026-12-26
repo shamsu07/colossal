@@ -6,14 +6,15 @@ use std::io;
 use crate::agent::{Agent, Stage};
 use crate::boundary::Boundary;
 use crate::call::Wait;
-use crate::changes::Changes;
-use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, TurnNumber};
+use crate::changes::{Changes, Rest};
+use crate::ids::{AgentRef, CallName, EffectId, Millis, Name, Place, Time};
 use crate::key::{Key, Part, Section};
-use crate::limits;
+use crate::names::find_helper;
 use crate::receipt::Fate;
 use crate::rows::{Rows, read, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
+use crate::tree::made_by;
 
 /// How often an ended agent is looked at again whose calls aren't settled.
 const UNSETTLED: Millis = Millis(3_600_000);
@@ -35,17 +36,22 @@ impl Changes<'_> {
             self.drop_wait(CallName { agent, effect })?;
         }
         if let Stage::Open(_) = head.stage {
-            let requests = self.requests_of(agent, head.turn)?;
+            let requests = self.take_requests(agent)?;
             self.settle_requests(&requests, Fate::PutAside)?;
             self.close_turn(agent)?;
         }
-        self.give_up(agent, 0)?;
-        for helper in self.helpers(agent)? {
-            self.delete(&Key::Agent(agent, Part::Helper(helper)))?;
+        self.give_up(agent)?;
+        let keep = self.keep_until(head.boundary)?;
+        let own: Vec<_> = made_by(self, agent).collect::<io::Result<_>>()?;
+        for (_, boundary) in own {
+            self.delete_boundary(boundary, keep)?;
+        }
+        for (name, helper) in self.helpers(agent)? {
+            self.delete(&Key::Agent(agent, Part::Helper(name)))?;
             self.write(Key::Task(Task::Wake(self.now, Due::End(helper))), ())?;
         }
         if let Some(maker) = head.maker {
-            self.leave_maker(agent, maker)?;
+            self.leave_maker(agent, &head.name, maker)?;
         }
         self.delete(&Key::Address(agent.id))?;
         for (level, _) in state::levels(self, head.boundary)? {
@@ -59,47 +65,62 @@ impl Changes<'_> {
         self.update_agent(agent, |agent| {
             agent.stage = Stage::Ended;
             agent.held = None;
-            agent.helpers = 0;
+            agent.inside = 0;
         })?;
-        let time = self.now.after(limits::HISTORY);
-        self.write(Key::Task(Task::Wake(time, Due::Erase(agent))), ())
+        self.erase_at(agent, keep)
     }
 
-    fn helpers(&self, agent: AgentRef) -> io::Result<Vec<AgentRef>> {
-        let parts = Part::Helper(AgentRef::FIRST)..Part::steps(TurnNumber(0)).start;
-        walk_agent(self, agent.rows(parts), |part| {
-            if let Part::Helper(helper) = part {
-                Some(helper)
+    fn helpers(&self, agent: AgentRef) -> io::Result<Vec<(Name, AgentRef)>> {
+        let parts = Part::Helper(Name::default())..Part::Boundary(Name::default());
+        let helpers = walk_agent(self, agent.rows(parts), |part| {
+            if let Part::Helper(name) = part {
+                Some(name)
             } else {
                 None
             }
-        })
-        .map(|row| row.map(|(helper, ())| helper))
-        .collect()
+        });
+        helpers.collect()
     }
 
-    fn leave_maker(&mut self, agent: AgentRef, maker: AgentRef) -> io::Result<()> {
-        let key = Key::Agent(maker, Part::Helper(agent));
-        if read(self, &key)? == Some(()) {
-            self.delete(&key)?;
-            self.update_agent(maker, |maker: &mut Agent| maker.helpers -= 1)?;
+    /// The name that its maker has for it is free again.
+    fn leave_maker(&mut self, agent: AgentRef, name: &Name, maker: AgentRef) -> io::Result<()> {
+        if find_helper(self, maker, name)? == Some(agent) {
+            self.delete(&Key::Agent(maker, Part::Helper(name.clone())))?;
+            self.update_agent(maker, |maker: &mut Agent| maker.inside -= 1)?;
         }
         Ok(())
     }
 
     /// Deletes the rows of an ended agent, in several goes, and at last its head.
     pub(super) fn erase(&mut self, agent: AgentRef) -> io::Result<()> {
+        // It may have been due twice.
+        let Some(head) = read::<Agent>(self, &Key::Agent(agent, Part::Head))? else {
+            return Ok(());
+        };
+        if head.inbox.events > 0 {
+            self.give_up(agent)?;
+            return self.erase_at(agent, self.now);
+        }
         // Before these come the head and the calls.
         let rest = agent.rows_from(Part::Wait(EffectId::FIRST));
-        let deleted = self.delete_all(&rest, limits::ROWS_AT_ONCE)?;
-        let again = if deleted == limits::ROWS_AT_ONCE {
-            self.now
-        } else if state::agent(self, agent)?.calls > 0 {
-            self.now.after(UNSETTLED)
-        } else {
-            self.count_bytes()?;
-            return self.delete(&Key::Agent(agent, Part::Head));
-        };
-        self.write(Key::Task(Task::Wake(again, Due::Erase(agent))), ())
+        if self.delete_some(&rest)? == Rest::Something {
+            return self.erase_at(agent, self.now);
+        }
+        if self.take_doors(Place::Agent(agent))? == Rest::Something {
+            return self.erase_at(agent, self.now);
+        }
+        if self.keep_until(head.boundary)? <= self.now {
+            self.give_up_unknown(agent)?;
+        }
+        if state::agent(self, agent)?.calls > 0 {
+            return self.erase_at(agent, self.now.after(UNSETTLED));
+        }
+        self.count_bytes()?;
+        self.delete(&Key::Agent(agent, Part::Head))?;
+        self.leave_boundary(head.boundary, Place::Agent(agent))
+    }
+
+    fn erase_at(&mut self, agent: AgentRef, time: Time) -> io::Result<()> {
+        self.write(Key::Task(Task::Wake(time, Due::Erase(agent))), ())
     }
 }

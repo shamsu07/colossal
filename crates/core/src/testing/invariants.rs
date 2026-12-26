@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Key, Money, Name, Part, Period, Place, Row,
-    Section, Share, Span, Stage, Task, Wait, WaitOn,
+    Agent, AgentRef, Boundary, BoundaryId, Call, Due, Event, Key, Money, Name, Part, Period, Place,
+    Row, Section, Share, Span, Stage, Task, Wait, WaitOn, limits,
 };
 
 use super::State;
 use super::programs::check_programs;
 use super::requests::check_requests;
+use super::tree::check_tree;
 
 /// Checks the rows against each other.
 pub fn check(state: &State) {
@@ -20,6 +21,7 @@ pub fn check(state: &State) {
         let head = head(&rows);
         check_turn(head, &rows);
         check_counts(head, &rows);
+        check_saved(agent, head, &rows);
         check_lists(head, &rows);
         expect_tasks(agent, head, &rows, &mut tasks);
         for due in leftovers(agent, head, &rows) {
@@ -38,6 +40,7 @@ pub fn check(state: &State) {
     check_addresses(state);
     check_requests(state);
     check_programs(state);
+    check_tree(state);
     for (key, row) in state {
         if let Some(Place::Boundary(owner)) = key.owner() {
             for level in levels(state, owner) {
@@ -58,7 +61,8 @@ pub fn check(state: &State) {
             | Due::Discard(..)
             | Due::Deliver(..)
             | Due::Trim(..)
-            | Due::GiveUp(..)
+            | Due::GiveUp(_)
+            | Due::Clear(..)
             | Due::Erase(_)
             // `requests` checks these.
             | Due::Forget(..)
@@ -175,7 +179,7 @@ fn count(rows: &AgentRows<'_>, belongs: impl Fn(&Part) -> bool) -> u32 {
 }
 
 fn check_turn(head: &Agent, rows: &AgentRows<'_>) {
-    let events = count(rows, |part| matches!(part, Part::Event(_)));
+    let events = count(rows, |part| is_for_open(head, part));
     let drafts = count(rows, |part| {
         matches!(part, Part::ValueDraft(..) | Part::ListDraft(..))
     });
@@ -205,10 +209,45 @@ fn check_turn(head: &Agent, rows: &AgentRows<'_>) {
     }
 }
 
+/// Whether it is an event for the open turn.
+fn is_for_open(head: &Agent, part: &Part) -> bool {
+    let is_open = matches!(head.stage, Stage::Open(_));
+    is_open && matches!(part, Part::Event(turn, _) if *turn == head.turn)
+}
+
+/// The open turn knows without looking what its steps hold and whose messages they took in.
+fn check_saved(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>) {
+    let taken = rows.keys().filter_map(|part| match part {
+        Part::Taken(caller, id) => Some((*caller, *id)),
+        _ => None,
+    });
+    let taken: BTreeSet<_> = taken.collect();
+    let Stage::Open(turn) = head.stage else {
+        assert!(taken.is_empty(), "8: requests of a turn that is over");
+        return;
+    };
+    let mut asked = BTreeSet::new();
+    let mut bytes = 0;
+    for (part, row) in rows {
+        if let (Part::Step(of, _), Row::Step(step)) = (part, row)
+            && *of == head.turn
+        {
+            asked.extend(step.events.iter().filter_map(Event::request));
+            bytes += Key::Agent(agent, (*part).clone()).bytes(row);
+        }
+    }
+    assert_eq!(taken, asked, "8: whose messages the open turn took in");
+    assert_eq!(usize::try_from(turn.requests).unwrap(), taken.len());
+    assert_eq!(turn.saved, bytes, "3: the bytes of the saved steps");
+    assert!(turn.saved <= limits::STEPS_IN_TURN && turn.written <= limits::WRITES_IN_TURN);
+}
+
 fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
-    let events = count(rows, |part| matches!(part, Part::Inbox(_)));
-    if head.stage != Stage::Ended {
-        assert_eq!(head.inbox.events, events, "2: the events of the inbox");
+    let events = count(rows, |part| {
+        matches!(part, Part::Inbox(_) | Part::Late(_) | Part::Event(..)) && !is_for_open(head, part)
+    });
+    assert_eq!(head.inbox.events, events, "2: the events of the inbox");
+    if head.inbox.events > 0 {
         let shares = rows.values().filter_map(|row| match row {
             Row::Share(share) => Some(*share),
             _ => None,
@@ -219,8 +258,12 @@ fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
         });
         assert_eq!(head.inbox.messages, sum.messages, "2: the shares");
         assert_eq!(head.inbox.message_bytes, sum.bytes, "2: the shares' bytes");
-        let helpers = count(rows, |part| matches!(part, Part::Helper(_)));
-        assert_eq!(head.helpers, helpers, "the helpers");
+    }
+    if head.stage != Stage::Ended {
+        let inside = count(rows, |part| {
+            matches!(part, Part::Helper(_) | Part::Boundary(_))
+        });
+        assert_eq!(head.inside, inside, "11: what is inside");
     }
     let open: Vec<_> = waits(rows).collect();
     assert_eq!(usize::try_from(head.waits).unwrap(), open.len(), "2: waits");
@@ -228,6 +271,13 @@ fn check_counts(head: &Agent, rows: &AgentRows<'_>) {
     assert_eq!(head.owed, owed, "6: the room set aside");
     let calls: Vec<_> = calls(rows).collect();
     assert_eq!(usize::try_from(head.calls).unwrap(), calls.len(), "calls");
+    let questions = count(rows, |part| matches!(part, Part::Question(_)));
+    let asked = open.iter().filter(|(_, wait)| wait.on == WaitOn::Person);
+    assert_eq!(
+        usize::try_from(questions).unwrap(),
+        asked.count(),
+        "questions"
+    );
     let requests = count(rows, |part| matches!(part, Part::Request(_)));
     assert_eq!(head.calls, requests, "the requests of the calls");
 }
@@ -266,6 +316,12 @@ fn expect_tasks(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>, tasks: &mut
     for (part, wait) in waits(rows) {
         let Part::Wait(effect) = part else { continue };
         tasks.insert(Task::Wake(wait.deadline, Due::Deadline(agent, *effect)));
+        let has_question = rows.contains_key(&Part::Question(*effect));
+        assert_eq!(
+            wait.on == WaitOn::Person,
+            has_question,
+            "a question for its wait"
+        );
         let has_call = rows.contains_key(&Part::Call(*effect));
         assert_eq!(wait.on == WaitOn::Call, has_call, "a call for its wait");
     }

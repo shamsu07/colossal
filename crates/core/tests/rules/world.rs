@@ -5,10 +5,10 @@ use std::hash::Hash;
 
 use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
 use colossal_core::{
-    Agent, AgentChange, AgentRef, Attempt, BoundaryId, Call, CallName, Caller, Command, Digest,
-    Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Less, Micros, Millis, Money, Part,
-    Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage, Step, StepResult,
-    Task, Terms, Time, find_tool, next_run, tasks,
+    Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Call, CallName, Caller,
+    Command, Digest, Entry, Error, Evidence, GatewayId, HoldCause, Input, Key, Less, Life, Micros,
+    Millis, Money, Part, Record, RecordNumber, Refusal, RequestId, Row, Run, Section, Seed, Stage,
+    Step, StepResult, Task, Terms, Time, find_tool, next_run, tasks,
 };
 
 use crate::moves::Move;
@@ -32,6 +32,8 @@ pub(crate) struct World {
     last: Option<Record>,
     /// The requests that the last record settled.
     pub(crate) settled: Vec<(Caller, RequestId)>,
+    /// Whether the last record told the leader to look through all tasks.
+    pub(crate) look_again: bool,
     history: History,
 }
 
@@ -58,6 +60,7 @@ impl World {
             frozen: BTreeMap::new(),
             last: None,
             settled: Vec::new(),
+            look_again: false,
             history: History::default(),
         }
     }
@@ -67,6 +70,7 @@ impl World {
         hash(&Self {
             records: 0,
             settled: Vec::new(),
+            look_again: false,
             ..self.clone()
         })
     }
@@ -98,6 +102,7 @@ impl World {
         }
         self.last = Some(record);
         self.settled = applied.settled;
+        self.look_again = applied.look_again;
         Ok(())
     }
 
@@ -169,6 +174,10 @@ impl World {
                 self.offer(Record::Tick);
             }
             Move::Resume(agent) => self.offer_change(agent, AgentChange::Resume),
+            Move::Unpause(id) => {
+                let change = BoundaryChange::Resume;
+                self.offer(self.commanded(Command::Boundary { id, change }));
+            }
             Move::Crash
             | Move::Freeze
             | Move::Repeat
@@ -244,6 +253,13 @@ impl World {
     fn flight(&mut self, attempt: Attempt) -> &mut Flight {
         let frozen = self.frozen.get_mut(&attempt);
         frozen.or(self.flights.get_mut(&attempt)).unwrap()
+    }
+
+    /// Whether no boundary around an agent is stopped.
+    pub(crate) fn is_running(&self, agent: AgentRef) -> bool {
+        let levels = levels(&self.state, self.head(agent).boundary);
+        let mut levels = levels.into_iter().map(|level| self.boundary(level).life);
+        levels.all(|life| life == Life::Running)
     }
 
     pub(crate) fn next_due(&self) -> Option<Time> {
@@ -333,6 +349,11 @@ impl World {
     fn check_ledger(&self) {
         let mut charged: BTreeMap<_, Money> = BTreeMap::new();
         for entry in self.provider.ledger.values() {
+            let key = Key::Boundary(entry.boundary, Section::Head);
+            if !self.state.contains_key(&key) {
+                // It was deleted, and its costs count around it.
+                continue;
+            }
             for level in levels(&self.state, entry.boundary) {
                 let sum = charged.entry(level).or_insert(Money::ZERO);
                 *sum = sum.plus(entry.charged);

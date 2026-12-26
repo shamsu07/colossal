@@ -182,8 +182,8 @@ fn tool(address: &str) -> Result<Tool> {
 impl Trial<'_> {
     fn make_agent(&mut self, code: CodeVersion, seed: u64, plan: Plan) {
         let message = json!({"question": format!("question {seed}"), "stream": seed % 2 == 1, "open": plan.open});
-        let id = u128::from(seed) + 1;
-        let agent = self.world.make_agent(id, code, &message.to_string());
+        let name = seed.to_string();
+        let agent = self.world.make_agent(&name, code, &message.to_string());
         let turn = Turn::default();
         let services = Services::new(plan);
         self.agents.insert(agent, Agent { turn, services });

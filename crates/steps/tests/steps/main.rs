@@ -7,9 +7,13 @@ use std::os::unix::fs::MetadataExt;
 use std::{env, fs};
 
 use colossal_core::testing::State;
-use colossal_core::{AgentChange, AgentRef, Command, Digest, Key, Part, Row, Run, StepResult};
+use colossal_core::{
+    AgentChange, AgentRef, Body, Command, Digest, Event, Key, Message, Part, Row, Run, StepResult,
+    helper_id,
+};
 use colossal_node::Ran;
 use colossal_steps::Fault;
+use colossal_steps::testing::HOME;
 use site::Site;
 
 mod site;
@@ -28,7 +32,11 @@ fn main() {
         let _ = colossal_worker::serve();
         return;
     }
-    let tests: [(&str, fn()); 10] = [
+    let tests: [(&str, fn()); 11] = [
+        (
+            "a_step_writes_to_the_helper_that_it_makes",
+            a_step_writes_to_the_helper_that_it_makes,
+        ),
         ("a_step_becomes_a_record", a_step_becomes_a_record),
         (
             "a_program_that_does_not_load_says_why",
@@ -87,6 +95,41 @@ fn a_step_becomes_a_record() {
     site.save(&run, done.ran);
     let value = row(&site.world.state, agent, Part::Value("ran".into()));
     assert_eq!(value, Some(&Row::Bytes(b"true".to_vec())));
+}
+
+fn a_step_writes_to_the_helper_that_it_makes() {
+    let mut site = Site::new();
+    let code = site.add(
+        r#"{"status":"done","effects":[{"make":{"name":"h","message":"go"}},
+            {"send":{"to":"h","message":"and then"}},{"send":{"to":"none","message":0}}]}"#,
+    );
+    let (agent, run) = site.agent(1, code);
+    let ran = site.run(&run).ran;
+    site.save(&run, ran);
+    let state = &site.world.state;
+    let helper = helper_id(state, agent, &"h".into()).unwrap();
+    let texts = state.iter().filter_map(|(key, row)| match (key, row) {
+        (Key::Agent(to, Part::Inbox(_) | Part::Late(_) | Part::Event(..)), Row::Queued(queued)) => {
+            Some((to.id, &queued.event))
+        }
+        _ => None,
+    });
+    let events: Vec<_> = texts.collect();
+    let is_text = |event: &Event, right: &[u8]| {
+        matches!(
+            event,
+            Event::Message(Message { body: Body::Text(text), .. }) if text == right
+        )
+    };
+    let to_helper = events.iter().filter(|(to, _)| *to == helper);
+    let to_helper: Vec<_> = to_helper.map(|(_, event)| *event).collect();
+    let [first, second] = to_helper[..] else {
+        panic!("{events:?}");
+    };
+    assert!(is_text(first, br#""go""#) && is_text(second, br#""and then""#));
+    let returned =
+        |(to, event): &(_, &Event)| *to == agent.id && matches!(event, Event::Returned { .. });
+    assert_eq!(events.iter().filter(|event| returned(event)).count(), 1);
 }
 
 fn a_program_that_does_not_load_says_why() {
@@ -213,8 +256,13 @@ fn a_program_reads_the_state_as_the_turn_found_it() {
             .command(Command::Agent { agent, change })
             .unwrap();
         let text = b"1".to_vec();
-        let to = agent.id;
-        site.world.command(Command::Message { to, text }).unwrap();
+        let message = Command::Message {
+            boundary: HOME,
+            name: "1".into(),
+            text,
+            otherwise_make: None,
+        };
+        site.world.command(message).unwrap();
         let run = site.world.next_run(agent).unwrap();
         let done = site.run(&run);
         assert_eq!(done.log.lines, [answer]);

@@ -1,21 +1,14 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
 use colossal_core::{
-    AgentChange, AgentId, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis,
-    Name, NewAgent, Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult,
-    Time, items, limits, value,
+    AgentChange, Body, Breach, Effect, Event, Held, HoldCause, Limits, Micros, Millis, Name,
+    Outcome, Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, Time, items,
+    limits, value,
 };
 
-use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set};
-use crate::scripts::{CODE, HOME, call, done};
+use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer};
+use crate::scripts::{CODE, HOME, call, done, helper, name};
 use crate::world::World;
-
-fn timer(world: &World, tag: &str, minutes: u64) -> Effect {
-    Effect::Timer {
-        tag: tag.into(),
-        at: Time(world.time.0 + minutes * 60_000),
-    }
-}
 
 /// An open turn whose first step wrote and called.
 fn open_turn() -> World {
@@ -56,10 +49,12 @@ fn each_step_sees_the_writes_before_it_and_nobody_else_does_until_the_turn_is_do
     );
 
     world.passes(Millis(60_000));
-    let input = world.input(1);
-    assert_eq!(input.values.first, [(Name::from("a"), b"2".to_vec())]);
-    assert_eq!(input.lists.first, [(Name::from("talk"), 1)]);
+    assert_eq!(world.input(1).start, None, "the code knows its own writes");
     world.finishes(1, vec![]);
+    let world = world.with_message(1, "next");
+    let start = world.input(1).start.unwrap();
+    assert_eq!(start.values.first, [(Name::from("a"), b"2".to_vec())]);
+    assert_eq!(start.lists.first, [(Name::from("talk"), 1)]);
     let first = StepNumber(1);
     let saved = value(&world.state, agent, &"a".into(), first).unwrap();
     assert_eq!(saved, Some(b"2".to_vec()));
@@ -82,9 +77,9 @@ fn a_failed_turn_leaves_the_state_and_keeps_what_it_did() {
     assert_eq!(failure.events.len(), 1);
     assert_eq!(world.count(|part| matches!(part, Part::Step(..))), 1);
     let mut world = world.with_message(1, "third");
-    let input = world.input(1);
-    assert_eq!(input.values.first, [(Name::from("a"), b"0".to_vec())]);
-    assert_eq!(input.lists.first, [(Name::from("talk"), 1)]);
+    let start = world.input(1).start.unwrap();
+    assert_eq!(start.values.first, [(Name::from("a"), b"0".to_vec())]);
+    assert_eq!(start.lists.first, [(Name::from("talk"), 1)]);
     world.finishes(1, vec![]);
 
     world.passes(limits::HISTORY);
@@ -173,9 +168,9 @@ fn the_code_is_shown_the_waits_of_earlier_turns_as_they_were_when_the_turn_began
     let seed = first.given.seed;
     let run = colossal_core::next_run(&world.state, agent, world.time, seed);
     let run = run.unwrap().unwrap();
-    assert_eq!(first.waits.len(), 1);
+    assert_eq!(first.given.waits.len(), 1);
     assert_eq!(run.past[0].0, first);
-    assert_eq!(run.next.waits, first.waits);
+    assert_eq!(run.next.given.waits, []);
 }
 
 #[test]
@@ -341,30 +336,21 @@ fn a_turn_that_takes_too_long_to_run_again_fails() {
 #[test]
 fn an_agent_ends_itself_and_its_helpers_but_nobody_else() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
-    let end = |id| Effect::End { id: AgentId(id) };
-    let (first, second) = (world.agent(1), world.agent(2));
+    let end = |id| Effect::EndHelper { name: name(id) };
+    let second = world.agent(2);
     world.finishes(1, vec![end(2), end(3)]);
     world.passes(Millis(0));
-    assert_eq!(world.living(), [first, second]);
+    assert_eq!(world.living().len(), 2);
     let mut world = world.with_message(1, "go");
-    world.finishes(1, vec![end(1)]);
+    world.finishes(1, vec![Effect::End]);
     world.passes(Millis(0));
     assert_eq!(world.living(), [second]);
-}
-
-fn helper() -> NewAgent {
-    NewAgent {
-        id: AgentId(2),
-        boundary: HOME,
-        code: CODE,
-        text: b"help".to_vec(),
-    }
 }
 
 #[test]
 fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
     let mut world = one_agent(Limits::NONE);
-    world.finishes(1, vec![Effect::Make(helper())]);
+    world.finishes(1, vec![helper(2)]);
     let soon = timer(&world, "soon", 1);
     world.opens(2, vec![soon]);
     let agent = world.agent(1);
@@ -376,7 +362,7 @@ fn what_was_due_for_a_helper_goes_when_it_ends_in_the_same_tick() {
 #[test]
 fn a_helper_ends_with_its_maker_who_hears_of_its_failures() {
     let mut world = one_agent(Limits::NONE);
-    world.finishes(1, vec![Effect::Make(helper())]);
+    world.finishes(1, vec![helper(2)]);
     world.does(2, StepResult::Failed("can't".to_owned()));
     assert!(
         matches!(&world.input(1).events[..], [Event::Message(message)]

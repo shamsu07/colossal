@@ -15,15 +15,7 @@ use crate::limits;
 use crate::rows::{ROW, Rows, read, read_known, walk_agent};
 use crate::state;
 use crate::task::{Due, Task};
-
-/// Where an event waits.
-#[derive(Clone, Copy)]
-enum Queue {
-    /// For the next step of the open turn.
-    Turn,
-    /// For the next turn.
-    Inbox,
-}
+use crate::walls::wall_between;
 
 impl Changes<'_> {
     /// Gives `agent` an event that `turn` asked for. If that turn is over, a later one gets it.
@@ -34,31 +26,23 @@ impl Changes<'_> {
         queued: Queued,
     ) -> io::Result<()> {
         let head = state::agent(self, agent)?;
-        let is_open = matches!(head.stage, Stage::Open(_)) && head.turn == turn;
-        self.queue(
-            agent,
-            if is_open { Queue::Turn } else { Queue::Inbox },
-            queued,
-        )
+        if head.turn == turn && matches!(head.stage, Stage::Open(_)) {
+            self.queue(agent, |number| Part::Event(turn, number), queued)?;
+            return self.update_turn(agent, |turn| turn.events += 1);
+        }
+        self.queue(agent, Part::Late, queued)?;
+        self.update_agent(agent, |agent| agent.inbox.events += 1)
     }
 
-    fn queue(&mut self, agent: AgentRef, queue: Queue, queued: Queued) -> io::Result<()> {
+    fn queue(
+        &mut self,
+        agent: AgentRef,
+        part: impl FnOnce(u64) -> Part,
+        queued: Queued,
+    ) -> io::Result<()> {
         let number = state::agent(self, agent)?.next_number;
-        let part = match queue {
-            Queue::Turn => Part::Event(number),
-            Queue::Inbox => Part::Inbox(number),
-        };
-        self.write(Key::Agent(agent, part), queued)?;
-        self.update_agent(agent, |agent| {
-            agent.next_number += 1;
-            match (&mut agent.stage, queue) {
-                (Stage::Open(turn), Queue::Turn) => turn.events += 1,
-                (Stage::Open(_), Queue::Inbox)
-                | (Stage::Idle | Stage::Ended, Queue::Turn | Queue::Inbox) => {
-                    agent.inbox.events += 1;
-                }
-            }
-        })
+        self.write(Key::Agent(agent, part(number)), queued)?;
+        self.update_agent(agent, |agent| agent.next_number += 1)
     }
 
     /// Gives a living agent a message, or returns the level that has no room for it.
@@ -92,11 +76,12 @@ impl Changes<'_> {
         }
         self.write(key, share)?;
         self.update_agent(to, |agent| {
+            agent.inbox.events += 1;
             agent.inbox.messages += 1;
             agent.inbox.message_bytes += bytes;
         })?;
         let event = Event::Message(message);
-        self.queue(to, Queue::Inbox, Queued { chain, event })?;
+        self.queue(to, Part::Inbox, Queued { chain, event })?;
         Ok(None)
     }
 
@@ -104,10 +89,10 @@ impl Changes<'_> {
     pub(super) fn leave_inbox(
         &mut self,
         agent: AgentRef,
-        number: u64,
+        part: &Part,
         event: &Event,
     ) -> io::Result<()> {
-        self.delete(&Key::Agent(agent, Part::Inbox(number)))?;
+        self.delete(&Key::Agent(agent, part.clone()))?;
         self.update_agent(agent, |agent| agent.inbox.events -= 1)?;
         let Event::Message(message) = event else {
             return Ok(());
@@ -131,26 +116,12 @@ impl Changes<'_> {
     /// Gives the open turn, which waits for a message, the first one in the inbox if there is one.
     pub(super) fn receive_from_inbox(&mut self, wait: CallName) -> io::Result<()> {
         let agent = wait.agent;
-        if state::agent(self, agent)?.inbox.messages == 0 {
-            return Ok(());
-        }
-        let inbox = Part::Inbox(0)..Part::Event(0);
-        let first = walk_agent(self, agent.rows(inbox), |part| {
-            if let Part::Inbox(number) = part {
-                Some(number)
-            } else {
-                None
-            }
-        })
-        .find(|row: &io::Result<(u64, Queued)>| match row {
-            Ok((_, queued)) => matches!(queued.event, Event::Message(_)),
-            Err(_) => true,
-        })
-        .transpose()?;
-        let Some((number, queued)) = first else {
+        let messages = Part::Inbox(0)..Part::Late(0);
+        let first = walk_agent(self, agent.rows(messages), Some).next();
+        let Some((part, queued)): Option<(_, Queued)> = first.transpose()? else {
             return Ok(());
         };
-        self.leave_inbox(agent, number, &queued.event)?;
+        self.leave_inbox(agent, &part, &queued.event)?;
         if let Event::Message(message) = queued.event {
             self.receive(wait, queued.chain, message)?;
         }
@@ -175,8 +146,11 @@ impl Changes<'_> {
 
     /// Tries the messages from one agent to another again.
     pub(super) fn deliver(&mut self, from: AgentRef, to: AgentRef) -> io::Result<()> {
-        for (number, mail) in self.outgoing(from, to, limits::ROWS_AT_ONCE)? {
-            if !self.hand_over(from, to, mail)? {
+        for _ in 0..limits::ROWS_AT_ONCE {
+            let Some((number, mail)) = self.outgoing(from, to, 1)?.pop() else {
+                return Ok(());
+            };
+            if self.effort >= limits::BYTES_AT_ONCE || !self.hand_over(from, to, mail)? {
                 break;
             }
             self.delete(&Key::Agent(from, Part::Outgoing(to, number)))?;
@@ -192,10 +166,10 @@ impl Changes<'_> {
         self.write(Key::Task(Task::Wake(time, Due::Deliver(from, to))), ())
     }
 
-    /// Whether the message is off its sender's hands: it arrived, or it came back because its
-    /// receiver ended.
+    /// Whether the message is off its sender's hands: it arrived, or it came back. That tells the same
+    /// whether nobody lives there or a wall is in the way.
     fn hand_over(&mut self, from: AgentRef, to: AgentRef, mail: Outgoing) -> io::Result<bool> {
-        if state::find_living(self, to)?.is_some() {
+        if state::find_living(self, to)?.is_some() && wall_between(self, from, to)?.is_none() {
             let message = Message {
                 from: Origin::Agent(from),
                 body: mail.body,
