@@ -350,3 +350,25 @@ fn find_door(
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use colossal_core::Lock;
+    use colossal_door::Code;
+
+    use super::super::visitor::Stop;
+    use super::*;
+
+    #[test]
+    fn a_door_can_not_name_places_by_their_numbers() {
+        let boundary = Caller::FIRST.home;
+        let door = colossal_core::Door::Among;
+        let lock = Lock::Open;
+        let wrong = change_of(boundary, BoundaryChange::Lock { door, lock });
+        let Err(Stop::Problem(problem)) = wrong else {
+            panic!("{wrong:?}");
+        };
+        assert_eq!(problem.code, Code::BadRequest);
+        assert!(change_of(boundary, BoundaryChange::Pause).is_ok());
+    }
+}

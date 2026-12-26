@@ -253,7 +253,8 @@ The [release workflow](.github/workflows/release.yml) runs it.
 ## Workflow
 
 Building needs the toolchain that `rust-toolchain.toml` pins, a C/C++ toolchain and `protoc`.
-The authentication tests use the `openssl` command to generate disposable certificates.
+The authentication tests use the `openssl` command to generate disposable certificates, and the tests of
+`crates/door` also use `curl` with HTTP/2.
 Run these checks before pushing.
 
 ```sh

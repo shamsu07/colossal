@@ -12,6 +12,8 @@ mod messages;
 mod people;
 mod problems;
 mod script;
+mod strangers;
+mod tls;
 mod town;
 mod walls;
 mod world;

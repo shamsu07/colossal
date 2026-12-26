@@ -135,3 +135,85 @@ impl fmt::Debug for Door {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use colossal_core::{Caller, Digest};
+
+    use crate::ask::{Question, What};
+    use crate::key::Signature;
+    use crate::name::Path;
+
+    use super::*;
+
+    fn ask(number: u64) -> Report {
+        let ask = Ask {
+            signature: Signature {
+                caller: Caller::FIRST,
+                hash: Digest([1; 32]),
+            },
+            place: Path::default(),
+            what: What::Question(Question::Me),
+        };
+        Report::Ask(number, Box::new(ask))
+    }
+
+    /// The numbers of what a node hears of a door that says this, until it hears no more of it.
+    fn hear(said: &[u8]) -> Vec<u64> {
+        let (mut door, node) = UnixStream::pair().unwrap();
+        let (heard, all) = channel();
+        let listener = thread::spawn(move || listen(node, move |it| heard.send(it).unwrap()));
+        door.write_all(said).unwrap();
+        drop(door);
+        listener.join().unwrap();
+        let mut all: Vec<Heard> = all.iter().collect();
+        assert_eq!(all.pop(), Some(Heard::Ended));
+        let numbers = all.into_iter().map(|heard| match heard {
+            Heard::Ready => 0,
+            Heard::Ask(number, _) | Heard::Leave(number) => number,
+            Heard::Ended => panic!("it ends once"),
+        });
+        numbers.collect()
+    }
+
+    fn frames(reports: &[Report]) -> Vec<u8> {
+        let frames = reports.iter().map(|report| wire::encode(report).unwrap());
+        frames.collect::<Vec<_>>().concat()
+    }
+
+    #[test]
+    fn a_door_that_says_what_ours_never_would_is_heard_no_more() {
+        let good = [Report::Ready, ask(1), ask(3), Report::Leave(1)];
+        assert_eq!(hear(&frames(&good)), [0, 1, 3, 1]);
+        // One that isn't ready, one that is ready twice, a number used twice, and one never used.
+        for (wrong, before) in [
+            (vec![ask(1), ask(2)], vec![]),
+            (vec![Report::Ready, Report::Ready, ask(1)], vec![0]),
+            (vec![Report::Ready, ask(2), ask(2), ask(3)], vec![0, 2]),
+            (vec![Report::Ready, ask(2), ask(1), ask(3)], vec![0, 2]),
+            (vec![Report::Ready, Report::Leave(1), ask(1)], vec![0]),
+        ] {
+            assert_eq!(hear(&frames(&wrong)), before);
+        }
+    }
+
+    #[test]
+    fn a_door_that_says_nonsense_is_heard_no_more() {
+        let ready = frames(&[Report::Ready]);
+        let rest = frames(&[ask(1)]);
+        for nonsense in [
+            &u32::MAX.to_le_bytes()[..],
+            &[3, 0, 0, 0, 255, 255, 255],
+            &[0, 0, 0, 0],
+            &rest[..rest.len() - 1],
+        ] {
+            assert_eq!(
+                hear(&[&ready, nonsense, &rest].concat()),
+                [0],
+                "{nonsense:?}"
+            );
+        }
+    }
+}
