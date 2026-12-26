@@ -65,7 +65,7 @@ impl People {
         let passed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let made = Time(passed.as_millis().try_into().unwrap());
         let request = Request {
-            caller: Caller(1),
+            caller: Caller::FIRST,
             id: RequestId {
                 made,
                 nonce: self.last,
