@@ -10,6 +10,10 @@ use super::machines::Machines;
 use super::people::{People, ask_one};
 use super::wire::{Outcome, Wish};
 
+/// Two machines that are there go on after an election, which takes one to two seconds. This leaves
+/// room for another one and for a busy computer.
+const STILL: Duration = Duration::from_secs(10);
+
 /// A variable for a run that is longer or other than usual.
 fn setting(name: &str, usual: u64) -> u64 {
     env::var(name).map_or(usual, |value| value.parse().unwrap())
@@ -55,20 +59,24 @@ fn nothing_is_lost_or_done_twice_when_machines_die_and_freeze() {
                 } else {
                     machines.kill(id);
                 }
+                people.has_happened();
                 next_repair[usize::from(id) - 1] = Some(now + people.time_between(10, 5_000));
             }
         }
         for (id, repair) in (1..).zip(&mut next_repair) {
             if repair.take_if(|at| now >= *at).is_some() {
                 repair_one(&mut machines, id);
+                people.has_happened();
             }
         }
     }
     for id in machines.all() {
         repair_one(&mut machines, id);
     }
+    people.has_happened();
     people.wait(&mut machines);
     println!("{faults} faults, at most {:?} still", people.longest_wait);
+    assert!(people.longest_wait < STILL);
     people.check_boundaries(&mut machines);
 }
 
@@ -86,15 +94,16 @@ fn another_machine_leads_soon_after_the_leader_dies() {
     let mut people = People::new(&mut machines, 1);
     // One of them leads at first, and whoever follows it may be killed next.
     for id in machines.all() {
-        people.start_watch();
+        people.longest_wait = Duration::ZERO;
         machines.kill(id);
+        people.has_happened();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             people.make_boundaries(&mut machines, 20);
             people.go_on(&mut machines, Duration::from_millis(1));
         }
         println!("without machine {id}: {:?}", people.longest_wait);
-        assert!(people.longest_wait < Duration::from_secs(10));
+        assert!(people.longest_wait < STILL);
         machines.begin(id);
         people.wait(&mut machines);
     }

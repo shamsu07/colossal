@@ -24,9 +24,10 @@ pub(crate) struct People {
     /// The boundaries that they made, each named by the number of its request.
     boundaries: u64,
     random: ChaCha20Rng,
-    /// The longest time without a word of acceptance, and when the last one came.
+    /// The longest time in which nothing was accepted, although nothing happened to the machines.
     pub(crate) longest_wait: Duration,
-    last_word: Instant,
+    /// When something was accepted or happened to a machine last.
+    last_event: Instant,
 }
 
 struct Open {
@@ -45,17 +46,17 @@ impl People {
             boundaries: 0,
             random: ChaCha20Rng::seed_from_u64(seed),
             longest_wait: Duration::ZERO,
-            last_word: Instant::now(),
+            last_event: Instant::now(),
         };
         people.ask(machines, begin());
         people.wait(machines);
-        people.start_watch();
+        people.longest_wait = Duration::ZERO;
         people
     }
 
-    pub(crate) fn start_watch(&mut self) {
-        self.longest_wait = Duration::ZERO;
-        self.last_word = Instant::now();
+    /// Something has just happened to a machine, so that they may have to wait anew.
+    pub(crate) fn has_happened(&mut self) {
+        self.last_event = Instant::now();
     }
 
     /// Asks a random machine for this. Returns the number of the request.
@@ -140,9 +141,9 @@ impl People {
         match outcome {
             Outcome::Accepted(record) => {
                 let now = Instant::now();
-                let wait = now.duration_since(self.last_word);
+                let wait = now.duration_since(self.last_event);
                 self.longest_wait = self.longest_wait.max(wait);
-                self.last_word = now;
+                self.last_event = now;
                 self.open.remove(&number);
                 let earlier = self.accepted.insert(number, record);
                 assert!(
@@ -196,14 +197,15 @@ impl People {
 pub(crate) fn ask_one(machines: &mut Machines, id: u16, wish: impl Fn() -> Wish) -> Outcome {
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
+        let number = machines.next_question();
         let order = Order {
-            number: 0,
+            number,
             wish: wish(),
         };
         machines.tell(id, &order);
-        while let Some((from, report)) = machines.hear(AGAIN) {
-            // Others may still answer what was asked twice.
-            if (from, report.number) == (id, 0) {
+        while let Some((_, report)) = machines.hear(AGAIN) {
+            // The others are to questions that were asked again before the answer came.
+            if report.number == number {
                 if report.outcome != Outcome::AskAgain {
                     return report.outcome;
                 }

@@ -26,6 +26,7 @@ pub(crate) struct Machines {
     reports: Receiver<(u16, Report)>,
     /// For the threads that listen to the machines.
     sender: Sender<(u16, Report)>,
+    questions: u64,
 }
 
 struct Running {
@@ -57,6 +58,7 @@ impl Machines {
             running: BTreeMap::new(),
             reports,
             sender,
+            questions: 0,
         };
         for id in machines.all() {
             fs::create_dir(machine::data(machines.root.path(), id)).unwrap();
@@ -151,6 +153,12 @@ impl Machines {
     pub(crate) fn awake(&self) -> Vec<u16> {
         let awake = self.running.iter().filter(|(_, it)| !it.is_frozen);
         awake.map(|(id, _)| *id).collect()
+    }
+
+    /// A number for an order that no request has.
+    pub(crate) fn next_question(&mut self) -> u64 {
+        self.questions += 1;
+        u64::MAX - self.questions
     }
 
     /// A machine that has died doesn't hear it.
