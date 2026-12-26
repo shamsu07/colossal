@@ -107,6 +107,8 @@ fn another_machine_leads_soon_after_the_leader_dies() {
         assert!(people.longest_wait < STILL);
         machines.begin(id);
         people.wait(&mut machines);
+        // The next election shouldn't have to wait until this one has caught up.
+        ask_one(&mut machines, id, || Wish::HashProgram(0));
     }
     people.check_boundaries(&mut machines);
 }
