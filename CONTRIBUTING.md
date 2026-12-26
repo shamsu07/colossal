@@ -245,7 +245,7 @@ cargo clippy --package colossal-worker --bins -- -D warnings
 cargo test
 ```
 
-If you change `engine/`, `crates/worker` or `crates/loader`, also build the engine and run the agents in it.
+If you change `engine/`, `crates/worker`, `crates/loader` or `crates/steps`, also build the engine and run the agents in it.
 The build needs Node.js 24. [Its README](engine/README.md) says what each step makes.
 
 ```sh
