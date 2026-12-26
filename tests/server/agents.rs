@@ -135,7 +135,8 @@ fn heard(machines: &mut Machines, told: &Told) -> Vec<Vec<String>> {
                 break lists;
             }
             assert!(start.elapsed() < PATIENCE, "{missing} messages are missing");
-            thread::sleep(Duration::from_millis(50));
+            // Whoever asks more often keeps a machine awake that may have fallen asleep.
+            thread::sleep(Duration::from_millis(500));
         };
         assert_eq!(*heard.get_or_insert_with(|| lists.clone()), lists);
     }
@@ -184,11 +185,11 @@ fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     put_program(&mut machines, &mut people, COUNTS);
     let mut told = Told::new();
     let start = Instant::now();
-    for _ in 0..200 {
+    for _ in 0..300 {
         tell(&mut machines, &mut people, &mut told, 0);
     }
     check_counts(&mut machines, &told);
-    // If each turn waited for a tick, it would take 20 seconds.
+    // If each turn waited for a tick, it would take 30 seconds.
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
