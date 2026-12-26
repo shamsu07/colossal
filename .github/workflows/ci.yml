@@ -101,6 +101,8 @@ jobs:
       - name: Run JavaScript in locked workers
         run: |
           cargo test --release --locked --package colossal-worker --test pool javascript:: -- --ignored
+          cargo test --release --locked --package colossal --lib server::engine -- --ignored
+          cargo test --release --locked --package colossal --test server javascript
 
   simulation:
     runs-on: ubuntu-latest

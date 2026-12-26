@@ -5,7 +5,7 @@ use std::fmt;
 use std::mem;
 use std::path::Path;
 
-use colossal_core::{Attempt, Evidence, GatewayId, Rows, Seed, Time};
+use colossal_core::{Attempt, Evidence, GatewayId, Refusal, Rows, Seed, Time};
 use colossal_store::{Memory, Store};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng as _, SeedableRng as _};
@@ -16,7 +16,7 @@ use crate::chore::{Chore, Done, Kind};
 use crate::claimed::Claimed;
 use crate::copies::Coming;
 use crate::ids::{Asker, NodeId};
-use crate::lead::Lead;
+use crate::lead::{Lead, encode};
 use crate::log::{Log, Opened};
 use crate::message::{Message, Reply, Word};
 use crate::state::State;
@@ -31,6 +31,10 @@ mod tests;
 
 /// How many ticks pass before a machine asks or says again what may have been lost on the way.
 const REPEAT: u64 = 10;
+
+/// The bytes of a record from outside. Nothing that the core accepts is larger, and what fits into no
+/// message would stop the log for good.
+const MOST_FROM_OUTSIDE: usize = 32 << 20;
 
 /// What a node has to know at its start.
 #[derive(Clone, Debug)]
@@ -357,7 +361,11 @@ impl Node {
             None => Reply::AskAgain,
             Some(lead) if submission.is_new_work() && (lead.is_busy() || !has_room) => Reply::Busy,
             Some(lead) => {
-                return lead.propose(&submission.into_record(), self.now, Some(who));
+                let record = encode(&submission.into_record(), self.now);
+                if record.len() <= MOST_FROM_OUTSIDE {
+                    return lead.propose(record, Some(who));
+                }
+                Reply::Refused(Refusal::TooLarge)
             }
         };
         self.reply(who, reply);

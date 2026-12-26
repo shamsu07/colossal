@@ -8,7 +8,7 @@ use colossal_core::Refusal;
 use super::Node;
 use crate::Result;
 use crate::action::{Action, Answer};
-use crate::lead::Lead;
+use crate::lead::{Lead, encode};
 use crate::message::Reply;
 use crate::state::Applied;
 use crate::work::Work;
@@ -108,7 +108,7 @@ impl Node {
             work.look_at_time(self.state.rows(), self.now)?;
             self.actions.extend(work.take_actions());
             for record in work.take_records() {
-                lead.propose(&record, self.now, None);
+                lead.propose(encode(&record, self.now), None);
             }
         }
         let replica = &mut self.log.replica;

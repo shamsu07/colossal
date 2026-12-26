@@ -4,12 +4,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{io, mem};
 
-use colossal_core::{BoundaryId, Digest, Micros};
+use colossal_core::{BoundaryId, Micros};
 use colossal_loader::Code;
 use rustix::event::PollFd;
 
 use super::process::{Connection, Process};
-use super::{Crash, End, Job, Purpose, Task};
+use super::{Crash, End, Job, Purpose, Start, Task};
 use crate::outcome::Ran;
 use crate::wire::{self, Awaited, LOG_ROOM, MAX_REQUEST, Reply, log_cost};
 
@@ -26,10 +26,10 @@ const TICK: Duration = Duration::from_millis(1);
 type Read<'a> = &'a mut dyn FnMut(&Purpose, &str) -> Option<String>;
 
 /// Whom a worker belongs to. It never works for anybody else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Owner {
     boundary: BoundaryId,
-    start: Digest,
+    start: Start,
     memory: u64,
 }
 
@@ -79,7 +79,7 @@ impl Owner {
     pub(super) fn of(job: &Job) -> Self {
         Self {
             boundary: job.boundary,
-            start: job.start.hash,
+            start: job.start.clone(),
             memory: job.limits.memory,
         }
     }
@@ -202,8 +202,8 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn is_idle_for(&self, owner: Owner) -> bool {
-        self.owner == owner && matches!(self.stage, Stage::Idle { .. })
+    pub(super) fn is_idle_for(&self, owner: &Owner) -> bool {
+        self.owner == *owner && matches!(self.stage, Stage::Idle { .. })
     }
 
     pub(super) fn idle_since(&self) -> Option<Instant> {

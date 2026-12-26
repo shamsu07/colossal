@@ -1,0 +1,289 @@
+//! The connections to the other machines. A machine speaks only on those that it began, and hears
+//! only on those that it let in. Whatever can't be sent now is lost, which the nodes expect.
+
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use colossal_node::{Message, NodeId};
+use rustix::event::{PollFd, PollFlags};
+
+use super::Result;
+use super::connection::{Connection, dial, prepare};
+use super::keys::Keys;
+
+/// How long to wait before another try to reach a machine.
+const AGAIN: Duration = Duration::from_secs(1);
+/// A machine that says nothing for so long may be gone. One that lost its power closes no
+/// connection, and when it is back, TCP can take a minute to notice.
+const SILENCE: Duration = Duration::from_secs(5);
+/// Connections whose other end hasn't proved yet who it is.
+const MOST_STRANGERS: usize = 64;
+/// Connections from one machine. More than two are left from before it started again.
+const MOST_FROM_ONE: usize = 4;
+
+pub(super) struct Links {
+    keys: Keys,
+    /// Of all machines, this one too.
+    addresses: BTreeMap<NodeId, SocketAddr>,
+    listener: TcpListener,
+    /// Whether someone may wait to be let in.
+    is_called: bool,
+    /// Nobody can be let in before then, for lack of open files.
+    closed_until: Instant,
+    /// Those that were let in, the latest last.
+    from: Vec<Link>,
+    to: BTreeMap<(NodeId, Lane), Link>,
+    /// When each was last begun.
+    begun: BTreeMap<(NodeId, Lane), Instant>,
+    /// When each machine last said something.
+    heard: BTreeMap<NodeId, Instant>,
+    /// Why each machine can't be reached, as far as it was reported.
+    troubles: BTreeMap<NodeId, String>,
+}
+
+/// Copies have a connection of their own, so that what else there is to say never waits behind them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Lane {
+    Talk,
+    Copies,
+}
+
+struct Link {
+    connection: Connection,
+    /// Whether there may be something to read.
+    is_ready: bool,
+}
+
+impl Links {
+    /// Listens at the address of machine `id`.
+    pub(super) fn open(
+        id: NodeId,
+        addresses: BTreeMap<NodeId, SocketAddr>,
+        keys: &Path,
+    ) -> Result<Self> {
+        let keys = Keys::open(keys, id, &addresses.keys().copied().collect())?;
+        let listener = TcpListener::bind(addresses[&id])?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            keys,
+            addresses,
+            listener,
+            is_called: false,
+            closed_until: Instant::now(),
+            from: Vec::new(),
+            to: BTreeMap::new(),
+            begun: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            troubles: BTreeMap::new(),
+        })
+    }
+
+    /// What to wait for. [`woken`](Self::woken) wants to hear of each of them in the same order.
+    pub(super) fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
+        let links = self.from.iter().chain(self.to.values());
+        let links = links.map(|link| {
+            let connection = &link.connection;
+            PollFd::new(connection.stream(), connection.interest())
+        });
+        let calls = if self.is_open() {
+            PollFlags::IN
+        } else {
+            PollFlags::empty()
+        };
+        [PollFd::new(&self.listener, calls)]
+            .into_iter()
+            .chain(links)
+    }
+
+    /// Whether anyone is let in now.
+    fn is_open(&self) -> bool {
+        let strangers = self.from.iter().filter(|link| link.is_stranger());
+        strangers.count() < MOST_STRANGERS && Instant::now() >= self.closed_until
+    }
+
+    pub(super) fn woken(&mut self, ready: impl IntoIterator<Item = bool>) {
+        let links = self.from.iter_mut().chain(self.to.values_mut());
+        let links = links.map(|link| &mut link.is_ready);
+        for (is_ready, now) in [&mut self.is_called].into_iter().chain(links).zip(ready) {
+            *is_ready = now;
+        }
+    }
+
+    /// What the other machines have said.
+    pub(super) fn receive(&mut self, now: Instant) -> Vec<(NodeId, Message)> {
+        if self.is_called {
+            self.let_in();
+        }
+        let mut heard = Vec::new();
+        self.from.retain_mut(|link| {
+            let Ok(messages) = link.receive(&self.keys, now) else {
+                return false;
+            };
+            if let Some(machine) = link.connection.machine() {
+                heard.extend(messages.into_iter().map(|message| (machine, message)));
+            }
+            true
+        });
+        for (machine, _) in &heard {
+            self.heard.insert(*machine, now);
+        }
+        self.end_old_ones();
+        self.watch_own(now);
+        heard
+    }
+
+    fn let_in(&mut self) {
+        while self.is_open() {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let link =
+                        prepare(&stream).and_then(|()| Ok(Link::new(stream, self.keys.accept()?)));
+                    // Whoever is gone already is no reason to keep others out.
+                    self.from.extend(link);
+                }
+                Err(error) => match error.kind() {
+                    ErrorKind::WouldBlock => break,
+                    ErrorKind::Interrupted | ErrorKind::ConnectionAborted => {}
+                    _ => self.closed_until = Instant::now() + AGAIN,
+                },
+            }
+        }
+    }
+
+    /// Ends the oldest connections of a machine that has too many.
+    fn end_old_ones(&mut self) {
+        let mut counts: BTreeMap<NodeId, usize> = BTreeMap::new();
+        for machine in self.from.iter().filter_map(|it| it.connection.machine()) {
+            *counts.entry(machine).or_default() += 1;
+        }
+        self.from.retain(|link| {
+            let machine = link.connection.machine();
+            let count = machine.and_then(|machine| counts.get_mut(&machine));
+            let Some(count) = count.filter(|count| **count > MOST_FROM_ONE) else {
+                return true;
+            };
+            *count -= 1;
+            false
+        });
+    }
+
+    /// Goes on with the connections that this machine began, and gives up those that are of no use.
+    fn watch_own(&mut self, now: Instant) {
+        let broken = self.to.extract_if(.., |key, link| {
+            let (machine, _) = *key;
+            let last = self.begun.get(key).max(self.heard.get(&machine));
+            let outcome = if last.is_none_or(|last| now.duration_since(*last) >= SILENCE) {
+                Err(ErrorKind::TimedOut.into())
+            } else {
+                link.go_on(&self.keys, now, machine)
+            };
+            if !link.is_stranger() {
+                self.troubles.remove(&machine);
+            }
+            report(&mut self.troubles, machine, outcome)
+        });
+        broken.for_each(drop);
+    }
+
+    /// Sends a message soon, or loses it.
+    pub(super) fn tell(&mut self, to: NodeId, message: &Message) {
+        let lane = if message.is_bulk() {
+            Lane::Copies
+        } else {
+            Lane::Talk
+        };
+        self.begin((to, lane));
+        if let Some(link) = self.to.get_mut(&(to, lane)) {
+            link.connection.send(message);
+        }
+    }
+
+    /// Begins a connection if there is none, unless the last try was a moment ago.
+    fn begin(&mut self, (to, lane): (NodeId, Lane)) {
+        let is_too_soon = |at: &Instant| at.elapsed() < AGAIN;
+        if self.to.contains_key(&(to, lane)) || self.begun.get(&(to, lane)).is_some_and(is_too_soon)
+        {
+            return;
+        }
+        let Some(address) = self.addresses.get(&to) else {
+            return;
+        };
+        self.begun.insert((to, lane), Instant::now());
+        let link = dial(address).and_then(|stream| Ok(Link::new(stream, self.keys.connect(to)?)));
+        match link {
+            Ok(link) => {
+                self.to.insert((to, lane), link);
+            }
+            Err(error) => {
+                report(&mut self.troubles, to, Err(error));
+            }
+        }
+    }
+
+    /// Writes what the network takes now.
+    pub(super) fn flush(&mut self) {
+        self.from.retain_mut(|link| link.connection.flush().is_ok());
+        let broken = self.to.extract_if(.., |(machine, _), link| {
+            report(&mut self.troubles, *machine, link.connection.flush())
+        });
+        broken.for_each(drop);
+    }
+}
+
+impl Link {
+    fn new(stream: TcpStream, session: rustls::Connection) -> Self {
+        Self {
+            connection: Connection::new(stream, session),
+            is_ready: true,
+        }
+    }
+
+    fn is_stranger(&self) -> bool {
+        self.connection.machine().is_none()
+    }
+
+    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Vec<Message>> {
+        if self.connection.is_late(now) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        if !std::mem::take(&mut self.is_ready) {
+            return Ok(Vec::new());
+        }
+        self.connection.receive(keys)
+    }
+
+    /// Reads what there is on a connection that this machine began to `machine`, on which nobody else
+    /// has anything to say.
+    fn go_on(&mut self, keys: &Keys, now: Instant, machine: NodeId) -> io::Result<()> {
+        let messages = self.receive(keys, now)?;
+        let is_right = self.connection.machine().is_none_or(|it| it == machine);
+        if is_right && messages.is_empty() {
+            Ok(())
+        } else {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+}
+
+/// Says why a connection to a machine failed, but not the same twice in a row. True if it did.
+fn report(
+    troubles: &mut BTreeMap<NodeId, String>,
+    machine: NodeId,
+    outcome: io::Result<()>,
+) -> bool {
+    let Err(error) = outcome else {
+        return false;
+    };
+    let trouble = error.to_string();
+    if troubles.get(&machine) != Some(&trouble) {
+        eprintln!("no connection to machine {}: {trouble}", machine.0);
+        troubles.insert(machine, trouble);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;
