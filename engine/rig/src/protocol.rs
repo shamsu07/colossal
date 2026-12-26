@@ -32,6 +32,8 @@ pub(crate) struct Beginning {
     pub(crate) values: BTreeMap<String, Value>,
     pub(crate) lists: BTreeMap<String, usize>,
     pub(crate) complete: bool,
+    /// What earlier turns still wait for. Here each turn is its agent's first.
+    pub(crate) waits: [(); 0],
 }
 
 #[derive(Clone, Debug, Serialize)]

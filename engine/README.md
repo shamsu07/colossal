@@ -38,6 +38,7 @@ answer in 12 takes a minute, providers refuse 1 request in 16, and agents cancel
 | Anthropic SDK 1.25 | [ours](rig/agents/anthropic.js) | 0 | 2,000 | 100,338 | 34 | 0 |
 | LangGraph.js 1.8 | [ours](rig/agents/langgraph.js) | 0 | 2,000 | 99,909 | 34 | 0 |
 | OpenAI Agents SDK 0.25 | [ours](rig/agents/openai.js) | 0 | 2,000 | 100,009 | 33 | 0 |
+| [Our library](../sdk/README.md), on the AI SDK 7.1 | [ours](rig/agents/library.js) | 0 | 600 | 31,574 | 33 | 0 |
 | By hand, remembers what was left of its limits | [ours](rig/agents/budget.js) | 0 | 2,000 | 82,318 | 32 | 0 |
 | Deep research, on AI SDK 4 and Firecrawl | [dzhng/deep-research](https://github.com/dzhng/deep-research), MIT | 0 | 2,000 | 46,069 | 20 | 0 |
 | ResearchPilot, on AI SDK 6 and Firecrawl | [ajayerumeni/researchpilot](https://github.com/ajayerumeni/researchpilot), MIT | 0 | 300 | 41,683 | 6 | 0 |
@@ -47,9 +48,9 @@ answer in 12 takes a minute, providers refuse 1 request in 16, and agents cancel
 
 Half of the turns had 2 calls open at once and half 20, where the agent allows it: ResearchPilot opens 6, and the
 last two wait for each call. ResearchPilot takes about 140 events a turn, so it ran fewer. In 4 of its turns it
-gave up, since planning hit its own time limit. The commits are in [sources.json](rig/strangers/sources.json).
-Each stranger also has an `agent.js` and a `keys.js`, 8 to 17 lines together, in place of its own command line
-and environment.
+gave up, since planning hit its own time limit. The library came later, and ran only on the Mac, in the host of a
+worker. The commits are in [sources.json](rig/strangers/sources.json). Each stranger also has an `agent.js` and a
+`keys.js`, 8 to 17 lines together, in place of its own command line and environment.
 
 Nothing differed. A changed limit was noticed in the step in which the program looked at it. If it never looked,
 nothing it did could depend on it. These turns ran on wasmtime 51, before the rig had the host of a worker. In

@@ -50,6 +50,16 @@ export const script = {
   legalComments: "none",
 } satisfies BuildOptions;
 
+/** The library is a part of each program, so an agent's folder needs none of its own. */
+export const library: Plugin = {
+  name: "library",
+  setup(build) {
+    build.onResolve({ filter: /^colossal$/ }, () =>
+      build.resolve("../index", { resolveDir: import.meta.dirname, kind: "import-statement" }),
+    );
+  },
+};
+
 /**
  * How a program is bundled. The plugin comes first and says what `colossal` is. Packages often have a build
  * for places like this one, without files and processes.

@@ -41,6 +41,7 @@ fn adapter_tests() {
         values: BTreeMap::from([("small".into(), json!({"a": 1}))]),
         lists: BTreeMap::from([("talk".into(), 3)]),
         complete: false,
+        waits: [],
     };
     let origin = Origin {
         engine: &engine,

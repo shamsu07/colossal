@@ -3,12 +3,12 @@ import { randomFillSync } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { type BuildFailure, build, formatMessages, type PartialMessage, type Plugin } from "esbuild";
+import { type BuildFailure, build, formatMessages, type PartialMessage } from "esbuild";
 
 import { Program } from "../engine.ts";
 import { missingIn, warningOfModule } from "./missing.ts";
 import { inAuthorsFiles } from "./places.ts";
-import { program } from "./program.ts";
+import { library, program } from "./program.ts";
 
 export { inAuthorsFiles } from "./places.ts";
 
@@ -31,16 +31,6 @@ export class BundleError extends Error {
 
 /** The most that a program may take before its first turn. */
 const MOST_START = 256 * 2 ** 20;
-
-/** The library is a part of each program, so an agent's folder needs none of its own. */
-const library: Plugin = {
-  name: "library",
-  setup(build) {
-    build.onResolve({ filter: /^colossal$/ }, () =>
-      build.resolve("../index", { resolveDir: import.meta.dirname, kind: "import-statement" }),
-    );
-  },
-};
 
 export async function bundle(entry: string): Promise<Bundle> {
   const { outputFiles, warnings, metafile } = await build({

@@ -1,6 +1,6 @@
 // Bundles the adapter, or one of the rig's programs, into one script for the engine.
 import { build } from "esbuild";
-import { inEngine, program, script } from "../sdk/src/bundle/program.ts";
+import { inEngine, library, program, script } from "../sdk/src/bundle/program.ts";
 
 export const bundleAdapter = (outfile) =>
   build({
@@ -10,6 +10,9 @@ export const bundleAdapter = (outfile) =>
     logLevel: "error",
   });
 
-/// Here `colossal` is what the engine itself has, without the library.
-export const bundleProgram = (entry, outfile) =>
-  build({ ...program(inEngine(/^colossal$/)), entryPoints: [entry], outfile, logLevel: "error" });
+/// For a program without our library, `colossal` is what the engine itself has.
+export const builtin = inEngine(/^colossal$/);
+export { library };
+
+export const bundleProgram = (entry, outfile, colossal) =>
+  build({ ...program(colossal), entryPoints: [entry], outfile, logLevel: "error" });
