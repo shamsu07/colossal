@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::sync::{Barrier, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,13 +15,16 @@ use super::*;
 use crate::network::Network;
 use crate::price::{Format, Rates};
 use crate::request::Headers;
-use crate::testing::{KEY, Provider, Then, call_to, request_to, response};
+use crate::testing::{KEY, LONG, Provider, Then, call_to, request_to, response};
 
 mod failures;
 mod tls;
 
 const PRICE: Money = Money(5);
 const WORST: Money = Money(1_000);
+
+/// Short enough to wait for, and yet enough for a busy machine.
+const WHILE: Duration = Duration::from_millis(1_500);
 
 fn call(provider: SocketAddr) -> Call {
     call_to(&format!("http://{provider}"), 3)
@@ -229,7 +232,7 @@ fn an_answer_over_the_calls_room_is_cut_off_and_costs_the_most() {
         make(&call(endless.address)),
         too_long(&call_to("http://a.test", 3))
     );
-    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait.recv_timeout(LONG).unwrap();
 
     let provider = Provider::saying(response(200, "a: bcd\r\n", "hello"));
     let mut call = call(provider.address);
@@ -357,14 +360,17 @@ fn long_answers_that_share_the_memory_all_end_well() {
     let provider = Provider::saying(response(200, "", &long));
     let mut caller = caller();
     caller.room = Room::new(length(2 * PART));
-    let call = call(provider.address);
-    let both = Barrier::new(2);
-    let make = || {
+    let mut call = call(provider.address);
+    call.patience.silence = WHILE;
+    let make = |here: mpsc::Sender<()>, there: mpsc::Receiver<()>| {
         let is_waiting = Cell::new(true);
         let tell = |piece: Piece| {
             let end = piece.at + length(piece.bytes.len());
-            if end >= length(SHORT + PART) && is_waiting.replace(false) {
-                both.wait();
+            // So early that neither has to wait for memory before the other is here.
+            if end >= length(SHORT + PART / 2) && is_waiting.replace(false) {
+                // Unlike a barrier, this fails if the other call has ended.
+                here.send(()).unwrap();
+                there.recv().unwrap();
                 // How long the answer has taken so far doesn't shorten a wait for memory.
                 thread::sleep(call.patience.silence + Duration::from_millis(50));
             }
@@ -372,9 +378,10 @@ fn long_answers_that_share_the_memory_all_end_well() {
         let (evidence, _share) = caller.make(&call, &Stop::default(), tell);
         assert_eq!(read_response(evidence).body.len(), long.len());
     };
+    let (one, other) = (mpsc::channel(), mpsc::channel());
     thread::scope(|scope| {
-        scope.spawn(make);
-        scope.spawn(make);
+        scope.spawn(|| make(one.0, other.1));
+        scope.spawn(|| make(other.0, one.1));
     });
 }
 
@@ -390,9 +397,13 @@ fn a_stopped_call_that_waits_for_memory_gives_back_what_it_held() {
     assert!(other.grow(length(ROOM) + 1, Duration::ZERO, &stop));
     let mut call = call(provider.address);
     call.patience.silence = call.patience.whole;
+    let (told, heard) = mpsc::channel();
+    let tell = move |piece: Piece| told.send(piece.at).unwrap();
     let began = Instant::now();
     thread::scope(|scope| {
-        let made = scope.spawn(|| caller.make(&call, &stop, |_| ()).0);
+        let made = scope.spawn(|| caller.make(&call, &stop, tell).0);
+        // Soon after this it needs more than there is.
+        while heard.recv().unwrap() < length(SHORT) {}
         thread::sleep(Duration::from_millis(200));
         assert!(!made.is_finished());
         caller.stop(&stop);
