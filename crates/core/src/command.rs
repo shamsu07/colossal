@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use crate::budget::Limits;
 use crate::call::Evidence;
 use crate::ids::{
-    AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RequestId,
-    TurnNumber,
+    AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Digest, Name, RecordNumber,
+    RequestId, TurnNumber,
 };
 use crate::names::HashKey;
+use crate::people::Person;
 use crate::record::{NewAgent, Setup};
 use crate::tool::Tool;
 use crate::walls::{Door, Lock};
@@ -25,10 +26,13 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
-    /// Makes the outermost boundary. Only the first record can.
+    /// Makes the outermost boundary, once.
     Begin {
-        key: HashKey,
+        hash_key: HashKey,
         limits: Limits,
+        /// Those of [`Caller::FIRST`], who has every right.
+        name: Name,
+        key: Digest,
     },
     /// The boundary's id follows from the record: [`BoundaryId::made_by`].
     MakeBoundary {
@@ -75,6 +79,20 @@ pub enum Command {
         name: Name,
     },
 
+    /// Together with the boundary, the record's number becomes the [`Caller`].
+    AddPerson {
+        boundary: BoundaryId,
+        person: Person,
+    },
+    /// Takes someone's key back.
+    RemovePerson {
+        person: Caller,
+    },
+    /// Says that the caller looks into a boundary that is shown to them, before they do.
+    Look {
+        boundary: BoundaryId,
+    },
+
     MakeAgent {
         boundary: BoundaryId,
         new: NewAgent,
@@ -105,7 +123,7 @@ pub enum Command {
     },
 }
 
-/// What those around a boundary may do with it.
+/// Locks, showing and hiding belong to those inside, the rest to those around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BoundaryChange {
     /// Limits below what is used up refuse whatever is new and take nothing back.
@@ -120,6 +138,12 @@ pub enum BoundaryChange {
         door: Door,
         lock: Lock,
     },
+    /// Puts these two people in charge, who are at home in it and have every right. It becomes
+    /// private.
+    Entrust([RecordNumber; 2]),
+    /// Lets those above read what is inside, once they said that they [look](Command::Look).
+    Show,
+    Hide,
 }
 
 /// What someone outside may do with an agent.

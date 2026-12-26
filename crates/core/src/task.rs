@@ -106,7 +106,7 @@ const LAST: Task = Task::Wake(
 const FIRST_WAKE: Task = Task::Wake(
     Time(0),
     Due::Forget(
-        Caller(0),
+        Caller::FIRST,
         RequestId {
             made: Time(0),
             nonce: 0,

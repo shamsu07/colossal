@@ -92,6 +92,9 @@ impl Partition {
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }
+            | Command::AddPerson { .. }
+            | Command::RemovePerson { .. }
+            | Command::Look { .. }
             // These go by a name, and the key that makes it an id is among the shared rows.
             | Command::MakeAgent { .. }
             | Command::Message { .. } => return Self::SHARED,

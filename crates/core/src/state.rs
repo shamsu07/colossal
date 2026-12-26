@@ -81,7 +81,7 @@ pub(crate) fn inbox(
     agent: AgentRef,
 ) -> impl Iterator<Item = io::Result<(Part, Queued)>> {
     let left = Part::Event(TurnNumber(0), 0);
-    let end = Part::Share(Sender::Outside(Caller(0)));
+    let end = Part::Share(Sender::Outside(Caller::FIRST));
     let queues = [
         Part::Inbox(0)..Part::Late(0),
         Part::Late(0)..left.clone(),

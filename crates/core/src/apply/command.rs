@@ -1,7 +1,7 @@
 //! What comes from outside, each request accepted once.
 
 use crate::agent::Held;
-use crate::boundary::Boundary;
+use crate::boundary::{Boundary, Privacy};
 use crate::call::{CallState, Evidence};
 use crate::changes::Changes;
 use crate::command::{AgentChange, BoundaryChange, Command, Request};
@@ -10,6 +10,7 @@ use crate::event::Origin;
 use crate::ids::{AgentRef, Attempt, BoundaryId, Place};
 use crate::key::{Key, Section};
 use crate::limits;
+use crate::people::check_right;
 use crate::program::ProgramRef;
 use crate::receipt::{Fate, Receipt};
 use crate::rows::read;
@@ -20,10 +21,16 @@ use super::door::NotInside;
 impl Changes<'_> {
     pub(super) fn outside(&mut self, request: Request, command: Command) -> Result<()> {
         self.check_new(request)?;
+        check_right(self, request.caller, &command, self.now)?;
         let origin = Origin::Outside(request.caller, request.id);
         let mut fate = Fate::Done;
         match command {
-            Command::Begin { key, limits } => self.begin(key, limits)?,
+            Command::Begin {
+                hash_key,
+                limits,
+                name,
+                key,
+            } => self.begin(hash_key, limits, name, key)?,
             Command::MakeBoundary {
                 parent,
                 name,
@@ -50,6 +57,11 @@ impl Changes<'_> {
                 tool,
             } => self.put_tool(boundary, name, tool)?,
             Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
+            Command::AddPerson { boundary, person } => {
+                self.add_person(request.caller, boundary, person)?;
+            }
+            Command::RemovePerson { person } => self.remove_person(request.caller, person)?,
+            Command::Look { boundary } => self.look(request.caller, boundary)?,
             Command::MakeAgent { boundary, new } => {
                 self.make_agent(origin, boundary, new)?;
                 fate = Fate::Waiting;
@@ -105,6 +117,9 @@ impl Changes<'_> {
                 let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
                 turned.map_err(|NotInside| Refusal::NotInside.into())
             }
+            BoundaryChange::Entrust(people) => self.entrust(id, people),
+            BoundaryChange::Show => self.turn_privacy(id, Privacy::Private, Privacy::Shown),
+            BoundaryChange::Hide => self.turn_privacy(id, Privacy::Shown, Privacy::Private),
         }
     }
 

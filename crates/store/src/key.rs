@@ -110,9 +110,9 @@ structs! {
     CodeVersion { 0 }
     TurnNumber { 0 }
     StepNumber { 0 }
-    Caller { 0 }
     Time { 0 }
     AgentRef { id, birth }
+    Caller { home, number }
     EffectId { turn, step, place }
     CallName { agent, effect }
     Attempt { call, number }
@@ -147,9 +147,11 @@ enums! {
         2 Version(code),
         3 Text(code),
         4 Tool(name),
-        5 Boundary(name),
-        6 Member(member),
-        7 Door(member, door),
+        5 Person(number),
+        6 Look(caller),
+        7 Boundary(name),
+        8 Member(member),
+        9 Door(member, door),
     }
     Part {
         0 Head,

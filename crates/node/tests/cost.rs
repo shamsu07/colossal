@@ -78,7 +78,7 @@ impl Cluster {
         self.asked += 1;
         let asker = Asker(self.asked);
         let request = Request {
-            caller: Caller(1),
+            caller: Caller::FIRST,
             id: RequestId {
                 made: NOW,
                 nonce: self.asked,

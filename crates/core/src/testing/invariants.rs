@@ -8,6 +8,7 @@ use crate::{
 };
 
 use super::State;
+use super::people::check_people;
 use super::programs::check_programs;
 use super::requests::check_requests;
 use super::tree::{check_tree, levels};
@@ -40,6 +41,7 @@ pub fn check(state: &State) {
     }
     check_addresses(state);
     check_requests(state);
+    check_people(state);
     check_programs(state);
     check_tree(state);
     check_budgets(state, sums);

@@ -20,12 +20,15 @@ impl Submission {
             | Command::MakeBoundary { .. }
             | Command::PutProgram { .. }
             | Command::PutTool { .. }
+            | Command::AddPerson { .. }
+            | Command::Look { .. }
             | Command::MakeAgent { .. }
             | Command::Message { .. } => true,
             Command::Boundary { .. }
             | Command::UseVersion { .. }
             | Command::RemoveProgram { .. }
             | Command::RemoveTool { .. }
+            | Command::RemovePerson { .. }
             | Command::Agent { .. }
             | Command::Answer { .. }
             | Command::Settle { .. } => false,

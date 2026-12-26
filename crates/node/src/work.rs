@@ -103,6 +103,9 @@ impl From<&Command> for News {
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }
+            | Command::AddPerson { .. }
+            | Command::RemovePerson { .. }
+            | Command::Look { .. }
             | Command::MakeAgent { .. }
             | Command::Message { .. }
             | Command::Answer { .. } => Self::Other,

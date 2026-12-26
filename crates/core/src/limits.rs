@@ -56,6 +56,8 @@ pub const SHARES: u32 = 4;
 /// Messages in a row, each set off by the one before.
 pub const CHAIN: u16 = 1_000;
 
+/// How long someone above may look into a boundary before they have to say so again.
+pub const LOOK: Millis = Millis(3_600_000);
 /// How long a request's id is remembered.
 pub const REQUEST: Millis = Millis(3_600_000);
 /// How long a failed turn and an ended agent are kept.

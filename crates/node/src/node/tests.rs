@@ -198,7 +198,7 @@ fn config(id: NodeId, members: &BTreeSet<NodeId>) -> Config {
 
 fn submission(nonce: u64, command: Command) -> Submission {
     let request = Request {
-        caller: Caller(1),
+        caller: Caller::FIRST,
         id: RequestId { made: NOW, nonce },
         digest: Digest([0; 32]),
     };
@@ -249,7 +249,7 @@ fn whoever_waits_for_a_reply_hears_on_any_machine_that_it_is_there() {
     };
     for machine in 1..=3 {
         assert!(machines.settled.contains(&(NodeId(machine), id)));
-        let reply = colossal_core::reply(machines.node(machine).rows(), Caller(1), id);
+        let reply = colossal_core::reply(machines.node(machine).rows(), Caller::FIRST, id);
         let (_, reply) = reply.unwrap().unwrap();
         assert!(matches!(reply, colossal_core::Reply::Answered(_)));
     }

@@ -1,8 +1,8 @@
 //! Names: whoever is asked for by name is the one with that name, or nobody.
 
 use colossal_core::{
-    AgentChange, AgentRef, Breach, Command, Effect, HashKey, Key, Limits, Millis, Name, Part,
-    Reason, Refusal, Row, find_agent, find_boundary, limits,
+    AgentChange, AgentRef, Breach, Command, Digest, Effect, HashKey, Key, Limits, Millis, Name,
+    Part, Reason, Refusal, Row, find_agent, find_boundary, limits,
 };
 
 use crate::by_hand::one_agent;
@@ -265,8 +265,10 @@ fn ids_begin_with_a_client_and_a_customer() {
 fn the_key_of_the_hash_stays() {
     let mut world = one_agent(Limits::NONE);
     let begin = Command::Begin {
-        key: HashKey::WEAK,
+        hash_key: HashKey::WEAK,
         limits: Limits::NONE,
+        name: "me".into(),
+        key: Digest::of(b"mine"),
     };
     assert_eq!(world.command(begin), Err(Refusal::HasBegun));
     let key = world.state.get(&Key::HashKey);

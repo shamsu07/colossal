@@ -8,9 +8,11 @@ use colossal_core::{
 };
 
 use crate::by_hand::{one_agent, outcomes, set};
-use crate::mail::from;
+
 use crate::replies::asked;
-use crate::scripts::{HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program, setup};
+use crate::scripts::{
+    HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program, request, setup,
+};
 use crate::world::World;
 
 const DAY: Millis = Millis(86_400_000);
@@ -100,7 +102,7 @@ fn days(count: u64) -> Millis {
 #[test]
 fn whoever_brings_a_program_learns_its_version_from_the_receipt() {
     let mut world = one_agent(Limits::NONE);
-    let request = from(1, &world, 50);
+    let request = request(&world, 50);
     let command = Command::PutProgram {
         boundary: HOME,
         name: "mine".into(),

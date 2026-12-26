@@ -34,6 +34,9 @@
 //!     moment. The sender can't tell a shut wall from an address where nobody lives.
 //! 13. A record takes a bounded time, since all agents of a node wait for it: what a turn holds has
 //!     limits, and what goes with an agent or a boundary goes in several records.
+//! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
+//!     and never behind a private wall. Someone with every right is always at home in the outermost
+//!     boundary and in each private one.
 
 mod address;
 mod agent;
@@ -49,6 +52,7 @@ mod ids;
 mod key;
 pub mod limits;
 mod names;
+mod people;
 mod program;
 mod receipt;
 mod record;
@@ -68,7 +72,7 @@ pub use agent::{
     Waiting,
 };
 pub use apply::{Applied, apply};
-pub use boundary::{Boundary, Life, Prefix};
+pub use boundary::{Boundary, Life, Prefix, Privacy};
 pub use budget::{Budget, Limits, Period, Short, Tally};
 pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
@@ -81,6 +85,7 @@ pub use ids::{
 };
 pub use key::{Key, Part, Section};
 pub use names::{HashKey, find_agent, find_boundary, path};
+pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
 pub use program::{Program, ProgramRef, Version, find_program, find_version, program_text};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{

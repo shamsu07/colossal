@@ -19,6 +19,7 @@ pub struct Boundary {
     ///
     /// [`Door::Among`]: crate::Door::Among
     pub among: Lock,
+    pub privacy: Privacy,
     pub prefix: Prefix,
     pub budget: Budget,
 }
@@ -32,6 +33,16 @@ pub enum Life {
     Ending {
         keep: Time,
     },
+}
+
+/// What those above may do inside. Limiting, pausing and deleting it is always theirs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Privacy {
+    /// Whatever they may do in their own.
+    Shared,
+    Private,
+    /// Read it, once they have said that they look.
+    Shown,
 }
 
 /// How the ids of a boundary's agents begin: with the numbers of a client and of a customer. 0 is none.
@@ -78,6 +89,7 @@ impl Boundary {
             maker: None,
             life: Life::Running,
             among: Lock::Shut,
+            privacy: Privacy::Shared,
             prefix,
             budget: Budget::new(limits),
         }

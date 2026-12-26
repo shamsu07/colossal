@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::hash::Hash;
 
-use colossal_core::testing::{Deed, History, Provider, check, check_named_state, hash, levels};
+use colossal_core::testing::{
+    Deed, History, Provider, check, check_named_state, check_right_of, hash, is_allowed, levels,
+};
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Budget, Call, CallName,
     Caller, Command, Digest, Entry, Error, Evidence, GatewayId, Input, Key, Less, Life, Limits,
@@ -84,9 +86,19 @@ impl World {
             time: self.time,
             record: record.clone(),
         };
+        let is_allowed = match &record {
+            Record::Outside { request, command } => {
+                is_allowed(&before, request.caller, command, self.time)
+            }
+            _ => true,
+        };
         let applied = match apply(&mut self.state, entry) {
-            Ok(applied) => applied,
+            Ok(applied) => {
+                check_right_of(is_allowed, None);
+                applied
+            }
             Err(Error::Refused(refusal)) => {
+                check_right_of(is_allowed, Some(refusal));
                 assert_eq!(self.state, before, "{record:?} was refused");
                 return Err(refusal);
             }

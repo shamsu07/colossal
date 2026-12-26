@@ -14,6 +14,7 @@ mod end;
 mod mail;
 mod make;
 mod named;
+mod people;
 mod program;
 mod reply;
 mod step;

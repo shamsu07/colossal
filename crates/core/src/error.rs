@@ -5,6 +5,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{Place, RecordNumber};
+use crate::people::Right;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -32,6 +33,20 @@ pub enum Refusal {
     BoundaryExists,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
+    #[error("the boundary belongs to an agent")]
+    MadeByAgent,
+
+    #[error("no such person, or the key was taken back")]
+    NoPerson,
+    #[error("no right for this: {0:?}")]
+    NoRight(Right),
+    #[error("the boundary is private")]
+    Private,
+    #[error("nobody can take back their own key")]
+    OwnKey,
+    #[error("two people with every right in the boundary have to be in charge")]
+    NotInCharge,
+
     /// A boundary around it is paused or being deleted.
     #[error("the agent's boundary is stopped")]
     Stopped,
@@ -132,6 +147,20 @@ pub enum Breach {
     NoBoundary,
     #[error("the door is for something that isn't directly inside")]
     NotInside,
+    #[error("the boundary belongs to an agent")]
+    MadeByAgent,
+
+    #[error("no such person, or the key was taken back")]
+    NoPerson,
+    #[error("no right for this: {0:?}")]
+    NoRight(Right),
+    #[error("the boundary is private")]
+    Private,
+    #[error("nobody can take back their own key")]
+    OwnKey,
+    #[error("two people with every right in the boundary have to be in charge")]
+    NotInCharge,
+
     #[error("the agent made another boundary with this name")]
     BoundaryExists,
     #[error("boundaries and agents nest too deep")]

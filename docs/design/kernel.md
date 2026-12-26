@@ -418,8 +418,25 @@ The model is the one in [boundaries.md](boundaries.md). In short:
 | Someone above a private boundary | Counts, sizes, times, money. May pause, limit and delete it, not read it |
 | Someone with full rights on a running machine | What that machine holds and has the keys for. No design of ours can prevent that |
 
-**People and programs** sign in with keys whose public half is in the log. Sign-in through a company's own directory
-comes with Cloud. **Tools' keys** are sealed before they enter the log, by one key of the cluster. Each machine keeps
+**People and programs** sign in with keys. A key is random, and only its hash is in the log. Whoever has it is at home
+in one boundary, and has these rights there and in all that is inside, up to the next private boundary:
+
+| Right | Allows |
+|---|---|
+| Read | To see what is inside |
+| Write | To write to agents and answer them, and to make one to write to |
+| Operate | To pause and hold, to resume, to end a turn, and to settle calls that nobody knows about |
+| Build | To add programs and boundaries, and to delete boundaries and end agents |
+| Rule | To set limits, tools, locks and people |
+
+Nobody can give or take back a right that they don't have, or take back their own key. So someone with every right
+always stays. Nobody decides about the outer side of the wall that they live behind. A boundary is shared with those
+above until they put two people in charge of it. From then on it is private for good. The people inside can show it to
+those above and hide it again, and whoever looks in says so with a record, which holds for an hour. For those outside,
+what is behind a private wall looks as if it were not there. An agent can't hide what it made: people can't be at home
+in it, and it is never private. Sign-in through a company's own directory comes with Cloud.
+
+**Tools' keys** are sealed before they enter the log, by one key of the cluster. Each machine keeps
 that key in a file apart from the data, so a stolen copy of the data opens nothing, and a restore needs the file. They
 leave the node only towards the gateway of their owner, and no command shows one again. **A person's yes**: a tool can
 be marked "ask first". The call then waits, the person sees the exact request, and the yes names that request's hash,

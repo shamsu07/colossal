@@ -37,6 +37,10 @@ pub enum Section {
     /// What a version was made of.
     Text(CodeVersion),
     Tool(Name),
+    /// Someone who is at home here.
+    Person(RecordNumber),
+    /// When someone above looked in.
+    Look(Caller),
     /// What people call a boundary that they made in this one.
     Boundary(Name),
     /// An agent or boundary that has this one as the nearest around it.
@@ -97,7 +101,7 @@ impl Key {
         match self {
             Self::Clock
             | Self::HashKey
-            | Self::Boundary(_, Section::Head | Section::Member(_))
+            | Self::Boundary(_, Section::Head | Section::Look(_) | Section::Member(_))
             | Self::Request(..)
             | Self::Address(_)
             | Self::Task(_) => None,
@@ -107,6 +111,7 @@ impl Key {
                 | Section::Version(_)
                 | Section::Text(_)
                 | Section::Tool(_)
+                | Section::Person(_)
                 | Section::Boundary(_)
                 | Section::Door(..),
             ) => Some(Place::Boundary(*boundary)),
@@ -127,6 +132,8 @@ impl Key {
                 Section::Head
                 | Section::Version(_)
                 | Section::Text(_)
+                | Section::Person(_)
+                | Section::Look(_)
                 | Section::Member(_)
                 | Section::Door(..),
             ) => 0,

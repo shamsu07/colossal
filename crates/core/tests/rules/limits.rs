@@ -1,12 +1,12 @@
 //! What an agent may take, and what happens when there is no more.
 
 use colossal_core::{
-    Attempt, Breach, Caller, Command, Effect, Key, Less, Limits, Millis, Money, NewCall, Outcome,
-    Part, Place, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
+    Attempt, Breach, Command, Effect, Key, Less, Limits, Millis, Money, NewCall, Outcome, Part,
+    Place, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
 };
 
 use crate::by_hand::{answered, append, attempt, one_agent, outcomes, set, timer, without_clock};
-use crate::mail::from;
+
 use crate::scripts::{HOME, call, done, helper, limit, message, request};
 use crate::world::World;
 
@@ -234,7 +234,7 @@ fn a_step_is_given_so_much_at_once() {
     world.finishes(1, vec![]);
     let sized = |world: &World, number: u64, size| {
         let text = [number.to_be_bytes().to_vec(), vec![b'x'; size]].concat();
-        message(from(1, world, number + 10), text)
+        message(request(world, number + 10), text)
     };
     let mut large = world.clone();
     for number in 0..300 {
@@ -290,9 +290,10 @@ fn a_person_answers_a_question_once_and_as_long_as_allowed() {
 #[test]
 fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     let mut world = one_agent(Limits::NONE);
+    let another = world.add_person();
     let once = request(&world, 7);
     let told = |request: Request| {
-        let text = format!("from {}", request.caller.0);
+        let text = format!("from {}", request.caller.number.0);
         message(request, text.into_bytes())
     };
     world.apply(told(once)).unwrap();
@@ -306,7 +307,7 @@ fn a_request_is_heard_once_for_as_long_as_it_can_be_repeated() {
     early.id.made = Time(world.time.0 + limits::REQUEST.0 + 1);
     assert_eq!(world.apply(told(early)), Err(Refusal::RequestExpired));
     let elsewhere = Request {
-        caller: Caller(2),
+        caller: another,
         ..once
     };
     assert_eq!(without_clock(&world.state), before);

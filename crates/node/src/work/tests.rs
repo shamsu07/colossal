@@ -58,7 +58,7 @@ impl Desk {
 
     fn ask(&mut self, command: Command) {
         let request = Request {
-            caller: Caller(1),
+            caller: Caller::FIRST,
             id: RequestId {
                 made: self.time,
                 nonce: self.records,

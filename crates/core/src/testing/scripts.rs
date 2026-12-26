@@ -65,8 +65,10 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
 
 pub fn begin() -> Command {
     Command::Begin {
-        key: KEY,
+        hash_key: KEY,
         limits: Limits::NONE,
+        name: "first".into(),
+        key: Digest::of(b"a key"),
     }
 }
 

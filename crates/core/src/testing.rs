@@ -14,6 +14,7 @@ use crate::{AgentRef, Key, Next, Part, RecordNumber, Result, Row, Rows, Task, ta
 
 mod history;
 mod invariants;
+mod people;
 mod programs;
 mod provider;
 mod requests;
@@ -23,6 +24,7 @@ mod tree;
 
 pub use history::{History, check_named_state};
 pub use invariants::check;
+pub use people::{check_right_of, is_allowed, people, who_may};
 pub use provider::{Deed, Entry, Provider};
 pub use stranger::{Dice, NAMES, about, any_setup, stranger};
 pub use tree::{crowded, levels};

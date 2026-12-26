@@ -2,8 +2,11 @@
 
 use colossal_core::{
     AgentChange, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Door, Effect,
-    HashKey, Key, Limits, Lock, Money, Record, Refusal, Request, RequestId, Within,
+    HashKey, Key, Limits, Lock, Money, Person, Record, Refusal, Request, RequestId, Right, Section,
+    Within,
 };
+
+use colossal_core::testing::who_may;
 
 use crate::world::World;
 
@@ -20,7 +23,10 @@ pub(crate) fn world(script: Script, limits: Limits) -> World {
 pub(crate) fn world_with_key(script: Script, limits: Limits, key: HashKey) -> World {
     let mut world = World::new(script);
     for mut command in groundwork(limits) {
-        if let Command::Begin { key: usual, .. } = &mut command {
+        if let Command::Begin {
+            hash_key: usual, ..
+        } = &mut command
+        {
             *usual = key;
         }
         world.command(command).unwrap();
@@ -43,7 +49,7 @@ pub(crate) fn request(world: &World, nonce: u64) -> Request {
     let mut digest = [0; 32];
     digest[..8].copy_from_slice(&nonce.to_be_bytes());
     Request {
-        caller: Caller(1),
+        caller: Caller::FIRST,
         id: RequestId {
             made: world.time,
             nonce,
@@ -58,6 +64,15 @@ pub(crate) fn message(request: Request, text: Vec<u8>) -> Record {
         request,
         command: to(HOME, 1, text),
     }
+}
+
+pub(crate) fn add_person(boundary: BoundaryId, rights: &[Right]) -> Command {
+    let person = Person {
+        name: "someone".into(),
+        key: Digest::of(b"their key"),
+        rights: rights.iter().copied().collect(),
+    };
+    Command::AddPerson { boundary, person }
 }
 
 pub(crate) fn limit(id: BoundaryId, limits: Limits) -> Command {
@@ -82,15 +97,43 @@ pub(crate) fn helper(id: u64) -> Effect {
 }
 
 impl World {
-    /// Someone outside wants this done, under an id that wasn't used yet.
+    /// Adds someone with all rights in `HOME`.
+    pub(crate) fn add_person(&mut self) -> Caller {
+        self.add_person_with(HOME, &Right::ALL)
+    }
+
+    pub(crate) fn add_person_with(&mut self, home: BoundaryId, rights: &[Right]) -> Caller {
+        self.command(add_person(home, rights)).unwrap();
+        let people = self.state.keys().filter_map(|key| match key {
+            Key::Boundary(id, Section::Person(number)) if *id == home => Some(*number),
+            _ => None,
+        });
+        let number = people.max().unwrap();
+        Caller { home, number }
+    }
+
+    /// Someone who may do this wants it done.
     pub(crate) fn command(&mut self, command: Command) -> Result<(), Refusal> {
         self.apply(self.commanded(command))
     }
 
     pub(crate) fn commanded(&self, command: Command) -> Record {
+        let caller = who_may(&self.state, &command, self.time);
+        self.commanded_by(caller.unwrap_or(Caller::FIRST), command)
+    }
+
+    pub(crate) fn ask(&mut self, caller: Caller, command: Command) -> Result<(), Refusal> {
+        self.apply(self.commanded_by(caller, command))
+    }
+
+    /// Under an id that wasn't used yet.
+    fn commanded_by(&self, caller: Caller, command: Command) -> Record {
         // Tests choose small numbers by themselves.
         let request = (1_000_000..u64::MAX)
-            .map(|nonce| request(self, nonce))
+            .map(|nonce| Request {
+                caller,
+                ..request(self, nonce)
+            })
             .find(|it| !self.state.contains_key(&Key::Request(it.caller, it.id)));
         Record::Outside {
             request: request.expect("numbers don't run out"),

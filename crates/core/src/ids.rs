@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 /// An agent's address: client, customer and a hash of its name. Whoever has it has no right to
 /// anything, and after the agent's end another may live there.
@@ -124,9 +125,22 @@ pub struct CodeVersion(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GatewayId(pub u64);
 
-/// A person or program outside.
+/// A person or program outside, who has a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Caller(pub u64);
+pub struct Caller {
+    /// Where they are at home.
+    pub home: BoundaryId,
+    /// The record that added them.
+    pub number: RecordNumber,
+}
+
+impl Caller {
+    /// Who makes the outermost boundary. Not above any other.
+    pub const FIRST: Self = Self {
+        home: BoundaryId::OUTERMOST,
+        number: RecordNumber(0),
+    };
+}
 
 /// The caller's own name for a request. It says when it was made, so that one that is too old to be
 /// remembered can be told from a new one.
@@ -181,6 +195,12 @@ pub struct Seed(pub [u8; 32]);
 /// A hash of something the caller wants to recognise again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Digest(pub [u8; 32]);
+
+impl Digest {
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+}
 
 /// What code calls a value, a list or something it waits for.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

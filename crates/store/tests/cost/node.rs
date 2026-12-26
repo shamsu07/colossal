@@ -177,7 +177,7 @@ impl Node {
 
 pub(crate) fn request(time: Time, nonce: u64) -> Request {
     Request {
-        caller: Caller(nonce % 100),
+        caller: Caller::FIRST,
         id: RequestId { made: time, nonce },
         digest: Digest([7; 32]),
     }
