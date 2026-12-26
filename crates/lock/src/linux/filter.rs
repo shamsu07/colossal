@@ -35,7 +35,32 @@ pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
             ])?;
             deny(outside(sockets)?, libc::EPERM)
         }
+        Sandbox::Door => {
+            let mut calls = outside(Vec::new())?;
+            calls.extend(connecting()?);
+            deny(calls, libc::EPERM)
+        }
     }
+}
+
+/// Calls that begin a connection, or could give a socket another place. A connection that has ended
+/// can be made again to anywhere, also by sending to an address.
+fn connecting() -> io::Result<Calls> {
+    let mut calls: Calls = [
+        libc::SYS_connect,
+        libc::SYS_bind,
+        libc::SYS_listen,
+        libc::SYS_sendmsg,
+        libc::SYS_sendmmsg,
+    ]
+    .map(|call| (call, Vec::new()))
+    .into();
+    let address = SeccompCondition::new(4, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0);
+    calls.insert(
+        libc::SYS_sendto,
+        rule(vec![address.map_err(io::Error::other)?])?,
+    );
+    Ok(calls)
 }
 
 /// Lets these calls fail with an error, and allows all others that no other filter keeps back.

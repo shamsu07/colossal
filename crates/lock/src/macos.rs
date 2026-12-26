@@ -27,6 +27,12 @@ const GATEWAY: &str = r#"
     (allow file-read-metadata (literal "/var"))
 "#;
 
+/// A door gets its socket from the node, already bound.
+const DOOR: &str = "
+    (allow network-inbound (local tcp))
+    (deny network-bind)
+";
+
 pub(crate) fn lock_down(sandbox: Sandbox) -> io::Result<()> {
     if env::var_os(LOCKED).is_some() {
         return Ok(());
@@ -37,6 +43,7 @@ pub(crate) fn lock_down(sandbox: Sandbox) -> io::Result<()> {
     let profile = match sandbox {
         Sandbox::Worker | Sandbox::Engine { .. } => PROFILE.to_owned(),
         Sandbox::Gateway => format!("{PROFILE}{GATEWAY}"),
+        Sandbox::Door => format!("{PROFILE}{DOOR}"),
     };
     let err = Command::new("/usr/bin/sandbox-exec")
         .arg("-p")

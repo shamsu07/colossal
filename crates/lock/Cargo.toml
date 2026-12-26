@@ -14,5 +14,12 @@ libc = "0.2.191"
 rustix = { workspace = true, features = ["process"] }
 seccompiler = "0.5.0"
 
+[dev-dependencies]
+rustix = { workspace = true, features = ["net", "stdio"] }
+
+[[test]]
+name = "door"
+harness = false
+
 [lints]
 workspace = true
