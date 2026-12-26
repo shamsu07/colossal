@@ -15,6 +15,7 @@ use crate::apply::Applied;
 use crate::boundary::Boundary;
 use crate::ids::{AgentRef, Place, RecordNumber, Time};
 use crate::key::{Key, Part, Section};
+use crate::limits;
 use crate::receipt::Fate;
 use crate::rows::{Row, Rows, merge, read, read_known};
 use crate::state;
@@ -29,9 +30,20 @@ pub(crate) struct Changes<'a> {
     written: Written,
     /// By how much the rows of each grew and shrank since [`count_bytes`](Self::count_bytes).
     uncounted: BTreeMap<Place, Growth>,
+    /// What was deleted and replaced so far: the bytes, and [`limits::ROW`] for each row.
+    pub(crate) effort: u64,
     /// The number of the record.
     pub(crate) number: RecordNumber,
     pub(crate) now: Time,
+    /// See [`Applied`].
+    pub(crate) look_again: bool,
+}
+
+/// Whether there may be more to do after one go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rest {
+    Nothing,
+    Something,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -53,8 +65,10 @@ impl<'a> Changes<'a> {
             below,
             written: BTreeMap::new(),
             uncounted: BTreeMap::new(),
+            effort: 0,
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
+            look_again: false,
         };
         if clock != Some(changes.now) {
             changes.write(Key::Clock, changes.now)?;
@@ -65,7 +79,10 @@ impl<'a> Changes<'a> {
     /// What to write, and what the leader has to know of it.
     pub(crate) fn finish(mut self) -> io::Result<(Written, Applied)> {
         self.count_bytes()?;
-        let mut applied = Applied::default();
+        let mut applied = Applied {
+            look_again: self.look_again,
+            ..Applied::default()
+        };
         for (key, row) in &self.written {
             match (key, row) {
                 (Key::Task(task), Some(_)) => applied.tasks.push(task.clone()),
@@ -74,7 +91,16 @@ impl<'a> Changes<'a> {
                 {
                     applied.settled.push((*caller, *id));
                 }
-                _ => {}
+                (Key::Task(_), None)
+                | (
+                    Key::Clock
+                    | Key::HashKey
+                    | Key::Boundary(..)
+                    | Key::Request(..)
+                    | Key::Address(_)
+                    | Key::Agent(..),
+                    _,
+                ) => {}
             }
         }
         Ok((self.written, applied))
@@ -114,16 +140,47 @@ impl<'a> Changes<'a> {
         self.write(Key::Agent(agent, Part::Head), head)
     }
 
-    /// Deletes the rows with these keys, but at most so many, and says how many.
-    pub(crate) fn delete_all(&mut self, keys: &Range<Key>, most: usize) -> io::Result<usize> {
-        let rows = self.scan(&keys.start..&keys.end).take(most);
-        let found: Vec<Key> = rows
-            .map(|row| row.map(|(key, _)| key))
-            .collect::<io::Result<_>>()?;
-        for key in &found {
-            self.delete(key)?;
+    /// Deletes rows with these keys until the record has deleted as much as it may in passing.
+    pub(crate) fn delete_some(&mut self, keys: &Range<Key>) -> io::Result<Rest> {
+        self.delete_until(limits::BYTES_AT_ONCE, keys)
+    }
+
+    pub(crate) fn delete_all(&mut self, keys: &Range<Key>) -> io::Result<()> {
+        self.delete_until(u64::MAX, keys).map(drop)
+    }
+
+    fn delete_until(&mut self, most: u64, keys: &Range<Key>) -> io::Result<Rest> {
+        let mut effort = self.effort;
+        let mut found = Vec::new();
+        let mut rows = self.scan(&keys.start..&keys.end);
+        let rest = loop {
+            if effort >= most {
+                break Rest::Something;
+            }
+            let Some(row) = rows.next() else {
+                break Rest::Nothing;
+            };
+            let (key, row) = row?;
+            let bytes = key.bytes(&row);
+            effort += limits::ROW + bytes;
+            found.push((key, bytes));
+        };
+        drop(rows);
+        self.effort = effort;
+        for (key, bytes) in found {
+            self.count(&key, 0, bytes);
+            self.written.insert(key, None);
         }
-        Ok(found.len())
+        Ok(rest)
+    }
+
+    /// Deletes rows of one owner that hold so many bytes together, without reading them.
+    pub(crate) fn delete_unread(&mut self, keys: impl Iterator<Item = Key>, bytes: u64) {
+        let mut bytes = bytes;
+        for key in keys {
+            self.count(&key, 0, mem::take(&mut bytes));
+            self.written.insert(key, None);
+        }
     }
 
     /// Brings the bytes of agents and boundaries up to date with the rows.
@@ -154,14 +211,23 @@ impl<'a> Changes<'a> {
     }
 
     fn change(&mut self, key: Key, row: Option<Row>) -> io::Result<()> {
-        if let Some(place) = key.owner() {
+        if key.owner().is_some() {
             let before = self.get(&key)?.map_or(0, |row| key.bytes(&row));
-            let growth = self.uncounted.entry(place).or_default();
-            growth.added += row.as_ref().map_or(0, |row| key.bytes(row));
-            growth.removed += before;
+            self.count(&key, row.as_ref().map_or(0, |row| key.bytes(row)), before);
+            if before > 0 {
+                self.effort += limits::ROW + before;
+            }
         }
         self.written.insert(key, row);
         Ok(())
+    }
+
+    fn count(&mut self, key: &Key, added: u64, removed: u64) {
+        if let Some(place) = key.owner() {
+            let growth = self.uncounted.entry(place).or_default();
+            growth.added += added;
+            growth.removed += removed;
+        }
     }
 }
 

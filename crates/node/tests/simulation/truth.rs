@@ -135,7 +135,11 @@ impl Truth {
 
     fn note_command(&mut self, command: &Command, number: RecordNumber) {
         match command {
-            Command::MakeAgent(NewAgent { text, .. }) | Command::Message { text, .. } => {
+            Command::MakeAgent {
+                new: NewAgent { text, .. },
+                ..
+            }
+            | Command::Message { text, .. } => {
                 self.texts.insert(text.clone(), number);
             }
             Command::Settle { attempt, evidence } => {

@@ -3,9 +3,12 @@
 //! Numbers are big-endian, a variant is the number of its place, and a name ends with a mark that
 //! sorts before anything a longer name could go on with. The core's scans rely on this order.
 
+use std::cmp::Reverse;
+
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Due, EffectId, Key,
-    Name, Part, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, Door, Due, EffectId,
+    Key, Name, Part, Place, RecordNumber, RequestId, Section, Sender, StepNumber, Task, Time,
+    TurnNumber,
 };
 
 use crate::partition::Partition;
@@ -70,13 +73,16 @@ macro_rules! structs {
 
 /// The numbers are those of the variants' places, and are on disk.
 macro_rules! enums {
-    ($($name:ident { $($number:literal $kind:ident $(($($field:ident),*))?,)* })*) => {
+    ($($name:ident {
+        $($number:literal $kind:ident $(($($field:ident),*))? $({ $($part:ident),* })?,)*
+    })*) => {
         $(impl Ordered for $name {
             fn put(&self, out: &mut Vec<u8>) {
                 match self {
-                    $(Self::$kind $(($($field),*))? => {
+                    $(Self::$kind $(($($field),*))? $({ $($part),* })? => {
                         out.push($number);
                         $($($field.put(out);)*)?
+                        $($($part.put(out);)*)?
                     })*
                 }
             }
@@ -85,7 +91,8 @@ macro_rules! enums {
                 match u8::take(bytes)? {
                     $($number => {
                         $($(let $field = Ordered::take(bytes)?;)*)?
-                        Some(Self::$kind $(($($field),*))?)
+                        $($(let $part = Ordered::take(bytes)?;)*)?
+                        Some(Self::$kind $(($($field),*))? $({ $($part),* })?)
                     })*
                     _ => None,
                 }
@@ -112,40 +119,72 @@ structs! {
     RequestId { made, nonce }
 }
 
+/// The later step comes first.
+impl Ordered for Reverse<StepNumber> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (!self.0.0).put(out);
+    }
+
+    fn take(bytes: &mut &[u8]) -> Option<Self> {
+        let number: u32 = Ordered::take(bytes)?;
+        Some(Self(StepNumber(!number)))
+    }
+}
+
 enums! {
     Key {
         0 Clock,
-        1 Boundary(id, section),
-        2 Request(caller, id),
-        3 Address(id),
-        4 Agent(agent, part),
-        5 Task(task),
+        1 HashKey,
+        2 Boundary(id, section),
+        3 Request(caller, id),
+        4 Address(id),
+        5 Agent(agent, part),
+        6 Task(task),
     }
     Section {
         0 Head,
         1 Program(code),
         2 Text(code),
         3 Tool(name),
+        4 Boundary(name),
+        5 Member(member),
+        6 Door(member, door),
     }
     Part {
         0 Head,
         1 Call(effect),
         2 Request(effect),
-        3 Wait(effect),
-        4 Tag(name),
-        5 Inbox(number),
-        6 Event(number),
-        7 Share(sender),
-        8 Outgoing(to, number),
-        9 Helper(helper),
-        10 Step(turn, step),
-        11 Failure(turn),
-        12 Reply(turn),
-        13 Value(name),
-        14 List(name),
-        15 Item(name, number),
-        16 ValueDraft(name, step),
-        17 ListDraft(name, step),
+        3 Question(effect),
+        4 Wait(effect),
+        5 Tag(name),
+        6 Inbox(number),
+        7 Late(number),
+        8 Event(turn, number),
+        9 Share(sender),
+        10 Outgoing(to, number),
+        11 Helper(name),
+        12 Boundary(name),
+        13 Door(member, door),
+        14 Step(turn, step),
+        15 Failure(turn),
+        16 Reply(turn),
+        17 Taken(caller, id),
+        18 Value(name),
+        19 List(name),
+        20 Item(name, number),
+        21 ValueDraft(name, step),
+        22 ListDraft(name, step),
+    }
+    Place {
+        0 Boundary(id),
+        1 Agent(agent),
+    }
+    Door {
+        0 Among,
+        1 Between { from, to },
+        2 Out(member),
+        3 In(member),
+        4 InFrom { from, to },
     }
     Sender {
         0 Outside(caller),
@@ -166,9 +205,10 @@ enums! {
         4 Trim(agent, list),
         5 Discard(agent, turn),
         6 End(agent),
-        7 GiveUp(agent, number),
+        7 GiveUp(agent),
         8 DropReply(agent, turn),
-        9 Erase(agent),
+        9 Clear(boundary, first),
+        10 Erase(agent),
     }
 }
 
@@ -213,7 +253,7 @@ mod tests {
         let mut byte = || {
             state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
             let choice = usize::try_from(state >> 60).unwrap();
-            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 9, 12, 15, 17, 97, 0xff][choice]
+            [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 6, 9, 13, 19, 22, 0xff][choice]
         };
         let mut keys = Vec::new();
         while keys.len() < count {
@@ -227,7 +267,7 @@ mod tests {
     fn keys_sort_as_their_bytes_do() {
         let keys = keys(3_000);
         let kinds: std::collections::HashSet<_> = keys.iter().map(std::mem::discriminant).collect();
-        assert_eq!(kinds.len(), 6);
+        assert_eq!(kinds.len(), 7);
         let bytes = |key: &Key| {
             let mut bytes = Vec::new();
             key.put(&mut bytes);

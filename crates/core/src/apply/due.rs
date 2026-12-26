@@ -24,6 +24,9 @@ impl Changes<'_> {
             }
             left -= due.len();
             for (time, due) in due {
+                if self.effort >= limits::BYTES_AT_ONCE {
+                    return Ok(());
+                }
                 let task = Key::Task(Task::Wake(time, due.clone()));
                 // An earlier one may have made it needless.
                 if self.get(&task)?.is_some() {
@@ -47,8 +50,9 @@ impl Changes<'_> {
                 Some(_) => self.end(agent),
                 None => Ok(()),
             },
-            Due::GiveUp(agent, first) => self.give_up(agent, first),
+            Due::GiveUp(agent) => self.give_up(agent),
             Due::DropReply(agent, turn) => self.drop_reply(agent, turn),
+            Due::Clear(boundary, first) => self.clear(boundary, first),
             Due::Erase(agent) => self.erase(agent),
         }
     }

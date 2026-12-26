@@ -24,8 +24,17 @@ pub enum Error {
 pub enum Refusal {
     #[error("no such boundary")]
     NoBoundary,
-    #[error("the boundary exists")]
+    #[error("there is an outermost boundary")]
+    HasBegun,
+    #[error("a name has 1 to 256 bytes")]
+    BadName,
+    #[error("the boundary has another with this name")]
     BoundaryExists,
+    #[error("the door is for something that isn't directly inside")]
+    NotInside,
+    /// A boundary around it is paused or being deleted.
+    #[error("the agent's boundary is stopped")]
+    Stopped,
     #[error("boundaries nest too deep")]
     TooDeep,
 
@@ -54,6 +63,9 @@ pub enum Refusal {
     NoAgent,
     #[error("the agent exists")]
     AgentExists,
+    /// The names have the same hash. Only another name helps.
+    #[error("the name meets that of another agent, and can't be used")]
+    NameMeets,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
     #[error("the message or program is too large")]
@@ -85,16 +97,16 @@ pub enum Refusal {
 pub enum Breach {
     #[error("over 1,000 effects or 8 MB of them in a step")]
     TooManyEffects,
-    #[error("a name over 256 bytes")]
-    NameTooLong,
+    #[error("a name of no or over 256 bytes")]
+    BadName,
     #[error("a value, item or message over 1 MB")]
     TooLarge,
     #[error("an answer of over 8 MB asked for")]
     AnswerTooLarge,
     #[error("over 1,000 open calls, timers and questions")]
     TooManyWaits,
-    #[error("over 1,000 live helpers")]
-    TooManyHelpers,
+    #[error("over 1,000 live helpers and boundaries")]
+    TooManyInside,
     #[error("no room at {0}")]
     NoRoom(Level),
     #[error("already waiting for a message")]
@@ -103,18 +115,30 @@ pub enum Breach {
     NeverWakes,
     #[error("the turn takes too long to run again")]
     TurnTooLong,
+    #[error("the steps of the turn hold over 48 MB")]
+    TurnTooLarge,
+    #[error("over 10,000 requests from outside in a turn")]
+    TooManyRequests,
+    #[error("the turn sets and appends over 16 MB")]
+    WritesTooMuch,
+    #[error("the turn replaces or deletes values of over 16 MB")]
+    ReplacesTooMuch,
     #[error("over 1,000 messages in a chain")]
     ChainTooLong,
-    #[error("the helper's id is taken")]
-    AgentExists,
-    #[error("the helper's boundary is not inside its maker's")]
-    OutsideBoundary,
+    #[error("the agent has another helper with this name")]
+    HelperExists,
+    #[error("the agent made no boundary with this name")]
+    NoBoundary,
+    #[error("the door is for something that isn't directly inside")]
+    NotInside,
+    #[error("the agent made another boundary with this name")]
+    BoundaryExists,
+    #[error("boundaries and agents nest too deep")]
+    TooDeep,
     #[error("no such program in the helper's boundary or around it")]
     NoProgram,
     #[error("boundary {0} has its number of agents")]
     TooManyAgents(BoundaryId),
-    #[error("not a helper of this agent")]
-    NotAHelper,
 }
 
 /// Whose limit it is.

@@ -16,12 +16,13 @@ impl Submission {
     /// answers someone who waits, makes room and is always let in.
     pub(crate) fn is_new_work(&self) -> bool {
         match self.command {
-            Command::MakeBoundary { .. }
+            Command::Begin { .. }
+            | Command::MakeBoundary { .. }
             | Command::AddProgram { .. }
             | Command::PutTool { .. }
-            | Command::MakeAgent(_)
+            | Command::MakeAgent { .. }
             | Command::Message { .. } => true,
-            Command::SetLimits { .. }
+            Command::Boundary { .. }
             | Command::RemoveProgram { .. }
             | Command::RemoveTool { .. }
             | Command::Agent { .. }

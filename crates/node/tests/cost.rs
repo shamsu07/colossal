@@ -6,17 +6,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use colossal_core::testing::scripts::{HOME, done, groundwork};
+use colossal_core::testing::scripts::{done, groundwork_in, name, to};
 use colossal_core::{
-    AgentId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent, Request,
-    RequestId, Time,
+    BoundaryId, Caller, CodeVersion, Command, Digest, Effect, Limits, Micros, NewAgent,
+    RecordNumber, Request, RequestId, Time,
 };
 use colossal_node::{Action, Answer, Asker, Config, Message, Node, NodeId, Ran, Submission};
 use colossal_store::Memory;
 use tempfile::TempDir;
 
 const AGENTS: u64 = 10_000;
-/// The program of the groundwork. The first entry of the log is the leader's own.
+// What the groundwork makes. The first entry of the log is the leader's own.
+const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
+const ROOM: BoundaryId = BoundaryId::made_by(RecordNumber(4), 0);
 const CODE: CodeVersion = CodeVersion(5);
 const NOW: Time = Time(1_798_329_540_000);
 
@@ -62,7 +64,7 @@ impl Cluster {
             cluster.leader().tick();
             cluster.settle();
         }
-        for command in groundwork(Limits::NONE) {
+        for command in groundwork_in(Limits::NONE, HOME, ROOM) {
             cluster.submit(command);
             cluster.settle();
         }
@@ -160,12 +162,14 @@ impl Cluster {
 fn cost_of_records_through_three_nodes() {
     let mut cluster = Cluster::new();
     for id in 0..AGENTS {
-        cluster.submit(Command::MakeAgent(NewAgent {
-            id: AgentId(u128::from(id) << 110),
+        cluster.submit(Command::MakeAgent {
             boundary: HOME,
-            code: CODE,
-            text: Vec::new(),
-        }));
+            new: NewAgent {
+                name: name(id),
+                code: CODE,
+                text: Vec::new(),
+            },
+        });
     }
     cluster.settle();
     cluster.run_steps();
@@ -177,9 +181,8 @@ fn cost_of_records_through_three_nodes() {
         let (start, answers) = (Instant::now(), cluster.answers);
         for _ in 0..rounds {
             for _ in 0..batch {
-                let to = AgentId(u128::from(cluster.asked % AGENTS) << 110);
-                let text = vec![b't'; 100];
-                cluster.submit(Command::Message { to, text });
+                let agent = cluster.asked % AGENTS;
+                cluster.submit(to(HOME, agent, vec![b't'; 100]));
             }
             cluster.settle();
             let (ran, took) = cluster.run_steps();

@@ -1,16 +1,19 @@
 //! What the log says: everything that ever changes the state.
 
-use crate::tool::Less;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Given;
+use crate::boundary::Limits;
 use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::length;
 use crate::ids::{
-    AgentId, AgentRef, Attempt, BoundaryId, CodeVersion, Digest, GatewayId, Micros, Name,
-    RecordNumber, StepNumber, Time, TurnNumber,
+    AgentId, AgentRef, Attempt, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
+    StepNumber, Time, TurnNumber,
 };
+use crate::limits;
+use crate::tool::Less;
+use crate::walls::Lock;
 
 /// A record with its place in the log.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -53,9 +56,8 @@ pub enum Record {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NewAgent {
-    /// Must be free.
-    pub id: AgentId,
-    pub boundary: BoundaryId,
+    /// No other living agent has it from the same maker, or from outside in the same boundary.
+    pub name: Name,
     pub code: CodeVersion,
     /// Its first message.
     #[serde(with = "serde_bytes")]
@@ -112,6 +114,33 @@ pub struct NewCall {
     pub less: Less,
 }
 
+/// Where in itself an agent makes something.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Within {
+    Itself,
+    /// A boundary that it made, by the name it has for it.
+    Boundary(Name),
+}
+
+/// A [`Door`], as an agent names it. It can't name anyone outside, so what may come in comes from
+/// anywhere.
+///
+/// [`Door`]: crate::Door
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OwnDoor {
+    Among,
+    Between { from: Member, to: Member },
+    Out(Member),
+    In(Member),
+}
+
+/// Something directly inside an agent or a boundary that it made.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Member {
+    Helper(Name),
+    Boundary(Name),
+}
+
 /// What code asks for. Every wait is under a tag. If several have the same one, it means the newest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Effect {
@@ -162,15 +191,58 @@ pub enum Effect {
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },
-    /// Makes an agent that ends with this one. Its boundary is this one's or inside it.
-    Make(NewAgent),
-    /// Ends a helper, or the agent itself.
-    End {
-        id: AgentId,
+    /// Makes an agent that ends with this one.
+    Make {
+        within: Within,
+        new: NewAgent,
+    },
+    /// Makes a boundary inside this agent, which is deleted when it ends.
+    MakeBoundary {
+        name: Name,
+        within: Within,
+        limits: Limits,
+    },
+    /// Deletes one, with everything inside.
+    DeleteBoundary {
+        name: Name,
+    },
+    /// Opens or shuts a door in this agent or in a boundary that it made.
+    Lock {
+        within: Within,
+        door: OwnDoor,
+        lock: Lock,
+    },
+    /// Ends the agent itself, after this step.
+    End,
+    /// Ends a helper. Nothing happens if there is none with this name, since it may just have ended.
+    EndHelper {
+        name: Name,
     },
 }
 
 impl Effect {
+    /// What it counts among the writes of its turn, which are kept apart until that is done.
+    pub(crate) fn written(&self) -> u64 {
+        match self {
+            Self::Set { value: text, .. } | Self::Append { item: text, .. } => {
+                limits::ROW + length(text)
+            }
+            Self::Delete { .. } | Self::Cut { .. } => limits::ROW,
+            Self::Call(_)
+            | Self::Ask { .. }
+            | Self::Timer { .. }
+            | Self::Receive { .. }
+            | Self::Cancel { .. }
+            | Self::Send { .. }
+            | Self::Make { .. }
+            | Self::End
+            | Self::EndHelper { .. }
+            | Self::MakeBoundary { .. }
+            | Self::DeleteBoundary { .. }
+            | Self::Lock { .. } => 0,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         match self {
             Self::Call(call) => length(call.address.as_bytes()) + length(&call.content),
@@ -178,13 +250,20 @@ impl Effect {
             | Self::Append { item: text, .. }
             | Self::Ask { question: text, .. }
             | Self::Send { text, .. }
-            | Self::Make(NewAgent { text, .. }) => length(text),
+            | Self::Make {
+                new: NewAgent { text, .. },
+                ..
+            } => length(text),
             Self::Delete { .. }
             | Self::Cut { .. }
             | Self::Timer { .. }
             | Self::Receive { .. }
             | Self::Cancel { .. }
-            | Self::End { .. } => 0,
+            | Self::MakeBoundary { .. }
+            | Self::DeleteBoundary { .. }
+            | Self::Lock { .. }
+            | Self::End
+            | Self::EndHelper { .. } => 0,
         }
     }
 
@@ -199,8 +278,15 @@ impl Effect {
             | Self::Ask { tag: name, .. }
             | Self::Timer { tag: name, .. }
             | Self::Receive { tag: name, .. }
-            | Self::Cancel { tag: name } => Some(name),
-            Self::Send { .. } | Self::Make(_) | Self::End { .. } => None,
+            | Self::Cancel { tag: name }
+            | Self::Make {
+                new: NewAgent { name, .. },
+                ..
+            }
+            | Self::EndHelper { name }
+            | Self::MakeBoundary { name, .. }
+            | Self::DeleteBoundary { name } => Some(name),
+            Self::Send { .. } | Self::Lock { .. } | Self::End => None,
         }
     }
 }

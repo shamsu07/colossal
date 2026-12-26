@@ -1,21 +1,28 @@
 //! Worlds with boundaries and agents in them, for the scripts that run there.
 
 use colossal_core::{
-    AgentChange, AgentId, AgentRef, Caller, Command, Digest, Key, Limits, Money, NewAgent, Record,
-    Refusal, Request, RequestId,
+    AgentChange, AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Door, Effect,
+    HashKey, Key, Limits, Lock, Money, NewAgent, Record, Refusal, Request, RequestId, Within,
 };
 
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    CODE, HOME, PROVIDER, ROOM, Script, TOP, booker, call, done, groundwork, picky, provider,
-    racer, talker, thinker,
+    CODE, HOME, KEY, PROVIDER, ROOM, Script, TOP, begin, booker, call, done, groundwork, id, name,
+    picky, provider, racer, talker, thinker, to,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.
 pub(crate) fn world(script: Script, limits: Limits) -> World {
+    world_with_key(script, limits, KEY)
+}
+
+pub(crate) fn world_with_key(script: Script, limits: Limits, key: HashKey) -> World {
     let mut world = World::new(script);
-    for command in groundwork(limits) {
+    for mut command in groundwork(limits) {
+        if let Command::Begin { key: usual, .. } = &mut command {
+            *usual = key;
+        }
         world.command(command).unwrap();
     }
     world
@@ -45,12 +52,46 @@ pub(crate) fn request(world: &World, nonce: u64) -> Request {
     }
 }
 
-/// A message to agent 1.
+/// A message to agent 1 in `HOME`.
 pub(crate) fn message(request: Request, text: Vec<u8>) -> Record {
-    let to = AgentId(1);
     Record::Outside {
         request,
-        command: Command::Message { to, text },
+        command: to(HOME, 1, text),
+    }
+}
+
+/// Makes an agent.
+pub(crate) fn make(id: u64, boundary: BoundaryId, text: &str) -> Command {
+    let new = NewAgent {
+        name: name(id),
+        code: CODE,
+        text: text.into(),
+    };
+    Command::MakeAgent { boundary, new }
+}
+
+pub(crate) fn limit(id: BoundaryId, limits: Limits) -> Command {
+    let change = BoundaryChange::Limit(limits);
+    Command::Boundary { id, change }
+}
+
+pub(crate) fn unlock(at: BoundaryId, door: Door) -> Command {
+    let lock = Lock::Open;
+    Command::Boundary {
+        id: at,
+        change: BoundaryChange::Lock { door, lock },
+    }
+}
+
+/// An effect that makes a helper right inside its maker.
+pub(crate) fn helper(id: u64) -> Effect {
+    Effect::Make {
+        within: Within::Itself,
+        new: NewAgent {
+            name: name(id),
+            code: CODE,
+            text: b"help".to_vec(),
+        },
     }
 }
 
@@ -76,20 +117,14 @@ impl World {
     }
 
     /// Makes an agent in `HOME` with a first message.
-    pub(crate) fn with_agent(mut self, id: u128, text: &str) -> Self {
-        let new = NewAgent {
-            id: AgentId(id),
-            boundary: HOME,
-            code: CODE,
-            text: text.into(),
-        };
-        self.command(Command::MakeAgent(new)).unwrap();
+    pub(crate) fn with_agent(mut self, id: u64, text: &str) -> Self {
+        self.command(make(id, HOME, text)).unwrap();
         self
     }
 
-    pub(crate) fn with_message(mut self, id: u128, text: &str) -> Self {
-        let (to, text) = (AgentId(id), text.into());
-        self.command(Command::Message { to, text }).unwrap();
+    pub(crate) fn with_message(mut self, id: u64, text: &str) -> Self {
+        let boundary = self.by_id(id).boundary;
+        self.command(to(boundary, id, text.into())).unwrap();
         self
     }
 }

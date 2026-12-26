@@ -1,10 +1,10 @@
 //! What reaches an agent: messages, and the ends of what it waited for.
 
-use crate::tool::NoCall;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::Short;
 use crate::ids::{AgentId, AgentRef, Caller, EffectId, Name, RequestId, TurnNumber};
+use crate::tool::NoCall;
 
 /// What a step works on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

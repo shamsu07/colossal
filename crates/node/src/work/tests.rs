@@ -1,9 +1,12 @@
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
-use colossal_core::testing::scripts::{CODE, HOME, Script, booker, groundwork, picky, thinker};
+use colossal_core::testing::scripts::{
+    CODE, HOME, Script, booker, groundwork, name, picky, thinker, to,
+};
 use colossal_core::testing::{self, State};
 use colossal_core::{
-    Agent, AgentChange, AgentId, CallState, Caller, Command, Digest, Entry, Evidence, Key, Limits,
-    Micros, Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId, Row, Seed, apply,
+    Agent, AgentChange, BoundaryChange, CallState, Caller, Command, Digest, Entry, Evidence, Key,
+    Limits, Micros, Millis, Money, NewAgent, Part, RecordNumber, Request, RequestId, Row, Seed,
+    apply,
 };
 
 use super::*;
@@ -45,17 +48,18 @@ impl Desk {
     }
 
     fn make(&mut self, id: u64, text: &str) {
-        self.ask(Command::MakeAgent(NewAgent {
-            id: AgentId(id.into()),
+        self.ask(Command::MakeAgent {
             boundary: HOME,
-            code: CODE,
-            text: text.into(),
-        }));
+            new: NewAgent {
+                name: name(id),
+                code: CODE,
+                text: text.into(),
+            },
+        });
     }
 
     fn send(&mut self, text: &str) {
-        let (to, text) = (AgentId(1), text.into());
-        self.ask(Command::Message { to, text });
+        self.ask(to(HOME, 1, text.into()));
     }
 
     fn change(&mut self, agent: AgentRef, change: AgentChange) {
@@ -82,8 +86,8 @@ impl Desk {
             time: self.time,
             record,
         };
-        let tasks = apply(&mut self.rows, entry).unwrap_or_default().tasks;
-        self.work.applied(&self.rows, news, &tasks).unwrap();
+        let applied = apply(&mut self.rows, entry).unwrap_or_default();
+        self.work.applied(&self.rows, news, &applied).unwrap();
         self.check();
     }
 
@@ -355,11 +359,27 @@ fn a_call_that_is_over_is_not_claimed() {
 }
 
 #[test]
+fn a_boundary_that_goes_on_has_its_steps_and_calls_again() {
+    let mut desk = Desk::new(booker).with_agent("a");
+    desk.make(2, "b");
+    desk.run_step();
+    let [Action::Claim(attempt)] = desk.work.take_actions()[..] else {
+        panic!("no call to claim");
+    };
+    let change = |change| Command::Boundary { id: HOME, change };
+    desk.ask(change(BoundaryChange::Pause));
+    assert!(desk.take_job().is_none());
+    desk.ask(change(BoundaryChange::Resume));
+    assert!(desk.take_job().is_some(), "of the second agent");
+    assert!(matches!(desk.work.take_actions()[..], [Action::Claim(again)] if again == attempt));
+}
+
+#[test]
 fn ticks_come_one_at_a_time_as_long_as_something_is_due() {
     let mut desk = Desk::new(picky);
-    let limits = Command::SetLimits {
+    let limits = Command::Boundary {
         id: HOME,
-        limits: Limits::NONE,
+        change: BoundaryChange::Limit(Limits::NONE),
     };
     // Each request is forgotten after a while.
     for _ in 0..=2 * DUE_IN_TICK {

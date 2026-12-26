@@ -1,6 +1,5 @@
 //! The state as rows, ordered by their keys, in a store that this crate knows nothing about.
 
-use crate::tool::Tool;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
@@ -12,10 +11,12 @@ use crate::agent::{Agent, Deed, Failure, SavedStep, Span, Waiting};
 use crate::boundary::Boundary;
 use crate::call::{Call, ToolRequest, Wait};
 use crate::event::{Body, Event, Outgoing, Queued, Share, length};
-use crate::ids::{EffectId, RecordNumber, Time};
+use crate::ids::{AgentRef, BoundaryId, EffectId, RecordNumber, Time};
 use crate::key::{Key, Part};
+use crate::names::HashKey;
 use crate::program::Program;
 use crate::receipt::Receipt;
+use crate::tool::Tool;
 
 /// Where the state is kept. A store that fails returns the error, and never an answer that it isn't
 /// sure of, since replicas would then differ.
@@ -33,6 +34,9 @@ pub trait Rows {
 
 /// What a row counts for its key and its fields of fixed size.
 pub(crate) const ROW: u64 = 64;
+
+/// The same for a boundary that was made with a name, and its head.
+const BOUNDARY: u64 = 8 * ROW;
 
 /// Declares the kinds of rows, and turns each kind's content into a row and back.
 macro_rules! rows {
@@ -66,6 +70,10 @@ macro_rules! rows {
 rows! {
     Time(Time),
     Boundary(Boundary),
+    HashKey(HashKey),
+    /// One that has a name for its maker.
+    Made(BoundaryId),
+    Helper(AgentRef),
     Program(Program),
     Tool(Tool),
     Receipt(Receipt),
@@ -97,6 +105,7 @@ impl Row {
     pub fn bytes(&self) -> u64 {
         match self {
             Self::Time(_)
+            | Self::HashKey(_)
             | Self::Boundary(_)
             | Self::Receipt(_)
             | Self::Birth(_)
@@ -109,6 +118,7 @@ impl Row {
                 body: Body::HelperFailed(_),
                 ..
             }) => 0,
+            Self::Made(_) => BOUNDARY,
             Self::Tool(tool) => ROW + tool.bytes(),
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
@@ -117,7 +127,7 @@ impl Row {
             Self::Step(step) => ROW + step.bytes(),
             Self::Failure(failure) => failure.events.iter().map(Event::bytes).sum(),
             Self::Bytes(bytes) | Self::Draft(Some(bytes)) => ROW + length(bytes),
-            Self::Draft(None) | Self::Span(_) | Self::Program(_) => ROW,
+            Self::Draft(None) | Self::Span(_) | Self::Program(_) | Self::Helper(_) => ROW,
         }
     }
 }
@@ -131,9 +141,13 @@ impl SavedStep {
         let waits: u64 = self.given.waits.iter().map(waiting).sum();
         let deeds = self.deeds.iter().map(|deed| match deed {
             Deed::Waited(wait) => waiting(wait),
-            Deed::Cancelled { .. } | Deed::Sent { .. } | Deed::Made { .. } | Deed::Ended { .. } => {
-                DEED
-            }
+            Deed::Made { name, .. } => DEED + length(name.0.as_bytes()),
+            Deed::Cancelled { .. }
+            | Deed::Sent { .. }
+            | Deed::Ended { .. }
+            | Deed::MadeBoundary { .. }
+            | Deed::DeletedBoundary { .. }
+            | Deed::TurnedLock => DEED,
         });
         events + waits + deeds.sum::<u64>()
     }

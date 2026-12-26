@@ -2,16 +2,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::apply::program::Used;
 use crate::error::Breach;
 use crate::event::Event;
 use crate::ids::{
     AgentId, AgentRef, BoundaryId, CodeVersion, Digest, EffectId, Micros, Money, Name, Seed,
     StepNumber, Time, TurnNumber,
 };
+use crate::program::Used;
+use crate::walls::Lock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Agent {
+    /// What its maker calls it, or the people outside who made it.
+    pub name: Name,
     pub boundary: BoundaryId,
     /// The agent that made it as its helper.
     pub maker: Option<AgentRef>,
@@ -31,7 +34,10 @@ pub struct Agent {
     pub inbox: Inbox,
     pub waits: u32,
     pub calls: u32,
-    pub helpers: u32,
+    /// Its live helpers and the boundaries it made.
+    pub inside: u32,
+    /// Whether these may write to each other.
+    pub among: Lock,
     /// Room set aside for answers. It is part of `bytes`.
     pub owed: u64,
     /// The size of all its rows.
@@ -65,6 +71,12 @@ pub struct OpenTurn {
     pub events: u32,
     /// The processor time of its steps, which is what running it again takes.
     pub ran: Micros,
+    /// The bytes of its saved steps.
+    pub saved: u64,
+    /// What they set, appended, deleted and cut: the bytes, and [`limits::ROW`] for each.
+    pub written: u64,
+    /// How many requests from outside it has taken in.
+    pub requests: u32,
     /// The longest chain of messages that led to it.
     pub chain: u16,
     /// The wait for the next message, if the code asked for it.
@@ -83,8 +95,14 @@ pub enum Held {
 }
 
 impl Agent {
-    pub(crate) fn new(boundary: BoundaryId, maker: Option<AgentRef>, code: CodeVersion) -> Self {
+    pub(crate) fn new(
+        name: Name,
+        boundary: BoundaryId,
+        maker: Option<AgentRef>,
+        code: CodeVersion,
+    ) -> Self {
         Self {
+            name,
             boundary,
             maker,
             code,
@@ -97,7 +115,8 @@ impl Agent {
             inbox: Inbox::default(),
             waits: 0,
             calls: 0,
-            helpers: 0,
+            inside: 0,
+            among: Lock::Shut,
             owed: 0,
             bytes: 0,
         }
@@ -170,6 +189,10 @@ pub struct Left {
     pub bytes: u64,
     /// Processor time, until the turn is too long to run again.
     pub time: Micros,
+    /// The bytes that the steps of the turn may still hold.
+    pub steps: u64,
+    /// What the turn may still set and append, each with [`limits::ROW`] on top.
+    pub writes: u64,
 }
 
 /// A step of an open or a failed turn. With the state and the writes of the steps before, it gives a
@@ -195,11 +218,19 @@ pub enum Deed {
         to: AgentId,
     },
     Made {
+        name: Name,
         helper: AgentRef,
     },
     Ended {
-        helper: AgentRef,
+        agent: AgentRef,
     },
+    MadeBoundary {
+        boundary: BoundaryId,
+    },
+    DeletedBoundary {
+        boundary: BoundaryId,
+    },
+    TurnedLock,
 }
 
 /// A turn that was put aside. Its steps are kept beside it, and say what it did before.

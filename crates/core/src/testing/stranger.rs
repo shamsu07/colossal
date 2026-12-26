@@ -1,12 +1,12 @@
 //! Code that does anything it is allowed to, and some of what it isn't.
 
 use crate::{
-    AgentId, CodeVersion, Effect, Input, Less, Money, Name, NewAgent, NewCall, Sending, StepResult,
-    Time,
+    AgentId, Body, CodeVersion, Effect, Event, Input, Less, Limits, Lock, Member, Money, Name,
+    NewAgent, NewCall, Origin, Outcome, OwnDoor, Sending, StepResult, Time, Within,
 };
 
 use super::hash;
-use super::scripts::{CODE, HOME, PROVIDER, ROOM, TOP, done, seen};
+use super::scripts::{CODE, PROVIDER, done, seen};
 
 /// `SplitMix64`.
 #[derive(Clone, Debug)]
@@ -27,8 +27,45 @@ impl Dice {
     }
 }
 
-/// How many addresses there are for the agents of these worlds.
-pub const ADDRESSES: u64 = 12;
+/// How many names there are for the agents of these worlds.
+pub const NAMES: u64 = 6;
+
+/// What a text says about an agent, so that whoever reads it can write to that one.
+pub fn about(agent: AgentId) -> String {
+    format!("{:032x}", agent.0)
+}
+
+/// Whom it has heard of: itself, those who wrote to it, and those that they wrote about.
+fn heard_of(input: &Input) -> Vec<AgentId> {
+    let mut ids = vec![input.agent.id];
+    for event in &input.events {
+        let (Event::Message(message)
+        | Event::Resolved {
+            outcome: Outcome::Received(message),
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        if let Origin::Agent(from) = message.from {
+            ids.push(from.id);
+        }
+        if let Body::Text(text) = &message.body {
+            let words = str::from_utf8(text).unwrap().split([' ', ':']);
+            let numbers = words.filter(|word| word.len() == 32);
+            ids.extend(numbers.filter_map(|it| u128::from_str_radix(it, 16).ok().map(AgentId)));
+        }
+    }
+    ids
+}
+
+/// Someone it has heard of, or a guess close to its own id.
+fn any_receiver(input: &Input, dice: &mut Dice) -> AgentId {
+    let guess = input.agent.id.0 & !7 | u128::from(dice.roll(8));
+    let mut ids = heard_of(input);
+    ids.push(AgentId(guess));
+    dice.pick(&ids)
+}
 
 /// Its dice fall by all that it was given, so the slightest difference changes what it does.
 pub fn stranger(inputs: &[Input]) -> StepResult {
@@ -52,14 +89,21 @@ fn any_name(dice: &mut Dice) -> Name {
     dice.pick(&["a", "b", "c"]).into()
 }
 
+/// Mostly the agent itself, since a step fails that names a boundary which isn't there.
+fn any_within(dice: &mut Dice) -> Within {
+    match dice.roll(12) {
+        0 => Within::Boundary(any_name(dice)),
+        _ => Within::Itself,
+    }
+}
+
 fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let size = usize::try_from(dice.roll(300)).unwrap();
     // Texts differ from each other, so that each can be followed.
     let mut text =
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
-    let id = AgentId(dice.roll(ADDRESSES).into());
-    match dice.roll(12) {
+    match dice.roll(17) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -78,15 +122,59 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
         6 => Effect::Cancel {
             tag: any_name(dice),
         },
-        7 => Effect::Send { to: id, text },
-        8 => Effect::Make(NewAgent {
-            id,
-            boundary: dice.pick(&[HOME, HOME, HOME, ROOM, ROOM, ROOM, ROOM, TOP]),
-            code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+        7 => Effect::Send {
+            to: any_receiver(input, dice),
             text,
-        }),
-        9 => Effect::End { id },
+        },
+        8 => Effect::Make {
+            within: any_within(dice),
+            new: NewAgent {
+                name: any_name(dice),
+                code: dice.pick(&[CODE, CODE, CODE, CodeVersion(5)]),
+                text,
+            },
+        },
+        10 => Effect::MakeBoundary {
+            name: any_name(dice),
+            within: any_within(dice),
+            limits: Limits {
+                agents: dice.roll(4),
+                ..Limits::NONE
+            },
+        },
+        11 if dice.roll(4) == 0 => Effect::DeleteBoundary {
+            name: any_name(dice),
+        },
+        9 => match dice.roll(4) {
+            0 => Effect::End,
+            _ => Effect::EndHelper {
+                name: any_name(dice),
+            },
+        },
+        12 => Effect::Lock {
+            within: any_within(dice),
+            door: any_door(dice),
+            lock: dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]),
+        },
         _ => any_wait(input, dice),
+    }
+}
+
+/// Mostly the inside, since a step fails that names something which isn't there.
+fn any_door(dice: &mut Dice) -> OwnDoor {
+    let mut member = || match dice.roll(3) {
+        0 => Member::Boundary(any_name(dice)),
+        _ => Member::Helper(any_name(dice)),
+    };
+    let (one, other) = (member(), member());
+    match dice.roll(12) {
+        0 => OwnDoor::Between {
+            from: one,
+            to: other,
+        },
+        1 => OwnDoor::Out(one),
+        2 => OwnDoor::In(one),
+        _ => OwnDoor::Among,
     }
 }
 

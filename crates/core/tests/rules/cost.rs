@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use colossal_core::{
-    AgentId, AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence,
-    Input, Less, Limits, Millis, Money, NewAgent, NewCall, Record, RecordNumber, Seed, StepNumber,
-    StepResult, Time, TurnNumber, next_run,
+    AgentRef, Attempt, BoundaryId, CallName, Command, Effect, EffectId, Entry, Evidence, Input,
+    Less, Limits, Millis, Money, NewAgent, NewCall, Record, RecordNumber, Seed, StepNumber,
+    StepResult, Time, TurnNumber, find_agent, next_run,
 };
 
 use crate::by_hand::step_of;
-use crate::scripts::{CODE, ROOM, done, groundwork, request};
+use crate::scripts::{CODE, ROOM, done, groundwork, name, request};
 use crate::state::{State, apply};
 use crate::world::World;
 
@@ -139,19 +139,16 @@ fn make(
     times: &mut Vec<Duration>,
 ) -> AgentRef {
     let new = NewAgent {
-        id: AgentId(id.into()),
-        boundary,
+        name: name(id),
         code: CODE,
         text: vec![b't'; KB],
     };
-    let birth = RecordNumber(bare.number + 1);
     let request = request(world, id);
-    let command = Command::MakeAgent(new);
+    let command = Command::MakeAgent { boundary, new };
     times.push(bare.apply(Record::Outside { request, command }));
-    AgentRef {
-        id: AgentId(id.into()),
-        birth,
-    }
+    find_agent(&bare.state, boundary, &name(id))
+        .unwrap()
+        .unwrap()
 }
 
 #[test]

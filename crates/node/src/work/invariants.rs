@@ -2,7 +2,7 @@
 
 use std::io;
 
-use colossal_core::{CallState, Key, Part, Row, Rows, Task, next_wake, tasks};
+use colossal_core::{CallState, Key, Part, Row, Rows, Task, is_running, next_wake, tasks};
 
 use super::steps::Stepping;
 use super::{Wake, Work};
@@ -14,7 +14,15 @@ impl Work {
             match task? {
                 Task::Step(agent) => {
                     let is_known = self.steps.contains_key(&agent);
-                    assert!(is_known, "1: nobody knows that {agent} has a step to do");
+                    let head = Key::Agent(agent, Part::Head);
+                    let Some(Row::Agent(head)) = rows.get(&head)? else {
+                        panic!("1: a step of {agent}, which is gone");
+                    };
+                    let is_stopped = !is_running(rows, head.boundary)?;
+                    assert!(
+                        is_known || is_stopped,
+                        "1: nobody knows that {agent} has a step to do"
+                    );
                 }
                 Task::Wake(..) => break,
                 Task::Claim(_) | Task::Send(_) | Task::Stop(_) => {}

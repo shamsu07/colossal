@@ -16,6 +16,8 @@ mod by_hand;
 mod calls;
 #[path = "../../../core/tests/rules/cost.rs"]
 mod cost;
+#[path = "../../../core/tests/rules/doors.rs"]
+mod doors;
 #[path = "../../../core/tests/rules/explore.rs"]
 mod explore;
 #[path = "../../../core/tests/rules/limits.rs"]
@@ -24,16 +26,22 @@ mod limits;
 mod mail;
 #[path = "../../../core/tests/rules/moves.rs"]
 mod moves;
+#[path = "../../../core/tests/rules/names.rs"]
+mod names;
 #[path = "../../../core/tests/rules/programs.rs"]
 mod programs;
 #[path = "../../../core/tests/rules/random.rs"]
 mod random;
+#[path = "../../../core/tests/rules/reads.rs"]
+mod reads;
 #[path = "../../../core/tests/rules/replies.rs"]
 mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
 #[path = "../../../core/tests/rules/tools.rs"]
 mod tools;
+#[path = "../../../core/tests/rules/tree.rs"]
+mod tree;
 #[path = "../../../core/tests/rules/turns.rs"]
 mod turns;
 #[path = "../../../core/tests/rules/world.rs"]
