@@ -78,7 +78,8 @@ impl Client {
     pub(crate) fn reply(&mut self) -> Reply {
         let mut reply = self.head();
         let length = reply.header("content-length").map(str::parse);
-        let length = length.expect("a whole answer has a length").unwrap();
+        let length = length.unwrap_or_else(|| panic!("{reply:?} has no length"));
+        let length = length.unwrap();
         let mut body = vec![0; length];
         self.stream.read_exact(&mut body).unwrap();
         reply.body = String::from_utf8(body).unwrap();
@@ -99,10 +100,12 @@ impl Client {
         };
         loop {
             let line = self.line();
-            let Some((name, value)) = line.split_once(": ") else {
+            if line.is_empty() {
                 return reply;
-            };
-            reply.headers.push((name.to_lowercase(), value.to_owned()));
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            let header = (name.to_lowercase(), value.trim().to_owned());
+            reply.headers.push(header);
         }
     }
 
@@ -153,6 +156,8 @@ impl Reply {
     /// The code of the error that this is.
     pub(crate) fn code(&self) -> String {
         let body: Value = serde_json::from_str(&self.body).unwrap();
-        body["error"]["code"].as_str().unwrap().to_owned()
+        let code = body["error"]["code"].as_str();
+        code.unwrap_or_else(|| panic!("no error: {body}"))
+            .to_owned()
     }
 }

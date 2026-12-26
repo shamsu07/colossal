@@ -788,7 +788,6 @@ silence.
 | 409 | `in_use` | An agent has the program. |
 | 409 | `held`, `not_held` | The agent is held, or isn't. |
 | 409 | `past` | The turn isn't the one that is open or next. |
-| 409 | `stopped` | A boundary around it is paused or is being deleted. |
 | 409 | `wrong_state` | It can't be done as things are. |
 | 409 | `not_inside` | A door is for things directly inside the boundary. |
 | 409 | `made_by_agent` | An agent made the boundary, so people can't do this. |

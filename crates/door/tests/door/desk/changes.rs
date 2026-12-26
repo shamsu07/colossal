@@ -71,6 +71,13 @@ pub(crate) fn plan(
     match check_right(rows, visitor.caller, &command, visitor.now) {
         Ok(()) => {}
         Err(colossal_core::Error::Refused(refusal)) => {
+            let names_call = matches!(command, Command::Answer { .. } | Command::Settle { .. });
+            let refusal = if names_call && refusal == Refusal::NoAgent {
+                // They named a call and no agent, whether that is missing or hidden.
+                Refusal::NoAttempt
+            } else {
+                refusal
+            };
             return Err(refuse(rows, visitor.caller, refusal, &about));
         }
         Err(colossal_core::Error::Rows(error)) => return Err(error.into()),

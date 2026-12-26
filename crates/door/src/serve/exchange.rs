@@ -50,8 +50,11 @@ pub(super) async fn answer(
     let (route, names) = match routes::find(&head.method, head.uri.path()) {
         Ok(found) => found,
         Err(problem) => {
-            let methods = routes::methods(head.uri.path());
-            return response::with_methods(response::problem(&problem), &methods);
+            let response = response::problem(&problem);
+            if problem.code != Code::WrongMethod {
+                return response;
+            }
+            return response::with_methods(response, &routes::methods(head.uri.path()));
         }
     };
     let read = async {

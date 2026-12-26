@@ -23,7 +23,7 @@ enum News {
     Submit(Box<Submission>, Submitter),
     Read(Reader),
     Settle(Attempt, Evidence),
-    /// So many of the next questions and changes hear this.
+    /// So many of the next changes hear this, and questions too if it isn't [`Fault::Busy`].
     Refuse(Fault, usize),
     Stop,
 }
@@ -164,6 +164,8 @@ impl Kernel {
                 };
                 then(answer);
             }
+            // Reading is never too much for a node.
+            News::Read(then) if self.faults.0 == Fault::Busy => then(Some(&self.rows)),
             News::Read(then) => match self.fault() {
                 Some(_) => then(None),
                 None => then(Some(&self.rows)),

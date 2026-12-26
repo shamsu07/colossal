@@ -8,6 +8,7 @@ mod docs;
 mod live;
 mod messages;
 mod people;
+mod problems;
 mod script;
 mod town;
 mod world;

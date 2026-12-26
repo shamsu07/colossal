@@ -73,7 +73,6 @@ codes! {
     Held = "held", 409;
     NotHeld = "not_held", 409;
     Past = "past", 409;
-    Stopped = "stopped", 409;
     WrongState = "wrong_state", 409;
     NotInside = "not_inside", 409;
     MadeByAgent = "made_by_agent", 409;
@@ -179,7 +178,6 @@ impl Code {
             Refusal::Private => Self::Private,
             Refusal::OwnKey => Self::OwnKey,
             Refusal::NotInCharge => Self::NotInCharge,
-            Refusal::Stopped => Self::Stopped,
             Refusal::TooDeep => Self::TooDeep,
             Refusal::RequestReused => Self::RequestReused,
             Refusal::RequestExpired => Self::RequestExpired,
@@ -198,7 +196,8 @@ impl Code {
             Refusal::NotHeld => Self::NotHeld,
             Refusal::Stale => Self::Past,
             Refusal::NoWait | Refusal::NoAttempt => Self::NoCall,
-            Refusal::WrongState => Self::WrongState,
+            // Only an agent's own steps and calls are stopped.
+            Refusal::Stopped | Refusal::WrongState => Self::WrongState,
             // Nothing that comes through a door is refused for these.
             Refusal::HasBegun | Refusal::WrongEvents | Refusal::Repeated(_) => Self::Broken,
         }
