@@ -63,6 +63,13 @@ pub enum Command {
         name: Name,
         code: CodeVersion,
     },
+    /// Takes the current version of a program from around a private boundary into it, where it is a
+    /// program of its own from then on.
+    TakeProgram {
+        boundary: BoundaryId,
+        name: Name,
+        code: CodeVersion,
+    },
     /// Only one that no agent has.
     RemoveProgram {
         boundary: BoundaryId,

@@ -55,8 +55,11 @@ impl Changes<'_> {
     /// right. From then on it is private, and only those inside can show it. There are two because a
     /// key can be lost, and nobody else could ever open the boundary.
     pub(super) fn entrust(&mut self, id: BoundaryId, people: [RecordNumber; 2]) -> Result<()> {
-        self.boundary_for_people(id)?;
+        let borrowers = self.boundary_for_people(id)?.borrowers;
         self.turn_privacy(id, Privacy::Shared, Privacy::Private)?;
+        if borrowers > 0 {
+            return Err(Refusal::RunsOthersPrograms.into());
+        }
         if people[0] == people[1] {
             return Err(Refusal::NotInCharge.into());
         }

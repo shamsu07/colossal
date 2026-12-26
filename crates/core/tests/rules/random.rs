@@ -1,10 +1,10 @@
 //! Long runs in larger worlds, with faults at random.
 
-use colossal_core::testing::{Dice, NAMES, about, any_setup, people, stranger};
+use colossal_core::testing::{Dice, NAMES, about, any_setup, levels, people, stranger};
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Caller, CodeVersion, Command, Door, HashKey, Key,
     Limits, Lock, Money, Name, NewAgent, Place, Price, RecordNumber, Right, Section, Sending, Tool,
-    limits, offered_tool,
+    limits, offered_program, offered_tool,
 };
 
 use crate::scripts::{
@@ -61,13 +61,21 @@ fn run(seed: u64, moves: u32) {
 fn any_program(world: &World, boundary: BoundaryId, dice: &mut Dice) -> Command {
     let above = dice.pick(&[TOP, boundary]);
     let name = dice.pick(&[PROGRAM, PROGRAM, "other"]);
-    match dice.roll(3) {
+    match dice.roll(5) {
         0 => Command::UseVersion {
             boundary: above,
             name: name.into(),
             code: dice.pick(&world.versions()),
         },
         1 => put_program(above, name),
+        3 | 4 => match offered_program(&world.state, boundary, &name.into()).unwrap() {
+            Some((_, program)) => Command::TakeProgram {
+                boundary,
+                name: name.into(),
+                code: program.current,
+            },
+            None => put_program(boundary, name),
+        },
         _ => Command::RemoveProgram {
             boundary,
             name: name.into(),
@@ -159,6 +167,7 @@ fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Com
             person: dice.pick(&people),
         },
         3 => {
+            world.brings_programs(boundary);
             let all = add_person(boundary, &Right::ALL);
             let two = [all.clone(), all].map(|person| {
                 let _ = world.command(person);
@@ -231,6 +240,18 @@ fn any_tool(dice: &mut Dice) -> Tool {
 }
 
 impl World {
+    /// What runs inside comes from inside from now on.
+    fn brings_programs(&mut self, boundary: BoundaryId) {
+        let _ = self.command(put_program(boundary, PROGRAM));
+        for agent in self.living() {
+            let is_inside =
+                levels(&self.state, Place::Agent(agent)).contains(&Place::Boundary(boundary));
+            if is_inside {
+                let _ = self.change(agent, AgentChange::Program(PROGRAM.into()));
+            }
+        }
+    }
+
     fn people(&self) -> Vec<Caller> {
         people(&self.state).map(|(caller, _)| caller).collect()
     }

@@ -25,7 +25,8 @@
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
 //! 9. Every living agent's program is there, and so is its current version. Any other version goes
-//!    after a while, and a turn that is open on it can't go on.
+//!    after a while, and a turn that is open on it can't go on. What runs in a private boundary is a
+//!    program from inside it.
 //! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
@@ -87,7 +88,9 @@ pub use ids::{
 pub use key::{Key, Part, Section};
 pub use names::{HashKey, find_agent, find_boundary, path};
 pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
-pub use program::{Program, ProgramRef, Version, find_program, find_version, program_text};
+pub use program::{
+    Program, ProgramRef, Version, find_program, find_version, offered_program, program_text,
+};
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{
     Effect, Entry, Member, NewAgent, NewCall, OwnDoor, Record, Setup, Step, StepResult, StuckCause,

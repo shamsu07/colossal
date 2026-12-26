@@ -11,8 +11,9 @@ use colossal_core::testing::{
     History, State, assert_same, check, check_named_state, check_right_of, is_allowed, who_may,
 };
 use colossal_core::{
-    Agent, AgentRef, Attempt, BoundaryId, Caller, Command, Entry, Error, Evidence, Key, NewAgent,
-    Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending, Task, Time, apply,
+    Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, Caller, Command, Entry, Error, Evidence,
+    Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row, Rows, Section, Sending,
+    Task, Time, apply,
 };
 use colossal_node::Submission;
 
@@ -216,6 +217,17 @@ impl Truth {
                 (Record::Claim { .. }, _) => "claims",
                 (Record::Tick, _) => "ticks",
                 (Record::Stuck { .. }, _) => "stuck",
+                (
+                    Record::Outside {
+                        command:
+                            Command::Boundary {
+                                change: BoundaryChange::Entrust(_),
+                                ..
+                            },
+                        ..
+                    },
+                    _,
+                ) => "private",
                 _ => "others",
             };
             *seen.entry(what).or_default() += 1;

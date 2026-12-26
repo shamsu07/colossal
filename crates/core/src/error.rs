@@ -44,6 +44,8 @@ pub enum Refusal {
     Private,
     #[error("nobody can take back their own key")]
     OwnKey,
+    #[error("agents inside run a program from around the boundary")]
+    RunsOthersPrograms,
     #[error("two people with every right in the boundary have to be in charge")]
     NotInCharge,
 

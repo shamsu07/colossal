@@ -22,7 +22,7 @@ const NOBODY: AgentRef = AgentRef {
 fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
     let boundary = id;
     let name = || Name::from(PROGRAM);
-    let [version, no_program] = [
+    let [version, no_program, taken] = [
         Command::UseVersion {
             boundary,
             name: name(),
@@ -31,6 +31,11 @@ fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
         Command::RemoveProgram {
             boundary,
             name: name(),
+        },
+        Command::TakeProgram {
+            boundary,
+            name: name(),
+            code: CodeVersion(1),
         },
     ];
     let [tool, no_tool] = [
@@ -54,6 +59,7 @@ fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
         (Right::Build, put_program(id, PROGRAM)),
         (Right::Build, version),
         (Right::Build, no_program),
+        (Right::Build, taken),
         (Right::Build, make_boundary(id, "more")),
         (Right::Build, change(id, BoundaryChange::Delete)),
         (Right::Rule, limit(id, Limits::NONE)),
@@ -107,6 +113,7 @@ fn commands(id: BoundaryId, agent: AgentRef, someone: Caller) -> Vec<(Right, Com
 /// Agent 1 in `HOME` and agent 2 in `ROOM`, which two people are in charge of.
 fn private() -> (World, [Caller; 2]) {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    world.command(put_program(ROOM, PROGRAM)).unwrap();
     world.command(make(3, ROOM, "hello")).unwrap();
     let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
     let entrust = BoundaryChange::Entrust(people.map(|it| it.number));

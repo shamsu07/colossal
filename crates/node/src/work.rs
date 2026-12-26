@@ -100,6 +100,7 @@ impl From<&Command> for News {
             | Command::Boundary { .. }
             | Command::PutProgram { .. }
             | Command::UseVersion { .. }
+            | Command::TakeProgram { .. }
             | Command::RemoveProgram { .. }
             | Command::PutTool { .. }
             | Command::RemoveTool { .. }

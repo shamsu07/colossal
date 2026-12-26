@@ -4,16 +4,21 @@
 //! no version, so a single record brings a new version to all agents. Each turn begins with the current
 //! one and stays on it. Nobody counts the turns on a version: once it isn't current it goes after a
 //! while, and a turn that is still open on it ends.
+//!
+//! Whoever changes a program decides what its agents do with all that they see. So nothing from around
+//! a private boundary runs in it, until its people take that in as a program of their own.
 
 use std::io;
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, Stage};
+use crate::boundary::Privacy;
 use crate::ids::{BoundaryId, CodeVersion, Digest, Name, Time};
 use crate::key::{Key, Section};
 use crate::rows::{Rows, read, read_known};
 use crate::state;
+use crate::tree;
 
 /// Agents of its boundary and of those inside may have it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,7 +57,7 @@ pub fn find_program(
     boundary: BoundaryId,
     name: &Name,
 ) -> io::Result<Option<(ProgramRef, Program)>> {
-    for (boundary, _) in state::boundaries(rows, boundary)? {
+    for boundary in sources(rows, boundary)? {
         let name = name.clone();
         let program = ProgramRef { boundary, name };
         if let Some(content) = read(rows, &program.key())? {
@@ -62,18 +67,46 @@ pub fn find_program(
     Ok(None)
 }
 
-/// A version that an agent in `boundary` runs, and whose it is. None if it is gone.
+/// The program that the people of a private boundary can take in under this name, from around it.
+pub fn offered_program(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    name: &Name,
+) -> io::Result<Option<(ProgramRef, Program)>> {
+    let mut sources = sources(rows, boundary)?;
+    let wall = sources.pop().expect("a boundary is its own source");
+    match tree::boundary(rows, wall)?.parent {
+        Some(around) => find_program(rows, around, name),
+        None => Ok(None),
+    }
+}
+
+/// A version that an agent in `boundary` runs, and whose it is. None if it is gone, or behind a wall
+/// that became private.
 pub fn find_version(
     rows: &dyn Rows,
     boundary: BoundaryId,
     code: CodeVersion,
 ) -> io::Result<Option<(BoundaryId, Version)>> {
-    for (level, _) in state::boundaries(rows, boundary)? {
-        if let Some(version) = read(rows, &Key::Boundary(level, Section::Version(code)))? {
-            return Ok(Some((level, version)));
+    for source in sources(rows, boundary)? {
+        if let Some(version) = read(rows, &Key::Boundary(source, Section::Version(code)))? {
+            return Ok(Some((source, version)));
         }
     }
     Ok(None)
+}
+
+/// Whose programs run in this boundary: its own, and those of all around it, up to the nearest private
+/// one.
+fn sources(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Vec<BoundaryId>> {
+    let mut sources = Vec::new();
+    for (id, boundary) in state::boundaries(rows, boundary)? {
+        sources.push(id);
+        if boundary.privacy != Privacy::Shared {
+            break;
+        }
+    }
+    Ok(sources)
 }
 
 /// What a version of `boundary` was made of.

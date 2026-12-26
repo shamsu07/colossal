@@ -2,14 +2,15 @@
 
 use std::io;
 
+use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::length;
 use crate::ids::{AgentRef, BoundaryId, CodeVersion, Digest, Name, Place};
 use crate::key::{Key, Section};
 use crate::limits;
-use crate::program::{Program, ProgramRef, Version, find_program};
-use crate::rows::{ROW, Rows, read};
+use crate::program::{Program, ProgramRef, Version, find_program, offered_program};
+use crate::rows::{ROW, Rows, read, read_known};
 use crate::state;
 use crate::task::{Due, Task};
 
@@ -104,23 +105,53 @@ impl Changes<'_> {
         self.delete(&Key::Boundary(boundary, Section::Text(code)))
     }
 
+    /// Takes in a program from around a private boundary, or its new version. `code` is what its people
+    /// agreed to.
+    pub(super) fn take_program(
+        &mut self,
+        boundary: BoundaryId,
+        name: Name,
+        code: CodeVersion,
+    ) -> Result<()> {
+        self.boundary(boundary)?;
+        let offered = offered_program(self, boundary, &name)?;
+        let (from, offered) = offered.ok_or(Refusal::NoProgram)?;
+        if offered.current != code {
+            return Err(Refusal::NoVersion.into());
+        }
+        let version = Key::Boundary(from.boundary, Section::Version(code));
+        let start = read_known::<Version>(self, &version)?.start;
+        let text = read_known(self, &Key::Boundary(from.boundary, Section::Text(code)))?;
+        self.put_program(&ProgramRef { boundary, name }, start, text)
+    }
+
     /// Gives an agent another program from its next turn on.
     pub(super) fn change_program(&mut self, agent: AgentRef, name: &Name) -> Result<()> {
         let head = state::agent(self, agent)?;
         let found = find_program(self, head.boundary, name)?;
         let (program, _) = found.ok_or(Refusal::NoProgram)?;
-        self.count_agent(&program, |agents| agents + 1)?;
-        self.count_agent(&head.program, |agents| agents - 1)?;
+        self.count_agent(head.boundary, &program, |agents| agents + 1)?;
+        self.count_agent(head.boundary, &head.program, |agents| agents - 1)?;
         Ok(self.update_agent(agent, |agent| agent.program = program)?)
     }
 
+    /// Counts an agent of `boundary` at its program, and at every boundary that this comes into.
     pub(super) fn count_agent(
         &mut self,
+        boundary: BoundaryId,
         program: &ProgramRef,
-        change: impl FnOnce(u64) -> u64,
+        change: fn(u64) -> u64,
     ) -> io::Result<()> {
         self.update(program.key(), |program: &mut Program| {
             program.agents = change(program.agents);
-        })
+        })?;
+        let around = state::boundaries(self, boundary)?.into_iter();
+        for (id, _) in around.take_while(|(id, _)| *id != program.boundary) {
+            let key = Key::Boundary(id, Section::Head);
+            self.update(key, |boundary: &mut Boundary| {
+                boundary.borrowers = change(boundary.borrowers);
+            })?;
+        }
+        Ok(())
     }
 }

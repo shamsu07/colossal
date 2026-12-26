@@ -200,6 +200,7 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
         }
         | Command::PutProgram { boundary, .. }
         | Command::UseVersion { boundary, .. }
+        | Command::TakeProgram { boundary, .. }
         | Command::RemoveProgram { boundary, .. } => (Right::Build, Subject::Inside(*boundary)),
         Command::PutTool { boundary, .. }
         | Command::RemoveTool { boundary, .. }

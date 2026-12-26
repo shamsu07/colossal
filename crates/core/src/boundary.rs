@@ -22,6 +22,9 @@ pub struct Boundary {
     pub privacy: Privacy,
     /// Whether people at home here may bring tools of their own.
     pub own_tools: Lock,
+    /// How many living agents inside run a program from around it. Nobody else brings code into a
+    /// private boundary, so there it is 0.
+    pub borrowers: u64,
     pub prefix: Prefix,
     pub budget: Budget,
 }
@@ -93,6 +96,7 @@ impl Boundary {
             among: Lock::Shut,
             privacy: Privacy::Shared,
             own_tools: Lock::Shut,
+            borrowers: 0,
             prefix,
             budget: Budget::new(limits),
         }

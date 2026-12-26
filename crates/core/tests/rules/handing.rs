@@ -1,13 +1,13 @@
 //! Tools that go from a boundary to those inside, by 3.7 of the design and `boundaries.md`.
 
 use colossal_core::{
-    BoundaryChange, BoundaryId, Breach, Caller, Command, Effect, Limits, Line, Lock, Money, Name,
-    NoCall, Outcome, Place, Price, Reason, Refusal, Right, Tool, ToolKey, find_tool, limits,
-    offered_tool,
+    AgentChange, BoundaryChange, BoundaryId, Breach, Caller, Command, Effect, Limits, Line, Lock,
+    Money, Name, NoCall, Outcome, Place, Price, Reason, Refusal, Right, Tool, ToolKey, find_tool,
+    limits, offered_tool,
 };
 
 use crate::by_hand::{attempt, failed, one_agent, outcomes};
-use crate::scripts::{HOME, PROVIDER, ROOM, TOP, helper, limit, make};
+use crate::scripts::{HOME, PROGRAM, PROVIDER, ROOM, TOP, helper, limit, make, put_program};
 use crate::tools::{at, to};
 use crate::tree::{inside, own_boundary};
 use crate::world::World;
@@ -74,6 +74,9 @@ fn world() -> World {
 /// The same, where two people are in charge of `ROOM`, of which this is one.
 fn private() -> (World, Caller) {
     let mut world = world();
+    world.command(put_program(ROOM, PROGRAM)).unwrap();
+    let own = AgentChange::Program(PROGRAM.into());
+    world.change(world.agent(2), own).unwrap();
     let people = [(); 2].map(|()| world.add_person_with(ROOM, &Right::ALL));
     let entrust = BoundaryChange::Entrust(people.map(|it| it.number));
     world.command(change(ROOM, entrust)).unwrap();

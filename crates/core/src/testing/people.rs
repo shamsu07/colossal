@@ -83,6 +83,7 @@ pub fn is_allowed(state: &State, caller: Caller, command: &Command, now: Time) -
         Command::MakeBoundary { parent: id, .. }
         | Command::PutProgram { boundary: id, .. }
         | Command::UseVersion { boundary: id, .. }
+        | Command::TakeProgram { boundary: id, .. }
         | Command::RemoveProgram { boundary: id, .. } => reaches(Right::Build, inside(id)),
         Command::PutTool { boundary, .. } | Command::RemoveTool { boundary, .. } => {
             reaches(Right::Rule, inside(boundary))
