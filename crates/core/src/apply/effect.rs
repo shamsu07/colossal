@@ -68,8 +68,11 @@ impl Changes<'_> {
                 return Ok(Some(Deed::DeletedBoundary { boundary }));
             }
             Effect::Lock { within, door, lock } => {
-                self.turn_own_lock(agent, &within, &door, lock)?;
-                return Ok(Some(Deed::TurnedLock));
+                return self.turn_own_lock(agent, &within, &door, lock).map(Some);
+            }
+            Effect::Hand { to, tool } => return self.hand_own(agent, &to, &tool).map(Some),
+            Effect::TakeBack { from, tool } => {
+                return self.take_back_own(agent, &from, &tool).map(Some);
             }
             Effect::End => return self.end_soon(agent).map(Some),
             Effect::EndHelper { name } => {

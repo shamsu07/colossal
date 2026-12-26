@@ -20,6 +20,8 @@ pub struct Boundary {
     /// [`Door::Among`]: crate::Door::Among
     pub among: Lock,
     pub privacy: Privacy,
+    /// Whether people at home here may bring tools of their own.
+    pub own_tools: Lock,
     pub prefix: Prefix,
     pub budget: Budget,
 }
@@ -90,6 +92,7 @@ impl Boundary {
             life: Life::Running,
             among: Lock::Shut,
             privacy: Privacy::Shared,
+            own_tools: Lock::Shut,
             prefix,
             budget: Budget::new(limits),
         }

@@ -74,6 +74,11 @@ pub enum Refusal {
     BadTool,
     #[error("the boundary has 100 tools")]
     TooManyTools,
+    #[error("the tool isn't what was agreed to any more")]
+    OtherTool,
+    /// Those around the boundary where they are at home don't allow it.
+    #[error("no tools of one's own here")]
+    NoOwnTools,
 
     #[error("no such agent")]
     NoAgent,
@@ -151,6 +156,10 @@ pub enum Breach {
     BoundaryExists,
     #[error("boundaries and agents nest too deep")]
     TooDeep,
+    #[error("no such tool")]
+    NoTool,
+    #[error("the boundary has 100 tools")]
+    TooManyTools,
     #[error("no such program in the helper's boundary or around it")]
     NoProgram,
     #[error("boundary {0} has its number of agents")]

@@ -255,6 +255,8 @@ fn check(effects: &[Effect]) -> Result<(), Breach> {
             | Effect::MakeBoundary { .. }
             | Effect::DeleteBoundary { .. }
             | Effect::Lock { .. }
+            | Effect::Hand { .. }
+            | Effect::TakeBack { .. }
             | Effect::End
             | Effect::EndHelper { .. } => (limits::VALUE, 0),
         };

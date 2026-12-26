@@ -11,6 +11,7 @@ use super::State;
 use super::people::check_people;
 use super::programs::check_programs;
 use super::requests::check_requests;
+use super::tools::check_tools;
 use super::tree::{check_tree, levels};
 
 /// Checks the rows against each other.
@@ -43,6 +44,7 @@ pub fn check(state: &State) {
     check_requests(state);
     check_people(state);
     check_programs(state);
+    check_tools(state);
     check_tree(state);
     check_budgets(state, sums);
     let found = state.keys().filter_map(|key| match key {

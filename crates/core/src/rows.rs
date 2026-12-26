@@ -17,7 +17,7 @@ use crate::names::HashKey;
 use crate::people::{Look, Person};
 use crate::program::{Program, Version};
 use crate::receipt::Receipt;
-use crate::tool::Tool;
+use crate::toolbox::{Handed, Line, OwnTool};
 
 /// Where the state is kept. A store that fails returns the error, and never an answer that it isn't
 /// sure of, since replicas would then differ.
@@ -77,7 +77,8 @@ rows! {
     Helper(AgentRef),
     Program(Program),
     Version(Version),
-    Tool(Tool),
+    Tool(OwnTool),
+    Handed(Handed),
     Person(Person),
     Look(Look),
     Receipt(Receipt),
@@ -123,7 +124,8 @@ impl Row {
                 ..
             }) => 0,
             Self::Made(_) => BOUNDARY,
-            Self::Tool(tool) => ROW + tool.bytes(),
+            Self::Tool(own) => ROW + own.tool.bytes(),
+            Self::Handed(handed) => ROW + handed.accepted.as_ref().map_or(0, Line::bytes),
             Self::Person(person) => ROW + length(person.name.0.as_bytes()),
             Self::Request(request) => ROW + request.bytes(),
             Self::Wait(wait) => ROW + wait.bytes(),
@@ -157,7 +159,9 @@ impl SavedStep {
             | Deed::Ended { .. }
             | Deed::MadeBoundary { .. }
             | Deed::DeletedBoundary { .. }
-            | Deed::TurnedLock => DEED,
+            | Deed::TurnedLock
+            | Deed::Handed { .. }
+            | Deed::TookBack { .. } => DEED,
         });
         events + waits + deeds.sum::<u64>()
     }

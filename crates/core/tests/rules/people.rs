@@ -171,7 +171,7 @@ fn nobody_decides_about_the_boundary_they_are_at_home_in() {
         entrust,
     ];
     for it in changes {
-        let refused = world.ask(caller, change(HOME, it));
+        let refused = world.ask(caller, change(HOME, it.clone()));
         assert_eq!(refused, Err(Refusal::NoBoundary), "{it:?}");
     }
     world
@@ -299,6 +299,15 @@ fn a_boundary_is_read_from_above_only_while_it_is_shown_and_someone_says_they_lo
     assert_eq!(reads(&world, other, ROOM), Err(Denied::Private));
     let write = world.ask(caller, to(ROOM, 3, vec![]));
     assert_eq!(write, Err(Refusal::Private), "it is only shown");
+
+    let full = Limits {
+        bytes: world.boundary(ROOM).budget.bytes,
+        ..Limits::NONE
+    };
+    let mut full_world = world.clone();
+    full_world.command(limit(ROOM, full)).unwrap();
+    let no_room = Err(Refusal::NoRoom(Place::Boundary(ROOM)));
+    assert_eq!(full_world.ask(other, look.clone()), no_room);
 
     let end = Time(world.time.0 + limits::LOOK.0);
     let at = |time| may(&world.state, caller, Right::Read, ROOM, time).unwrap();

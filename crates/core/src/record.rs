@@ -224,6 +224,16 @@ pub enum Effect {
         door: OwnDoor,
         lock: Lock,
     },
+    /// Hands a tool that this agent has to a boundary that it made. If that is in another one, the
+    /// other needs the tool first.
+    Hand {
+        to: Name,
+        tool: Name,
+    },
+    TakeBack {
+        from: Name,
+        tool: Name,
+    },
     /// Ends the agent itself, after this step.
     End,
     /// Ends a helper. Nothing happens if there is none with this name, since it may just have ended.
@@ -251,6 +261,8 @@ impl Effect {
             | Self::EndHelper { .. }
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
             | Self::Lock { .. } => 0,
         }
     }
@@ -274,6 +286,8 @@ impl Effect {
             | Self::MakeBoundary { .. }
             | Self::DeleteBoundary { .. }
             | Self::Lock { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
             | Self::End
             | Self::EndHelper { .. } => 0,
         }
@@ -298,7 +312,12 @@ impl Effect {
             | Self::EndHelper { name }
             | Self::MakeBoundary { name, .. }
             | Self::DeleteBoundary { name } => Some(name),
-            Self::Send { .. } | Self::Lock { .. } | Self::End => None,
+            // A tool with another name isn't there.
+            Self::Send { .. }
+            | Self::Lock { .. }
+            | Self::Hand { .. }
+            | Self::TakeBack { .. }
+            | Self::End => None,
         }
     }
 }

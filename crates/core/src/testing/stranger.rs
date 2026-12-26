@@ -123,7 +123,7 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
     let mut text =
         format!("{}:{}:{}:{place}", input.agent, input.turn.0, input.step.0).into_bytes();
     text.resize(text.len() + size, b' ');
-    match dice.roll(17) {
+    match dice.roll(18) {
         0 | 1 => Effect::Set {
             name: any_name(dice),
             value: vec![b'v'; size],
@@ -168,12 +168,21 @@ fn any_effect(input: &Input, place: u64, dice: &mut Dice) -> Effect {
                 name: any_name(dice),
             },
         },
+        13 => any_hand(dice),
         12 => Effect::Lock {
             within: any_within(dice),
             door: any_door(dice),
             lock: dice.pick(&[Lock::Shut, Lock::Open, Lock::Open]),
         },
         _ => any_wait(input, dice),
+    }
+}
+
+fn any_hand(dice: &mut Dice) -> Effect {
+    let (to, tool) = (any_name(dice), PROVIDER.into());
+    match dice.roll(3) {
+        0 => Effect::TakeBack { from: to, tool },
+        _ => Effect::Hand { to, tool },
     }
 }
 

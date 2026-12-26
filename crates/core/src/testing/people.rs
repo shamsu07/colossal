@@ -105,12 +105,15 @@ pub fn is_allowed(state: &State, caller: Caller, command: &Command, now: Time) -
         Command::Boundary { id, change } => match change {
             BoundaryChange::Pause | BoundaryChange::Resume => reaches(Right::Operate, outside(id)),
             BoundaryChange::Delete => reaches(Right::Build, outside(id)),
-            BoundaryChange::Limit(_) | BoundaryChange::Entrust(_) => {
-                reaches(Right::Rule, outside(id))
-            }
-            BoundaryChange::Lock { .. } | BoundaryChange::Show | BoundaryChange::Hide => {
-                reaches(Right::Rule, inside(id))
-            }
+            BoundaryChange::Limit(_)
+            | BoundaryChange::Entrust(_)
+            | BoundaryChange::OwnTools(_)
+            | BoundaryChange::Hand(_)
+            | BoundaryChange::TakeBack(_) => reaches(Right::Rule, outside(id)),
+            BoundaryChange::Lock { .. }
+            | BoundaryChange::Accept { .. }
+            | BoundaryChange::Show
+            | BoundaryChange::Hide => reaches(Right::Rule, inside(id)),
         },
     }
 }

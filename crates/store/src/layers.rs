@@ -51,7 +51,10 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
         Key::Agent(_, part) => usize::try_from(part.bytes()).unwrap_or(usize::MAX),
         Key::Boundary(
             _,
-            Section::Program(name) | Section::Tool(name) | Section::Boundary(name),
+            Section::Program(name)
+            | Section::Tool(name)
+            | Section::Handed(name)
+            | Section::Boundary(name),
         ) => name.0.len(),
         Key::Clock
         | Key::HashKey

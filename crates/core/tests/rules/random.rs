@@ -3,8 +3,8 @@
 use colossal_core::testing::{Dice, NAMES, about, any_setup, people, stranger};
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Caller, CodeVersion, Command, Door, HashKey, Key,
-    Limits, Lock, Money, NewAgent, Place, Price, RecordNumber, Right, Section, Sending, Tool,
-    limits,
+    Limits, Lock, Money, Name, NewAgent, Place, Price, RecordNumber, Right, Section, Sending, Tool,
+    limits, offered_tool,
 };
 
 use crate::scripts::{
@@ -108,7 +108,7 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
             agent: dice.pick(&living),
             change: AgentChange::Program(setup.program),
         },
-        6 | 7 => about_tools(boundary, dice),
+        6 | 7 => about_tools(dice.pick(&[TOP, boundary]), dice),
         8 => Command::MakeBoundary {
             parent: boundary,
             name: name(dice.roll(NAMES)),
@@ -174,9 +174,17 @@ fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Com
 }
 
 fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
-    match dice.roll(10) {
+    let tool = Name::from(dice.pick(&[PROVIDER, "other"]));
+    match dice.roll(15) {
         0 | 1 => BoundaryChange::Pause,
         2 if boundary != HOME => BoundaryChange::Delete,
+        3 | 4 => BoundaryChange::Hand(tool),
+        5 => BoundaryChange::TakeBack(tool),
+        6 => BoundaryChange::OwnTools(dice.pick(&[Lock::Shut, Lock::Open, Lock::Open])),
+        7 => match offered_tool(&world.state, boundary, &tool).unwrap() {
+            Ok(line) => BoundaryChange::Accept { tool, line },
+            Err(_) => BoundaryChange::Hand(tool),
+        },
         _ => any_lock(world, boundary, dice),
     }
 }

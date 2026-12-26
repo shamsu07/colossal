@@ -55,8 +55,8 @@ impl Changes<'_> {
                 boundary,
                 name,
                 tool,
-            } => self.put_tool(boundary, name, tool)?,
-            Command::RemoveTool { boundary, name } => self.remove_tool(boundary, name)?,
+            } => self.put_tool(request.caller, boundary, &name, tool)?,
+            Command::RemoveTool { boundary, name } => self.remove_tool(boundary, &name)?,
             Command::AddPerson { boundary, person } => {
                 self.add_person(request.caller, boundary, person)?;
             }
@@ -117,6 +117,13 @@ impl Changes<'_> {
                 let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
                 turned.map_err(|NotInside| Refusal::NotInside.into())
             }
+            BoundaryChange::Hand(tool) => Ok(self.hand(id, &tool)??),
+            BoundaryChange::TakeBack(tool) => Ok(self.take_back(id, &tool)??),
+            BoundaryChange::OwnTools(lock) => {
+                let key = Key::Boundary(id, Section::Head);
+                Ok(self.update(key, |boundary: &mut Boundary| boundary.own_tools = lock)?)
+            }
+            BoundaryChange::Accept { tool, line } => self.accept(id, &tool, line),
             BoundaryChange::Entrust(people) => self.entrust(id, people),
             BoundaryChange::Show => self.turn_privacy(id, Privacy::Private, Privacy::Shown),
             BoundaryChange::Hide => self.turn_privacy(id, Privacy::Shown, Privacy::Private),

@@ -8,7 +8,7 @@ use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
     CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
     Person, Record, RecordNumber, Request, RequestId, Right, Row, Section, Sending, Stage, Time,
-    Tool, WaitOn,
+    Tool, WaitOn, offered_tool,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -235,7 +235,7 @@ impl People {
                 code: dice.pick(&versions(&truth.state())),
             },
             16 => Command::PutTool {
-                boundary,
+                boundary: dice.pick(&[TOP, boundary]),
                 name,
                 tool: Tool {
                     sending: dice.pick(&[Sending::Repeat, Sending::Repeat, Sending::Once]),
@@ -245,7 +245,7 @@ impl People {
             17 => Command::RemoveTool { boundary, name },
             18 => Command::Boundary {
                 id: boundary,
-                change: change_boundary(dice),
+                change: change_boundary(&truth.state(), boundary, dice),
             },
             _ => Command::Message {
                 boundary,
@@ -294,9 +294,17 @@ fn about_people(truth: &Truth, boundary: BoundaryId, dice: &mut Dice) -> Command
     }
 }
 
-fn change_boundary(dice: &mut Dice) -> BoundaryChange {
+fn change_boundary(state: &State, id: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let lock = dice.pick(&[Lock::Open, Lock::Shut]);
-    match dice.roll(20) {
+    let tool = Name::from(dice.pick(&[PROVIDER, "other"]));
+    match dice.roll(28) {
+        20 | 21 => BoundaryChange::Hand(tool),
+        22 => BoundaryChange::TakeBack(tool),
+        23 => BoundaryChange::OwnTools(lock),
+        24.. => match offered_tool(state, id, &tool) {
+            Ok(Ok(line)) => BoundaryChange::Accept { tool, line },
+            Ok(Err(_)) | Err(_) => BoundaryChange::Hand(tool),
+        },
         0 => BoundaryChange::Delete,
         1..8 => BoundaryChange::Pause,
         8..16 => BoundaryChange::Resume,

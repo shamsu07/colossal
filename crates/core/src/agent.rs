@@ -220,6 +220,12 @@ pub enum Deed {
         boundary: BoundaryId,
     },
     TurnedLock,
+    Handed {
+        boundary: BoundaryId,
+    },
+    TookBack {
+        boundary: BoundaryId,
+    },
 }
 
 /// A turn that was put aside. Its steps are kept beside it, and say what it did before.
