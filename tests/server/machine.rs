@@ -19,6 +19,8 @@ use super::wire::{self, Order, Outcome, Report, Wish};
 /// Where the test keeps everything, and which machine this is.
 pub(crate) const ROOT: &str = "COLOSSAL_TEST_ROOT";
 pub(crate) const MACHINE: &str = "COLOSSAL_TEST_MACHINE";
+/// How much may change before a machine needs a checkpoint to go on.
+pub(crate) const CHANGES: usize = 32 << 20;
 /// The name of the test below.
 pub(crate) const TEST: &str = "machine::runs_until_it_is_killed";
 
@@ -70,7 +72,7 @@ fn setup(root: &Path, machine: u16) -> Setup {
         id: NodeId(machine),
         cluster,
         memory: Memory {
-            changes: 64 << 20,
+            changes: CHANGES,
             cache: 16 << 20,
         },
         // So little that a machine soon lacks what the others have trimmed.

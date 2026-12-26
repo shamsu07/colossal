@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use colossal_core::{BoundaryId, Command, Digest};
 use sha2::{Digest as _, Sha256};
 
+use super::machine::CHANGES;
 use super::machines::Machines;
 use super::people::{People, ask_one};
 use super::wire::{Outcome, Wish};
@@ -142,7 +143,9 @@ fn a_machine_that_was_away_for_long_gets_a_copy() {
     let mut people = People::new(&mut machines, 1);
     machines.kill(3);
     let mut programs = Vec::new();
-    for first in 0..20 {
+    // More than the others can take without checkpoints, so that they trim their logs.
+    let count = u8::try_from(CHANGES >> 20).unwrap() + 8;
+    for first in 0..count {
         let (command, hash) = program(1 << 20, first);
         programs.push((people.ask(&mut machines, command), hash));
         people.wait(&mut machines);
