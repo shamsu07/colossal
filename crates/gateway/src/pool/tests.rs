@@ -1,4 +1,6 @@
-use std::io::Write;
+use std::fs::{self, Permissions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::thread;
 
@@ -23,6 +25,8 @@ impl Played {
         gateway.set_read_timeout(Some(LONG)).unwrap();
         let mut pool = Pool::new(Setup {
             program: "/nowhere".into(),
+            answers: 0,
+            lock: tempfile::tempfile().unwrap(),
             idle: Duration::from_mins(1),
         });
         let now = Instant::now();
@@ -256,4 +260,68 @@ fn a_gateway_ends_if_it_is_never_ready_or_has_nothing_to_do() {
     assert_eq!(gateway.stage, Stage::Ready);
     gateway.pump(done + idle, idle, &mut news);
     assert_eq!(gateway.stage, Stage::Ending);
+}
+
+#[test]
+fn a_gateway_has_room_for_as_much_as_it_begins_at_once() {
+    let mut played = Played::new();
+    assert!(played.pool.has_room(OWNER));
+    let mut call = call_to("https://a.test", 1);
+    call.request = vec![0; MOST_BYTES];
+    played.pool.send(NAME, call);
+    // Whether it waits or is out.
+    assert!(!played.pool.has_room(OWNER));
+    played.say(&Report::Ready);
+    played.pool.pump();
+    assert!(!played.pool.has_room(OWNER));
+    assert!(played.pool.has_room(BoundaryId(2)));
+    let ended = Report::Ended(call_to("https://a.test", 1).attempt, Evidence::Lost);
+    played.say(&ended);
+    played.pool.pump();
+    assert!(played.pool.has_room(OWNER));
+
+    let mut played = Played::new();
+    for place in 0..1_000 {
+        assert!(played.pool.has_room(OWNER));
+        played.send(place);
+    }
+    assert!(!played.pool.has_room(OWNER));
+    played.say(&Report::Ready);
+    played.pool.pump();
+    assert!(!played.pool.has_room(OWNER));
+}
+
+#[test]
+fn the_lock_is_free_once_the_system_has_cleaned_a_gateway_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let [program, path] = ["gateway", "lock"].map(|name| folder.path().join(name));
+    fs::write(&program, "#!/bin/sh\nexec /bin/sleep 60").unwrap();
+    fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
+    let lock = File::create(&path).unwrap();
+    lock.lock().unwrap();
+    let idle = Duration::ZERO;
+    let setup = Setup {
+        program,
+        answers: 0,
+        lock,
+        idle,
+    };
+    let mut process = loop {
+        match Process::start(&setup) {
+            // Another test's process may still have it open from when it was written.
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {}
+            started => break started.unwrap(),
+        }
+    };
+    // The node is gone, and its gateway isn't.
+    drop(setup);
+    let next = File::open(&path).unwrap();
+    assert!(next.try_lock().is_err());
+    process.kill();
+    // Another test's process may have it open too, until it runs its own program.
+    let start = Instant::now();
+    while !process.has_ended() || next.try_lock().is_err() {
+        assert!(start.elapsed() < LONG);
+        thread::yield_now();
+    }
 }

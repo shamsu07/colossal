@@ -54,8 +54,6 @@ const KEY_AGAINST_DOUBLES: &str = "idempotency-key";
 
 /// The first bytes of an answer, which don't count towards the memory that calls share.
 const SHORT: usize = 256 << 10;
-/// Enough for eight of the longest answers.
-const SHARED: u64 = 64 << 20;
 
 /// Makes the calls of one gateway, each on a thread of its own.
 pub(crate) struct Caller {
@@ -64,10 +62,11 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig) -> Self {
+    /// `answers` is the memory that calls share for what is longer than [`SHORT`].
+    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig, answers: u64) -> Self {
         Self {
             lines: Lines::new(names, trust),
-            room: Room::new(SHARED),
+            room: Room::new(answers),
         }
     }
 

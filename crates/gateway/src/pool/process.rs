@@ -5,12 +5,13 @@ use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use rustix::event::{PollFd, PollFlags};
 
+use super::Setup;
 use crate::bytes::Unreadable;
+use crate::serve::ANSWERS;
 use crate::wire::{self, Order, Report};
 
 /// What is read from one gateway before the others get their turn.
@@ -34,20 +35,21 @@ pub(super) enum Connection {
 }
 
 impl Process {
-    /// The process gets nothing of the node's but its end of the connection.
-    pub(super) fn start(program: &Path) -> io::Result<Self> {
+    /// The process gets nothing of the node's but its end of the connection, and the lock.
+    pub(super) fn start(setup: &Setup) -> io::Result<Self> {
         let (node, gateway) = UnixStream::pair()?;
-        let mut command = Command::new(program);
-        command.env_clear().stdin(OwnedFd::from(gateway));
+        let mut command = Command::new(&setup.program);
+        command
+            .arg(format!("{ANSWERS}{}", setup.answers))
+            .env_clear()
+            .stdin(OwnedFd::from(gateway))
+            .stdout(setup.lock.try_clone()?);
         Self::new(command, node)
     }
 
     fn new(mut command: Command, node: UnixStream) -> io::Result<Self> {
         node.set_nonblocking(true)?;
-        let child = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let child = command.stderr(Stdio::null()).spawn()?;
         Ok(Self {
             child,
             node,
@@ -143,7 +145,7 @@ impl Process {
     pub(super) fn played() -> (Self, UnixStream) {
         let (node, gateway) = UnixStream::pair().unwrap();
         let mut command = Command::new("/bin/sleep");
-        command.arg("60");
+        command.arg("60").stdout(Stdio::null());
         (Self::new(command, node).unwrap(), gateway)
     }
 }

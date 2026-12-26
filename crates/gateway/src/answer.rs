@@ -45,6 +45,8 @@ pub enum Refusal {
     Body,
     #[error("the address belongs to a network that the tool may not reach")]
     Network,
+    #[error("the tool goes with a key, and its owner hasn't put it there")]
+    NoKey,
 }
 
 impl Answer {

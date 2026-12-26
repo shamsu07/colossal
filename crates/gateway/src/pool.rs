@@ -8,6 +8,7 @@
 //!   [`Pool::pump`].
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use std::{fmt, io, mem};
@@ -37,10 +38,16 @@ const LOOK: Duration = Duration::from_millis(5);
 const WORD: u64 = 16;
 
 /// What a pool works with.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Setup {
     /// The `gateway` program.
     pub program: PathBuf,
+    /// What the calls of one gateway may hold together of answers that are longer than 256 KiB, in
+    /// bytes. When that is used up, calls wait for each other.
+    pub answers: u64,
+    /// Every gateway has this file open until the system has cleaned it up. So whoever gets a lock on
+    /// it that the node had knows that all of them are gone.
+    pub lock: File,
     /// A gateway without calls ends after this.
     pub idle: Duration,
 }
@@ -120,10 +127,19 @@ impl Pool {
             gateway.used = now;
             return Ok(gateway.id);
         }
-        let process = Process::start(&self.setup.program)?;
+        let process = Process::start(&self.setup)?;
         let id = name();
         self.gateways.push(Gateway::new(id, owner, process, now));
         Ok(id)
+    }
+
+    /// Whether this owner's gateway would begin another call at once. What is sent all the same is
+    /// kept here, with its request, so better keep it where that is.
+    pub fn has_room(&self, owner: BoundaryId) -> bool {
+        let mut gateways = self.gateways.iter();
+        gateways
+            .find(|gateway| gateway.owner == owner && gateway.stage != Stage::Ending)
+            .is_none_or(Gateway::has_room)
     }
 
     /// Has the call made by this gateway and no other. If it is gone, the call surely never leaves.
@@ -277,6 +293,12 @@ impl Gateway {
     fn has_place(&self, bytes: usize) -> bool {
         let held = self.out.values().map(|out| out.bytes).sum::<usize>();
         self.out.is_empty() || self.out.len() < MOST_OUT && held + bytes <= MOST_BYTES
+    }
+
+    fn has_room(&self) -> bool {
+        let waiting = self.waiting.iter().map(|call| call.request.len());
+        let held = self.out.values().map(|out| out.bytes).chain(waiting);
+        self.out.len() + self.waiting.len() < MOST_OUT && held.sum::<usize>() < MOST_BYTES
     }
 
     /// Nobody knows how far the calls came that it was given. The others never left.

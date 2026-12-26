@@ -193,7 +193,8 @@ fn refusals() -> Vec<Event> {
         Refusal::Unreadable => Some(Refusal::NotCovered),
         Refusal::NotCovered => Some(Refusal::Body),
         Refusal::Body => Some(Refusal::Network),
-        Refusal::Network => None,
+        Refusal::Network => Some(Refusal::NoKey),
+        Refusal::NoKey => None,
     });
     let core = core.map(|why| call(Outcome::Refused(why)));
     core.chain(gateway.map(|why| answer(&Answer::Refused(why))))
