@@ -78,8 +78,12 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
-| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::cluster` what people hear of the machines, `server::links` the connections to the other machines, `server::live` what models say on its way to people at other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, `server::desk` the node's half of the door, which is a thread of its own, and `server::handle` the way in for other threads. |
+| `server` | A machine of the new kernel, which only `colossal-next` runs. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::cluster` what people hear of the machines, `server::links` the connections to the other machines, `server::live` what models say on its way to people at other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, `server::desk` the node's half of the door, which is a thread of its own, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
+
+The program `colossal-next`, in `src/bin/next`, is the command line of the new kernel, and becomes `colossal`.
+Its `main.rs` has the table of all commands, and each has a file of its own. It runs a machine with `server`, and
+talks to a cluster only over HTTP, with the types of `colossal-door`.
 
 Files that aren't in the table say what they own in their first lines.
 
@@ -224,6 +228,8 @@ Write for a reader who knows Rust and has the design open.
   kills and freezes them, their workers, gateways and doors under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
   does so for an hour. What happens when is seeded, but how the programs take it is up to the machine. It is
   a program of its own too, which takes nothing but a part of a test's name.
+- `tests/commands` uses the command line as people do, with real machines. Each example of `--help` runs there. It
+  needs the programs of the whole workspace, so `cargo build --workspace` comes first if you run it alone.
 - For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
   purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and

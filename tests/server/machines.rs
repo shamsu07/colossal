@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
@@ -16,6 +16,7 @@ use colossal::server::Probe;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
+use super::ports::Ports;
 use super::wire::{self, Order, Report, Wish};
 use super::{keys, machine};
 
@@ -61,50 +62,6 @@ struct Running {
     is_frozen: bool,
 }
 
-/// Ports that no other test takes as long as this is there, even while the machines are down.
-struct Ports {
-    first: u16,
-    _lock: File,
-}
-
-impl Ports {
-    /// Those of the machines, and as many of their doors.
-    const COUNT: u16 = 10;
-    /// The most machines of a test.
-    const MACHINES: u16 = Self::COUNT / 2;
-
-    /// They are below those that a system gives to connections, or one of them could take a port
-    /// while its machine is down.
-    fn new() -> Self {
-        let locks = std::env::temp_dir().join("colossal-test-ports");
-        fs::create_dir_all(&locks).unwrap();
-        for first in (20_000..32_000).step_by(usize::from(Self::COUNT)) {
-            let lock = File::create(locks.join(first.to_string())).unwrap();
-            // To listen there would show it too, but on a Mac a program that starts at that moment gets
-            // the socket as well, and keeps the port.
-            let is_free = |port| TcpStream::connect(("127.0.0.1", port)).is_err();
-            // Something that is no test may listen there too.
-            if lock.try_lock().is_ok() && (first..first + Self::COUNT).all(is_free) {
-                return Self { first, _lock: lock };
-            }
-        }
-        panic!("no ports are left");
-    }
-
-    /// So many addresses from this one on, one to a line.
-    fn addresses(first: u16, count: u16) -> String {
-        assert!(count <= Self::MACHINES);
-        let ports = first..first + count;
-        let lines: Vec<_> = ports.map(|port| format!("127.0.0.1:{port}")).collect();
-        lines.join("\n")
-    }
-
-    /// That of the first machine's door.
-    fn first_door(&self) -> u16 {
-        self.first + Self::MACHINES
-    }
-}
-
 impl Machines {
     /// Starts so many machines, which know nothing yet, with an engine that is made up.
     pub(crate) fn start(count: u16) -> Self {
@@ -128,7 +85,7 @@ impl Machines {
         }
         let ports = Ports::new();
         fs::write(machine::seal(root.path()), [7; 32]).unwrap();
-        let addresses = Ports::addresses(ports.first, count);
+        let addresses = Ports::addresses(ports.first(), count);
         fs::write(machine::addresses(root.path()), addresses).unwrap();
         let doors = Ports::addresses(ports.first_door(), count);
         fs::write(machine::doors(root.path()), doors).unwrap();
