@@ -11,6 +11,7 @@ mod messages;
 mod people;
 mod problems;
 mod providers;
+mod said;
 mod script;
 mod storm;
 mod support;
@@ -18,7 +19,7 @@ mod tls;
 mod town;
 mod walls;
 
-pub(crate) const TESTS: [&[super::Test]; 13] = [
+pub(crate) const TESTS: [&[super::Test]; 14] = [
     agents::TESTS,
     calls::TESTS,
     cluster::TESTS,
@@ -28,6 +29,7 @@ pub(crate) const TESTS: [&[super::Test]; 13] = [
     messages::TESTS,
     people::TESTS,
     problems::TESTS,
+    said::TESTS,
     storm::TESTS,
     support::TESTS,
     tls::TESTS,

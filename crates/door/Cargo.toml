@@ -24,7 +24,8 @@ rustix = { workspace = true, features = ["process", "stdio"] }
 rustls.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
-serde_json = "1.0.157"
+# What agents say passes as it is. Whoever reads a view gets the same numbers and the same order.
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 thiserror.workspace = true
 tokio = { version = "1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false }

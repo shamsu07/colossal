@@ -5,12 +5,13 @@ use colossal_core::Right;
 use serde::{Deserialize, Serialize};
 
 use crate::units::{Dollars, Hash, Limits};
+use crate::view::Said;
 
 /// `POST /v1/agents/NAME/messages`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
-    pub text: String,
+    pub text: Said,
     /// If there is no such agent, one is made that runs this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
@@ -26,7 +27,7 @@ pub struct NewAgent {
     pub name: String,
     pub program: String,
     /// Its first message.
-    pub text: String,
+    pub text: Said,
     #[serde(default)]
     pub limits: Limits,
 }
@@ -99,7 +100,7 @@ pub struct NewPerson {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
-    pub text: String,
+    pub text: Said,
 }
 
 /// `POST /v1/calls/ID/agree`

@@ -84,10 +84,7 @@ fn javascript_that_does_harm_stops_only_itself() {
         let End::Ran(good) = run(2, "good") else {
             panic!()
         };
-        assert_eq!(
-            good.outcome.status,
-            Status::Done(Some(r#""good""#.to_owned()))
-        );
+        assert_eq!(good.outcome.status, Status::Done(r#""good""#.to_owned()));
     }
 }
 
@@ -112,7 +109,7 @@ fn a_turn_in_javascript_goes_on_from_its_saved_answers() {
     let answer = r#"{"left":{},"call":{"tag":1,"status":204,"headers":[],"body":""}}"#;
     next.next.events = vec![answer.to_owned()];
     let second = ran(js.world.run(job(1, &program, Task::Run(next))));
-    assert_eq!(second.outcome.status, Status::Done(Some("204".to_owned())));
+    assert_eq!(second.outcome.status, Status::Done("204".to_owned()));
 }
 
 #[test]

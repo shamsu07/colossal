@@ -188,11 +188,15 @@ impl Reader {
         let wrong = || Err(format!("{name:?} should be {right}"));
         match (right, found) {
             (Value::Object(right), Value::Object(found)) => {
-                if !right.keys().eq(found.keys()) {
+                if right.len() != found.len() {
                     return wrong();
                 }
-                let mut pairs = right.iter().zip(found.values());
-                pairs.try_for_each(|((name, right), found)| self.compare(name, right, found))
+                right.iter().try_for_each(|(name, right)| {
+                    let found = found
+                        .get(name)
+                        .ok_or_else(|| format!("{name:?} is missing"))?;
+                    self.compare(name, right, found)
+                })
             }
             (Value::Array(right), Value::Array(found)) if right.len() == found.len() => {
                 let mut pairs = right.iter().zip(found);

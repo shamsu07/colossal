@@ -98,7 +98,8 @@ agent(({ message }) => "…")
 ```
 
 `POST /v1/agents/NAME/messages` writes to an agent. With `program`, the agent is made if there is none, with
-these `limits` if there are some. The answer comes as soon as the message is saved:
+these `limits` if there are some. `text` is any JSON, and the agent gets just that value: `"42"` is a string
+to it, and `42` a number. The answer comes as soon as the message is saved:
 
 ```http
 POST /v1/agents/anna/messages
@@ -145,10 +146,10 @@ event: request
 data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "waiting"}
 
 event: text
-data: {"call": "2.1.0", "tool": "claude", "text": "A quiet "}
+data: {"call": "2.1.0", "attempt": 1, "tool": "claude", "text": "A quiet "}
 
 event: text
-data: {"call": "2.1.0", "tool": "claude", "text": "week."}
+data: {"call": "2.1.0", "attempt": 1, "tool": "claude", "text": "week."}
 
 event: request
 data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply": "A quiet week."}
@@ -157,14 +158,16 @@ data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply
 | Event | Meaning |
 |---|---|
 | `request` | How the request stands. The second one ends the stream. |
-| `text` | What a model says, in parts. `call` tells calls apart: the turn, the step, and the place in the step. |
+| `text` | What a model says, in parts. `call` tells calls apart: the turn, the step, and the place in the step. `attempt` counts how often the call was sent. |
 | `raw` | The same from a tool that writes in none of the ways that we know: Anthropic's Messages, and OpenAI's Chat Completions and Responses. It is the text of the answer's body. |
 | `again` | This call is sent once more, so forget what came of it. |
 | `missed` | You were too slow, or came later, and something is missing. The reply at the end is whole. |
 | `error` | The stream can't go on. The data is that of an [error](#errors). |
 
 Every 15 seconds without an event comes a line with only a `:`. If the connection breaks, send the
-message again under the same id, and the stream goes on.
+message again under the same id, and the stream goes on. What a call says there with a higher `attempt` than
+you had begins from its start, so forget what came before. With the same one it goes on, and `missed` comes first
+if you were away for a part of it.
 
 ## Agents
 
@@ -220,7 +223,8 @@ GET /v1/agents/ben/why
 ```
 
 `waits` has the first waits of an agent, a hundred at most and fewer if they are long. `for` is `call`, `answer` (of a person), `message` or
-`timer`. A call has a `stage`: `asking` (a person has to agree), `ready`, `sent`, `paused` (until its next try) or `unknown`. `refused` has the
+`timer`. If a question takes more than 4 KB, `text` is a string with its start, and beside it stands `"cut": true`.
+[All of it](#what-needs-a-person) is at `/v1/questions/`. A call has a `stage`: `asking` (a person has to agree), `ready`, `sent`, `paused` (until its next try) or `unknown`. `refused` has the
 calls of the open turn that didn't go out, and `last_failed` a turn that failed lately.
 
 ```http
@@ -239,9 +243,8 @@ These are the last 20, or fewer if the replies are long, as far as they are kept
 failed turn for a week.
 
 What an agent keeps are values and lists. What an open turn writes counts once the turn is done. Values,
-items, replies and questions are JSON to the agent. You get a string as its text, and anything else as the
-JSON that it is, in a text. What you say to an agent goes the other way: a text that is JSON arrives as such, and
-any other as a string.
+items, replies and questions are any JSON, and you get it as the agent wrote it. If it cut a text in the middle
+of a character, `�` stands for the half.
 
 ```http
 POST /v1/agents/anna/messages?wait=30
@@ -737,6 +740,20 @@ GET /v1/stuck
 }
 ```
 
+One question is also there by its name, and always whole:
+
+```http
+GET /v1/questions/37c9a04e6d15b28f-202-4-1-0-0
+
+200
+{
+  "agent": "anna", "needs": "answer", "text": "How many boxes?", "until": 1782570600003,
+  "question": "37c9a04e6d15b28f-202-4-1-0-0"
+}
+```
+
+The answer to it is any JSON, as in a message:
+
 ```http
 POST /v1/questions/37c9a04e6d15b28f-202-4-1-0-0
 {"text": "Two."}
@@ -812,7 +829,7 @@ POST /v1/calls/37c9a04e6d15b28f-202-5-1-0-1
 {"id": "019b5a10-0c00-7000-8000-000000000035", "record": 233}
 ```
 
-`answer` is what the agent's code gets as the body of the answer, and `cost` what was charged. If the call
+`answer` is a text, which the agent's code gets as the body of the answer, and `cost` what was charged. If the call
 didn't happen, send `{"happened": false, "cost": "0"}`.
 
 ## The cluster
@@ -934,6 +951,6 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | The head of a request | 16 KB and 64 headers | Status 431 |
 | A body in JSON | 2 MB | `too_large` |
 | A program | 16 MB | `too_large` |
-| A message, and an answer to a question | 1 MB | `too_large` |
+| The JSON of a message, or of an answer to a question | 1 MB | `too_large` |
 | Bodies and answers that are on their way on one machine | 256 MB | `busy`, or `ask_again` if there is no room for the answer |
 | `?wait=` | 60 seconds | `bad_request` |

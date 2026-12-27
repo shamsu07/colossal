@@ -52,8 +52,8 @@ fn support_in_javascript_pays_back_once_after_a_persons_yes() {
         question = client.get("/v1/stuck").expect(200)["items"][0].clone();
         question.is_object()
     });
-    let text = question["text"].as_str().unwrap();
-    assert!(text.contains(r#""order":"17","dollars":840"#), "{text}");
+    let right = json!({"title": "Pay this back?", "order": "17", "dollars": 840});
+    assert_eq!(question["text"], right);
     // Whatever the program knew is gone, and it runs again from the answers that are saved.
     for id in 1..=3 {
         town.machines.kill_child(id, Child::Worker);

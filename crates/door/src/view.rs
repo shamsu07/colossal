@@ -12,6 +12,7 @@ use crate::problem::Problem;
 mod agent;
 mod boundary;
 mod cluster;
+mod said;
 mod tool;
 
 pub use agent::{
@@ -23,6 +24,7 @@ pub use boundary::{
     Version, Versions,
 };
 pub use cluster::{Cluster, Health, Machine, Metrics, Role};
+pub use said::Said;
 pub use tool::{Handed, Line, Price, Tool, ToolKey, Tools};
 
 /// Some of many, and where the next ones begin.
@@ -50,7 +52,8 @@ pub enum RequestState {
     /// The turn that takes the message in isn't over.
     Waiting,
     Answered {
-        reply: String,
+        #[serde(deserialize_with = "Said::from_parts")]
+        reply: Said,
     },
     Failed(Failed),
     /// Nobody will answer: a person ended the turn, or the agent ended.
@@ -122,7 +125,7 @@ pub struct Me {
 pub struct Items {
     /// The place of the first of these, counted from the first that the list still has.
     pub from: u64,
-    pub items: Vec<String>,
+    pub items: Vec<Said>,
     /// How many the list has.
     pub length: u64,
 }
@@ -145,7 +148,8 @@ pub enum Needs {
     /// It asks this.
     Answer {
         question: String,
-        text: String,
+        #[serde(deserialize_with = "Said::from_parts")]
+        text: Said,
         until: u64,
     },
     /// A person has to agree before this goes out.
@@ -240,12 +244,6 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// What an agent said or keeps, which is JSON, for people: a string without its quotes, and anything
-/// else as it is written. It is the other way around with what people say to an agent.
-pub fn said(json: &[u8]) -> String {
-    serde_json::from_slice(json).unwrap_or_else(|_| text(json))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -254,43 +252,32 @@ mod tests {
     use crate::problem::Code;
 
     #[test]
-    fn people_see_what_an_agent_said_without_the_quotes() {
-        for (json, right) in [
-            (r#""It left on \"Monday\".""#, r#"It left on "Monday"."#),
-            (r#"{"table": 4}"#, r#"{"table": 4}"#),
-            ("42", "42"),
-            ("", ""),
-        ] {
-            assert_eq!(said(json.as_bytes()), right);
-        }
-    }
-
-    #[test]
     fn a_request_says_its_state_beside_its_id() {
         let failed = Failed::from(Reason::Threw("TypeError: x".to_owned()));
+        let reply = r#"{"b":0.12345678901234568,"a":0.30000000000000004}"#;
+        let answered = RequestState::Answered {
+            reply: Said::of(reply.as_bytes()),
+        };
         for (state, right) in [
             (
                 RequestState::Waiting,
-                json!({"id": "7", "state": "waiting"}),
+                r#"{"id":"7","state":"waiting"}"#.to_owned(),
             ),
             (
-                RequestState::Answered {
-                    reply: "hi".to_owned(),
-                },
-                json!({"id": "7", "state": "answered", "reply": "hi"}),
+                answered,
+                format!(r#"{{"id":"7","state":"answered","reply":{reply}}}"#),
             ),
             (
                 RequestState::Failed(failed),
-                json!({"id": "7", "state": "failed", "why": "threw", "reason": "TypeError: x"}),
+                r#"{"id":"7","state":"failed","why":"threw","reason":"TypeError: x"}"#.to_owned(),
             ),
         ] {
             let request = Request {
                 id: "7".to_owned(),
                 state,
             };
-            let json = serde_json::to_value(&request).unwrap();
-            assert_eq!(json, right);
-            assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
+            assert_eq!(serde_json::to_string(&request).unwrap(), right);
+            assert_eq!(serde_json::from_str::<Request>(&right).unwrap(), request);
         }
     }
 
