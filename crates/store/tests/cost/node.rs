@@ -90,9 +90,10 @@ impl Node {
         self.number += 1;
         let start = Instant::now();
         let mut bytes = Vec::new();
-        encode_record(OwnerCount(1), self.time, record, &mut bytes);
+        let stamp = (OwnerCount(1), self.time);
+        encode_record(self.store.rows(), stamp, record, &mut bytes).unwrap();
         let encoded = Instant::now();
-        let (stamp, record) = decode_record(&mut &*bytes).unwrap();
+        let (stamp, record) = decode_record(self.store.rows(), &mut &*bytes).unwrap();
         let entry = Entry {
             number: RecordNumber(self.number),
             time: stamp.time,

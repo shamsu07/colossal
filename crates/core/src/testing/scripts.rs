@@ -63,12 +63,15 @@ pub fn groundwork_in(limits: Limits, home: BoundaryId, room: BoundaryId) -> Vec<
     ]
 }
 
+/// The secret of the first person's key.
+pub const SECRET: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+
 pub fn begin() -> Command {
     Command::Begin {
         hash_key: KEY,
         limits: Limits::NONE,
         name: "first".into(),
-        key: Digest::of(b"a key"),
+        key: Digest::of(SECRET.as_bytes()),
     }
 }
 

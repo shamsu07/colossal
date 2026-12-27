@@ -1,0 +1,427 @@
+//! The loop of a desk: every ask from its first reading of the rows to its last answer.
+
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Refusal, Right, Rows};
+use colossal_door::{
+    Answer, Ask, Code, Follow, Heard, How, Json, Live, Path, Problem, Question, RequestName,
+    Signature, What, view,
+};
+use colossal_node::Submission;
+use colossal_steps::Fault;
+
+use super::super::handle::Handle;
+use super::super::now;
+use super::changes::{self, Then};
+use super::doorway::{Doorway, Setup};
+use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject};
+use super::looks::{self, Look};
+use super::visitor::{self, Result, Visitor};
+use super::{Accepted, News, Post, Reaction, dry, questions};
+
+/// Followers that one read looks at.
+const LOOKS: usize = 500;
+
+pub(crate) struct Keeper {
+    post: Post,
+    handle: Handle,
+    doorway: Doorway,
+    followers: Followers,
+}
+
+impl Keeper {
+    pub(crate) fn new(post: Post, handle: Handle, setup: Setup) -> Self {
+        Self {
+            doorway: Doorway::new(setup, post.clone()),
+            post,
+            handle,
+            followers: Followers::default(),
+        }
+    }
+
+    pub(crate) fn run(&mut self, inbox: &Receiver<News>) {
+        loop {
+            let due = [self.followers.next_due(), self.doorway.due()];
+            let due = due.into_iter().flatten().min();
+            let news = match due {
+                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+                None => inbox.recv().map_err(Into::into),
+            };
+            match news {
+                Ok(News::Stop) => return,
+                Ok(news) => self.hear(news),
+                // Nothing came until something is due.
+                Err(_) => {}
+            }
+            self.tend();
+        }
+    }
+
+    fn tend(&mut self) {
+        let now = Instant::now();
+        if self.doorway.tend(now) {
+            self.followers.clear();
+        }
+        let due = self.followers.take_due(now, LOOKS);
+        self.look(due);
+    }
+
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Door(door, heard) => self.hear_door(door, heard),
+            News::Came(id, reaction) => self.react(id, reaction),
+            News::Prepared(id, submission, accepted, made) => {
+                self.prepared(id, submission, accepted, made);
+            }
+            News::Submitted(id, accepted, answer) => self.submitted(id, accepted, answer),
+            News::Settled(caller, request) => {
+                let waiting = self.followers.waiting_for(caller, request);
+                self.look(waiting);
+            }
+            News::Piece(piece) => self.hear_piece(piece),
+            News::Audience(call, audience) => {
+                for (id, live) in self.followers.found(call, audience) {
+                    self.tell(id, live);
+                }
+            }
+            News::Looked(looks) => {
+                for (id, look) in looks {
+                    self.looked(id, look);
+                }
+            }
+            News::Stop => {}
+        }
+    }
+
+    fn hear_door(&mut self, door: u64, heard: Heard) {
+        if !self.doorway.hears(door) {
+            return;
+        }
+        match heard {
+            Heard::Ready => self.doorway.is_ready(),
+            Heard::Ask { number, ask, bytes } => {
+                if self.doorway.asked(number, bytes) {
+                    self.ask(AskId { door, number }, *ask);
+                } else {
+                    self.end_door();
+                }
+            }
+            Heard::Leave(number) => {
+                self.doorway.left(number);
+                self.followers.remove(AskId { door, number });
+            }
+            Heard::Ended => self.end_door(),
+        }
+    }
+
+    fn end_door(&mut self) {
+        self.doorway.end();
+        self.followers.clear();
+    }
+
+    /// Reads the rows for someone, and goes on with what comes of it.
+    fn read(&self, id: AskId, look: impl FnOnce(&dyn Rows) -> Result<Reaction> + Send + 'static) {
+        let post = self.post.clone();
+        self.handle.read(move |rows| {
+            let reaction = match rows.map(look) {
+                None => Reaction::Answer(Problem::ask_again().into()),
+                Some(Ok(reaction)) => reaction,
+                Some(Err(stop)) => Reaction::Answer(Problem::from(stop).into()),
+            };
+            post.send(News::Came(id, reaction));
+        });
+    }
+
+    fn ask(&self, id: AskId, ask: Ask) {
+        let Ask {
+            signature,
+            place,
+            what,
+        } = ask;
+        match what {
+            What::Question(question) => self.read(id, move |rows| {
+                let visitor = Visitor::meet(rows, signature, now())?;
+                question_of(rows, (&visitor, signature), &place, question)
+            }),
+            What::Change {
+                id: name,
+                change,
+                how,
+            } => {
+                let handle = self.handle.clone();
+                let digest = changes::digest(&handle, &place, &change);
+                self.read(id, move |rows| {
+                    let visitor = Visitor::meet(rows, signature, now())?;
+                    if how == How::Follow(Follow::Live) {
+                        visitor.check(Right::Read)?;
+                    }
+                    let wanted = changes::Wanted {
+                        place,
+                        id: name,
+                        change,
+                        digest,
+                    };
+                    let (submission, about, then) = changes::plan(rows, &visitor, &handle, wanted)?;
+                    let accepted = Accepted {
+                        signature,
+                        id: name,
+                        about,
+                        then,
+                        how,
+                    };
+                    Ok(Reaction::Submit(submission, accepted))
+                });
+            }
+        }
+    }
+
+    fn react(&mut self, id: AskId, reaction: Reaction) {
+        match reaction {
+            Reaction::Answer(answer) => self.answer(id, answer),
+            Reaction::Follow(json, follower) => {
+                if !self.doorway.open(id, Answer::Open(json)) {
+                    return self.end_door();
+                }
+                if self.doorway.follows(id) {
+                    self.followers.add(id, follower, Instant::now());
+                }
+            }
+            Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
+            Reaction::Cluster => {
+                let post = self.post.clone();
+                self.handle.cluster(move |cluster| {
+                    let answer = Answer::Found(Json::of(&cluster));
+                    post.send(News::Came(id, Reaction::Answer(answer)));
+                });
+            }
+        }
+    }
+
+    /// Finds out first what a new program's start is like, which the command has to say.
+    fn prepare(&mut self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
+        let Command::PutProgram { boundary, text, .. } = &submission.command else {
+            return self.submit(id, submission, accepted);
+        };
+        let Ok(text) = String::from_utf8(text.clone()) else {
+            let problem = Problem::new(Code::BadProgram, "the program isn't in UTF-8");
+            return self.answer(id, problem.into());
+        };
+        let post = self.post.clone();
+        self.handle.prepare(*boundary, text, move |made| {
+            let made = made.map_err(problem_of);
+            post.send(News::Prepared(id, submission, accepted, made));
+        });
+    }
+
+    fn prepared(
+        &mut self,
+        id: AskId,
+        mut submission: Box<Submission>,
+        accepted: Accepted,
+        made: std::result::Result<Digest, Problem>,
+    ) {
+        let made = match made {
+            Ok(made) => made,
+            Err(problem) => return self.answer(id, problem.into()),
+        };
+        if let Command::PutProgram { start, .. } = &mut submission.command {
+            *start = made;
+        }
+        self.submit(id, submission, accepted);
+    }
+
+    fn submit(&self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
+        if accepted.how == How::Try {
+            return self.read(id, move |rows| {
+                match dry::refusal(rows, *submission, now())? {
+                    None | Some(Refusal::Repeated(_)) => Ok(tried(accepted.id)),
+                    Some(refusal) => {
+                        let caller = accepted.signature.caller;
+                        Err(visitor::refuse(rows, caller, refusal, &accepted.about))
+                    }
+                }
+            });
+        }
+        let post = self.post.clone();
+        self.handle.submit(*submission, move |answer| {
+            post.send(News::Submitted(id, accepted, answer));
+        });
+    }
+
+    fn submitted(&mut self, id: AskId, accepted: Accepted, answer: colossal_node::Answer) {
+        let Accepted {
+            signature,
+            id: name,
+            about,
+            then,
+            how,
+        } = accepted;
+        let caller = signature.caller;
+        let record = match answer {
+            colossal_node::Answer::Done(record) => record,
+            colossal_node::Answer::Refused(refusal) => {
+                return self.read(id, move |rows| {
+                    Err(visitor::refuse(rows, caller, refusal, &about))
+                });
+            }
+            colossal_node::Answer::Busy => return self.answer(id, Problem::busy().into()),
+            colossal_node::Answer::Current | colossal_node::Answer::AskAgain => {
+                return self.answer(id, Problem::ask_again().into());
+            }
+        };
+        let done = Json::of(&view::Done {
+            id: name.to_string(),
+            record: record.0,
+        });
+        match (then, how) {
+            (Then::Accepted, _) => self.answer(id, Answer::Found(done)),
+            (Then::Message(..), How::Make | How::Try) => self.answer(id, Answer::Open(done)),
+            (Then::Message(boundary, agent), How::Follow(follow)) => self.read(id, move |rows| {
+                follow_message(rows, signature, (name, follow), (boundary, &agent))
+            }),
+            (Then::Person(boundary, key), _) => self.read(id, move |rows| {
+                let person = Caller {
+                    home: boundary,
+                    number: record,
+                };
+                if looks::has_key(rows, person, key)? {
+                    return Ok(Reaction::Answer(Answer::Added(person)));
+                }
+                let message = "the person was added, and their key was shown once and is gone";
+                Err(Problem::new(Code::KeyShown, message).into())
+            }),
+        }
+    }
+
+    fn answer(&mut self, id: AskId, answer: Answer) {
+        self.followers.remove(id);
+        if !self.doorway.answer(id, answer) {
+            self.end_door();
+        }
+    }
+
+    fn tell(&mut self, id: AskId, live: Live) {
+        if !self.doorway.tell(id, live) {
+            self.end_door();
+        }
+    }
+
+    fn look(&self, followers: Vec<(AskId, Follower)>) {
+        if followers.is_empty() {
+            return;
+        }
+        let post = self.post.clone();
+        self.handle.read(move |rows| {
+            // Else they are looked at the next time.
+            if let Some(rows) = rows {
+                let now = now();
+                let looks = followers.into_iter();
+                let looks = looks.map(|(id, follower)| (id, looks::look(rows, &follower, now)));
+                post.send(News::Looked(looks.collect()));
+            }
+        });
+    }
+
+    fn looked(&mut self, id: AskId, look: Look) {
+        if !self.followers.has(id) {
+            return;
+        }
+        match look {
+            Look::Same => {}
+            Look::Agent(json) => {
+                self.followers.saw(id, json.clone());
+                self.tell(id, Live::Agent(json));
+            }
+            Look::Last(answer) => self.answer(id, answer),
+        }
+    }
+
+    fn hear_piece(&mut self, piece: Piece) {
+        let call = piece.piece.attempt.call;
+        match self.followers.hear(piece) {
+            Hearing::Nothing => {}
+            Hearing::Tell(told) => {
+                for (id, live) in told {
+                    self.tell(id, live);
+                }
+            }
+            Hearing::Ask(followers) => {
+                let post = self.post.clone();
+                self.handle.read(move |rows| {
+                    let find = |rows| looks::audience(rows, call, &followers, now()).ok();
+                    post.send(News::Audience(call, rows.and_then(find)));
+                });
+            }
+        }
+    }
+}
+
+fn question_of(
+    rows: &dyn Rows,
+    (visitor, signature): (&Visitor, Signature),
+    path: &Path,
+    question: Question,
+) -> Result<Reaction> {
+    let subject = if let Question::Reply(name) = &question {
+        let state = questions::state_of(rows, visitor.caller, name.id())?;
+        (state == Some(view::RequestState::Waiting)).then_some(Subject::Reply(*name))
+    } else if let Question::Watch(name) = &question {
+        visitor.check(Right::Read)?;
+        let inside = visitor.find_inside(rows, Right::Read, path)?;
+        let agent = visitor::find_agent(rows, &inside, name)?;
+        Some(Subject::Agent(agent, Json(Vec::new())))
+    } else {
+        None
+    };
+    let answer = questions::answer(rows, visitor, path, question)?;
+    Ok(match (subject, answer) {
+        (Some(subject), Reaction::Answer(Answer::Found(json))) => {
+            let subject = match subject {
+                Subject::Agent(agent, _) => Subject::Agent(agent, json.clone()),
+                other => other,
+            };
+            Reaction::Follow(json, Follower { signature, subject })
+        }
+        (_, answer) => answer,
+    })
+}
+
+/// Why a new program was turned away.
+fn problem_of(fault: Fault) -> Problem {
+    match fault {
+        Fault::Program(why) => Problem::new(Code::BadProgram, why),
+        Fault::NoWorker => Problem::busy(),
+        fault @ (Fault::OtherStart | Fault::Files(_) | Fault::Damaged) => {
+            Problem::new(Code::Broken, fault.to_string())
+        }
+    }
+}
+
+fn tried(id: RequestName) -> Reaction {
+    let tried = view::Tried {
+        id: id.to_string(),
+        dry_run: true,
+    };
+    Reaction::Answer(Answer::Found(Json::of(&tried)))
+}
+
+/// Goes on about the reply to a message that was accepted.
+fn follow_message(
+    rows: &dyn Rows,
+    signature: Signature,
+    (id, follow): (RequestName, Follow),
+    (boundary, agent): (BoundaryId, &Name),
+) -> Result<Reaction> {
+    let visitor = Visitor::meet(rows, signature, now())?;
+    let subject = match follow {
+        Follow::Reply => Subject::Reply(id),
+        Follow::Live => match looks::heard_agent(rows, &visitor, boundary, agent)? {
+            Some(agent) => Subject::Live(id, agent),
+            None => Subject::Reply(id),
+        },
+    };
+    let state = view::RequestState::Waiting;
+    let json = Json::of(&view::Request::new(id, state));
+    Ok(Reaction::Follow(json, Follower { signature, subject }))
+}

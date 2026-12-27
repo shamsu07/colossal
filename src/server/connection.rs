@@ -1,6 +1,6 @@
 //! One connection to another machine: TLS, and in it frames, each a message with its length before
-//! it. Nothing here waits, and a turn takes and gives only so much, so that no connection holds up
-//! the others.
+//! it. An empty one only says that its sender is there. Nothing here waits, and a turn takes and gives
+//! only so much, so that no connection holds up the others.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read as _, Write as _};
@@ -108,8 +108,9 @@ impl Connection {
         matches!(self.stage, Stage::Handshake { since } if now.duration_since(since) >= HANDSHAKE)
     }
 
-    /// The messages that are whole by now. After an error the connection is of no use any more.
-    pub(super) fn receive(&mut self, keys: &Keys) -> io::Result<Vec<Message>> {
+    /// The messages that are whole by now, or None if the other end said nothing. After an error the
+    /// connection is of no use any more.
+    pub(super) fn receive(&mut self, keys: &Keys) -> io::Result<Option<Vec<Message>>> {
         let mut budget = BUDGET;
         while budget > 0 {
             let read = match self.session.read_tls(&mut self.stream) {
@@ -150,7 +151,7 @@ impl Connection {
         Ok(())
     }
 
-    fn take_messages(&mut self) -> io::Result<Vec<Message>> {
+    fn take_messages(&mut self) -> io::Result<Option<Vec<Message>>> {
         let mut messages = Vec::new();
         let mut rest = self.received.as_slice();
         while let Some((length, after)) = rest.split_first_chunk() {
@@ -161,8 +162,11 @@ impl Connection {
             let Some((frame, after)) = after.split_at_checked(length) else {
                 break;
             };
-            let message = Message::decode(frame);
-            messages.push(message.map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?);
+            if !frame.is_empty() {
+                let message = Message::decode(frame);
+                let bad = |error| io::Error::new(ErrorKind::InvalidData, error);
+                messages.push(message.map_err(bad)?);
+            }
             rest = after;
         }
         let used = self.received.len() - rest.len();
@@ -170,7 +174,14 @@ impl Connection {
         if self.received.len() < BUDGET {
             self.received.shrink_to(BUDGET);
         }
-        Ok(messages)
+        Ok((used > 0).then_some(messages))
+    }
+
+    /// Says that this machine is there, unless it is about to say more.
+    pub(super) fn greet(&mut self) {
+        if self.unsent.is_empty() {
+            self.unsent.extend(0_u32.to_le_bytes());
+        }
     }
 
     /// Puts a message behind the others. It is lost if too much waits already, or if no machine would

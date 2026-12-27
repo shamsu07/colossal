@@ -2,7 +2,7 @@
 //! what it can't know.
 
 use colossal_core::{Attempt, Evidence, GatewayId};
-use colossal_store::decode_record;
+use colossal_store::is_record;
 use raft::eraftpb::{self, MessageType};
 
 use super::{Node, REPEAT};
@@ -30,7 +30,7 @@ impl Node {
         match word {
             Word::Raft(message) => return self.hear_raft(from, *message),
             Word::Submit { number, submission } => {
-                self.take_submission(Who::There(from, number), *submission);
+                return self.take_submission(Who::There(from, number), *submission);
             }
             Word::Read { number } => {
                 let who = Who::There(from, number);
@@ -82,10 +82,7 @@ impl Node {
         let is_snapshot = message.msg_type() == MessageType::MsgSnapshot;
         let has_state = !is_snapshot || is_whole(message.get_snapshot().get_metadata().index);
         // What isn't a record here would stop every machine that applies it.
-        let is_record = |entry: &eraftpb::Entry| {
-            let mut bytes = entry.data.as_slice();
-            bytes.is_empty() || decode_record(&mut bytes).is_ok() && bytes.is_empty()
-        };
+        let is_record = |entry: &eraftpb::Entry| entry.data.is_empty() || is_record(&entry.data);
         let bytes = message.entries.iter().map(|entry| entry.data.len()).sum();
         if message.from == from.raft()
             && has_state

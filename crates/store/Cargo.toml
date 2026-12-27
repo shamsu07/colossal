@@ -20,7 +20,8 @@ redb.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
 thiserror.workspace = true
-twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64"] }
+twox-hash = { version = "2.1.5", default-features = false, features = ["std", "xxhash3_64"] }
+zstd-safe = { version = "8.5.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 colossal-core = { path = "../core", features = ["testing"] }

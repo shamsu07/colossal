@@ -1,0 +1,39 @@
+[package]
+name = "colossal-door"
+description = "The way in for people and programs: HTTP with JSON, in a locked process of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "door"
+path = "src/main.rs"
+
+[dependencies]
+colossal-core = { path = "../core" }
+colossal-lock = { path = "../lock" }
+getrandom.workspace = true
+hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
+# Only what fits tokio's connections and clock to hyper.
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+postcard.workspace = true
+rustix = { workspace = true, features = ["process", "stdio"] }
+rustls.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json = "1.0.157"
+thiserror.workspace = true
+tokio = { version = "1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+
+[dev-dependencies]
+colossal-core = { path = "../core", features = ["testing"] }
+tempfile.workspace = true
+# A clock that tests turn.
+tokio = { version = "1.55.0", features = ["test-util"] }
+
+[lints]
+workspace = true

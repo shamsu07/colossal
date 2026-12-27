@@ -59,7 +59,7 @@ pub enum Part {
     Head,
     /// Outlives everything else, because its money has to be settled.
     Call(EffectId),
-    /// What a call sends, and where.
+    /// What a call sends, and where. The longest of an open turn stays until that ends.
     Request(EffectId),
     /// What a person was asked.
     Question(EffectId),

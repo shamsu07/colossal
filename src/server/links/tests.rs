@@ -121,6 +121,25 @@ fn a_copy_is_in_nobodys_way() {
 }
 
 #[test]
+fn machines_that_have_nothing_for_each_other_know_that_they_are_there() {
+    let (mut links, _root) = cluster(3);
+    let is_there = |links: &Links, now| -> Vec<_> {
+        let machines = links.machines(now);
+        machines.map(|(id, _, is_there)| (id.0, is_there)).collect()
+    };
+    let nobody = [(1, false), (2, false), (3, false)];
+    let start = Instant::now();
+    assert_eq!(is_there(&links[0], start), nobody);
+    until(&mut links, |links, heard| {
+        assert!(heard.is_empty(), "a greeting is no message");
+        links[1].greet(NodeId(2), start);
+        is_there(&links[0], Instant::now()) == [(1, false), (2, true), (3, false)]
+    });
+    assert_eq!(links[1].next_greeting, start + GREETING);
+    assert_eq!(is_there(&links[0], Instant::now() + SILENCE), nobody);
+}
+
+#[test]
 fn a_machine_that_is_silent_is_given_up_and_reached_again() {
     let (mut links, _root) = cluster(2);
     links[0].tell(NodeId(2), &message(1, 0));

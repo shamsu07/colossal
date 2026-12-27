@@ -16,7 +16,7 @@ use colossal_core::{
     Sending, Terms, Time, ToolKey, sealed_key,
 };
 use colossal_gateway::{
-    Answer, Call, Meter, Network, News, Patience, Pool, PriceList, Prices, Refusal, Request,
+    Answer, Call, Meter, Network, News, Patience, Piece, Pool, PriceList, Prices, Refusal, Request,
     Secret, Setup, Tool,
 };
 use colossal_node::{Errand, Node};
@@ -133,16 +133,15 @@ impl Calls {
         self.is_called = true;
     }
 
-    /// Tells the node what became of its calls.
-    pub(super) fn hear(&mut self, node: &mut Node) {
+    /// Tells the node what became of its calls, and others of the answers that are on their way.
+    pub(super) fn hear(&mut self, node: &mut Node, mut watch: impl FnMut(Piece)) {
         let is_due = self.pool.due().is_some_and(|due| due <= Instant::now());
         if !mem::take(&mut self.is_called) && !is_due {
             return;
         }
         for news in self.pool.pump() {
             match news {
-                // Nobody watches yet.
-                News::Piece(_) => {}
+                News::Piece(piece) => watch(piece),
                 News::Settled(attempt, evidence) => {
                     if let Some(Sent::Out(keeper, sending)) = self.sent.remove(&attempt) {
                         self.pause(keeper, pause(&evidence, sending));

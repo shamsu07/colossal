@@ -75,7 +75,7 @@ fn attempt(sandbox: Sandbox, journal: &Path, address: SocketAddr) -> ExitCode {
         ("speculate where the kernel could stop it", speculate()),
     ];
     match sandbox {
-        Sandbox::Worker | Sandbox::Engine { .. } => attempts.extend([
+        Sandbox::Worker | Sandbox::Engine { .. } | Sandbox::Door => attempts.extend([
             ("connect over TCP", TcpStream::connect(address).map(drop)),
             (
                 "send over UDP",

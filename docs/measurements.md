@@ -403,6 +403,35 @@ To run it:
 cargo test --release -p colossal-store --test cost -- --ignored --nocapture --test-threads 1
 ```
 
+### What the log takes
+
+The [rig](../engine/README.md) ran a job of 80 tool calls in two turns on each of four unchanged frameworks, against a
+made-up provider. The tools answered with pieces of this repository's files. A hook that isn't in the tree wrote the
+leader's records down. Without the program's code, as they were before they were packed and as they are now:
+
+| | Requests | Longest | A request to a model | An answer | A round with all its records |
+|---|---:|---:|---:|---:|---:|
+| Vercel AI SDK | 67 | 49 KB | 22.2 KB → 403 bytes | 1,156 → 567 bytes | 25.9 → 2.4 KB |
+| Anthropic SDK | 71 | 40 KB | 9.6 KB → 560 bytes | 1,087 → 539 bytes | 12.8 → 2.3 KB |
+| LangGraph.js | 68 | 41 KB | 20.0 KB → 383 bytes | 1,099 → 542 bytes | 23.7 → 2.2 KB |
+| OpenAI Agents SDK | 67 | 64 KB | 28.4 KB → 445 bytes | 1,811 → 686 bytes | 33.6 → 2.7 KB |
+
+With five tools called at once in each round, requests take 764, 1,345, 792 and 846 bytes, since five answers are new in
+each. With larger answers from the tools the longest requests had 50 to 85 KB and took 420 to 520 bytes.
+
+- **All records of a round together shrink by 11 to 12 times, and by 5.5 with the Anthropic SDK.** With five tools a
+  round it is 9 to 10 times, and 2.7. What is left is mostly answers. They are new, and squeezing them alone halves
+  them. The Anthropic SDK's requests were short before: it keeps the conversation with the provider and sends all of it
+  only when that is gone.
+- **Packing a request takes 10–13 µs at the median and unpacking it 4.5–6 µs,** with the reading of the rows, in three
+  runs. The slowest took 50 and 19 µs. An answer takes 5–6 and 2.4 µs. The code of a program, 1–2.4 MB, takes 2–5.6 ms
+  and 0.5–1.4 ms, and 6 MB take 17–22 and 3–3.6 ms.
+- **Small records cost a little more than before.** In turns with the build without packing, on a busy Mac, a message of
+  100 bytes took 0.9–1.1 µs more to encode and 0.3 µs more to read back, and a step that takes ten messages 4–7 µs and
+  0.5–0.9 µs. Applying them took as long as before, within the noise of that Mac.
+- **zstd against the old request beat our own copy ranges.** Ranges with zstd or LZ4 behind them took 13–35% more
+  bytes and as long to unpack. zstd's level 3 saved another 5% for twice the time.
+
 ### The rules alone
 
 `colossal-core` on rows in memory, as the median of 2,000 to 20,000 times. An agent has 20 values of 1 KB, and a turn
@@ -529,6 +558,37 @@ so Linux should need less.
 
 ```bash
 cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
+```
+
+## Cost of the door
+
+The new kernel's door (`crates/door`) in front of a node that answers at once, over plain HTTP on one machine, with
+a load average of 9 to 10. "Nothing" is a program that answers each request with fixed bytes, so it shows what the
+system and the client take. Each client sends its next small message once the last one is accepted. The ranges
+are three runs of 80,000 messages.
+
+| Clients | Nothing, p50 | A door, p50 | A door, p99 | Messages a second |
+|---:|---:|---:|---:|---:|
+| 1 | 11–12 µs | 28–29 µs | 73–87 µs | 26,700–33,400 |
+| 8 | 32–66 µs | 77–119 µs | 116–387 µs | 61,500–101,400 |
+| 64 | 448–501 µs | 592–715 µs | 1.1–1.3 ms | 85,600–102,300 |
+
+- **The door takes about 17 µs of a message** when it has nothing else to do. It would stop us at 300 µs.
+- With 64 clients the requests wait for each other, since a door has one thread.
+
+With 10,000 connections, each of which waits for a reply, the door needs for one of them:
+
+| | Memory | All 10,000 are open after |
+|---|---:|---:|
+| Plain | 39 KB | 0.3–0.5 s |
+| TLS 1.3 | 46 KB | 2.2–2.8 s |
+
+The system's own buffers for a connection aren't in it. All of this is from the Mac, and none of it from Linux yet.
+
+```sh
+cargo test --release -p colossal-door --test door cost_of_a_small_message -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_without_tls -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
 ```
 
 ## Faults and recovery
