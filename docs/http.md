@@ -903,6 +903,7 @@ silence.
 | 500 | `broken` | A fault of ours. Nobody can say whether something was done. |
 | 503 | `busy` | Too much is under way. Nothing was done this time. |
 | 503 | `ask_again` | Nobody can say now what became of it. Send it again under the same id. |
+| 507 | `full` | The disks of the cluster are nearly full. Nothing new begins, but whatever ends or settles something still works. |
 
 With 429 and 503, the header `Retry-After` says in how many seconds to try again.
 

@@ -257,12 +257,20 @@ impl Node {
         Ok(self.log.take_batch().map(Chore))
     }
 
+    /// Whether there is room on the disks for what new work leaves behind. Without it only what is
+    /// under way goes on, and whatever ends something.
+    pub fn may_begin(&self) -> bool {
+        self.fitnesses.have_room(self.members.len(), self.ticks)
+    }
+
     /// The next job, from the agent that has waited longest. Take it only when a worker is free,
     /// since it holds everything that the step will see.
     pub fn take_job(&mut self) -> Result<Option<Job>> {
         let mut job = None;
         self.run(|node| {
-            if let Some(work) = node.lead.as_mut().and_then(|lead| lead.work.as_mut()) {
+            if node.may_begin()
+                && let Some(work) = node.lead.as_mut().and_then(|lead| lead.work.as_mut())
+            {
                 let random = &mut node.random;
                 let seed = || {
                     let mut seed = Seed([0; 32]);
@@ -345,6 +353,7 @@ impl Node {
             Reply::Done(number) => Answer::Done(number),
             Reply::Refused(refusal) => Answer::Refused(refusal),
             Reply::Busy => Answer::Busy,
+            Reply::Full => Answer::Full,
             Reply::AskAgain => Answer::AskAgain,
             Reply::ReadAt(index) => return self.askers.read_at(index, asker),
         };
@@ -354,8 +363,10 @@ impl Node {
     /// Lets a submission in if this machine leads and has room for it.
     fn take_submission(&mut self, who: Who, submission: Submission) -> Result<()> {
         let has_room = self.state.has_room();
+        let may_begin = self.may_begin();
         let reply = match &mut self.lead {
             None => Reply::AskAgain,
+            Some(_) if submission.is_new_work() && !may_begin => Reply::Full,
             Some(lead) if submission.is_new_work() && (lead.is_busy() || !has_room) => Reply::Busy,
             Some(lead) => {
                 let record = encode(self.state.rows(), &submission.into_record(), self.now)?;

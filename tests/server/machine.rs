@@ -74,6 +74,11 @@ pub(crate) fn gateway(root: &Path) -> PathBuf {
     root.join("gateway")
 }
 
+/// How many hundredths of its disk this machine has to spare, if it has to.
+pub(crate) fn spare(root: &Path, machine: u16) -> PathBuf {
+    root.join(format!("{machine}.spare"))
+}
+
 /// This program, for playing the workers of this machine.
 pub(crate) fn worker(root: &Path, machine: u16) -> PathBuf {
     root.join(format!("{machine}.worker"))
@@ -127,6 +132,8 @@ fn setup(root: &Path, machine: u16) -> Setup {
         },
         // So little that a machine soon lacks what the others have trimmed.
         log: 1 << 20,
+        // However full the disk is that the tests run on.
+        spare: fs::read(spare(root, machine)).map_or(0, |bytes| bytes[0]),
         workers: Workers {
             program: worker(root, machine),
             engine: Engine {
@@ -183,6 +190,7 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             reporter.say(match answer {
                 Answer::Done(record) => Outcome::Accepted(record.0),
                 Answer::Refused(refusal) => Outcome::Refused(refusal.to_string()),
+                Answer::Full => Outcome::Full,
                 Answer::Current | Answer::Busy | Answer::AskAgain => Outcome::AskAgain,
             });
         }),

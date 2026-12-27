@@ -6,6 +6,7 @@ use prost::Message as _;
 use raft::eraftpb;
 use serde::{Deserialize, Serialize};
 
+use crate::fitness::Fitness;
 use crate::submission::Submission;
 
 /// For another machine's [`Node::receive`](crate::Node::receive).
@@ -46,8 +47,8 @@ pub(crate) enum Word {
         record: RecordNumber,
         pieces: u64,
     },
-    /// For the leader: the sender can't do a leader's work for now.
-    Unfit,
+    /// For the leader: how the sender is. Whoever is fit says nothing.
+    Fitness(Fitness),
     /// Goes in Raft's own format. Serde numbers the others wrongly if this isn't the last.
     #[serde(skip)]
     Raft(Box<eraftpb::Message>),
@@ -61,6 +62,7 @@ pub(crate) enum Reply {
     /// Whoever has applied the log through this entry may read.
     ReadAt(u64),
     Busy,
+    Full,
     AskAgain,
 }
 

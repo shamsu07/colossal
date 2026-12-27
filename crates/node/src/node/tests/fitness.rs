@@ -66,3 +66,30 @@ fn a_leader_that_is_sick_tries_one_machine_after_the_other() {
         assert_eq!(machines.leader(), 5 - away);
     }
 }
+
+#[test]
+fn nothing_new_begins_while_the_disks_have_no_room() {
+    for (count, full) in [(1, [1].as_slice()), (3, &[2, 3])] {
+        let mut machines = Machines::new(count);
+        let agent = machines.begin_claim().call.agent;
+        assert!(matches!(machines.ask(1, super::agent(2)), Answer::Done(_)));
+        for id in full {
+            machines.node(*id).set_fitness(Fitness::Full);
+        }
+        machines.pass(15);
+        assert!(machines.node(1).take_job().unwrap().is_none());
+        assert_eq!(machines.ask(1, super::agent(3)), Answer::Full);
+        let change = AgentChange::End;
+        let end = machines.ask(1, Command::Agent { agent, change });
+        assert!(matches!(end, Answer::Done(_)), "that makes room");
+
+        // Without one machine the others are still a majority.
+        machines.node(1).set_fitness(Fitness::Fit);
+        if count == 3 {
+            machines.node(3).set_fitness(Fitness::Fit);
+        }
+        machines.pass(40);
+        assert!(machines.node(1).take_job().unwrap().is_some());
+        assert!(matches!(machines.ask(1, super::agent(3)), Answer::Done(_)));
+    }
+}

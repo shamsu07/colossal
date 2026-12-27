@@ -185,7 +185,7 @@ impl People {
                 assert_eq!((&entry.record, result), (&record, &Ok(())));
             }
             Answer::Refused(refusal) => truth.check_refused(submission, refusal),
-            Answer::Busy | Answer::AskAgain => self.again.push(submission),
+            Answer::Busy | Answer::Full | Answer::AskAgain => self.again.push(submission),
             Answer::Current => panic!("nobody asked to read"),
         }
     }

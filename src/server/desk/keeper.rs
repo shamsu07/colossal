@@ -309,6 +309,7 @@ impl Keeper {
                 });
             }
             colossal_node::Answer::Busy => return self.answer(id, Problem::busy().into()),
+            colossal_node::Answer::Full => return self.answer(id, Problem::full().into()),
             colossal_node::Answer::Current | colossal_node::Answer::AskAgain => {
                 return self.answer(id, Problem::ask_again().into());
             }

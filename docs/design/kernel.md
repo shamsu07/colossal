@@ -710,7 +710,7 @@ JavaScript program. Whoever needs a Linux for each agent all day should use thei
 | Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from the third, which can lack the newest records |
 | All three disks | Restore from the backup | First release: all since the last copy. From step 9: 10 to 30 s |
 | A disk that lies | The checksum notices. That copy is thrown away and fetched from the others | Nothing |
-| A disk that fills up | History shrinks first. At 90% new messages are refused; answers, timers and "stop" still go through | Refused messages |
+| A disk that fills up | History shrinks first. At 90% another machine leads. If most are that full, new messages are refused, and steps and calls wait; answers, timers and "stop" still go through | Refused messages |
 | A wrong clock | Time in a log never goes back, and promises are timed by what has passed, not by the date | Timers that are off by as much as the clock |
 | A model provider | Paced and tried again until the deadline; then the code gets the error | Time |
 | The bucket | Until step 12 only the backup falls behind. After it, sleeping agents can't wake, the others go on, and the log waits on disk | Waiting |
