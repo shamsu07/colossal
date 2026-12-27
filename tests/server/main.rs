@@ -27,6 +27,7 @@ mod health;
 mod http;
 #[path = "../../src/server/testing.rs"]
 mod keys;
+mod leaving;
 mod load;
 mod machine;
 mod machines;
@@ -90,6 +91,7 @@ fn run(name: Option<&str>) -> ExitCode {
     let tests = tests
         .chain(releases::TESTS)
         .chain(health::TESTS)
+        .chain(leaving::TESTS)
         .chain(load::TESTS);
     let tests = tests.chain(http::TESTS.into_iter().flatten());
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));

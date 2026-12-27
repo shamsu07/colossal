@@ -69,6 +69,11 @@ impl Lead {
         self.bytes >= MAX_UNDER_WAY
     }
 
+    /// Whether no record is on its way.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.queue.is_empty() && self.proposed.is_empty()
+    }
+
     /// Takes a record as [`encode`] makes it.
     pub(crate) fn propose(&mut self, record: Vec<u8>, who: Option<Who>) {
         self.bytes += record.len();

@@ -93,6 +93,13 @@ impl Handle {
         self.seal.digest(request)
     }
 
+    /// Has this machine leave: another one leads, nothing new begins here, and
+    /// [`Server::run`](super::Server::run) returns once the calls that it has are over, or after
+    /// twenty seconds.
+    pub fn leave(&self) {
+        self.post.send(News::Leave);
+    }
+
     fn ask(&self, question: Question) {
         self.post.send(News::Asked(question));
     }

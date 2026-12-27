@@ -36,6 +36,8 @@ pub(crate) enum Wish {
         name: Name,
         key: Key,
     },
+    /// To leave, which nobody answers.
+    Leave,
     /// All rows of this agent of the outermost boundary, for whoever looks into a failure.
     Describe(Name),
 }
