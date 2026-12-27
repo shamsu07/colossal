@@ -8,10 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
 use colossal_core::Time;
+use colossal_door::view;
 use colossal_node::{Action, Config, Node, NodeId};
 use colossal_store::Memory;
 use rustix::event::{self, Timespec};
@@ -20,17 +22,21 @@ use rustix::io::Errno;
 mod calls;
 mod connection;
 mod crew;
+mod desk;
 mod engine;
 mod error;
 mod handle;
 mod inbox;
 mod keys;
 mod links;
+mod seal;
 #[cfg(test)]
 mod testing;
 mod workers;
 
 pub use calls::Gateways;
+pub use colossal_door::Identity;
+pub use desk::Door;
 pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
@@ -38,9 +44,11 @@ pub use workers::Workers;
 
 use calls::{Calls, wait_for_the_last_ones};
 use crew::{Chore, Crew, Done, Duty};
+use desk::Desk;
 use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
 use links::Links;
+use seal::Seal;
 use workers::Shift;
 
 /// As the node wants it. A leader that is gone is replaced after one to two seconds.
@@ -64,11 +72,16 @@ pub struct Setup {
     pub directory: PathBuf,
     pub id: NodeId,
     pub cluster: Cluster,
+    /// The cluster's key: 32 random bytes that are the same on every machine. It opens the keys of
+    /// tools, so nobody else may read it, and it belongs in no copy of the data.
+    pub seal: PathBuf,
     pub memory: Memory,
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
     pub workers: Workers,
     pub gateways: Gateways,
+    /// None if people and programs only come in through other machines.
+    pub door: Option<Door>,
 }
 
 /// Where the machines of a cluster are. It can't change yet.
@@ -90,6 +103,7 @@ pub enum Cluster {
 }
 
 pub struct Server {
+    id: NodeId,
     node: Node,
     /// None if this machine is alone.
     links: Option<Links>,
@@ -100,6 +114,8 @@ pub struct Server {
     calls: Calls,
     inbox: Inbox,
     post: Post,
+    seal: Arc<Seal>,
+    desk: Option<Desk>,
     askers: Askers,
     next_tick: Instant,
     /// When the next batch may begin beside others.
@@ -122,11 +138,14 @@ impl Server {
             directory,
             id,
             cluster,
+            seal,
             memory,
             log,
             workers,
             gateways,
+            door,
         } = setup;
+        let seal = Arc::new(Seal::read(&seal)?);
         let (members, links) = match cluster {
             Cluster::Alone => (BTreeSet::from([id]), None),
             Cluster::Together { machines, keys } => {
@@ -147,9 +166,14 @@ impl Server {
         let (inbox, post) = Inbox::new()?;
         let lock = wait_for_the_last_ones(&directory)?;
         let mut node = Node::open(&directory, config)?;
-        let calls = Calls::new(gateways, lock, &mut node, id);
+        let calls = Calls::new(gateways, lock, seal.clone(), &mut node);
+        let handle = Handle {
+            post: post.clone(),
+            seal: seal.clone(),
+        };
         let now = Instant::now();
         Ok(Self {
+            id,
             node,
             links,
             journal: Crew::new(Duty::Journal, BATCHES, &post)?,
@@ -159,6 +183,8 @@ impl Server {
             calls,
             inbox,
             post,
+            seal,
+            desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             askers: Askers::default(),
             next_tick: now + TICK,
             next_batch: now,
@@ -167,7 +193,10 @@ impl Server {
     }
 
     pub fn handle(&self) -> Handle {
-        Handle(self.post.clone())
+        Handle {
+            post: self.post.clone(),
+            seal: self.seal.clone(),
+        }
     }
 
     /// Runs until something fails. The server then has to be opened again.
@@ -214,8 +243,7 @@ impl Server {
         let batch = self.is_batch_late.then(|| until(self.next_batch));
         let wake = self.node.next_wake();
         let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
-        let calls = self.calls.due().map(until);
-        let others = [batch, wake, calls].into_iter().flatten();
+        let others = [batch, wake].into_iter().flatten();
         let first = self.next_tick.min(self.shift.due());
         others.fold(until(first), Duration::min)
     }
@@ -240,6 +268,7 @@ impl Server {
                 News::Program(NewProgram { owner, text, then }) => {
                     self.shift.prepare(owner, text, then);
                 }
+                News::Cluster(then) => then(self.cluster()),
             }
         }
         if let Some(links) = &mut self.links {
@@ -247,7 +276,12 @@ impl Server {
                 self.node.receive(from, message);
             }
         }
-        self.calls.hear(&mut self.node);
+        let desk = self.desk.as_ref();
+        self.calls.hear(&mut self.node, |piece| {
+            if let Some(desk) = desk {
+                desk.piece(piece);
+            }
+        });
         Ok(self.shift.hear(&mut self.node)?)
     }
 
@@ -260,6 +294,12 @@ impl Server {
         self.journal.check();
         self.others.check();
         self.starts.check();
+        if let Some(desk) = &mut self.desk {
+            desk.check();
+        }
+        if let Some(links) = &mut self.links {
+            links.greet(self.id, now);
+        }
         self.next_tick += TICK;
         if self.next_tick <= now {
             // Those that were missed don't come all at once, which would look like a silent leader.
@@ -297,10 +337,42 @@ impl Server {
             Action::Claim(attempt) => self.calls.claim(&mut self.node, attempt)?,
             Action::Call(errand) => self.calls.send(&mut self.node, &errand)?,
             Action::Stop(attempt) => self.calls.stop(&mut self.node, attempt),
-            // Nobody waits for one here yet.
-            Action::Settled(..) => {}
+            Action::Settled(caller, id) => {
+                if let Some(desk) = &self.desk {
+                    desk.settled(caller, id);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The machines, as this one sees them.
+    fn cluster(&self) -> view::Cluster {
+        let leader = self.node.leader();
+        let machine = |id, address, is_there| view::Machine {
+            machine: u64::from(id),
+            address,
+            role: if Some(NodeId(id)) == leader {
+                view::Role::Leads
+            } else if is_there {
+                view::Role::Follows
+            } else {
+                view::Role::Away
+            },
+            here: NodeId(id) == self.id,
+        };
+        let machines = match &self.links {
+            None => vec![machine(self.id.0, None, true)],
+            Some(links) => {
+                let machines = links.machines(Instant::now());
+                let machines = machines.map(|(id, address, is_there)| {
+                    let is_there = is_there || id == self.id;
+                    machine(id.0, Some(address.to_string()), is_there)
+                });
+                machines.collect()
+            }
+        };
+        view::Cluster { machines }
     }
 
     /// Gives the workers what they have room for.

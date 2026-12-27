@@ -22,14 +22,9 @@ use super::room::{Held, Room};
 
 pub(super) struct Node {
     open: RefCell<Open>,
-    reports: mpsc::UnboundedSender<Unsent>,
+    /// Frames that aren't written yet.
+    reports: mpsc::UnboundedSender<Vec<u8>>,
     pub(super) room: Arc<Room>,
-}
-
-/// A frame for the node, with the room that it takes until it is written.
-pub(super) struct Unsent {
-    frame: Vec<u8>,
-    _held: Option<Held>,
 }
 
 #[derive(Default)]
@@ -44,6 +39,10 @@ struct Asker {
     signature: Signature,
     /// Whether more comes after an [`Answer::Open`].
     follows: bool,
+    /// The room for what was asked, which the node has until its first answer. It ends a door that
+    /// lets it have more, so this is kept even if nobody waits any more.
+    unanswered: Option<Held>,
+    has_left: bool,
     // These set aside 32 places before anything is said, so they hold boxes.
     answers: mpsc::UnboundedSender<Box<Said>>,
     live: mpsc::Sender<Box<(Live, Held)>>,
@@ -74,7 +73,7 @@ pub(super) enum Next {
 
 impl Node {
     /// Speaks to the node at the other end until that closes it.
-    pub(super) fn new(room: Arc<Room>) -> (Rc<Self>, mpsc::UnboundedReceiver<Unsent>) {
+    pub(super) fn new(room: Arc<Room>) -> (Rc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (reports, unsent) = mpsc::unbounded_channel();
         let open = RefCell::default();
         (
@@ -88,7 +87,7 @@ impl Node {
     }
 
     pub(super) fn ready(&self) {
-        self.send(encode(&Report::Ready), None);
+        self.send(encode(&Report::Ready));
     }
 
     pub(super) fn ask(self: &Rc<Self>, ask: Ask, follows: bool) -> Result<Asked, Problem> {
@@ -105,8 +104,7 @@ impl Node {
         open.last += 1;
         let number = open.last;
         let frame = encode(&Report::Ask(number, Box::new(ask)));
-        // The node may be slow to read, and then this waits here.
-        let held = self.room.take(frame.len()).ok_or_else(Problem::busy)?;
+        let unanswered = self.room.take(frame.len()).ok_or_else(Problem::busy)?;
         *open.by_key.entry(signature).or_default() += 1;
         let (answers, heard) = mpsc::unbounded_channel();
         let (live, pieces) = mpsc::channel(limits::PIECES);
@@ -114,13 +112,15 @@ impl Node {
         let asker = Asker {
             signature,
             follows,
+            unanswered: Some(unanswered),
+            has_left: false,
             answers,
             live,
             missed: missed.clone(),
         };
         open.asks.insert(number, asker);
         drop(open);
-        self.send(frame, Some(held));
+        self.send(frame);
         Ok(Asked {
             number,
             node: self.clone(),
@@ -130,19 +130,21 @@ impl Node {
         })
     }
 
-    fn send(&self, frame: Vec<u8>, held: Option<Held>) {
+    fn send(&self, frame: Vec<u8>) {
         // If the node is gone, `listen` finds out.
-        let _ = self.reports.send(Unsent { frame, _held: held });
+        let _ = self.reports.send(frame);
     }
 
-    fn hear(&self, order: Order, bytes: usize) {
+    pub(super) fn hear(&self, order: Order, bytes: usize) {
         let mut open = self.open.borrow_mut();
         match order {
             Order::Answer(number, answer) => {
-                let Some(asker) = open.asks.get(&number) else {
+                let Some(asker) = open.asks.get_mut(&number) else {
                     return;
                 };
-                let goes_on = asker.follows && matches!(answer, Answer::Open(_));
+                asker.unanswered = None;
+                let is_open = matches!(answer, Answer::Open(_));
+                let goes_on = is_open && asker.follows && !asker.has_left;
                 let held = self.room.take(bytes);
                 let answer = if held.is_some() {
                     answer
@@ -178,9 +180,9 @@ fn encode(report: &Report) -> Vec<u8> {
 }
 
 impl Open {
-    fn remove(&mut self, number: u64) -> bool {
+    fn remove(&mut self, number: u64) {
         let Some(asker) = self.asks.remove(&number) else {
-            return false;
+            return;
         };
         if let Some(count) = self.by_key.get_mut(&asker.signature) {
             *count -= 1;
@@ -188,7 +190,6 @@ impl Open {
                 self.by_key.remove(&asker.signature);
             }
         }
-        true
     }
 }
 
@@ -226,9 +227,15 @@ fn said_or_gone(said: Option<Box<Said>>) -> Said {
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        if self.node.open.borrow_mut().remove(self.number) {
-            self.node.send(encode(&Report::Leave(self.number)), None);
+        let mut open = self.node.open.borrow_mut();
+        let Some(asker) = open.asks.get_mut(&self.number) else {
+            return;
+        };
+        asker.has_left = true;
+        if asker.unanswered.is_none() {
+            open.remove(self.number);
         }
+        self.node.send(encode(&Report::Leave(self.number)));
     }
 }
 
@@ -245,11 +252,11 @@ pub(super) async fn listen(node: Rc<Node>, mut stream: OwnedReadHalf) -> io::Res
 
 /// Passes on what is said to the node.
 pub(super) async fn speak(
-    mut unsent: mpsc::UnboundedReceiver<Unsent>,
+    mut unsent: mpsc::UnboundedReceiver<Vec<u8>>,
     mut stream: OwnedWriteHalf,
 ) -> io::Result<()> {
-    while let Some(unsent) = unsent.recv().await {
-        stream.write_all(&unsent.frame).await?;
+    while let Some(frame) = unsent.recv().await {
+        stream.write_all(&frame).await?;
     }
     Ok(())
 }
@@ -271,10 +278,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_change_whose_answer_has_no_room_may_have_been_made() {
-        let (node, _unsent) = Node::new(Room::new(1_000));
-        let ask = Ask {
+    fn look() -> Ask {
+        Ask {
             signature: Signature {
                 caller: Caller::FIRST,
                 hash: Digest([1; 32]),
@@ -285,13 +290,49 @@ mod tests {
                 change: Change::Look,
                 how: How::Make,
             },
-        };
-        let mut asked = node.ask(ask, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_change_whose_answer_has_no_room_may_have_been_made() {
+        let (node, _unsent) = Node::new(Room::new(1_000));
+        let mut asked = node.ask(look(), false).unwrap();
         let done = Answer::Found(Json(b"{}".to_vec()));
         node.hear(Order::Answer(asked.number, done), 1_001);
         let Answer::Problem(problem) = asked.answers.try_recv().unwrap().answer else {
             panic!("there was no room for it");
         };
         assert_eq!(problem.code, Code::AskAgain);
+    }
+
+    fn accept(node: &Node, number: u64) {
+        let accepted = Answer::Open(Json(Vec::new()));
+        node.hear(Order::Answer(number, accepted), 0);
+    }
+
+    #[test]
+    fn what_the_node_has_takes_room_until_it_answers_even_if_nobody_waits() {
+        let bytes = encode(&Report::Ask(1, Box::new(look()))).len();
+        for follows in [false, true] {
+            let (node, _unsent) = Node::new(Room::new(bytes));
+            let number = node.ask(look(), follows).unwrap().number;
+            assert!(node.ask(look(), follows).is_err());
+            accept(&node, number);
+            assert!(node.room.take(bytes).is_some());
+            let open = node.open.borrow();
+            assert!(open.asks.is_empty() && open.by_key.is_empty());
+        }
+    }
+
+    #[test]
+    fn whoever_follows_takes_no_room_and_is_forgotten_once_they_leave() {
+        let (node, _unsent) = Node::new(Room::new(1_000));
+        let asked = node.ask(look(), true).unwrap();
+        assert!(node.room.take(1_000).is_none());
+        accept(&node, asked.number);
+        assert!(node.room.take(1_000).is_some());
+        assert_eq!(node.open.borrow().asks.len(), 1);
+        drop(asked);
+        assert!(node.open.borrow().asks.is_empty());
     }
 }

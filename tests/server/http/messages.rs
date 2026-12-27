@@ -5,12 +5,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use colossal_door::RequestName;
+use rustix::process::Pid;
 use serde_json::{Value, json};
 
-use crate::desk::clock;
-use crate::strangers::answer;
-use crate::town::Town;
-use crate::world::{Fault, wait_until};
+use super::town::Town;
+use crate::Test;
+use crate::client::{Client, answer, wait_until};
+use crate::machines::{Child, Machines};
+use crate::people::now;
+
+pub(crate) const TESTS: &[Test] = tests![
+    a_reply_can_be_fetched_later,
+    a_message_that_is_sent_twice_counts_once,
+    a_wait_ends_with_word_that_there_is_no_reply_yet,
+    a_turn_that_fails_says_why,
+    a_reply_that_waits_for_a_person_comes_when_the_turn_ends,
+    a_machine_that_hears_nobody_says_to_ask_again,
+    a_door_that_dies_takes_nobodys_work_with_it,
+    doors_that_die_under_load_lose_and_repeat_no_message,
+];
 
 const ANNA: &str = "/v1/agents/anna/messages";
 
@@ -32,7 +45,6 @@ fn id(reply: &Value) -> String {
     reply["id"].as_str().unwrap().to_owned()
 }
 
-#[test]
 fn a_reply_can_be_fetched_later() {
     let town = town_with_anna();
     let mut client = town.client();
@@ -47,14 +59,13 @@ fn a_reply_can_be_fetched_later() {
         assert_eq!(client.get(&path).expect(200), right);
     }
     let other = town.person("", "ben", &["read", "write"]);
-    let mut other = crate::client::Client::new(town.address, &other);
+    let mut other = Client::new(town.address, &other);
     assert_eq!(
         other.get(&format!("/v1/requests/{id}")).code(),
         "no_request"
     );
 }
 
-#[test]
 fn a_message_that_is_sent_twice_counts_once() {
     let town = town_with_anna();
     let mut client = town.client();
@@ -71,7 +82,6 @@ fn a_message_that_is_sent_twice_counts_once() {
     assert_eq!(turns["items"].as_array().unwrap().len(), 2, "{turns}");
 }
 
-#[test]
 fn a_wait_ends_with_word_that_there_is_no_reply_yet() {
     let town = town_with_anna();
     let mut client = town.client();
@@ -80,7 +90,6 @@ fn a_wait_ends_with_word_that_there_is_no_reply_yet() {
     assert_eq!(body, json!({"id": id(&body), "state": "waiting"}));
 }
 
-#[test]
 fn a_turn_that_fails_says_why() {
     let town = town_with_anna();
     let mut client = town.client();
@@ -96,7 +105,6 @@ fn a_turn_that_fails_says_why() {
     assert_eq!(fate("break")["why"], "broke");
 }
 
-#[test]
 fn a_reply_that_waits_for_a_person_comes_when_the_turn_ends() {
     let town = town_with_anna();
     let mut waiting = town.client();
@@ -108,7 +116,7 @@ fn a_reply_that_waits_for_a_person_comes_when_the_turn_ends() {
     );
     let mut client = town.client();
     let mut question = Value::Null;
-    crate::world::wait_until(|| {
+    wait_until(|| {
         let agent = client.get("/v1/agents/anna").expect(200);
         question = agent.pointer("/waits/0").cloned().unwrap_or_default();
         question.is_object()
@@ -120,56 +128,60 @@ fn a_reply_that_waits_for_a_person_comes_when_the_turn_ends() {
     assert_eq!(client.post(&path, &text("eight")).code(), "no_call");
 }
 
-#[test]
-fn a_node_that_is_busy_or_unsure_says_so() {
-    let town = town_with_anna();
+fn a_machine_that_hears_nobody_says_to_ask_again() {
+    let mut town = Town::on(Machines::start(3));
     let mut client = town.client();
-    town.world.refuse(Fault::AskAgain, 1);
-    let unsure = client.post(ANNA, &text("one"));
+    let boundary = r#"{"name": "support"}"#;
+    town.machines.kill(2);
+    town.machines.kill(3);
+    let unsure = client.post("/v1/boundaries", boundary);
     assert_eq!((unsure.status, &*unsure.code()), (503, "ask_again"));
-    assert!(unsure.header("idempotency-key").is_some());
     assert_eq!(unsure.header("retry-after"), Some("1"));
-    client.post(ANNA, &text("one")).expect(202);
+    let id = unsure.header("idempotency-key").unwrap();
+    let header = format!("Idempotency-Key: {id}");
+    town.machines.begin(2);
+    // Whether it was made then or is now, it is made once.
+    wait_until(|| {
+        let reply = client.ask("POST", "/v1/boundaries", &[&header], boundary);
+        assert!(matches!(reply.status, 200 | 503), "{}", reply.body);
+        reply.status == 200
+    });
 }
 
 /// The number of the process that is no more.
-fn kill_door(town: &Town) -> u32 {
-    let door = town.desk.process().unwrap();
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &door.to_string()])
-        .status();
-    assert!(killed.unwrap().success());
+fn kill_door(town: &Town) -> Pid {
+    let door = town.machines.child(1, Child::Door).unwrap();
+    assert!(town.machines.kill_child(1, Child::Door));
     door
 }
 
-#[test]
 fn a_door_that_dies_takes_nobodys_work_with_it() {
     let town = town_with_anna();
     let mut client = town.client();
     let id = id(&client.post(ANNA, &text("sleep")).expect(202));
     client.send("GET", &format!("/v1/requests/{id}?wait=30"), &[], "");
     let door = kill_door(&town);
-    assert!(client.is_closed());
+    assert_eq!(client.rest().unwrap(), "");
     // The system takes connections meanwhile, and the next door answers them.
     let mut client = town.client();
     let request = client.get(&format!("/v1/requests/{id}"));
     assert_eq!(request.expect(200)["state"], "waiting");
-    assert_ne!(town.desk.process(), Some(door));
+    assert_ne!(town.machines.child(1, Child::Door), Some(door));
 }
 
 /// Sends messages to an agent of its own one after the other, each until its reply is there.
 fn talk((address, key): (SocketAddr, &str), sender: usize, replies: &AtomicUsize) {
     for index in 0..MESSAGES {
         let number = u64::try_from(sender * MESSAGES + index).unwrap();
-        let name = RequestName::new(clock(), number);
-        let body = json!({"text": index.to_string(), "program": "assistant"}).to_string();
+        let name = RequestName::new(now(), number);
+        let body = json!({"text": format!("number {index}"), "program": "assistant"}).to_string();
         let request = format!(
             "POST /v1/agents/a{sender}/messages?wait=30 HTTP/1.1\r\nHost: x\r\n\
              Authorization: Bearer {key}\r\nIdempotency-Key: {name}\r\nConnection: close\r\n\
              Content-Length: {}\r\n\r\n{body}",
             body.len()
         );
-        let reply = format!("you said: {index}");
+        let reply = format!("you said: number {index}");
         wait_until(|| answer(address, request.as_bytes()).contains(&reply));
         replies.fetch_add(1, Ordering::Relaxed);
     }
@@ -179,7 +191,6 @@ const SENDERS: usize = 16;
 /// As many turns as are shown.
 const MESSAGES: usize = 20;
 
-#[test]
 fn doors_that_die_under_load_lose_and_repeat_no_message() {
     let town = town_with_anna();
     let replies = AtomicUsize::new(0);
@@ -191,7 +202,8 @@ fn doors_that_die_under_load_lose_and_repeat_no_message() {
         for deaths in 1..4 {
             wait_until(|| replies.load(Ordering::Relaxed) >= 80 * deaths - 40);
             let door = kill_door(&town);
-            wait_until(|| town.desk.process().is_some_and(|other| other != door));
+            let next = || town.machines.child(1, Child::Door);
+            wait_until(|| next().is_some_and(|other| other != door));
         }
     });
     for sender in 0..SENDERS {
@@ -200,7 +212,7 @@ fn doors_that_die_under_load_lose_and_repeat_no_message() {
         let turns = page["items"].as_array().unwrap().iter();
         let mut said: Vec<_> = turns.map(|turn| turn["reply"].clone()).collect();
         said.reverse();
-        let right = (0..MESSAGES).map(|index| json!(format!("you said: {index}")));
+        let right = (0..MESSAGES).map(|index| json!(format!("you said: number {index}")));
         assert_eq!(said, right.collect::<Vec<_>>());
     }
 }

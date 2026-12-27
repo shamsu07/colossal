@@ -38,6 +38,16 @@ pub(crate) const TESTS: &[Test] = &[
         a_provider_that_wants_a_pause_gets_it,
     ),
     (
+        "a_call_that_nobody_waits_for_gives_its_money_back",
+        Needs::Nothing,
+        a_call_that_nobody_waits_for_gives_its_money_back,
+    ),
+    (
+        "calls_go_out_without_a_pause",
+        Needs::Nothing,
+        calls_go_out_without_a_pause,
+    ),
+    (
         "calls_that_can_never_go_out_are_refused",
         Needs::Nothing,
         calls_that_can_never_go_out_are_refused,
@@ -194,6 +204,55 @@ fn a_provider_that_wants_a_pause_gets_it() {
     assert!(time(6) < time(0).map(|it| it + PAUSE));
 }
 
+fn a_call_that_nobody_waits_for_gives_its_money_back() {
+    let (provider, _) = strict_provider(600);
+    let mut machines = Machines::start(1);
+    let mut people = People::new(&mut machines, 1);
+    let soon = SystemTime::now() + Duration::from_secs(3);
+    let soon = soon.duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let deadline = format!(r#","deadline":{soon}"#);
+    put_all(&mut machines, &mut people, &provider, |it| {
+        program(it, &deadline)
+    });
+    let mut agents = Vec::new();
+    begin(&mut machines, &mut people, &mut agents, AGAIN);
+    people.wait(&mut machines);
+    wait_until_heard(&provider, 1);
+    begin(&mut machines, &mut people, &mut agents, AGAIN);
+    let ends = ends(&mut machines, &mut people, &agents);
+    assert_eq!(ends, [TIMED_OUT; 2]);
+    // It is given back long before the provider wants to be asked again.
+    let start = Instant::now();
+    while money(&mut machines, &agents)[1] != (Money::ZERO, Money::ZERO) {
+        assert!(start.elapsed() < PATIENCE);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn calls_go_out_without_a_pause() {
+    let provider = Provider::new(|_, stream| {
+        let _ = stream.write_all(response(200, "", ANSWER).as_bytes());
+        Then::Keep
+    });
+    let mut machines = Machines::start(1);
+    let mut people = People::new(&mut machines, 1);
+    put_all(&mut machines, &mut people, &provider, |it| program(it, ""));
+    let start = Instant::now();
+    let mut agents = Vec::new();
+    for _ in 0..100 {
+        begin(&mut machines, &mut people, &mut agents, ONCE);
+        while provider.heard().len() < agents.len() {
+            people.go_on(&mut machines, Duration::from_millis(1));
+        }
+    }
+    // To wait for a tick with each call would take 10 seconds, and all the rest comes on top.
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 fn calls_that_can_never_go_out_are_refused() {
     let (provider, _) = strict_provider(60);
     let mut machines = Machines::start(1);
@@ -306,6 +365,8 @@ fn a_gateway_that_dies_loses_only_the_calls_that_it_had_room_for() {
     wait_until_heard(&provider, ROOM);
     assert_eq!(provider.heard().len(), ROOM);
     assert!(machines.kill_child(1, Child::Gateway));
+    // An answer that comes while it dies may still get through.
+    thread::sleep(Duration::from_millis(500));
     let_through(&gate, usize::MAX);
 
     let ends = ends(&mut machines, &mut people, &agents);

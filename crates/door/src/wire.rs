@@ -89,6 +89,12 @@ pub(crate) fn decode<F: Frame>(body: &[u8]) -> io::Result<F> {
 
 /// Waits for the next frame. None if the other side has closed the connection.
 pub(crate) fn read<F: Frame>(stream: &mut impl Read) -> io::Result<Option<F>> {
+    let body = read_body::<F>(stream)?;
+    body.map(|body| decode(&body)).transpose()
+}
+
+/// The same, but not decoded yet.
+pub(crate) fn read_body<F: Frame>(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut head = [0; HEAD];
     match stream.read_exact(&mut head) {
         Ok(()) => {}
@@ -97,7 +103,7 @@ pub(crate) fn read<F: Frame>(stream: &mut impl Read) -> io::Result<Option<F>> {
     }
     let mut body = vec![0; body_length::<F>(head)?];
     stream.read_exact(&mut body)?;
-    decode(&body).map(Some)
+    Ok(Some(body))
 }
 
 fn unreadable() -> io::Error {

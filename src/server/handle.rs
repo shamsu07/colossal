@@ -1,19 +1,26 @@
 //! The way into the loop for other threads, such as those that talk to people.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::sync::Arc;
+use std::{fmt, io};
 
-use colossal_core::{BoundaryId, Digest, Rows};
+use colossal_core::{BoundaryId, Digest, Name, Rows};
+use colossal_door::view;
+use colossal_gateway::Key;
 use colossal_node::{Answer, Asker, Node, Submission};
 use colossal_steps::Fault;
 
 use super::inbox::{News, Post};
+use super::seal::Seal;
 use super::workers::Preparer;
 
 /// Asks a server something from any thread. What is to be done with the answer runs in the server's
 /// loop, so it has to be quick. It is dropped without a call if the server ends first.
 #[derive(Clone)]
-pub struct Handle(pub(super) Post);
+pub struct Handle {
+    pub(super) post: Post,
+    pub(super) seal: Arc<Seal>,
+}
 
 impl fmt::Debug for Handle {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -23,6 +30,7 @@ impl fmt::Debug for Handle {
 
 type Submitter = Box<dyn FnOnce(Answer) + Send>;
 type Reader = Box<dyn FnOnce(Option<&dyn Rows>) + Send>;
+pub(super) type Counter = Box<dyn FnOnce(view::Cluster) + Send>;
 
 pub(super) enum Question {
     Submit(Box<Submission>, Submitter),
@@ -48,6 +56,11 @@ impl Handle {
         self.ask(Question::Read(Box::new(then)));
     }
 
+    /// Finds out how the machines are, as far as this one knows.
+    pub(super) fn cluster(&self, then: impl FnOnce(view::Cluster) + Send + 'static) {
+        self.post.send(News::Cluster(Box::new(then)));
+    }
+
     /// Finds out whether a program for this boundary loads, and what its start is like, which
     /// [`Command::PutProgram`](colossal_core::Command::PutProgram) has to say.
     pub fn prepare(
@@ -57,11 +70,25 @@ impl Handle {
         then: impl FnOnce(Result<Digest, Fault>) + Send + 'static,
     ) {
         let then = Box::new(then);
-        self.0.send(News::Program(NewProgram { owner, text, then }));
+        self.post
+            .send(News::Program(NewProgram { owner, text, then }));
+    }
+
+    /// Seals a key for the tools of this boundary, as
+    /// [`BoundaryChange::PutToolKey`](colossal_core::BoundaryChange::PutToolKey) has to say it. No
+    /// submission may ever hold the key itself.
+    pub fn seal(&self, boundary: BoundaryId, name: &Name, key: Key) -> io::Result<Vec<u8>> {
+        self.seal.close(boundary, name, key)
+    }
+
+    /// The digest of a request that holds a key, for the log. It says whether two requests are the
+    /// same, and nobody without the cluster's key can try out what they hold.
+    pub fn digest(&self, request: &[u8]) -> Digest {
+        self.seal.digest(request)
     }
 
     fn ask(&self, question: Question) {
-        self.0.send(News::Asked(question));
+        self.post.send(News::Asked(question));
     }
 }
 

@@ -75,11 +75,6 @@ impl Lines {
         *last = until.max(*last);
     }
 
-    /// When a line goes on that has to wait until then.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.pauses.values().min().copied()
-    }
-
     /// Gives each line its turn, again and again until all are empty or blocked.
     pub(super) fn go_round(
         &mut self,
@@ -190,10 +185,8 @@ mod tests {
         lines.pause(keeper("paused"), until);
         // The longest pause counts.
         lines.pause(keeper("paused"), Instant::now());
-        assert_eq!(lines.due(), Some(until));
         assert_eq!(go_out(&mut lines, 10), [need(2)]);
         std::thread::sleep(until.saturating_duration_since(Instant::now()));
         assert_eq!(go_out(&mut lines, 10), [need(1)]);
-        assert_eq!(lines.due(), None);
     }
 }

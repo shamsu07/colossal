@@ -20,6 +20,7 @@ mod program;
 mod reply;
 mod step;
 mod tool;
+mod tool_key;
 mod turn;
 mod wait;
 

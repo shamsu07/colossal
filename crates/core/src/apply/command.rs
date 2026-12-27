@@ -7,7 +7,7 @@ use crate::changes::Changes;
 use crate::command::{AgentChange, BoundaryChange, Command, Request};
 use crate::error::{Refusal, Result};
 use crate::event::Origin;
-use crate::ids::{AgentRef, Attempt, BoundaryId, Place};
+use crate::ids::{AgentRef, Attempt, BoundaryId, Caller, Place};
 use crate::key::{Key, Section};
 use crate::limits;
 use crate::people::check_right;
@@ -42,7 +42,7 @@ impl Changes<'_> {
                 name,
                 limits,
             } => self.make_boundary(parent, name, limits)?,
-            Command::Boundary { id, change } => self.change_boundary(id, change)?,
+            Command::Boundary { id, change } => self.change_boundary(request.caller, id, change)?,
             Command::PutProgram {
                 boundary,
                 name,
@@ -104,7 +104,12 @@ impl Changes<'_> {
         }
     }
 
-    fn change_boundary(&mut self, id: BoundaryId, change: BoundaryChange) -> Result<()> {
+    fn change_boundary(
+        &mut self,
+        caller: Caller,
+        id: BoundaryId,
+        change: BoundaryChange,
+    ) -> Result<()> {
         self.boundary(id)?;
         match change {
             BoundaryChange::Limit(limits) => {
@@ -133,6 +138,10 @@ impl Changes<'_> {
             BoundaryChange::Entrust(people) => self.entrust(id, people),
             BoundaryChange::Show => self.turn_privacy(id, Privacy::Private, Privacy::Shown),
             BoundaryChange::Hide => self.turn_privacy(id, Privacy::Shown, Privacy::Private),
+            BoundaryChange::PutToolKey { name, sealed } => {
+                self.put_tool_key(caller, id, &name, sealed)
+            }
+            BoundaryChange::RemoveToolKey(name) => self.remove_tool_key(id, &name),
         }
     }
 

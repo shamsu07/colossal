@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 
 use colossal_core::{Digest, Money, Name};
+use colossal_gateway::Key;
 use colossal_node::Submission;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,11 @@ pub(crate) enum Wish {
     },
     /// What these agents of the outermost boundary have spent, and what is set aside for them.
     ReadMoney(Vec<Name>),
+    /// A key for the outermost boundary's tools, to be sealed.
+    Seal {
+        name: Name,
+        key: Key,
+    },
     /// All rows of this agent of the outermost boundary, for whoever looks into a failure.
     Describe(Name),
 }
@@ -47,6 +53,7 @@ pub(crate) enum Outcome {
     Refused(String),
     Money(Vec<(Money, Money)>),
     Description(String),
+    Sealed(Vec<u8>),
     /// Busy, or without a leader. The wish may have come true all the same.
     AskAgain,
     Boundaries(Vec<Option<u64>>),

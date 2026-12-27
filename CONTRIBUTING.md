@@ -54,7 +54,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
-| `colossal-door`, in `crates/door` | The way in for people and programs of the new kernel, which `src` doesn't use yet: what can be asked and what comes back, and the program of a door, which speaks HTTP with everyone out there and decides nothing. |
+| `colossal-door`, in `crates/door` | The way in for people and programs of the new kernel: what can be asked and what comes back, and the program of a door, which speaks HTTP with everyone out there and decides nothing. |
 | `colossal-lock`, in `crates/lock` | Locking a worker, gateway or door process down. |
 
 | Module | Owns |
@@ -78,7 +78,7 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
-| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, and `server::handle` the way in for other threads. |
+| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, `server::desk` the node's half of the door, which is a thread of its own, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.
@@ -88,7 +88,8 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. `server` uses none of these, and the crates `colossal-core`,
-`colossal-gateway`, `colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and `colossal-worker`.
+`colossal-door`, `colossal-gateway`, `colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and
+`colossal-worker`.
 A lower module never reaches up, and a crate in `crates` never uses `colossal`. Of those crates `colossal-store`,
 `colossal-node`, `colossal-worker`, `colossal-gateway` and `colossal-door` use `colossal-core`. `colossal-node` also
 uses `colossal-store` and `colossal-log`, `colossal-worker`, `colossal-gateway` and `colossal-door` also use
@@ -255,7 +256,7 @@ The [release workflow](.github/workflows/release.yml) runs it.
 
 Building needs the toolchain that `rust-toolchain.toml` pins, a C/C++ toolchain and `protoc`.
 The authentication tests use the `openssl` command to generate disposable certificates, and the tests of
-`crates/door` also use `curl` with HTTP/2.
+`crates/door` and `tests/server` also use `curl` with HTTP/2.
 Run these checks before pushing.
 
 ```sh

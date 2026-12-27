@@ -6,24 +6,23 @@ use colossal_core::{
     NewAgent, Person, Place, Refusal, Request, Right, Rows, check_right,
 };
 use colossal_door::{
-    About, CallChange, CallId, Change, Door, Finding, NewKey, Part, Path, PersonChange, Problem,
-    ProgramChange, RequestName, ToolChange, ToolSecret,
+    About, CallChange, CallId, Change, Code, Door, Finding, NewKey, Part, Path, PersonChange,
+    Problem, ProgramChange, RequestName, ToolChange, ToolSecret,
 };
-use colossal_gateway::{Answer, Response};
+use colossal_gateway::{Answer, Key, Response};
 use colossal_node::Submission;
 
+use super::super::handle::Handle;
 use super::questions::own_boundary;
 use super::visitor::{Named, Result, Visitor, find_agent, refuse, refused, step};
 
-/// A change with everything that is known before it is made.
-pub(crate) enum Plan {
-    Submit {
-        submission: Box<Submission>,
-        about: About,
-        then: Then,
-    },
-    /// The core knows no keys of tools yet, so the desk keeps them. None removes it.
-    ToolKey(BoundaryId, Name, Option<ToolSecret>),
+/// What someone asks for.
+pub(crate) struct Wanted {
+    pub(crate) place: Path,
+    pub(crate) id: RequestName,
+    pub(crate) change: Change,
+    /// From [`digest`].
+    pub(crate) digest: Digest,
 }
 
 /// What there is to say once it is accepted.
@@ -36,13 +35,19 @@ pub(crate) enum Then {
     Person(BoundaryId, Digest),
 }
 
+/// The change with everything that is known before it is made.
 pub(crate) fn plan(
     rows: &dyn Rows,
     visitor: &Visitor,
-    path: Path,
-    (id, change): (RequestName, Change),
-) -> Result<Plan> {
-    let digest = digest(&path, &change);
+    handle: &Handle,
+    wanted: Wanted,
+) -> Result<(Box<Submission>, About, Then)> {
+    let Wanted {
+        place: path,
+        id,
+        change,
+        digest,
+    } = wanted;
     let right = right(&change);
     visitor.check(right)?;
     let at = if change.has_place() {
@@ -72,10 +77,7 @@ pub(crate) fn plan(
         | Change::Look
         | Change::Call(..) => Then::Accepted,
     };
-    let command = match wanted(rows, visitor, &at, change)? {
-        Wanted::Command(command) => command,
-        Wanted::ToolKey(boundary, name, key) => return Ok(Plan::ToolKey(boundary, name, key)),
-    };
+    let command = command(rows, visitor, handle, &at, change)?;
     match check_right(rows, visitor.caller, &command, visitor.now) {
         Ok(()) => {}
         Err(colossal_core::Error::Refused(refusal)) => {
@@ -99,25 +101,22 @@ pub(crate) fn plan(
         id: id.id(),
         digest,
     };
-    Ok(Plan::Submit {
-        submission: Box::new(Submission { request, command }),
-        about,
-        then,
-    })
+    let submission = Submission { request, command };
+    Ok((Box::new(submission), about, then))
 }
 
-/// Of all that was asked for, but not of a key that the door draws anew each time.
-fn digest(path: &Path, change: &Change) -> Digest {
-    let mut change = change.clone();
-    if let Change::Person(PersonChange::Add {
-        key: NewKey::Drawn(hash),
-        ..
-    }) = &mut change
-    {
-        *hash = Digest([0; 32]);
-    }
-    let bytes = postcard::to_allocvec(&(path, change)).expect("our own types can be written");
-    Digest::of(&bytes)
+/// Of all that was asked for, but not of a key that the door draws anew each time. It stands in the
+/// log, and takes a while for a long program.
+pub(crate) fn digest(handle: &Handle, path: &Path, change: &Change) -> Digest {
+    let bytes = match change {
+        Change::Person(PersonChange::Add {
+            name,
+            rights,
+            key: NewKey::Drawn(_),
+        }) => postcard::to_allocvec(&(path, "person", name, rights)),
+        change => postcard::to_allocvec(&(path, change)),
+    };
+    handle.digest(&bytes.expect("our own types can be written"))
 }
 
 /// The same as the core asks for, to refuse those without it before they learn which names there are.
@@ -144,7 +143,9 @@ fn right(change: &Change) -> Right {
             | BoundaryChange::Accept { .. }
             | BoundaryChange::Lock { .. }
             | BoundaryChange::Show
-            | BoundaryChange::Hide => Right::Rule,
+            | BoundaryChange::Hide
+            | BoundaryChange::PutToolKey { .. }
+            | BoundaryChange::RemoveToolKey(_) => Right::Rule,
         },
         Change::Look => Right::Read,
         Change::Call(_, CallChange::Decide(..) | CallChange::Settle(_)) => Right::Operate,
@@ -171,14 +172,29 @@ fn subject(change: &Change) -> Name {
     }
 }
 
-enum Wanted {
-    Command(Command),
-    ToolKey(BoundaryId, Name, Option<ToolSecret>),
+/// Nothing after this has the key itself.
+fn put_tool_key(
+    handle: &Handle,
+    id: BoundaryId,
+    name: Name,
+    ToolSecret(key): ToolSecret,
+) -> Result<Command> {
+    let bad = |error| Problem::new(Code::BadToolKey, format!("{error}"));
+    let key = Key::try_from(key).map_err(bad)?;
+    let sealed = handle.seal(id, &name, key)?;
+    let change = BoundaryChange::PutToolKey { name, sealed };
+    Ok(Command::Boundary { id, change })
 }
 
-fn wanted(rows: &dyn Rows, visitor: &Visitor, at: &Named, change: Change) -> Result<Wanted> {
+fn command(
+    rows: &dyn Rows,
+    visitor: &Visitor,
+    handle: &Handle,
+    at: &Named,
+    change: Change,
+) -> Result<Command> {
     let boundary = || own_boundary(at);
-    Ok(Wanted::Command(match change {
+    Ok(match change {
         Change::Message {
             agent: name,
             text,
@@ -205,11 +221,7 @@ fn wanted(rows: &dyn Rows, visitor: &Visitor, at: &Named, change: Change) -> Res
             change,
         },
         Change::Program(name, change) => program(boundary()?, name, change),
-        Change::Tool(name, change) => {
-            // The core doesn't check it for a key.
-            visitor.find_inside(rows, Right::Rule, &at.path)?;
-            return Ok(tool(boundary()?, name, change));
-        }
+        Change::Tool(name, change) => tool(handle, boundary()?, name, change)?,
         Change::MakeBoundary(name, limits) => Command::MakeBoundary {
             parent: boundary()?,
             name,
@@ -227,7 +239,7 @@ fn wanted(rows: &dyn Rows, visitor: &Visitor, at: &Named, change: Change) -> Res
         },
         Change::Person(change) => person(boundary()?, change),
         Change::Call(call, change) => call_command(call, change),
-    }))
+    })
 }
 
 fn call_command(CallId(attempt): CallId, change: CallChange) -> Command {
@@ -249,9 +261,9 @@ fn call_command(CallId(attempt): CallId, change: CallChange) -> Command {
 }
 
 fn change_of(id: BoundaryId, change: BoundaryChange) -> Result<Command> {
-    if let BoundaryChange::Lock { .. } = change {
-        // Its places have no names, so only a door that isn't ours any more says this.
-        return Err(Problem::bad_request("a lock is turned with the names of a door").into());
+    // Only a door that isn't ours any more says these, whose places and keys nobody has looked at.
+    if let BoundaryChange::Lock { .. } | BoundaryChange::PutToolKey { .. } = change {
+        return Err(Problem::bad_request("it isn't asked for like this").into());
     }
     Ok(Command::Boundary { id, change })
 }
@@ -279,16 +291,19 @@ fn program(boundary: BoundaryId, name: Name, change: ProgramChange) -> Command {
     }
 }
 
-fn tool(boundary: BoundaryId, name: Name, change: ToolChange) -> Wanted {
-    Wanted::Command(match change {
+fn tool(handle: &Handle, id: BoundaryId, name: Name, change: ToolChange) -> Result<Command> {
+    Ok(match change {
         ToolChange::Put(tool) => Command::PutTool {
-            boundary,
+            boundary: id,
             name,
             tool,
         },
-        ToolChange::Remove => Command::RemoveTool { boundary, name },
-        ToolChange::PutKey(key) => return Wanted::ToolKey(boundary, name, Some(key)),
-        ToolChange::RemoveKey => return Wanted::ToolKey(boundary, name, None),
+        ToolChange::Remove => Command::RemoveTool { boundary: id, name },
+        ToolChange::PutKey(key) => put_tool_key(handle, id, name, key)?,
+        ToolChange::RemoveKey => {
+            let change = BoundaryChange::RemoveToolKey(name);
+            Command::Boundary { id, change }
+        }
     })
 }
 

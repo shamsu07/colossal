@@ -20,7 +20,7 @@ use crate::answer::{Answer, Json, Live, Speech};
 use crate::ask::{Ask, Question, What};
 use crate::key::{Key, Secret, Signature};
 use crate::name::Path;
-use crate::problem::Code;
+use crate::problem::{Code, Problem};
 use crate::wire::{self, HEAD, Order, Report};
 
 use super::{connection, limits, node, room};
@@ -404,14 +404,16 @@ fn one_key_gets_half_of_what_can_be_under_way() {
         .map(|_| ask(2).unwrap())
         .collect();
     assert_eq!(code(3), Some(Code::Busy));
-    first.pop();
-    assert_eq!(code(3), None);
+    // The node has it all the same.
+    first.remove(0);
+    assert_eq!(code(3), Some(Code::Busy));
+    node.hear(Order::Answer(1, Problem::busy().into()), 0);
     assert_eq!(code(1), None);
 }
 
 #[test]
-fn what_a_slow_node_has_not_read_takes_room() {
-    let (node, mut unsent) = node::Node::new(room::Room::new(1_000));
+fn what_a_slow_node_has_not_answered_takes_room() {
+    let (node, _unsent) = node::Node::new(room::Room::new(1_000));
     let mut asks = Vec::new();
     let problem = loop {
         match node.ask(question(1), false) {
@@ -421,6 +423,6 @@ fn what_a_slow_node_has_not_read_takes_room() {
     };
     assert_eq!(problem.code, Code::Busy);
     assert!(!asks.is_empty() && asks.len() < 100, "{}", asks.len());
-    drop(unsent.try_recv().unwrap());
+    node.hear(Order::Answer(1, Problem::busy().into()), 0);
     node.ask(question(1), false).map(drop).unwrap();
 }

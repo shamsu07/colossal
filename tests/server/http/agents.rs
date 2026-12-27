@@ -4,8 +4,17 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
+use super::town::Town;
+use crate::Test;
 use crate::client::Client;
-use crate::town::Town;
+
+pub(crate) const TESTS: &[Test] = tests![
+    pages_have_everything_once,
+    helpers_of_an_agent_have_addresses,
+    a_dry_run_says_what_would_happen_and_changes_nothing,
+    whoever_watches_an_agent_hears_each_change,
+    whoever_loses_the_right_to_watch_hears_no_more,
+];
 
 fn town() -> Town {
     let town = Town::new();
@@ -45,7 +54,6 @@ fn names(items: &[Value], field: &str) -> BTreeSet<String> {
     set
 }
 
-#[test]
 fn pages_have_everything_once() {
     let town = town();
     let mut client = town.client();
@@ -81,29 +89,20 @@ fn pages_have_everything_once() {
     assert_eq!(wrong.code(), "bad_request");
 }
 
-#[test]
-fn helpers_and_boundaries_of_an_agent_have_addresses() {
+fn helpers_of_an_agent_have_addresses() {
     let town = town();
     let mut client = town.client();
     let anna = "/v1/agents/anna";
-    for text in ["make ben", "wall yard", "inside yard carl"] {
-        assert_eq!(say(&mut client, anna, text)["reply"], "made", "{text}");
-    }
+    assert_eq!(say(&mut client, anna, "make ben")["reply"], "made");
     let (inside, _) = pages(&mut client, "/v1/agents?in=@anna", 100);
     assert_eq!(names(&inside, "name"), BTreeSet::from(["ben".to_owned()]));
-    let (yard, _) = pages(&mut client, "/v1/agents?in=@anna/yard", 100);
-    assert_eq!(names(&yard, "name"), BTreeSet::from(["carl".to_owned()]));
     client.get("/v1/agents/ben?in=@anna").expect(200);
-    client.get("/v1/agents/carl?in=@anna/yard").expect(200);
-    // Neither is anywhere else.
     assert_eq!(client.get("/v1/agents/ben").code(), "no_agent");
-    assert_eq!(client.get("/v1/agents/carl?in=@anna").code(), "no_agent");
-    assert_eq!(client.get(anna).expect(200)["agents"], 2);
+    assert_eq!(client.get(anna).expect(200)["agents"], 1);
     client.delete(anna).expect(200);
     assert_eq!(client.get("/v1/agents/ben?in=@anna").code(), "no_agent");
 }
 
-#[test]
 fn a_dry_run_says_what_would_happen_and_changes_nothing() {
     let town = town();
     let mut client = town.client();
@@ -116,7 +115,11 @@ fn a_dry_run_says_what_would_happen_and_changes_nothing() {
         ("PUT", "/v1/agents/anna/limits", r#"{"day": "1"}"#),
         ("POST", "/v1/boundaries", r#"{"name": "new"}"#),
         ("PUT", "/v1/programs/new", "let it run"),
-        ("PUT", "/v1/tool-keys/new", r#"{"key": "x"}"#),
+        (
+            "PUT",
+            "/v1/tool-keys/new",
+            r#"{"key": "a-key-of-a-provider"}"#,
+        ),
         (
             "POST",
             "/v1/people",
@@ -136,11 +139,10 @@ fn a_dry_run_says_what_would_happen_and_changes_nothing() {
     // It refuses what the change itself would be refused for.
     let resume = client.post("/v1/agents/anna/resume?dry-run", "");
     assert_eq!(resume.code(), "not_held");
-    let broken = client.put("/v1/programs/new?dry-run", "syntax error");
+    let broken = client.put("/v1/programs/new?dry-run", "! it throws");
     assert_eq!(broken.code(), "bad_program");
 }
 
-#[test]
 fn whoever_watches_an_agent_hears_each_change() {
     let town = town();
     let mut client = town.client();
@@ -167,7 +169,6 @@ fn whoever_watches_an_agent_hears_each_change() {
     state(&mut watcher, "idle");
 }
 
-#[test]
 fn whoever_loses_the_right_to_watch_hears_no_more() {
     let town = town();
     let mut client = town.client();

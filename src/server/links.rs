@@ -19,6 +19,8 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// A machine that says nothing for so long may be gone. One that lost its power closes no
 /// connection, and when it is back, TCP can take a minute to notice.
 const SILENCE: Duration = Duration::from_secs(5);
+/// How often a machine says that it is there. Those that follow have nothing else for each other.
+const GREETING: Duration = Duration::from_secs(1);
 /// Connections whose other end hasn't proved yet who it is.
 const MOST_STRANGERS: usize = 64;
 /// Connections from one machine. More than two are left from before it started again.
@@ -40,6 +42,7 @@ pub(super) struct Links {
     begun: BTreeMap<(NodeId, Lane), Instant>,
     /// When each machine last said something.
     heard: BTreeMap<NodeId, Instant>,
+    next_greeting: Instant,
     /// Why each machine can't be reached, as far as it was reported.
     troubles: BTreeMap<NodeId, String>,
 }
@@ -77,6 +80,7 @@ impl Links {
             to: BTreeMap::new(),
             begun: BTreeMap::new(),
             heard: BTreeMap::new(),
+            next_greeting: Instant::now(),
             troubles: BTreeMap::new(),
         })
     }
@@ -122,14 +126,12 @@ impl Links {
             let Ok(messages) = link.receive(&self.keys, now) else {
                 return false;
             };
-            if let Some(machine) = link.connection.machine() {
+            if let (Some(machine), Some(messages)) = (link.connection.machine(), messages) {
+                self.heard.insert(machine, now);
                 heard.extend(messages.into_iter().map(|message| (machine, message)));
             }
             true
         });
-        for (machine, _) in &heard {
-            self.heard.insert(*machine, now);
-        }
         self.end_old_ones();
         self.watch_own(now);
         heard
@@ -186,6 +188,33 @@ impl Links {
             report(&mut self.troubles, machine, outcome)
         });
         broken.for_each(drop);
+    }
+
+    /// Lets the others know now and then that this machine, which has this id, is there.
+    pub(super) fn greet(&mut self, id: NodeId, now: Instant) {
+        if now < self.next_greeting {
+            return;
+        }
+        self.next_greeting = now + GREETING;
+        let others: Vec<_> = self.addresses.keys().copied().collect();
+        for other in others.into_iter().filter(|other| *other != id) {
+            self.begin((other, Lane::Talk));
+            if let Some(link) = self.to.get_mut(&(other, Lane::Talk)) {
+                link.connection.greet();
+            }
+        }
+    }
+
+    /// Where each machine is, and whether it has said something lately.
+    pub(super) fn machines(
+        &self,
+        now: Instant,
+    ) -> impl Iterator<Item = (NodeId, SocketAddr, bool)> {
+        self.addresses.iter().map(move |(id, address)| {
+            let heard = self.heard.get(id);
+            let is_there = heard.is_some_and(|heard| now.duration_since(*heard) < SILENCE);
+            (*id, *address, is_there)
+        })
     }
 
     /// Sends a message soon, or loses it.
@@ -245,12 +274,12 @@ impl Link {
         self.connection.machine().is_none()
     }
 
-    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Vec<Message>> {
+    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Option<Vec<Message>>> {
         if self.connection.is_late(now) {
             return Err(ErrorKind::TimedOut.into());
         }
         if !std::mem::take(&mut self.is_ready) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         self.connection.receive(keys)
     }
@@ -260,7 +289,7 @@ impl Link {
     fn go_on(&mut self, keys: &Keys, now: Instant, machine: NodeId) -> io::Result<()> {
         let messages = self.receive(keys, now)?;
         let is_right = self.connection.machine().is_none_or(|it| it == machine);
-        if is_right && messages.is_empty() {
+        if is_right && messages.is_none() {
             Ok(())
         } else {
             Err(ErrorKind::PermissionDenied.into())

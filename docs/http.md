@@ -237,7 +237,10 @@ GET /v1/agents/anna/turns
 
 These are the last 20, as far as they are kept: a reply for an hour, and a failed turn for a week.
 
-What an agent keeps are values and lists. What an open turn writes counts once the turn is done.
+What an agent keeps are values and lists. What an open turn writes counts once the turn is done. Values,
+items, replies and questions are JSON to the agent. You get a string as its text, and anything else as the
+JSON that it is, in a text. What you say to an agent goes the other way: a text that is JSON arrives as such, and
+any other as a string.
 
 ```http
 POST /v1/agents/anna/messages?wait=30
@@ -251,7 +254,7 @@ POST /v1/agents/anna/messages?wait=30
 GET /v1/agents/anna/values
 
 200
-{"items": [{"name": "color", "bytes": 5}]}
+{"items": [{"name": "color", "bytes": 7}]}
 ```
 
 ```http
@@ -428,7 +431,7 @@ A key can be put and removed, and never read again:
 
 ```http
 PUT /v1/tool-keys/crm
-{"key": "the provider's key"}
+{"key": "the-key-of-the-provider"}
 
 200
 {"id": "019b5a10-0c00-7000-8000-000000000016", "record": 1216}
@@ -750,7 +753,8 @@ what cannot be shown as `�`, and the most that it can cost:
 {
   "agent": "anna", "needs": "decide", "tool": "bookings",
   "method": "POST", "address": "https://bookings.example/v1/book",
-  "headers": [["content-type", "application/json"]], "body": "{\"table\": 4}",
+  "headers": [["content-type", "application/json"], ["accept", "*/*"], ["user-agent", "node"]],
+  "body": "{\"table\": 4}",
   "most": "0.0125", "until": 1782570600003,
   "call": "37c9a04e6d15b28f-202-5-1-0-1",
   "request": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -827,7 +831,8 @@ GET /v1/cluster
 }
 ```
 
-`here` is the machine that answered. `GET /metrics` has the numbers to watch, in the text format of
+`here` is the machine that answered, and `address` where the others find each, which a machine that is alone
+doesn't have. `GET /metrics` has the numbers to watch, in the text format of
 Prometheus. No customer is named in them. A number that isn't measured yet is left out.
 
 | Metric | Meaning |
@@ -866,11 +871,12 @@ silence.
 | 400 | `bad_request` | The address, a header or the body can't be read. |
 | 400 | `bad_name` | A name has 1 to 256 bytes. |
 | 400 | `bad_tool` | The tool's name or header can't be one, or its answers are too long. |
+| 400 | `bad_tool_key` | The key's name can't be one, or the key is empty or longer than 4 KB. |
 | 400 | `bad_program` | The program's text doesn't run. The sentence says why. |
 | 401, 403 | `denied` | There is no key, or it doesn't allow this. |
 | 403 | `private` | Nobody above this boundary may do that inside. |
 | 404 | `no_route` | There is nothing at this address. |
-| 404 | `no_boundary`, `no_agent`, `no_program`, `no_version`, `no_tool`, `no_value`, `no_person`, `no_request`, `no_call` | There is no such thing, or none that you may see. |
+| 404 | `no_boundary`, `no_agent`, `no_program`, `no_version`, `no_tool`, `no_tool_key`, `no_value`, `no_person`, `no_request`, `no_call` | There is no such thing, or none that you may see. |
 | 405 | `wrong_method` | The header `Allow` says which ones the address takes. |
 | 408 | `too_slow` | The body didn't come in time. |
 | 409 | `exists` | Another one has this name. |
@@ -890,7 +896,7 @@ silence.
 | 409 | `key_shown` | The person was added before, and the key was shown then. |
 | 409 | `request_reused` | The id was used for another request. |
 | 409 | `request_expired` | The id is over an hour old, or from the future. |
-| 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `no_room` | A limit is reached. The sentence says where. |
+| 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `too_many_tool_keys`, `no_room` | A limit is reached. The sentence says where. |
 | 413 | `too_large` | The body, the message or the answer is too long. |
 | 429 | `too_many` | This key has too many requests under way. |
 | 500 | `broken` | A fault of ours. Nobody can say whether something was done. |

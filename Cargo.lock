@@ -178,7 +178,9 @@ dependencies = [
 name = "colossal"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "colossal-core",
+ "colossal-door",
  "colossal-gateway",
  "colossal-loader",
  "colossal-lock",
@@ -197,6 +199,7 @@ dependencies = [
  "rustix 1.1.6",
  "rustls",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
@@ -222,9 +225,7 @@ name = "colossal-door"
 version = "0.1.0"
 dependencies = [
  "colossal-core",
- "colossal-gateway",
  "colossal-lock",
- "colossal-node",
  "getrandom 0.4.4",
  "hyper",
  "hyper-util",

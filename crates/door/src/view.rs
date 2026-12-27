@@ -229,9 +229,15 @@ pub(crate) fn json(view: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(view).expect("views have only texts as keys")
 }
 
-/// What an agent wrote, for people.
+/// Bytes as they are, for people.
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// What an agent said or keeps, which is JSON, for people: a string without its quotes, and anything
+/// else as it is written. It is the other way around with what people say to an agent.
+pub fn said(json: &[u8]) -> String {
+    serde_json::from_slice(json).unwrap_or_else(|_| text(json))
 }
 
 #[cfg(test)]
@@ -240,6 +246,18 @@ mod tests {
 
     use super::*;
     use crate::problem::Code;
+
+    #[test]
+    fn people_see_what_an_agent_said_without_the_quotes() {
+        for (json, right) in [
+            (r#""It left on \"Monday\".""#, r#"It left on "Monday"."#),
+            (r#"{"table": 4}"#, r#"{"table": 4}"#),
+            ("42", "42"),
+            ("", ""),
+        ] {
+            assert_eq!(said(json.as_bytes()), right);
+        }
+    }
 
     #[test]
     fn a_request_says_its_state_beside_its_id() {

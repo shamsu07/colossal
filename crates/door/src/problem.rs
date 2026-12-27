@@ -50,6 +50,7 @@ codes! {
     BadRequest = "bad_request", 400;
     BadName = "bad_name", 400;
     BadTool = "bad_tool", 400;
+    BadToolKey = "bad_tool_key", 400;
     BadProgram = "bad_program", 400;
     /// No key, or a wrong one. But for the status it looks like [`Self::NoRight`].
     NoKey = "denied", 401;
@@ -61,6 +62,7 @@ codes! {
     NoProgram = "no_program", 404;
     NoVersion = "no_version", 404;
     NoTool = "no_tool", 404;
+    NoToolKey = "no_tool_key", 404;
     NoValue = "no_value", 404;
     NoPerson = "no_person", 404;
     NoRequest = "no_request", 404;
@@ -88,6 +90,7 @@ codes! {
     TooDeep = "too_deep", 409;
     TooManyAgents = "too_many_agents", 409;
     TooManyTools = "too_many_tools", 409;
+    TooManyToolKeys = "too_many_tool_keys", 409;
     NoRoom = "no_room", 409;
     TooLarge = "too_large", 413;
     /// One key has more requests under way than its share.
@@ -198,6 +201,9 @@ impl Code {
             Refusal::NoTool => Self::NoTool,
             Refusal::BadTool => Self::BadTool,
             Refusal::TooManyTools => Self::TooManyTools,
+            Refusal::NoToolKey => Self::NoToolKey,
+            Refusal::BadToolKey => Self::BadToolKey,
+            Refusal::TooManyToolKeys => Self::TooManyToolKeys,
             Refusal::NoAgent => Self::NoAgent,
             Refusal::NameMeets => Self::NameMeets,
             Refusal::TooManyAgents(_) => Self::TooManyAgents,

@@ -1,17 +1,19 @@
-//! The memory that bodies and answers share, so that many large ones can't take all there is.
+//! Memory that many share, so that a few large things can't take all there is.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use hyper::body::Bytes;
 
-/// It counts for one thread, but what goes to `hyper` has to be fit for several.
-pub(super) struct Room {
+/// How many bytes there may be of something at once. Whoever has some holds a [`Held`] for them.
+#[derive(Debug)]
+pub struct Room {
     left: AtomicUsize,
 }
 
 /// A part of the room, until it is dropped.
-pub(super) struct Held {
+#[derive(Debug)]
+pub struct Held {
     room: Arc<Room>,
     bytes: usize,
 }
@@ -22,14 +24,14 @@ struct Kept {
 }
 
 impl Room {
-    pub(super) fn new(bytes: usize) -> Arc<Self> {
+    pub fn new(bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             left: AtomicUsize::new(bytes),
         })
     }
 
     /// None if there isn't so much.
-    pub(super) fn take(self: &Arc<Self>, bytes: usize) -> Option<Held> {
+    pub fn take(self: &Arc<Self>, bytes: usize) -> Option<Held> {
         let take = |left: usize| left.checked_sub(bytes);
         self.left.fetch_update(Relaxed, Relaxed, take).ok()?;
         Some(Held {

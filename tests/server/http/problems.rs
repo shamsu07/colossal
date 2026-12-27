@@ -5,12 +5,20 @@ use std::collections::BTreeSet;
 use colossal_door::Code;
 use serde_json::{Value, json};
 
+use super::town::Town;
+use crate::Test;
 use crate::client::{Client, Reply};
-use crate::town::Town;
-use crate::world::Fault;
+
+pub(crate) const TESTS: &[Test] = tests![every_code_is_met,];
 
 /// Those that a test elsewhere provokes, with where.
-const ELSEWHERE: [(Code, &str); 8] = [
+const ELSEWHERE: [(Code, &str); 11] = [
+    (Code::Busy, "server::desk::tests"),
+    (Code::AskAgain, "messages"),
+    (
+        Code::MadeByAgent,
+        "takes an agent that makes a boundary, which programs can't do yet",
+    ),
     (Code::TooSlow, "serve::tests, on a clock of its own"),
     (Code::TooMany, "serve::tests, with 10,000 requests"),
     (Code::NameMeets, "takes two names with the same hash"),
@@ -60,7 +68,6 @@ impl Tour {
     }
 }
 
-#[test]
 fn every_code_is_met() {
     let town = Town::new();
     town.furnish();
@@ -111,8 +118,10 @@ fn requests(tour: &mut Tour) {
     let tool =
         r#"{"address": "https://a.example/", "price": {"each": "0"}, "answer_bytes": 9000000}"#;
     tour.meet(Code::BadTool, ("PUT", "/v1/tools/big"), tool);
+    let key = r#"{"key": "short"}"#;
+    tour.meet(Code::BadToolKey, ("PUT", "/v1/tool-keys/crm"), key);
     let program = ("PUT", "/v1/programs/other");
-    let refused = tour.meet(Code::BadProgram, program, "syntax error");
+    let refused = tour.meet(Code::BadProgram, program, "! line 1: it throws");
     assert!(refused.body.contains("line 1"), "{}", refused.body);
     let nothing = tour.meet(Code::NoRoute, ("GET", "/v1/nothing"), "");
     assert_eq!(nothing.header("allow"), None);
@@ -136,6 +145,7 @@ fn missing(tour: &mut Tour) {
             version,
         ),
         (Code::NoTool, "GET", "/v1/tools/nothing", ""),
+        (Code::NoToolKey, "DELETE", "/v1/tool-keys/nothing", ""),
         (Code::NoValue, "GET", "/v1/agents/anna/values/nothing", ""),
         (Code::NoPerson, "DELETE", "/v1/people/99999", ""),
         (Code::NoRequest, "GET", request, ""),
@@ -164,9 +174,6 @@ fn clashes(tour: &mut Tour) {
     let deeper = r#"{"door": "out", "from": "support/inner"}"#;
     let open = ("POST", "/v1/boundary/doors/open");
     tour.meet(Code::NotInside, open, deeper);
-    tour.says("anna", "wall yard");
-    let made = "/v1/boundaries?in=@anna/yard";
-    tour.meet(Code::MadeByAgent, ("POST", made), support);
 }
 
 fn limits(tour: &mut Tour) {
@@ -197,6 +204,12 @@ fn limits(tour: &mut Tour) {
     }
     let more = ("PUT", "/v1/tools/more?in=support");
     tour.meet(Code::TooManyTools, more, tool);
+    let key = r#"{"key": "a-key-of-a-provider"}"#;
+    for index in 0..colossal_core::limits::TOOL_KEYS {
+        tour.does("PUT", &format!("/v1/tool-keys/k{index}?in=support"), key);
+    }
+    let more = ("PUT", "/v1/tool-keys/more?in=support");
+    tour.meet(Code::TooManyToolKeys, more, key);
 }
 
 fn people(tour: &mut Tour) {
@@ -237,10 +250,4 @@ fn faults(tour: &mut Tour) {
     let old = "Idempotency-Key: 0198c5f0-0000-7000-8000-000000000001";
     let expired = tour.client.ask("POST", path, &[old], other);
     tour.check(Code::RequestExpired, &expired);
-    for (fault, code) in [(Fault::Busy, Code::Busy), (Fault::AskAgain, Code::AskAgain)] {
-        tour.town.world.refuse(fault, 1);
-        let reply = tour.client.post(path, other);
-        tour.check(code, &reply);
-        assert!(reply.header("retry-after").is_some());
-    }
 }

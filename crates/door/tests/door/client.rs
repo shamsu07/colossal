@@ -1,11 +1,14 @@
 //! A small client over HTTP/1.1, which shows what is on the line.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::world::PATIENCE;
+/// For whatever a test waits for.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
 /// One connection, with someone's key.
 pub(crate) struct Client {
@@ -19,6 +22,26 @@ pub(crate) struct Reply {
     /// Names in small letters.
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: String,
+}
+
+/// Waits until something holds, for as long as tests wait for anything.
+pub(crate) fn wait_until(mut holds: impl FnMut() -> bool) {
+    let end = Instant::now() + PATIENCE;
+    while !holds() {
+        assert!(Instant::now() < end, "it takes too long");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// All that comes back for these bytes until the connection ends.
+pub(crate) fn answer(address: SocketAddr, bytes: &[u8]) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    // It may end before all is written.
+    let _ = stream.write_all(bytes);
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 impl Client {
@@ -39,14 +62,6 @@ impl Client {
 
     pub(crate) fn post(&mut self, path: &str, body: &str) -> Reply {
         self.ask("POST", path, &[], body)
-    }
-
-    pub(crate) fn put(&mut self, path: &str, body: &str) -> Reply {
-        self.ask("PUT", path, &[], body)
-    }
-
-    pub(crate) fn delete(&mut self, path: &str) -> Reply {
-        self.ask("DELETE", path, &[], "")
     }
 
     pub(crate) fn ask(&mut self, method: &str, path: &str, headers: &[&str], body: &str) -> Reply {
@@ -109,42 +124,18 @@ impl Client {
         }
     }
 
-    fn line(&mut self) -> String {
+    pub(crate) fn line(&mut self) -> String {
         let mut line = String::new();
         self.stream.read_line(&mut line).unwrap();
         line.truncate(line.trim_end().len());
         line
     }
 
-    /// The name and data of the next event of a stream. None at its end.
-    pub(crate) fn event(&mut self) -> Option<(String, Value)> {
-        let mut name = String::new();
-        loop {
-            let chunk_or_line = self.line();
-            if chunk_or_line == "0" {
-                self.line();
-                return None;
-            }
-            if let Some(event) = chunk_or_line.strip_prefix("event: ") {
-                event.clone_into(&mut name);
-            }
-            if let Some(data) = chunk_or_line.strip_prefix("data: ") {
-                return Some((name, serde_json::from_str(data).unwrap()));
-            }
-        }
-    }
-
     /// All that comes until the connection ends.
-    pub(crate) fn rest(&mut self) -> String {
+    pub(crate) fn rest(&mut self) -> io::Result<String> {
         let mut rest = Vec::new();
-        let _ = self.stream.read_to_end(&mut rest);
-        String::from_utf8_lossy(&rest).into_owned()
-    }
-
-    /// Whether the other side has closed the connection.
-    pub(crate) fn is_closed(&mut self) -> bool {
-        let mut rest = Vec::new();
-        self.stream.read_to_end(&mut rest).is_ok() && rest.is_empty()
+        self.stream.read_to_end(&mut rest)?;
+        Ok(String::from_utf8_lossy(&rest).into_owned())
     }
 }
 

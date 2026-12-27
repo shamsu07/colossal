@@ -29,6 +29,7 @@ pub use key::{BadKey, Key, Secret, Signature};
 pub use name::{BadName, CallId, Part, Path, RequestName};
 pub use problem::{About, Code, Level, Problem};
 pub use process::{Door as Process, Heard};
+pub use serve::room::{Held, Room};
 pub use serve::serve;
 pub use units::{BadDollars, BadHash, Dollars, Hash, Limits};
 pub use wire::Identity;

@@ -1,25 +1,24 @@
 //! The loop of a desk: every ask from its first reading of the rows to its last answer.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Right, Rows};
+use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Refusal, Right, Rows};
 use colossal_door::{
-    Answer, Ask, Change, Code, Follow, Heard, How, Json, Live, Path, Problem, Question,
-    RequestName, Signature, ToolSecret, What, view,
+    Answer, Ask, Code, Follow, Heard, How, Json, Live, Path, Problem, Question, RequestName,
+    Signature, What, view,
 };
 use colossal_node::Submission;
+use colossal_steps::Fault;
 
-use crate::world::Handle;
-
-use super::changes::{self, Plan, Then};
+use super::super::handle::Handle;
+use super::super::now;
+use super::changes::{self, Then};
 use super::doorway::{Doorway, Setup};
 use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject};
 use super::looks::{self, Look};
 use super::visitor::{self, Result, Visitor};
-use super::{Accepted, Machines, News, Post, Reaction, clock, dry, questions};
+use super::{Accepted, News, Post, Reaction, dry, questions};
 
 /// Followers that one read looks at.
 const LOOKS: usize = 500;
@@ -27,21 +26,17 @@ const LOOKS: usize = 500;
 pub(crate) struct Keeper {
     post: Post,
     handle: Handle,
-    machines: Machines,
     doorway: Doorway,
     followers: Followers,
-    tool_keys: BTreeMap<(BoundaryId, Name), ToolSecret>,
 }
 
 impl Keeper {
-    pub(crate) fn new(post: Post, handle: Handle, machines: Machines, setup: Setup) -> Self {
+    pub(crate) fn new(post: Post, handle: Handle, setup: Setup) -> Self {
         Self {
             doorway: Doorway::new(setup, post.clone()),
             post,
             handle,
-            machines,
             followers: Followers::default(),
-            tool_keys: BTreeMap::new(),
         }
     }
 
@@ -95,22 +90,18 @@ impl Keeper {
                     self.looked(id, look);
                 }
             }
-            News::Process(answer) => {
-                let _ = answer.send(self.doorway.id());
-            }
             News::Stop => {}
         }
     }
 
     fn hear_door(&mut self, door: u64, heard: Heard) {
-        // The last words of one that was ended.
-        if !self.doorway.is_current(door) {
+        if !self.doorway.hears(door) {
             return;
         }
         match heard {
             Heard::Ready => self.doorway.is_ready(),
-            Heard::Ask(number, ask) => {
-                if self.doorway.asked(number) {
+            Heard::Ask { number, ask, bytes } => {
+                if self.doorway.asked(number, bytes) {
                     self.ask(AskId { door, number }, *ask);
                 } else {
                     self.end_door();
@@ -148,23 +139,40 @@ impl Keeper {
             place,
             what,
         } = ask;
-        let machines = self.machines.clone();
         match what {
             What::Question(question) => self.read(id, move |rows| {
-                let visitor = Visitor::meet(rows, signature, clock())?;
-                question_of(rows, (&visitor, signature), &place, question, &machines)
+                let visitor = Visitor::meet(rows, signature, now())?;
+                question_of(rows, (&visitor, signature), &place, question)
             }),
             What::Change {
                 id: name,
                 change,
                 how,
-            } => self.read(id, move |rows| {
-                let visitor = Visitor::meet(rows, signature, clock())?;
-                if how == How::Follow(Follow::Live) {
-                    visitor.check(Right::Read)?;
-                }
-                plan(rows, &visitor, place, (name, change), (signature, how))
-            }),
+            } => {
+                let handle = self.handle.clone();
+                let digest = changes::digest(&handle, &place, &change);
+                self.read(id, move |rows| {
+                    let visitor = Visitor::meet(rows, signature, now())?;
+                    if how == How::Follow(Follow::Live) {
+                        visitor.check(Right::Read)?;
+                    }
+                    let wanted = changes::Wanted {
+                        place,
+                        id: name,
+                        change,
+                        digest,
+                    };
+                    let (submission, about, then) = changes::plan(rows, &visitor, &handle, wanted)?;
+                    let accepted = Accepted {
+                        signature,
+                        id: name,
+                        about,
+                        then,
+                        how,
+                    };
+                    Ok(Reaction::Submit(submission, accepted))
+                });
+            }
         }
     }
 
@@ -175,20 +183,17 @@ impl Keeper {
                 if !self.doorway.open(id, Answer::Open(json)) {
                     return self.end_door();
                 }
-                self.followers.add(id, follower, Instant::now());
+                if self.doorway.follows(id) {
+                    self.followers.add(id, follower, Instant::now());
+                }
             }
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
-            Reaction::ToolKey(name, boundary, tool, key) => {
-                let place = (boundary, tool);
-                match key {
-                    Some(key) => self.tool_keys.insert(place, key),
-                    None => self.tool_keys.remove(&place),
-                };
-                let done = view::Done {
-                    id: name.to_string(),
-                    record: 0,
-                };
-                self.answer(id, Answer::Found(Json::of(&done)));
+            Reaction::Cluster => {
+                let post = self.post.clone();
+                self.handle.cluster(move |cluster| {
+                    let answer = Answer::Found(Json::of(&cluster));
+                    post.send(News::Came(id, Reaction::Answer(answer)));
+                });
             }
         }
     }
@@ -204,6 +209,7 @@ impl Keeper {
         };
         let post = self.post.clone();
         self.handle.prepare(*boundary, text, move |made| {
+            let made = made.map_err(problem_of);
             post.send(News::Prepared(id, submission, accepted, made));
         });
     }
@@ -213,13 +219,11 @@ impl Keeper {
         id: AskId,
         mut submission: Box<Submission>,
         accepted: Accepted,
-        made: std::result::Result<Digest, String>,
+        made: std::result::Result<Digest, Problem>,
     ) {
         let made = match made {
             Ok(made) => made,
-            Err(error) => {
-                return self.answer(id, Problem::new(Code::BadProgram, error).into());
-            }
+            Err(problem) => return self.answer(id, problem.into()),
         };
         if let Command::PutProgram { start, .. } = &mut submission.command {
             *start = made;
@@ -230,8 +234,8 @@ impl Keeper {
     fn submit(&self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
         if accepted.how == How::Try {
             return self.read(id, move |rows| {
-                match dry::refusal(rows, *submission, clock())? {
-                    None | Some(colossal_core::Refusal::Repeated(_)) => Ok(tried(accepted.id)),
+                match dry::refusal(rows, *submission, now())? {
+                    None | Some(Refusal::Repeated(_)) => Ok(tried(accepted.id)),
                     Some(refusal) => {
                         let caller = accepted.signature.caller;
                         Err(visitor::refuse(rows, caller, refusal, &accepted.about))
@@ -311,7 +315,7 @@ impl Keeper {
         self.handle.read(move |rows| {
             // Else they are looked at the next time.
             if let Some(rows) = rows {
-                let now = clock();
+                let now = now();
                 let looks = followers.into_iter();
                 let looks = looks.map(|(id, follower)| (id, looks::look(rows, &follower, now)));
                 post.send(News::Looked(looks.collect()));
@@ -334,8 +338,7 @@ impl Keeper {
     }
 
     fn hear_piece(&mut self, piece: Piece) {
-        self.post.pieces.fetch_sub(1, Ordering::Relaxed);
-        let call = piece.attempt.call;
+        let call = piece.piece.attempt.call;
         match self.followers.hear(piece) {
             Hearing::Nothing => {}
             Hearing::Tell(told) => {
@@ -346,12 +349,8 @@ impl Keeper {
             Hearing::Ask(followers) => {
                 let post = self.post.clone();
                 self.handle.read(move |rows| {
-                    // Without rows the call stays unheard, and everyone gets the whole reply.
-                    if let Some(rows) = rows
-                        && let Ok(audience) = looks::audience(rows, call, &followers, clock())
-                    {
-                        post.send(News::Audience(call, audience));
-                    }
+                    let find = |rows| looks::audience(rows, call, &followers, now()).ok();
+                    post.send(News::Audience(call, rows.and_then(find)));
                 });
             }
         }
@@ -363,7 +362,6 @@ fn question_of(
     (visitor, signature): (&Visitor, Signature),
     path: &Path,
     question: Question,
-    machines: &Machines,
 ) -> Result<Reaction> {
     let subject = if let Question::Reply(name) = &question {
         let state = questions::state_of(rows, visitor.caller, name.id())?;
@@ -376,44 +374,28 @@ fn question_of(
     } else {
         None
     };
-    let answer = questions::answer(rows, visitor, path, question, machines)?;
+    let answer = questions::answer(rows, visitor, path, question)?;
     Ok(match (subject, answer) {
-        (Some(subject), Answer::Found(json)) => {
+        (Some(subject), Reaction::Answer(Answer::Found(json))) => {
             let subject = match subject {
                 Subject::Agent(agent, _) => Subject::Agent(agent, json.clone()),
                 other => other,
             };
             Reaction::Follow(json, Follower { signature, subject })
         }
-        (_, answer) => Reaction::Answer(answer),
+        (_, answer) => answer,
     })
 }
 
-fn plan(
-    rows: &dyn Rows,
-    visitor: &Visitor,
-    path: Path,
-    (id, change): (RequestName, Change),
-    (signature, how): (Signature, How),
-) -> Result<Reaction> {
-    Ok(match changes::plan(rows, visitor, path, (id, change))? {
-        Plan::Submit {
-            submission,
-            about,
-            then,
-        } => {
-            let accepted = Accepted {
-                signature,
-                id,
-                about,
-                then,
-                how,
-            };
-            Reaction::Submit(submission, accepted)
+/// Why a new program was turned away.
+fn problem_of(fault: Fault) -> Problem {
+    match fault {
+        Fault::Program(why) => Problem::new(Code::BadProgram, why),
+        Fault::NoWorker => Problem::busy(),
+        fault @ (Fault::OtherStart | Fault::Files(_) | Fault::Damaged) => {
+            Problem::new(Code::Broken, fault.to_string())
         }
-        Plan::ToolKey(..) if how == How::Try => tried(id),
-        Plan::ToolKey(boundary, tool, key) => Reaction::ToolKey(id, boundary, tool, key),
-    })
+    }
 }
 
 fn tried(id: RequestName) -> Reaction {
@@ -431,7 +413,7 @@ fn follow_message(
     (id, follow): (RequestName, Follow),
     (boundary, agent): (BoundaryId, &Name),
 ) -> Result<Reaction> {
-    let visitor = Visitor::meet(rows, signature, clock())?;
+    let visitor = Visitor::meet(rows, signature, now())?;
     let subject = match follow {
         Follow::Reply => Subject::Reply(id),
         Follow::Live => match looks::heard_agent(rows, &visitor, boundary, agent)? {

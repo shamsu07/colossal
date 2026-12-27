@@ -2,9 +2,16 @@
 
 use serde_json::{Value, json};
 
-use crate::client::Client;
-use crate::town::Town;
-use crate::world::wait_until;
+use super::town::Town;
+use crate::Test;
+use crate::client::{Client, wait_until};
+
+pub(crate) const TESTS: &[Test] = tests![
+    a_person_sees_the_exact_request_before_it_goes_out,
+    a_call_that_a_person_refuses_never_goes_out,
+    a_lost_call_is_settled_by_what_a_person_found_out,
+    whatever_needs_a_person_is_found_at_all_depths,
+];
 
 const MESSAGES: &str = "/v1/agents/anna/messages";
 
@@ -12,10 +19,8 @@ const MESSAGES: &str = "/v1/agents/anna/messages";
 fn town_with_call(more: &Value) -> Town {
     let town = Town::new();
     let mut client = town.client();
-    client
-        .put("/v1/programs/assistant", "let it run")
-        .expect(200);
-    let mut tool = json!({"address": "https://bookings.example/v1/", "price": {"each": "0.0125"}});
+    town.put_program();
+    let mut tool = json!({"address": town.providers.bookings(), "price": {"each": "0.0125"}});
     tool.as_object_mut()
         .unwrap()
         .extend(more.as_object().unwrap().clone());
@@ -46,7 +51,6 @@ fn reply(client: &mut Client) -> Value {
     turns["items"][0]["reply"].clone()
 }
 
-#[test]
 fn a_person_sees_the_exact_request_before_it_goes_out() {
     let town = town_with_call(&json!({"ask_first": true}));
     let mut client = town.client();
@@ -56,8 +60,11 @@ fn a_person_sees_the_exact_request_before_it_goes_out() {
     let until = item["until"].clone();
     let right = json!({
         "agent": "anna", "needs": "decide", "call": call, "tool": "bookings", "method": "POST",
-        "address": "https://bookings.example/v1/book",
-        "headers": [["content-type", "application/json"]], "body": "{\"table\": 4}",
+        "address": format!("{}book", town.providers.bookings()),
+        "headers": [
+            ["content-type", "application/json"], ["accept", "*/*"], ["user-agent", "node"],
+        ],
+        "body": "{\"table\": 4}",
         "most": "0.0125", "until": until, "request": hash,
     });
     assert_eq!(item, right);
@@ -70,14 +77,13 @@ fn a_person_sees_the_exact_request_before_it_goes_out() {
     assert_eq!(client.post(&agree, &other).code(), "other_request");
     let this = json!({"request": hash, "seconds": 60}).to_string();
     client.post(&agree, &this).expect(200);
-    let attempt = town.world.next_call();
+    let answer = town.providers.next_call();
     // One yes is for one call.
     assert_eq!(client.post(&agree, &this).code(), "wrong_state");
-    town.world.answer(attempt, "booked");
+    answer.answer("booked");
     wait_until(|| reply(&mut client) == "booked");
 }
 
-#[test]
 fn a_call_that_a_person_refuses_never_goes_out() {
     let town = town_with_call(&json!({"ask_first": true}));
     let mut client = town.client();
@@ -89,27 +95,22 @@ fn a_call_that_a_person_refuses_never_goes_out() {
     let mut writer = Client::new(town.address, &writer);
     assert_eq!(writer.post(&path, &body).code(), "denied");
     client.post(&path, &body).expect(200);
-    wait_until(|| {
-        reply(&mut client)
-            .as_str()
-            .is_some_and(|reply| reply.contains("SaidNo"))
-    });
+    wait_until(|| reply(&mut client) == "it ended: refused");
     assert_eq!(client.get("/v1/stuck").expect(200)["items"], json!([]));
     assert_eq!(client.post(&path, &body).code(), "no_call");
 }
 
-#[test]
 fn a_lost_call_is_settled_by_what_a_person_found_out() {
     for (finding, right) in [
         (
             json!({"happened": true, "answer": "table 4", "cost": "0.0125"}),
             "table 4",
         ),
-        (json!({"happened": false, "cost": "0"}), "it ended: Failed"),
+        (json!({"happened": false, "cost": "0"}), "it ended: failed"),
     ] {
         let town = town_with_call(&json!({"sending": "once"}));
         let mut client = town.client();
-        town.world.lose(town.world.next_call());
+        drop(town.providers.next_call());
         let item = needs(&mut client);
         assert_eq!(item["needs"], "settle", "{item}");
         let path = format!("/v1/calls/{}", item["call"].as_str().unwrap());
@@ -123,7 +124,6 @@ fn a_lost_call_is_settled_by_what_a_person_found_out() {
     }
 }
 
-#[test]
 fn whatever_needs_a_person_is_found_at_all_depths() {
     let town = Town::new();
     town.furnish();

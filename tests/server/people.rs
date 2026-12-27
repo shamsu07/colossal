@@ -15,6 +15,12 @@ use super::wire::{Order, Outcome, Report, Wish};
 /// How long someone waits before asking another machine.
 const AGAIN: Duration = Duration::from_secs(3);
 
+/// Milliseconds since 1970.
+pub(crate) fn now() -> Time {
+    let passed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    Time(passed.as_millis().try_into().unwrap())
+}
+
 pub(crate) struct People {
     last: u64,
     /// What isn't answered yet, by the number of the request.
@@ -62,12 +68,10 @@ impl People {
     /// Asks a random machine for this. Returns the number of the request.
     pub(crate) fn ask(&mut self, machines: &mut Machines, command: Command) -> u64 {
         self.last += 1;
-        let passed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let made = Time(passed.as_millis().try_into().unwrap());
         let request = Request {
             caller: Caller::FIRST,
             id: RequestId {
-                made,
+                made: now(),
                 nonce: self.last,
             },
             digest: Digest([0; 32]),
@@ -177,7 +181,8 @@ impl People {
             | Outcome::Start(_)
             | Outcome::Lists(_)
             | Outcome::Money(_)
-            | Outcome::Description(_) => {
+            | Outcome::Description(_)
+            | Outcome::Sealed(_) => {
                 panic!("nobody asked for {outcome:?}")
             }
         }

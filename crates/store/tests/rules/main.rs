@@ -49,6 +49,8 @@ mod reads;
 mod replies;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
+#[path = "../../../core/tests/rules/tool_keys.rs"]
+mod tool_keys;
 #[path = "../../../core/tests/rules/tools.rs"]
 mod tools;
 #[path = "../../../core/tests/rules/tree.rs"]

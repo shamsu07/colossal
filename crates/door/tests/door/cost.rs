@@ -3,92 +3,24 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use colossal_core::Caller;
-use colossal_door::view::Done;
-use colossal_door::{Answer, Heard, How, Identity, Json, Key, Process, What};
+use colossal_door::Identity;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use crate::client::Client;
+use crate::bench::Bench;
+use crate::client::{Client, wait_until};
 use crate::tls;
-use crate::world::wait_until;
 
 const PATH: &str = "/v1/agents/anna/messages";
 const MESSAGE: &str = r#"{"text": "How are you today?"}"#;
 const DONE: &str = r#"{"id":"019b5c4e-7d3a-7000-8000-000000000000","record":7}"#;
 const CONNECTIONS: usize = 10_000;
-
-/// A door, and a node that answers whoever doesn't wait for a reply.
-struct Bench {
-    door: Arc<Mutex<Option<Process>>>,
-    address: SocketAddr,
-    key: String,
-    /// Those who wait for a reply.
-    waiting: Arc<AtomicUsize>,
-}
-
-impl Bench {
-    fn new(identity: Option<Identity>) -> Self {
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = socket.local_addr().unwrap();
-        let door = Arc::new(Mutex::new(None::<Process>));
-        let waiting = Arc::new(AtomicUsize::new(0));
-        let (doors, count) = (door.clone(), waiting.clone());
-        let hear = move |heard| {
-            let Heard::Ask(number, ask) = heard else {
-                return;
-            };
-            let What::Change { id, how, .. } = ask.what else {
-                panic!("only messages are sent");
-            };
-            if how != How::Make {
-                count.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            let id = id.to_string();
-            let done = Json::of(&Done { id, record: 7 });
-            let mut door = doors.lock().unwrap();
-            let door = door.as_mut().expect("it asks after it has begun");
-            door.answer(number, Answer::Open(done)).unwrap();
-        };
-        let program = Path::new(env!("CARGO_BIN_EXE_door"));
-        let mut begun = door.lock().unwrap();
-        *begun = Some(Process::start(program, &socket, identity, hear).unwrap());
-        drop(begun);
-        let secret = "5".repeat(64);
-        Self {
-            door,
-            address,
-            key: format!("{}{secret}", Key::start(Caller::FIRST)),
-            waiting,
-        }
-    }
-
-    /// The memory of the door's process that is in use, in KB.
-    fn memory(&self) -> u64 {
-        let id = self.door.lock().unwrap().as_ref().unwrap().id();
-        let output = Command::new("ps")
-            .args(["-o", "rss=", "-p", &id.to_string()])
-            .output();
-        let text = String::from_utf8(output.unwrap().stdout).unwrap();
-        text.trim().parse().unwrap()
-    }
-}
-
-impl Drop for Bench {
-    /// What hears the door has it too, for as long as it runs.
-    fn drop(&mut self) {
-        self.door.lock().unwrap().take();
-    }
-}
 
 /// How long each of `rounds` messages took that each of `clients` sent one after the other.
 fn rounds(address: SocketAddr, key: &str, clients: usize, rounds: usize) -> Vec<Duration> {

@@ -54,7 +54,8 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
             Section::Program(name)
             | Section::Tool(name)
             | Section::Handed(name)
-            | Section::Boundary(name),
+            | Section::Boundary(name)
+            | Section::ToolKey(name),
         ) => name.0.len(),
         Key::Clock
         | Key::HashKey
