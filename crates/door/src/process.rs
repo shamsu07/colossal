@@ -16,6 +16,7 @@ use std::time::Duration;
 use crate::answer::{Answer, Live};
 use crate::ask::Ask;
 use crate::problem::{Code, Problem};
+use crate::serve::limits;
 use crate::wire::{self, Identity, Order, Report};
 
 /// A door that takes nothing for so long is broken. It never waits for people itself.
@@ -31,8 +32,13 @@ pub struct Door {
 pub enum Heard {
     /// It lets people in.
     Ready,
-    /// Every ask has a number of its own.
-    Ask(u64, Box<Ask>),
+    Ask {
+        /// Every ask has one of its own.
+        number: u64,
+        ask: Box<Ask>,
+        /// How long it was on the way here, which is about what it takes in memory.
+        bytes: usize,
+    },
     /// Nobody waits any more for what else comes of this ask.
     Leave(u64),
     /// The door said what no door of ours says, or closed its end. Nothing more is heard of it.
@@ -40,8 +46,14 @@ pub enum Heard {
 }
 
 impl Door {
+    /// The most asks that a door of ours has open: without an answer, or with an [`Answer::Open`]
+    /// that it asked for.
+    pub const ASKS: usize = limits::ASKS;
+    /// The most bytes of asks without any answer that a door of ours has.
+    pub const BYTES: usize = limits::ROOM;
+
     /// Starts one that takes connections at `socket`. `hear` gets all that it says, on a thread that
-    /// ends with the door.
+    /// ends with the door. Nothing more is read of the door until it returns.
     pub fn start(
         program: &Path,
         socket: &TcpListener,
@@ -101,7 +113,11 @@ impl Door {
 /// Reads until the door ends or says something wrong.
 fn listen(mut door: UnixStream, mut hear: impl FnMut(Heard)) {
     let mut last = None;
-    while let Ok(Some(report)) = wire::read(&mut door) {
+    while let Ok(Some(body)) = wire::read_body::<Report>(&mut door)
+        && let Ok(report) = wire::decode(&body)
+    {
+        let bytes = body.len();
+        drop(body);
         let heard = match (report, last) {
             (Report::Ready, None) => {
                 last = Some(0);
@@ -109,7 +125,7 @@ fn listen(mut door: UnixStream, mut hear: impl FnMut(Heard)) {
             }
             (Report::Ask(number, ask), Some(before)) if number > before => {
                 last = Some(number);
-                Heard::Ask(number, ask)
+                Heard::Ask { number, ask, bytes }
             }
             (Report::Leave(number), Some(before)) if number <= before => Heard::Leave(number),
             (Report::Ready | Report::Ask(..) | Report::Leave(_), _) => break,
@@ -172,7 +188,7 @@ mod tests {
         assert_eq!(all.pop(), Some(Heard::Ended));
         let numbers = all.into_iter().map(|heard| match heard {
             Heard::Ready => 0,
-            Heard::Ask(number, _) | Heard::Leave(number) => number,
+            Heard::Ask { number, .. } | Heard::Leave(number) => number,
             Heard::Ended => panic!("it ends once"),
         });
         numbers.collect()

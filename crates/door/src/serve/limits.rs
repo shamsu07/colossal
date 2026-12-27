@@ -10,7 +10,7 @@ pub(super) const OTHER_FILES: u64 = 64;
 pub(super) const STREAMS: u32 = 100;
 
 /// Requests that the node has, most of which wait. One key may have half of them.
-pub(super) const ASKS: usize = 20_000;
+pub(crate) const ASKS: usize = 20_000;
 pub(super) const ASKS_OF_ONE_KEY: usize = ASKS / 2;
 
 /// From the first byte to the end of a TLS handshake.
@@ -30,7 +30,7 @@ pub(super) const JSON_BYTES: usize = 2 << 20;
 pub(super) const UNCHECKED_BYTES: usize = 16 << 10;
 
 /// What all bodies and answers take together, while they are read and written.
-pub(super) const ROOM: usize = 256 << 20;
+pub(crate) const ROOM: usize = 256 << 20;
 /// The pieces that wait for one slow reader. Beyond that they are lost to that one.
 pub(super) const PIECES: usize = 64;
 

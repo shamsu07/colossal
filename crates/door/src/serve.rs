@@ -25,7 +25,7 @@ use crate::wire::{self, Identity, Order};
 mod connection;
 mod exchange;
 mod form;
-mod limits;
+pub(crate) mod limits;
 mod node;
 mod patient;
 mod response;

@@ -103,14 +103,13 @@ impl Keeper {
     }
 
     fn hear_door(&mut self, door: u64, heard: Heard) {
-        // The last words of one that was ended.
-        if !self.doorway.is_current(door) {
+        if !self.doorway.hears(door) {
             return;
         }
         match heard {
             Heard::Ready => self.doorway.is_ready(),
-            Heard::Ask(number, ask) => {
-                if self.doorway.asked(number) {
+            Heard::Ask { number, ask, bytes } => {
+                if self.doorway.asked(number, bytes) {
                     self.ask(AskId { door, number }, *ask);
                 } else {
                     self.end_door();
@@ -175,7 +174,9 @@ impl Keeper {
                 if !self.doorway.open(id, Answer::Open(json)) {
                     return self.end_door();
                 }
-                self.followers.add(id, follower, Instant::now());
+                if self.doorway.follows(id) {
+                    self.followers.add(id, follower, Instant::now());
+                }
             }
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
             Reaction::ToolKey(name, boundary, tool, key) => {

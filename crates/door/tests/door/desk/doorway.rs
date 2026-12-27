@@ -1,8 +1,9 @@
 //! The door that runs now. When it ends, another one takes its place.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use colossal_door::{Answer, Identity, Live, Process};
@@ -10,8 +11,8 @@ use colossal_door::{Answer, Identity, Live, Process};
 use super::followers::AskId;
 use super::{News, Post};
 
-/// A door of ours never has more asks open.
-const ASKS: usize = 20_000;
+/// What a door may say before the desk has heard the first of it. Then the door has to wait.
+const UNHEARD: usize = 8;
 /// Until a new door lets people in.
 const START: Duration = Duration::from_secs(10);
 /// After a door that ended soon, the next one waits for twice as long, up to the second of these.
@@ -31,12 +32,40 @@ pub(crate) struct Doorway {
     post: Post,
     /// Of the last one started.
     number: u64,
-    door: Option<Process>,
-    /// Those that it asked and that have no last answer.
-    open: HashSet<u64>,
-    is_ready: bool,
+    door: Option<Running>,
+    /// What it asked.
+    open: HashMap<u64, Stage>,
+    /// Those of all asks without an answer.
+    bytes: usize,
     started: Instant,
     pause: Duration,
+}
+
+struct Running {
+    process: Process,
+    /// Has something for each word that the door said and nobody has heard.
+    unheard: Receiver<()>,
+    is_ready: bool,
+}
+
+/// How far an ask has come, until its last answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// It has no answer yet, and takes up so many bytes.
+    Asked(usize),
+    /// The same, but nobody waits any more. What was begun for it goes on all the same.
+    Left(usize),
+    /// It has an answer, after which more comes.
+    Follows,
+}
+
+impl Stage {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Asked(bytes) | Self::Left(bytes) => bytes,
+            Self::Follows => 0,
+        }
+    }
 }
 
 impl Doorway {
@@ -46,8 +75,8 @@ impl Doorway {
             post,
             number: 0,
             door: None,
-            open: HashSet::new(),
-            is_ready: false,
+            open: HashMap::new(),
+            bytes: 0,
             started: Instant::now(),
             pause: PAUSES.0,
         };
@@ -59,14 +88,26 @@ impl Doorway {
         self.number += 1;
         self.started = Instant::now();
         let (post, number) = (self.post.clone(), self.number);
-        let hear = move |heard| post.send(News::Door(number, heard));
+        let (said, unheard) = sync_channel(UNHEARD);
+        let hear = move |heard| {
+            // It fails if this door was ended, and then nobody wants to hear it.
+            if said.send(()).is_ok() {
+                post.send(News::Door(number, heard));
+            }
+        };
         let Setup {
             program,
             socket,
             identity,
         } = &self.setup;
         match Process::start(program, socket, identity.clone(), hear) {
-            Ok(door) => self.door = Some(door),
+            Ok(process) => {
+                self.door = Some(Running {
+                    process,
+                    unheard,
+                    is_ready: false,
+                });
+            }
             Err(_) => self.end(),
         }
     }
@@ -75,7 +116,7 @@ impl Doorway {
     pub(crate) fn end(&mut self) {
         self.door = None;
         self.open.clear();
-        self.is_ready = false;
+        self.bytes = 0;
         self.pause = if self.started.elapsed() > LONG {
             PAUSES.0
         } else {
@@ -85,10 +126,9 @@ impl Doorway {
 
     /// When to call [`Self::tend`] next.
     pub(crate) fn due(&self) -> Option<Instant> {
-        match (&self.door, self.is_ready) {
-            (None, _) => Some(self.started + self.pause),
-            (Some(_), false) => Some(self.started + START),
-            (Some(_), true) => None,
+        match &self.door {
+            None => Some(self.started + self.pause),
+            Some(door) => (!door.is_ready).then(|| self.started + START),
         }
     }
 
@@ -105,54 +145,97 @@ impl Doorway {
         false
     }
 
-    pub(crate) fn is_current(&self, number: u64) -> bool {
+    fn is_current(&self, number: u64) -> bool {
         self.door.is_some() && self.number == number
     }
 
+    /// Whether this is word from the door that runs, which may say another one then. The last words of
+    /// one that was ended may come later.
+    pub(crate) fn hears(&self, number: u64) -> bool {
+        let door = self.door.as_ref().filter(|_| self.number == number);
+        door.is_some_and(|door| door.unheard.try_recv().is_ok())
+    }
+
     pub(crate) fn is_ready(&mut self) {
-        self.is_ready = true;
+        if let Some(door) = &mut self.door {
+            door.is_ready = true;
+        }
     }
 
     /// False if no door of ours would ask so much.
-    pub(crate) fn asked(&mut self, number: u64) -> bool {
-        self.open.insert(number);
-        self.open.len() <= ASKS
+    pub(crate) fn asked(&mut self, number: u64, bytes: usize) -> bool {
+        self.open.insert(number, Stage::Asked(bytes));
+        self.bytes += bytes;
+        self.open.len() <= Process::ASKS && self.bytes <= Process::BYTES
     }
 
+    /// Nobody waits for this any more.
     pub(crate) fn left(&mut self, number: u64) {
-        self.open.remove(&number);
+        match self.open.get(&number) {
+            Some(Stage::Asked(bytes)) => {
+                self.open.insert(number, Stage::Left(*bytes));
+            }
+            Some(Stage::Follows) => {
+                self.open.remove(&number);
+            }
+            Some(Stage::Left(_)) | None => {}
+        }
     }
 
-    /// The last answer. False if the door is gone.
+    fn close(&mut self, id: AskId) -> Option<Stage> {
+        if !self.is_current(id.door) {
+            return None;
+        }
+        let stage = self.open.remove(&id.number)?;
+        self.bytes -= stage.bytes();
+        Some(stage)
+    }
+
+    /// The last answer, which the door wants to have even if nobody waits for it. False if the door
+    /// is gone.
     pub(crate) fn answer(&mut self, id: AskId, answer: Answer) -> bool {
-        let is_open = self.is_current(id.door) && self.open.remove(&id.number);
-        !is_open || self.send(|door| door.answer(id.number, answer))
+        self.close(id).is_none() || self.send(|door| door.answer(id.number, answer))
     }
 
-    /// An answer after which more comes.
+    /// An answer after which more comes, if anyone still [follows](Self::follows).
     pub(crate) fn open(&mut self, id: AskId, answer: Answer) -> bool {
-        let is_open = self.is_current(id.door) && self.open.contains(&id.number);
-        !is_open || self.send(|door| door.answer(id.number, answer))
+        match self.close(id) {
+            None => return true,
+            Some(Stage::Left(_)) => {}
+            Some(Stage::Asked(_) | Stage::Follows) => {
+                self.open.insert(id.number, Stage::Follows);
+            }
+        }
+        self.send(|door| door.answer(id.number, answer))
+    }
+
+    pub(crate) fn follows(&self, id: AskId) -> bool {
+        self.is_current(id.door) && self.open.get(&id.number) == Some(&Stage::Follows)
     }
 
     pub(crate) fn tell(&mut self, id: AskId, live: Live) -> bool {
-        let is_open = self.is_current(id.door) && self.open.contains(&id.number);
-        !is_open || self.send(|door| door.tell(id.number, live))
+        !self.follows(id) || self.send(|door| door.tell(id.number, live))
     }
 
     fn send(&mut self, send: impl FnOnce(&mut Process) -> std::io::Result<()>) -> bool {
-        self.door.as_mut().is_some_and(|door| send(door).is_ok())
+        let door = self.door.as_mut();
+        door.is_some_and(|door| send(&mut door.process).is_ok())
     }
 
     /// The process that runs now.
     pub(crate) fn id(&self) -> Option<u32> {
-        self.door.as_ref().map(Process::id)
+        self.door.as_ref().map(|door| door.process.id())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
+
+    const DOOR: &str = env!("CARGO_BIN_EXE_door");
 
     fn doorway(program: &str) -> Doorway {
         let (post, _) = super::super::post();
@@ -178,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_door_that_was_ended_has_no_say() {
-        let mut doorway = doorway(env!("CARGO_BIN_EXE_door"));
+        let mut doorway = doorway(DOOR);
         assert!(doorway.is_current(1));
         doorway.end();
         assert!(!doorway.is_current(1));
@@ -190,11 +273,58 @@ mod tests {
     #[test]
     fn a_door_that_asks_more_than_ours_would_is_found_out() {
         let mut doorway = doorway("/no/such/program");
-        let most = u64::try_from(ASKS).unwrap();
-        assert!((1..=most).all(|number| doorway.asked(number)));
-        assert!(!doorway.asked(most + 1));
-        doorway.left(7);
-        doorway.left(8);
-        assert!(doorway.asked(most + 2));
+        let most = u64::try_from(Process::ASKS).unwrap();
+        assert!((1..=most).all(|number| doorway.asked(number, 1)));
+        assert!(!doorway.asked(most + 1, 1));
+    }
+
+    #[test]
+    fn a_door_that_says_more_than_ours_would_is_found_out() {
+        const LONG: usize = 16 << 20;
+        let mut doorway = doorway(DOOR);
+        let id = |number| AskId { door: 1, number };
+        let full = || Answer::Text(String::new());
+        assert!((1..=16).all(|number| doorway.asked(number, LONG)));
+        // One that waits for more has been read.
+        assert!(doorway.open(id(1), full()) && doorway.follows(id(1)));
+        assert!(doorway.asked(17, LONG));
+        // One that nobody waits for is still there.
+        doorway.left(2);
+        assert!(!doorway.asked(18, 1));
+        assert!(doorway.answer(id(18), full()));
+        assert!(doorway.open(id(2), full()) && !doorway.follows(id(2)));
+        assert!(doorway.asked(19, LONG));
+        for number in 1..=19 {
+            assert!(doorway.answer(id(number), full()));
+        }
+        assert_eq!((doorway.bytes, doorway.open.len()), (0, 0));
+    }
+
+    /// The desk is as slow as can be here: it hears nothing.
+    #[test]
+    fn a_door_that_talks_on_has_to_wait_until_it_is_heard() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("door");
+        // Its connection to the node is at 0. It says that it is ready, and leaves the ask 0 for ever.
+        let script = "#!/bin/sh\nprintf '\\1\\0\\0\\0\\0' >&0\nwhile :; do printf '\\2\\0\\0\\0\\2\\0'; done >&0\n";
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
+        let (post, inbox) = super::super::post();
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = Setup {
+            program,
+            socket,
+            identity: None,
+        };
+        let doorway = Doorway::new(setup, post);
+        let next = |wait| inbox.0.recv_timeout(wait).ok();
+        let mut waiting = 0;
+        while next(Duration::from_millis(500)).is_some() {
+            waiting += 1;
+        }
+        assert_eq!(waiting, UNHEARD);
+        assert!(!doorway.hears(2) && doorway.hears(1));
+        assert!(next(Duration::from_secs(20)).is_some());
+        assert!(next(Duration::from_millis(500)).is_none());
     }
 }

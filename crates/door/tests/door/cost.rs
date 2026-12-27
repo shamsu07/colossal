@@ -43,7 +43,7 @@ impl Bench {
         let waiting = Arc::new(AtomicUsize::new(0));
         let (doors, count) = (door.clone(), waiting.clone());
         let hear = move |heard| {
-            let Heard::Ask(number, ask) = heard else {
+            let Heard::Ask { number, ask, .. } = heard else {
                 return;
             };
             let What::Change { id, how, .. } = ask.what else {
