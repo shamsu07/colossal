@@ -143,7 +143,11 @@ pub(crate) fn setup(root: &Path, machine: u16) -> Setup {
         Cluster::Alone
     } else {
         let keys = keys::keys_of(root, machine);
-        Cluster::Together { machines, keys }
+        Cluster::Together {
+            listen: machines[&NodeId(machine)],
+            machines,
+            keys,
+        }
     };
     Setup {
         directory: data(root, machine),

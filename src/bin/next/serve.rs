@@ -151,15 +151,16 @@ fn cluster(machine: &Machine) -> Result<Cluster> {
     };
     let mut machines = BTreeMap::new();
     for (number, address) in (1..).zip(&machine.settings.machines) {
-        // The server listens at its own address in the list, and the others don't see this one.
         let found = if number == machine.settings.machine {
-            listen
+            // It may not know its own name, which it only shows to people.
+            find(number, address).unwrap_or(listen)
         } else {
             find(number, address)?
         };
         machines.insert(NodeId(number), found);
     }
     Ok(Cluster::Together {
+        listen,
         machines,
         keys: machine.path(settings::PEERS),
     })

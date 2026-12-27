@@ -63,14 +63,15 @@ struct Link {
 }
 
 impl Links {
-    /// Listens at the address of machine `id`.
+    /// The links of machine `id`, which listens at this address.
     pub(super) fn open(
         id: NodeId,
+        listen: SocketAddr,
         addresses: BTreeMap<NodeId, SocketAddr>,
         keys: &Path,
     ) -> Result<Self> {
         let keys = Keys::open(keys, id, &addresses.keys().copied().collect())?;
-        let listener = TcpListener::bind(addresses[&id])?;
+        let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             keys,

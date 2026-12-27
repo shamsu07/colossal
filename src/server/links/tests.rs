@@ -50,7 +50,8 @@ fn cluster(count: u16) -> (Vec<Links>, TempDir) {
 }
 
 fn open(root: &Path, id: u16, addresses: BTreeMap<NodeId, SocketAddr>) -> Links {
-    Links::open(NodeId(id), addresses, &keys_of(root, id)).unwrap()
+    let listen = addresses[&NodeId(id)];
+    Links::open(NodeId(id), listen, addresses, &keys_of(root, id)).unwrap()
 }
 
 /// What the loop does with links, once.
@@ -175,6 +176,28 @@ fn a_machine_that_isnt_there_holds_up_nobody() {
     until(&mut links, |links, _| links[0].to.len() == 1);
     let trouble = &links[0].troubles[&NodeId(3)];
     assert!(trouble.contains("refused"), "{trouble}");
+}
+
+#[test]
+fn a_machine_listens_where_it_is_told_and_not_where_the_others_find_it() {
+    let root = tempfile::tempdir().unwrap();
+    certify(root.path(), 2);
+    let ports = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [one, two] = ports.map(|port| port.local_addr().unwrap());
+    // As behind a router, whose address is none of the machine's own.
+    let router: SocketAddr = "192.0.2.1:7000".parse().unwrap();
+    let open = |id, listen, first| {
+        let addresses = BTreeMap::from([(NodeId(1), first), (NodeId(2), two)]);
+        Links::open(NodeId(id), listen, addresses, &keys_of(root.path(), id))
+    };
+    let mut links = [open(1, one, router).unwrap(), open(2, two, one).unwrap()];
+    links[0].tell(NodeId(2), &message(1, 0));
+    links[1].tell(NodeId(1), &message(2, 0));
+    let mut all = Vec::new();
+    until(&mut links, |_, heard| {
+        all.extend(heard);
+        all.len() == 2
+    });
 }
 
 #[test]

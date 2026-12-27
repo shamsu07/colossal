@@ -101,7 +101,9 @@ pub enum Cluster {
     /// This machine is all there is.
     Alone,
     Together {
-        /// Where each machine listens for the others, this one too.
+        /// Where this machine listens for the others.
+        listen: SocketAddr,
+        /// Where each machine is found by the others, this one too.
         machines: BTreeMap<NodeId, SocketAddr>,
         /// A directory that holds
         ///
@@ -118,9 +120,13 @@ impl Cluster {
     fn join(self, id: NodeId) -> Result<(BTreeSet<NodeId>, Option<Links>)> {
         match self {
             Self::Alone => Ok((BTreeSet::from([id]), None)),
-            Self::Together { machines, keys } => {
+            Self::Together {
+                listen,
+                machines,
+                keys,
+            } => {
                 let members = machines.keys().copied().collect();
-                let links = Links::open(id, machines, &keys)?;
+                let links = Links::open(id, listen, machines, &keys)?;
                 Ok((members, Some(links)))
             }
         }
