@@ -52,6 +52,8 @@ mod scripts;
 mod tools;
 #[path = "../../../core/tests/rules/tree.rs"]
 mod tree;
+#[path = "../../../core/tests/rules/trees.rs"]
+mod trees;
 #[path = "../../../core/tests/rules/turns.rs"]
 mod turns;
 #[path = "../../../core/tests/rules/world.rs"]
