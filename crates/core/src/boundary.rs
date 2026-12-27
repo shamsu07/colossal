@@ -25,6 +25,8 @@ pub struct Boundary {
     /// How many living agents inside run a program from around it. Nobody else brings code into a
     /// private boundary, so there it is 0.
     pub borrowers: u64,
+    /// How many are directly inside: boundaries, and agents until their rows are gone.
+    pub members: u64,
     pub prefix: Prefix,
     pub budget: Budget,
 }
@@ -97,6 +99,7 @@ impl Boundary {
             privacy: Privacy::Shared,
             own_tools: Lock::Shut,
             borrowers: 0,
+            members: 0,
             prefix,
             budget: Budget::new(limits),
         }

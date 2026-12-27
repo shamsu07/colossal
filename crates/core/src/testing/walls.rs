@@ -125,8 +125,8 @@ impl<'a> Carrier<'a> {
 
 fn doors(state: &State) -> Doors {
     let doors = state.iter().filter_map(|(key, row)| match (key, row) {
-        (Key::Boundary(id, Section::Door(_, door)), _) => Some((Place::Boundary(*id), *door)),
-        (Key::Agent(agent, Part::Door(_, door)), _) => Some((Place::Agent(*agent), *door)),
+        (Key::Boundary(id, Section::Door(_, door)), _) => Some((Place::Boundary(*id), **door)),
+        (Key::Agent(agent, Part::Door(_, door)), _) => Some((Place::Agent(*agent), **door)),
         (Key::Boundary(id, Section::Head), Row::Boundary(head)) if head.among == Lock::Open => {
             Some((Place::Boundary(*id), Door::Among))
         }

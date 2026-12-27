@@ -3,9 +3,10 @@
 use std::slice;
 
 use colossal_core::{
-    AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
-    Evidence, GatewayId, Key, Life, Limits, Millis, Money, Next, Reason, Record, RecordNumber,
-    Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply, waiting_inside,
+    AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallName, CallState, Command, Due,
+    Effect, Evidence, GatewayId, Key, Life, Limits, Millis, Money, Next, Reason, Record,
+    RecordNumber, Refusal, Reply, Section, Sending, StepResult, Task, Within, is_inside, limits,
+    reply, waiting_of,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
@@ -219,20 +220,38 @@ fn a_leader_finds_what_waits_inside_a_boundary() {
     }
 
     let claim = Task::Claim(attempt(&world, 1, 1, 1, 0));
-    let waits = |id, agents: &[u64], claims: &[Task]| {
-        let mut inside = waiting_inside(&world.state, id).unwrap();
+    // Beside each boundary, how many tasks have to be looked at.
+    let waits = |(id, looks), agents: &[u64], claims: &[Task]| {
+        let of = world.boundary(id).prefix;
+        let waiting = |from| {
+            let tasks = waiting_of(&world.state, of, from);
+            tasks.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let all = waiting(None);
+        assert_eq!(all.len(), looks);
+        for (place, task) in all.iter().enumerate() {
+            assert_eq!(waiting(Some(task.clone())), all[place..]);
+        }
+        let is_in = |task: &Task| match task {
+            Task::Step(agent)
+            | Task::Claim(Attempt {
+                call: CallName { agent, .. },
+                ..
+            }) => is_inside(&world.state, *agent, &[id].into()).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let inside: Vec<_> = all.into_iter().filter(is_in).collect();
         let steps = agents.iter().map(|agent| Task::Step(world.agent(*agent)));
         let mut right: Vec<_> = steps.chain(claims.iter().cloned()).collect();
-        inside.sort();
         right.sort();
         assert_eq!(inside, right);
     };
-    waits(TOP, &[2, 3, 4, 5, 6], slice::from_ref(&claim));
-    waits(HOME, &[2, 3, 4], &[claim]);
-    waits(ROOM, &[2, 3], &[]);
-    waits(deep, &[3], &[]);
-    waits(customer, &[4], &[]);
-    waits(client, &[5], &[]);
+    waits((TOP, 6), &[2, 3, 4, 5, 6], slice::from_ref(&claim));
+    waits((HOME, 4), &[2, 3, 4], &[claim]);
+    waits((ROOM, 2), &[2, 3], &[]);
+    waits((deep, 2), &[3], &[]);
+    waits((customer, 1), &[4], &[]);
+    waits((client, 1), &[5], &[]);
 }
 
 #[test]

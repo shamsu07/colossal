@@ -287,3 +287,47 @@ fn a_door_goes_with_what_it_is_for() {
     world.passes(limits::HISTORY);
     assert_eq!(world.count(is_door), 0);
 }
+
+/// They stay for as long as the place they are in, and there may be a million between the helpers of
+/// one agent.
+#[test]
+fn doors_count_as_bytes_like_everything_that_is_kept() {
+    let mut world = one_agent(Limits::NONE);
+    world.finishes(1, vec![helper(2), helper(3)]);
+    let world = world.with_message(1, "go on");
+    let member = |id| Member::Helper(name(id));
+    let between = |from, to| OwnDoor::Between {
+        from: member(from),
+        to: member(to),
+    };
+    let doors = [between(2, 3), between(3, 2)];
+    let bytes_after = |effects| {
+        let mut world = world.clone();
+        world.finishes(1, effects);
+        world.by_id(1).budget.bytes
+    };
+    let effects = doors.map(|door| unlock_own(Within::Itself, door));
+    assert!(bytes_after(effects.into()) > bytes_after(vec![]));
+}
+
+#[test]
+fn a_boundary_without_room_opens_no_more_doors() {
+    let mut world = shut();
+    let first = Door::Out(world.place(1));
+    world.command(unlock(HOME, first)).unwrap();
+    let limits = Limits {
+        bytes: world.boundary(HOME).budget.bytes,
+        ..Limits::NONE
+    };
+    let change = BoundaryChange::Limit(limits);
+    let limit = Command::Boundary { id: HOME, change };
+    world.command(limit).unwrap();
+
+    let full = Err(Refusal::NoRoom(Place::Boundary(HOME)));
+    let second = Door::In(world.place(1));
+    assert_eq!(world.command(unlock(HOME, second)), full);
+    // These need no more than there is.
+    world.command(unlock(HOME, first)).unwrap();
+    world.command(unlock(HOME, Door::Among)).unwrap();
+    world.command(lock(HOME, first)).unwrap();
+}

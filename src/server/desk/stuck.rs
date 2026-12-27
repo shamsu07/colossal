@@ -87,7 +87,7 @@ fn next_member(rows: &dyn Rows, at: Cursor) -> Result<Option<Place>> {
     let first = at.last.unwrap_or(Place::Boundary(BoundaryId::OUTERMOST));
     let end = Section::Door(
         Place::Boundary(BoundaryId::OUTERMOST),
-        colossal_core::Door::Among,
+        Box::new(colossal_core::Door::Among),
     );
     let first = Key::Boundary(at.boundary, Section::Member(first));
     let end = Key::Boundary(at.boundary, end);
@@ -288,7 +288,7 @@ pub(crate) fn asked(rows: &dyn Rows, visitor: &Visitor, call: CallName) -> Resul
     match rows.get(&Key::Agent(agent, Part::Wait(effect)))? {
         Some(Row::Wait(wait)) if wait.on == WaitOn::Person => Ok(Stuck {
             place: place_of(rows, visitor.caller.home, agent)?.to_string(),
-            agent: head.name.0,
+            agent: head.name.0.clone(),
             needs: question(rows, (agent, effect), &wait)?,
         }),
         Some(_) | None => Err(missing().into()),

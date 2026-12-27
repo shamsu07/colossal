@@ -6,14 +6,15 @@
 
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
+use std::num::NonZeroU64;
 
 use colossal_core::testing::State;
 use colossal_core::{
     Agent, AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, CodeVersion, Command,
-    Deed, Door, Due, Effect, EffectId, Event, Evidence, Fate, Held, Key, Life, Lock, Longest,
-    Member, Micros, NoCall, OpenTurn, Origin, Outcome, OwnDoor, Part, Period, Place, Price, Queued,
-    Reason, Record, Row, SavedStep, Section, Sender, Sending, Stage, Step, StepNumber, StepResult,
-    StuckCause, Task, Term, Time, ToolRequest, WaitOn, Within,
+    Deed, Door, Due, Effect, EffectId, Event, Evidence, Fate, Held, Key, Life, Limits, Lock,
+    Longest, Member, Micros, Money, NoCall, OpenTurn, Origin, Outcome, OwnDoor, Part, Period,
+    Place, Price, Queued, Reason, Record, Row, SavedStep, Section, Sender, Sending, Stage, Step,
+    StepNumber, StepResult, StuckCause, Task, Term, Time, ToolRequest, WaitOn, Within,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -248,7 +249,7 @@ fn open_turn(step: &Step) -> State {
         event: answered("and what came for this step."),
     };
     let rows = [
-        (Part::Head, Row::Agent(head)),
+        (Part::Head, Row::from(head)),
         (Part::Request(call), Row::Request(request)),
         (Part::Step(step.turn, StepNumber(2)), Row::Step(saved)),
         (Part::Event(step.turn, 1), Row::Queued(queued)),
@@ -305,4 +306,27 @@ fn bytes_that_mean_nothing_are_an_error_and_no_panic() {
         }
     }
     assert!(refused > 500, "{refused}");
+}
+
+#[test]
+fn limits_take_little_room_and_come_back_the_same() {
+    let bytes = |limits: &Limits| {
+        let mut bytes = Vec::new();
+        envelope::put(limits, &mut bytes);
+        bytes
+    };
+    assert_eq!(bytes(&Limits::NONE), [0; 6]);
+    for number in [0, 1, u64::MAX - 1, u64::MAX] {
+        let limits = Limits {
+            day: Money(number),
+            month: Money(number),
+            all: Money(number),
+            agents: number,
+            bytes: number,
+            steps: NonZeroU64::new(number).unwrap_or(NonZeroU64::MIN),
+        };
+        assert_eq!(take(&mut bytes(&limits).as_slice()), Some(limits));
+    }
+    let no_steps_at_all = [0, 0, 0, 0, 0, 1];
+    assert_eq!(take::<Limits>(&mut no_steps_at_all.as_slice()), None);
 }

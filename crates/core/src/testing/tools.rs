@@ -40,7 +40,7 @@ fn all_tools(state: &State) -> BTreeMap<BoundaryId, Tools> {
     let mut boundaries: Vec<(BoundaryId, &Boundary)> = state
         .iter()
         .filter_map(|(key, row)| match (key, row) {
-            (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) => Some((*id, boundary)),
+            (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) => Some((*id, &**boundary)),
             _ => None,
         })
         .collect();

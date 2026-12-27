@@ -25,6 +25,7 @@ pub struct Budget {
 
 /// The largest number is no limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "Stored", try_from = "Stored")]
 pub struct Limits {
     pub day: Money,
     pub month: Money,
@@ -33,6 +34,40 @@ pub struct Limits {
     pub bytes: u64,
     /// A second. There is no 0, since an agent that waits for its next step would wait for ever.
     pub steps: NonZeroU64,
+}
+
+/// As they are saved: each is one more than it is, and no limit is 0. Most agents have none, and small
+/// numbers take one byte instead of ten.
+type Stored = [u64; 6];
+
+impl From<Limits> for Stored {
+    fn from(limits: Limits) -> Self {
+        let Limits {
+            day,
+            month,
+            all,
+            agents,
+            bytes,
+            steps,
+        } = limits;
+        [day.0, month.0, all.0, agents, bytes, steps.get()].map(|limit| limit.wrapping_add(1))
+    }
+}
+
+impl TryFrom<Stored> for Limits {
+    type Error = &'static str;
+
+    fn try_from(stored: Stored) -> Result<Self, Self::Error> {
+        let [day, month, all, agents, bytes, steps] = stored.map(|limit| limit.wrapping_sub(1));
+        Ok(Self {
+            day: Money(day),
+            month: Money(month),
+            all: Money(all),
+            agents,
+            bytes,
+            steps: NonZeroU64::new(steps).ok_or("no steps at all")?,
+        })
+    }
 }
 
 impl Limits {

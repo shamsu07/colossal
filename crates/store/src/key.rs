@@ -41,6 +41,16 @@ pub(crate) trait Ordered: Sized {
     fn take(bytes: &mut &[u8]) -> Option<Self>;
 }
 
+impl<T: Ordered> Ordered for Box<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.as_ref().put(out);
+    }
+
+    fn take(bytes: &mut &[u8]) -> Option<Self> {
+        T::take(bytes).map(Self::new)
+    }
+}
+
 macro_rules! numbers {
     ($($number:ty)*) => {
         $(impl Ordered for $number {
