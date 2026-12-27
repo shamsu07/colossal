@@ -51,6 +51,8 @@ mod state;
 mod submission;
 mod work;
 
+pub use colossal_store::Unused;
+
 pub use action::{Action, Answer, Errand, Job, JobId, Ran};
 pub use chore::{Chore, Done};
 pub use error::{Error, Result};

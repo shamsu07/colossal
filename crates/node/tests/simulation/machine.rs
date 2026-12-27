@@ -136,6 +136,9 @@ impl Machine {
     pub(crate) fn set_fitness(&mut self, fitness: Fitness) {
         self.fitness = fitness;
         if let Some(node) = self.node() {
+            if fitness == Fitness::Full {
+                node.shrink_history(u64::MAX);
+            }
             node.set_fitness(fitness);
         }
     }

@@ -26,7 +26,7 @@ pub(crate) type Found<'a> = Box<dyn Iterator<Item = Result<(Key, Row)>> + 'a>;
 
 const ROWS: TableDefinition<Bytes, Bytes> = TableDefinition::new("rows");
 
-/// By partition.
+/// In the order of [`Sums`].
 const SUMS: TableDefinition<u8, u64> = TableDefinition::new("sums");
 
 /// One row: the format of this file, the log's id and the last record.
@@ -42,12 +42,16 @@ pub(crate) struct Position {
 }
 
 /// For each partition the sum of its rows' hashes, by which two copies of the state at the same
-/// record can be compared.
+/// record can be compared, and at last how many bytes all rows have with their keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sums([u64; Partition::COUNT]);
+pub struct Sums([u64; Partition::COUNT + 1]);
 
 impl Sums {
-    pub(crate) const EMPTY: Self = Self([0; Partition::COUNT]);
+    pub(crate) const EMPTY: Self = Self([0; Partition::COUNT + 1]);
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.0[Partition::COUNT]
+    }
 
     pub fn of(&self, partition: Partition) -> u64 {
         self.0[usize::from(partition.number())]
@@ -64,12 +68,18 @@ impl Sums {
     pub(crate) fn add(&mut self, key: &[u8], row: &[u8]) {
         let sum = &mut self.0[usize::from(key[0])];
         *sum = sum.wrapping_add(hash(key, row));
+        self.0[Partition::COUNT] += length(key, row);
     }
 
     fn remove(&mut self, key: &[u8], row: &[u8]) {
         let sum = &mut self.0[usize::from(key[0])];
         *sum = sum.wrapping_sub(hash(key, row));
+        self.0[Partition::COUNT] -= length(key, row);
     }
+}
+
+fn length(key: &[u8], row: &[u8]) -> u64 {
+    (key.len() + row.len()) as u64
 }
 
 fn hash(key: &[u8], row: &[u8]) -> u64 {
@@ -225,11 +235,26 @@ pub(crate) fn rows(transaction: &WriteTransaction) -> Result<Table<'_, Bytes, By
 /// Commits, and returns once that is durable.
 pub(crate) fn finish(transaction: WriteTransaction, position: Position, sums: &Sums) -> Result<()> {
     let mut table = transaction.open_table(SUMS)?;
-    for partition in Partition::all() {
-        table.insert(partition.number(), sums.of(partition))?;
+    for (number, sum) in (0..).zip(sums.0) {
+        table.insert(number, sum)?;
     }
     drop(table);
     let position = (FORMAT, position.log, position.record.0);
     transaction.open_table(POSITION)?.insert((), position)?;
     Ok(transaction.commit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sums_know_how_many_bytes_keys_and_rows_have() {
+        let mut sums = Sums::EMPTY;
+        sums.add(&[1, 2, 3], &[4; 10]);
+        sums.add(&[1, 2], &[]);
+        assert_eq!(sums.bytes(), 15);
+        sums.remove(&[1, 2, 3], &[4; 10]);
+        assert_eq!(sums.bytes(), 2);
+    }
 }

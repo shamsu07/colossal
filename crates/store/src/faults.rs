@@ -182,6 +182,12 @@ impl Disk for SimulatedDisk {
         Ok(self.powered()?.names.contains_key(&name))
     }
 
+    fn taken(&self, name: Name) -> io::Result<u64> {
+        let contents = self.powered()?;
+        let place = contents.names.get(&name).ok_or(io::ErrorKind::NotFound)?;
+        Ok(contents.files[*place].bytes.len() as u64)
+    }
+
     fn rename(&self, from: Name, to: Name) -> io::Result<()> {
         self.change_names(|contents| {
             if let Some(place) = contents.names.remove(&from) {

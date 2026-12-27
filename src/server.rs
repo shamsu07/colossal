@@ -42,6 +42,7 @@ pub use desk::Door;
 pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
+pub use room::Space;
 pub use workers::Workers;
 
 use calls::{Calls, wait_for_the_last_ones};
@@ -83,9 +84,7 @@ pub struct Setup {
     pub memory: Memory,
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
-    /// So many hundredths of the disk stay free for settling, stopping and repair. Nothing new
-    /// begins while most machines have less than that.
-    pub spare: u8,
+    pub space: Space,
     pub workers: Workers,
     pub gateways: Gateways,
     /// None if people and programs only come in through other machines.
@@ -152,7 +151,7 @@ impl Server {
             seal,
             memory,
             log,
-            spare,
+            space,
             workers,
             gateways,
             door,
@@ -165,15 +164,14 @@ impl Server {
                 (members, Some(Links::open(id, machines, &keys)?))
             }
         };
-        let mut seed = [0; 32];
-        getrandom::fill(&mut seed).map_err(io::Error::other)?;
+        let room = Room::new(directory.clone(), space);
         let config = Config {
             id,
             members,
             memory,
             log,
-            history: Some(room::for_history(&directory)?),
-            seed,
+            history: Some(room.for_history()?),
+            seed: random()?,
         };
         let (inbox, post) = Inbox::new()?;
         let lock = wait_for_the_last_ones(&directory)?;
@@ -199,7 +197,7 @@ impl Server {
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
-            room: Room::new(directory, spare),
+            room,
             fitness: Fitness::Fit,
             next_tick: now + TICK,
             next_batch: now,
@@ -277,7 +275,10 @@ impl Server {
                     match done {
                         Done::Node(done) => self.node.did(done),
                         Done::Steps(did) => self.shift.did(did),
-                        Done::Measured(disk) => self.room.measured(disk?, Instant::now()),
+                        Done::Measured(disk) => {
+                            let surplus = self.room.measured(disk?, Instant::now());
+                            self.node.shrink_history(surplus);
+                        }
                     }
                     match hand.duty {
                         Duty::Journal => self.journal.is_back(hand),
@@ -337,7 +338,7 @@ impl Server {
             return;
         }
         self.look_at_health();
-        if let Some(measure) = self.room.measure(now) {
+        if let Some(measure) = self.room.measure(self.node.unused(), now) {
             self.others.give(Chore::Measure(measure));
         }
         self.node.tick();
@@ -446,6 +447,12 @@ impl Server {
         }
         Ok(())
     }
+}
+
+fn random() -> io::Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(bytes)
 }
 
 /// Milliseconds since 1970, by this machine's clock.

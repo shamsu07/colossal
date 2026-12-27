@@ -14,6 +14,8 @@ use crate::work::News;
 
 /// A checkpoint is taken after so many ticks, a minute, if anything was applied.
 pub(crate) const CHECKPOINT: u64 = 600;
+/// The same while the disk is full, since what was deleted leaves room only after a checkpoint.
+pub(crate) const CHECKPOINT_IF_FULL: u64 = 50;
 
 pub(crate) struct State {
     pub(crate) store: Store,
@@ -21,8 +23,10 @@ pub(crate) struct State {
     waiting: VecDeque<eraftpb::Entry>,
     /// The last entry of the log that is applied, which may be one without a record.
     applied: u64,
-    /// None while a checkpoint is being written.
+    /// None while it is being written to.
     archive: Option<Archive>,
+    /// How many bytes of the archive are to go, if any.
+    surplus: Option<u64>,
     /// How much of the log is kept until a checkpoint, in bytes.
     log_bytes: usize,
     /// The tick of the last checkpoint.
@@ -45,6 +49,7 @@ impl State {
             applied: store.applied().0,
             store,
             archive: Some(archive),
+            surplus: None,
             log_bytes,
             checkpoint_at: 0,
             #[cfg(feature = "faults")]
@@ -105,15 +110,30 @@ impl State {
         }))
     }
 
-    /// Begins a checkpoint if it is time for one and none is under way.
+    pub(crate) fn shrink_archive(&mut self, bytes: u64) {
+        self.surplus = (bytes > 0).then_some(bytes);
+    }
+
+    /// Begins to delete the oldest of the archive, if it is too large.
+    pub(crate) fn begin_shrinking(&mut self) -> Option<Kind> {
+        let surplus = self.surplus.take_if(|_| self.archive.is_some())?;
+        Some(Kind::Shrink(self.archive.take()?, surplus))
+    }
+
+    pub(crate) fn shrunk(&mut self, archive: Archive) {
+        self.archive = Some(archive);
+    }
+
+    /// Begins a checkpoint if none is under way, and it is time for one: so many ticks after the
+    /// last, or before that.
     pub(crate) fn begin_checkpoint(
         &mut self,
         replica: &mut Replica,
-        tick: u64,
+        (tick, pause): (u64, u64),
     ) -> Result<Option<Kind>> {
         let is_due = self.store.room() == Room::Low
             || replica.wants_snapshot(self.log_bytes)
-            || tick >= self.checkpoint_at + CHECKPOINT;
+            || tick >= self.checkpoint_at + pause;
         // A log that starts after a copy no longer has what this state would cover.
         if !is_due || self.archive.is_none() || replica.restoring() {
             return Ok(None);

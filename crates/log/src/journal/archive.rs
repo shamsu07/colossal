@@ -6,7 +6,7 @@
 //! tail its last append didn't finish, whose entries the log still holds.
 //!
 //! An archive with a bound deletes whole segments, oldest first, as it starts a new one. Kafka's
-//! `retention.bytes` works alike.
+//! `retention.bytes` works alike. More go when the disk has no room for them.
 //!
 //! Replay reads from entry 1, and a backup from the first entry kept. A gap ends replay at the last
 //! known entry and prevents publication of a backup.
@@ -76,7 +76,9 @@ impl Archive {
                 let file = File::create(&path)?;
                 sync_dir(&path)?;
                 if let Some(bound) = self.bound {
-                    delete_oldest(&self.dir, bound)?;
+                    // The newest one is empty, and has to have room to fill up.
+                    let bytes = length(&self.dir)? + SEGMENT;
+                    delete_oldest(&self.dir, bytes.saturating_sub(bound))?;
                 }
                 segment.insert((file, 0))
             }
@@ -87,29 +89,40 @@ impl Archive {
         Ok(())
     }
 
+    /// Makes so many bytes of the disk free, if the segments but for the newest have as many.
+    pub fn shrink(&mut self, bytes: u64) -> Result<()> {
+        delete_oldest(&self.dir, bytes)
+    }
+
     #[cfg(test)]
     pub(super) fn fill_segment(&mut self) {
         self.segment.as_mut().expect("a segment is open").1 = SEGMENT;
     }
 }
 
-/// Deletes the oldest segments until the rest leave room within `bound` for the newest to fill up.
-/// Each deletion is durable before the next, so that a crash in between leaves no hole.
-fn delete_oldest(dir: &Path, bound: u64) -> Result<()> {
+/// Deletes the oldest segments until so many bytes are gone, or only the newest is left. Each
+/// deletion is durable before the next, so that a crash in between leaves no hole.
+fn delete_oldest(dir: &Path, bytes: u64) -> Result<()> {
     let mut older = segments(dir)?;
     older.pop_last();
-    let mut total = SEGMENT;
-    for path in older.values() {
-        total += path.metadata()?.len();
-    }
-    while total > bound
+    let mut gone = 0;
+    while gone < bytes
         && let Some((_, path)) = older.pop_first()
     {
-        total -= path.metadata()?.len();
+        gone += path.metadata()?.len();
         fs::remove_file(&path)?;
         sync_dir(&path)?;
     }
     Ok(())
+}
+
+/// How many bytes all segments have.
+fn length(dir: &Path) -> Result<u64> {
+    let mut length = 0;
+    for path in segments(dir)?.values() {
+        length += path.metadata()?.len();
+    }
+    Ok(length)
 }
 
 pub fn directory(path: &Path) -> Result<bool> {
@@ -297,6 +310,27 @@ mod tests {
         drop(journal);
         assert_eq!(first_kept(&path).unwrap(), 3);
         assert_eq!(indexes(&path), (vec![], Some(1)), "replay needs entry 1");
+    }
+
+    #[test]
+    fn the_oldest_segments_go_when_the_disk_needs_their_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut journal = open(&path);
+        journal.write(0, vec![entries(1..=6, 1)]).unwrap();
+        let mut archive = journal.archive(0);
+        archive_apart(&mut journal, &mut archive, 1..=4);
+        let first = archive.dir.join(format!("{:020}", 1));
+        let one = first.metadata().unwrap().len();
+        archive.shrink(0).unwrap();
+        assert_eq!(starts(&archive), [1, 2, 3, 4]);
+        archive.shrink(one + 1).unwrap();
+        assert_eq!(starts(&archive), [3, 4], "half of one is not enough");
+        archive.shrink(u64::MAX).unwrap();
+        assert_eq!(starts(&archive), [4], "a backup needs the newest");
+        archive_apart(&mut journal, &mut archive, 5..=5);
+        drop(journal);
+        assert_eq!(first_kept(&path).unwrap(), 4);
     }
 
     #[test]
