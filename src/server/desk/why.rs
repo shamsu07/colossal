@@ -111,7 +111,7 @@ fn refusal(event: &Event) -> Option<view::Refused> {
         | Outcome::Received(_) => return None,
     };
     Some(view::Refused {
-        tag: tag.0.clone(),
+        tag: agents::written(tag),
         reason,
     })
 }

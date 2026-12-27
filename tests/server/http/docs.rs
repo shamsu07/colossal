@@ -5,19 +5,26 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::client::Client;
-use crate::live::delta;
-use crate::town::Town;
+use super::script;
+use super::town::Town;
+use crate::Test;
+use crate::client::{Client, wait_until};
+use crate::machines::Machines;
 
-const DOCS: &str = include_str!("../../../../docs/http.md");
+pub(crate) const TESTS: &[Test] = tests![the_examples_in_the_documentation_are_true,];
+
+const DOCS: &str = include_str!("../../../docs/http.md");
 
 /// The fields whose values are others each time.
 const LEARNED: [&str; 11] = [
     "bytes", "call", "goes", "id", "key", "person", "question", "record", "since", "until",
     "version",
 ];
+
+/// Where the tool of the document is.
+const BOOKINGS: &str = "https://bookings.example/v1/";
 
 struct Example {
     method: String,
@@ -34,29 +41,56 @@ struct Reader {
     learned: HashMap<String, String>,
 }
 
-#[test]
 fn the_examples_in_the_documentation_are_true() {
-    let town = Town::new();
-    let tool = |name: &str, tool| {
-        let tool = colossal_door::view::Tool::from(tool);
-        let tool = serde_json::to_string(&tool).unwrap();
-        town.client()
-            .put(&format!("/v1/tools/{name}"), &tool)
-            .expect(200);
-    };
-    tool(
-        "claude",
-        crate::script::tool(crate::script::MODEL, colossal_core::Sending::Repeat),
-    );
+    let mut town = Town::on(Machines::start(3));
+    let cluster = lose_a_machine(&mut town);
+    town.put_tool("claude", &town.providers.model(), "repeat");
     let mut reader = Reader::default();
     let mut wrong = Vec::new();
-    for example in DOCS.split("```http\n").skip(1) {
-        let example = Example::read(example.split("\n```").next().unwrap());
+    let docs = DOCS.replace(BOOKINGS, &town.providers.bookings());
+    for example in docs.split("```http\n").skip(1) {
+        let mut example = Example::read(example.split("\n```").next().unwrap());
+        if example.path == "/v1/cluster" {
+            example.answer = cluster.to_string();
+        }
         if let Err(error) = reader.play(&town, &example) {
             wrong.push(format!("{} {}: {error}", example.method, example.path));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Goes to the machine that leads, and ends one of the others. Returns what the document would have to
+/// say of them.
+fn lose_a_machine(town: &mut Town) -> Value {
+    let example = DOCS.split("GET /v1/cluster\n\n200\n").nth(1).unwrap();
+    let example: Value = serde_json::from_str(example.split("\n```").next().unwrap()).unwrap();
+    let cluster = town.client().get("/v1/cluster").expect(200);
+    let machines = cluster["machines"].as_array().unwrap();
+    let leads = machines
+        .iter()
+        .position(|machine| machine["role"] == "leads");
+    let leads = leads.unwrap();
+    let away = (leads + 1) % 3;
+    let id = |index: usize| u16::try_from(index + 1).unwrap();
+    town.address = town.machines.door(id(leads));
+    town.machines.kill(id(away));
+    let mut client = town.client();
+    let role = |cluster: &Value, index: usize| cluster["machines"][index]["role"].clone();
+    wait_until(|| role(&client.get("/v1/cluster").expect(200), away) == "away");
+    let mut right = Vec::new();
+    for (index, machine) in machines.iter().enumerate() {
+        // In the document the first leads and the last is away.
+        let like = [leads, 3 - leads - away, away]
+            .iter()
+            .position(|it| *it == index);
+        let mut like = example["machines"][like.unwrap()].clone();
+        for name in ["machine", "address"] {
+            like[name] = machine[name].clone();
+        }
+        right.push(like);
+    }
+    json!({ "machines": right })
 }
 
 impl Example {
@@ -81,8 +115,17 @@ impl Example {
 impl Reader {
     fn play(&mut self, town: &Town, example: &Example) -> Result<(), String> {
         let mut client = town.client();
-        let (path, body) = (self.fill(&example.path), self.fill(&example.body));
+        let (path, mut body) = (self.fill(&example.path), self.fill(&example.body));
+        if body.starts_with("agent(") {
+            // The engine that is made up runs no JavaScript. As a rule it never applies, and only makes
+            // this program another than the one before.
+            body = format!("{}{body}\t\t\n", script::program(&town.providers));
+        }
         let headers: Vec<&str> = example.headers.iter().map(|header| &**header).collect();
+        if path == "/v1/stuck" {
+            // The document doesn't say how long an agent takes to get there.
+            wait_until(|| client.get(&path).expect(200)["items"] != json!([]));
+        }
         client.send(&example.method, &path, &headers, &body);
         if example.answer.starts_with("event: ") {
             client.head();
@@ -97,25 +140,24 @@ impl Reader {
         self.compare("", &right, &found)
             .map_err(|wrong| format!("{wrong} in {found:#}"))?;
         if body.contains("Book the usual table.") {
-            town.world.lose(town.world.next_call());
+            drop(town.providers.next_call());
         }
         Ok(())
     }
 
     /// The model says what the events in the document have.
     fn watch(&mut self, town: &Town, client: &mut Client, events: &str) -> Result<(), String> {
-        let (mut attempt, mut at) = (None, 0);
+        let mut call = None;
         for event in events.split("\n\n") {
             let (name, data) = event.split_once('\n').unwrap();
             let right: Value = serde_json::from_str(data.trim_start_matches("data: ")).unwrap();
             if let Some(text) = right["text"].as_str() {
-                let attempt = *attempt.get_or_insert_with(|| town.world.next_call());
-                let piece = delta(text);
-                let length = piece.len() as u64;
-                town.post.piece(attempt, at, piece);
-                at += length;
-            } else if let Some(reply) = right["reply"].as_str() {
-                town.world.answer(attempt.unwrap(), reply);
+                let next = || town.providers.next_call();
+                call.get_or_insert_with(next).say(text);
+            } else if let Some(reply) = right["reply"].as_str()
+                && let Some(call) = call.take()
+            {
+                call.answer(reply);
             }
             let (found_name, found) = client.event().ok_or("the stream ended")?;
             if name != format!("event: {found_name}") {

@@ -1,17 +1,29 @@
 //! Servers as programs of their own, on real disks and sockets, which die at any moment.
 //!
 //! This program runs the tests whose names contain its argument, or all. It also plays the machines
-//! that they start, and the workers and gateways of those.
+//! that they start, and the workers, gateways and doors of those.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
-use std::{env, thread};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::{env, panic, thread};
+
+/// Tests that need nothing, by the names of their functions.
+macro_rules! tests {
+    ($($test:ident),* $(,)?) => {
+        &[$((stringify!($test), $crate::Needs::Nothing, $test as fn())),*]
+    };
+}
 
 mod agents;
 mod agreement;
 mod calls;
+#[path = "../../crates/door/tests/door/client.rs"]
+mod client;
 mod faults;
+mod http;
 #[path = "../../src/server/testing.rs"]
 mod keys;
 mod load;
@@ -35,7 +47,15 @@ enum Needs {
     Quiet,
 }
 
+/// How many tests run at once. More of them would take each other's processors, and some are about
+/// time.
+const AT_ONCE: usize = 12;
+
 fn main() -> ExitCode {
+    if is_door() {
+        let _ = colossal_door::serve();
+        return ExitCode::SUCCESS;
+    }
     let mut arguments = env::args().skip(1);
     let first = arguments.next();
     match first.as_deref() {
@@ -54,26 +74,39 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Runs tests beside each other, since they wait most of the time.
+/// A door gets no arguments, but a socket in the place of its output.
+fn is_door() -> bool {
+    let address = rustix::net::getsockname(rustix::stdio::stdout());
+    address.is_ok_and(|address| SocketAddr::try_from(address).is_ok())
+}
+
+/// Runs some tests beside each other, since they wait most of the time.
 fn run(name: Option<&str>) -> ExitCode {
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
     let tests = tests.chain(calls::TESTS).chain(secrets::TESTS);
     let tests = tests.chain(load::TESTS);
+    let tests = tests.chain(http::TESTS.into_iter().flatten());
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
     let (now, later): (Vec<&Test>, Vec<_>) =
         tests.partition(|(_, needs, _)| *needs == Needs::Nothing || name.is_some());
     for (test, ..) in &later {
         println!("test {test} ... ignored, runs only by name");
     }
-    let running = now.iter().map(|(test, _, run)| (test, thread::spawn(run)));
-    let running: Vec<_> = running.collect();
-    let mut is_well = !running.is_empty();
-    for (test, thread) in running {
-        let is_good = thread.join().is_ok();
-        println!("test {test} ... {}", if is_good { "ok" } else { "FAILED" });
-        is_well &= is_good;
-    }
-    if is_well {
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let work = || {
+        while let Some((test, _, run)) = now.get(next.fetch_add(1, Relaxed)) {
+            let is_good = panic::catch_unwind(run).is_ok();
+            println!("test {test} ... {}", if is_good { "ok" } else { "FAILED" });
+            failed.fetch_add(usize::from(!is_good), Relaxed);
+        }
+    };
+    thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(work);
+        }
+    });
+    if !now.is_empty() && failed.into_inner() == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -7,6 +7,7 @@ use colossal_core::{
 };
 use colossal_door::view::{self, AgentState, CallStage, Detail, On, TurnState};
 use colossal_door::{CallId, Code, Path, Problem};
+use colossal_worker::Tag;
 
 use super::pages::{BYTES, after, page};
 use super::visitor::{Named, Result, path_to, read};
@@ -16,7 +17,7 @@ const WAITS: usize = 100;
 /// How much of a longer text is shown where it stands among others.
 const TEXT: usize = 1_000;
 /// The last turns that are looked for.
-pub(crate) const TURNS: u64 = 20;
+const TURNS: usize = 20;
 
 /// As it stands now, by the name of what is around it.
 pub(crate) fn agent(rows: &dyn Rows, head: &Agent, place: &Path, now: Time) -> Result<view::Agent> {
@@ -134,7 +135,7 @@ pub(crate) fn detail(rows: &dyn Rows, id: AgentRef, place: &Path, now: Time) -> 
     let mut waits = Vec::new();
     for row in rows.scan(&keys.start..&keys.end).take(WAITS) {
         if let (Key::Agent(_, Part::Wait(effect)), Row::Wait(open)) = row? {
-            waits.push(wait(rows, id, effect, open)?);
+            waits.push(wait(rows, id, effect, &open)?);
         }
     }
     let agent = agent(rows, &head, place, now)?;
@@ -148,7 +149,7 @@ pub(crate) const FIRST_EFFECT: EffectId = EffectId {
     place: 0,
 };
 
-fn wait(rows: &dyn Rows, agent: AgentRef, effect: EffectId, open: Wait) -> Result<view::Wait> {
+fn wait(rows: &dyn Rows, agent: AgentRef, effect: EffectId, open: &Wait) -> Result<view::Wait> {
     let on = match open.on {
         WaitOn::Message => On::Message,
         WaitOn::Timer => On::Timer,
@@ -175,10 +176,22 @@ fn wait(rows: &dyn Rows, agent: AgentRef, effect: EffectId, open: Wait) -> Resul
         }
     };
     Ok(view::Wait {
-        tag: open.tag.0,
+        tag: written(&open.tag),
         until: open.deadline.0,
         on,
     })
+}
+
+/// The tag that the program gave, without what it waits for.
+pub(crate) fn written(tag: &Name) -> String {
+    match colossal_worker::Wait::of(tag)
+        .as_ref()
+        .map(colossal_worker::Wait::tag)
+    {
+        Some(Tag::Name(name)) => name.clone(),
+        Some(Tag::Number(number)) => number.to_string(),
+        None => tag.0.clone(),
+    }
 }
 
 /// The name under which people answer a question or settle an attempt.
@@ -189,7 +202,7 @@ pub(crate) fn name_of(agent: AgentRef, effect: EffectId, number: u32) -> String 
 
 pub(crate) fn question(rows: &dyn Rows, agent: AgentRef, effect: EffectId) -> Result<String> {
     let text: Vec<u8> = read(rows, &Key::Agent(agent, Part::Question(effect)))?;
-    Ok(view::text(&text))
+    Ok(view::said(&text))
 }
 
 fn cut(text: &str) -> String {
@@ -206,9 +219,7 @@ pub(crate) fn turns(rows: &dyn Rows, agent: AgentRef) -> Result<view::Page<view:
     let head: Agent = read(rows, &Key::Agent(agent, Part::Head))?;
     let mut items = Vec::new();
     let mut bytes = 0;
-    let numbers = (1..=head.turn.0)
-        .rev()
-        .take(usize::try_from(TURNS).unwrap());
+    let numbers = (1..=head.turn.0).rev().take(TURNS);
     for number in numbers {
         let turn = TurnNumber(number);
         let kept = |part| rows.get(&Key::Agent(agent, part));
@@ -223,7 +234,7 @@ pub(crate) fn turns(rows: &dyn Rows, agent: AgentRef) -> Result<view::Page<view:
                 Some(_) | None => match kept(Part::Reply(turn))? {
                     Some(Row::Bytes(reply)) if bytes < BYTES => {
                         bytes += reply.len() as u64;
-                        let reply = view::text(&reply);
+                        let reply = view::said(&reply);
                         Some(TurnState::Done { reply })
                     }
                     Some(_) | None => None,
@@ -244,7 +255,7 @@ pub(crate) fn last_failed(
     agent: AgentRef,
     last: TurnNumber,
 ) -> Result<Option<view::Turn>> {
-    for number in (1..=last.0).rev().take(usize::try_from(TURNS).unwrap()) {
+    for number in (1..=last.0).rev().take(TURNS) {
         let key = Key::Agent(agent, Part::Failure(TurnNumber(number)));
         if let Some(Row::Failure(Failure { reason, .. })) = rows.get(&key)? {
             let state = TurnState::Failed(reason.into());
@@ -305,7 +316,7 @@ pub(crate) fn one_value(rows: &dyn Rows, agent: AgentRef, name: Name) -> Result<
         .ok_or_else(|| Problem::new(Code::NoValue, format!("the agent has no value {}", name.0)))?;
     Ok(view::Value {
         name: name.0,
-        value: view::text(&value),
+        value: view::said(&value),
     })
 }
 
@@ -332,7 +343,7 @@ pub(crate) fn items(
         }
         for item in colossal_core::items(rows, agent, list, place..place + 1, SAVED)? {
             bytes += item.len() as u64;
-            items.push(view::text(&item));
+            items.push(view::said(&item));
         }
     }
     let length = span.len();

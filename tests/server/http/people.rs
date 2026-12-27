@@ -2,8 +2,20 @@
 
 use serde_json::{Value, json};
 
+use super::town::Town;
+use crate::Test;
+use crate::agents::COUNTS;
 use crate::client::Client;
-use crate::town::Town;
+
+pub(crate) const TESTS: &[Test] = tests![
+    everything_takes_its_own_right_and_no_other,
+    every_bad_key_hears_the_same,
+    nobody_reaches_out_of_their_own_boundary,
+    a_private_inside_looks_the_same_whatever_is_there,
+    a_private_boundary_can_be_shown_and_hidden_again,
+    whoever_drew_their_own_secret_is_the_only_one_who_has_the_key,
+    a_new_key_is_shown_once,
+];
 
 pub(crate) const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];
 
@@ -65,7 +77,12 @@ const NEEDS: [(&str, &str, &str, &str); 41] = [
     ("rule", "PUT", "/v1/agents/anna/limits", "{}"),
     ("rule", "PUT", "/v1/boundary/limits?in=support", "{}"),
     ("rule", "DELETE", "/v1/tools/nothing", ""),
-    ("rule", "PUT", "/v1/tool-keys/crm", r#"{"key": "x"}"#),
+    (
+        "rule",
+        "PUT",
+        "/v1/tool-keys/crm",
+        r#"{"key": "a-key-of-a-provider"}"#,
+    ),
     (
         "rule",
         "POST",
@@ -144,7 +161,6 @@ pub(crate) fn entrust(town: &Town, place: &str) -> Vec<Client> {
         .collect()
 }
 
-#[test]
 fn everything_takes_its_own_right_and_no_other() {
     let town = town();
     let mut nobody = Client::new(town.address, "");
@@ -164,7 +180,6 @@ fn everything_takes_its_own_right_and_no_other() {
     }
 }
 
-#[test]
 fn every_bad_key_hears_the_same() {
     let town = town();
     let gone = town.person("", "gone", &RIGHTS);
@@ -197,7 +212,6 @@ fn every_bad_key_hears_the_same() {
     assert_eq!(heard.len(), 1, "{heard:?}");
 }
 
-#[test]
 fn nobody_reaches_out_of_their_own_boundary() {
     let town = town();
     let key = town.person("support", "eve", &RIGHTS);
@@ -210,13 +224,10 @@ fn nobody_reaches_out_of_their_own_boundary() {
     assert_eq!(eve.get("/metrics").status, 403);
 }
 
-#[test]
 fn a_private_inside_looks_the_same_whatever_is_there() {
     let town = town();
     let mut inside = entrust(&town, "support").remove(0);
-    inside
-        .put("/v1/programs/assistant", "let it run")
-        .expect(200);
+    inside.put("/v1/programs/assistant", COUNTS).expect(200);
     let hello = r#"{"text": "hello", "program": "assistant"}"#;
     inside
         .post("/v1/agents/hidden/messages?wait=30", hello)
@@ -257,7 +268,6 @@ fn a_private_inside_looks_the_same_whatever_is_there() {
     }
 }
 
-#[test]
 fn a_private_boundary_can_be_shown_and_hidden_again() {
     let town = town();
     let mut inside = entrust(&town, "support");
@@ -268,10 +278,12 @@ fn a_private_boundary_can_be_shown_and_hidden_again() {
         above.post("/v1/boundary/look?in=support", "").code(),
         "wrong_state"
     );
-    let key = r#"{"key": "x"}"#;
+    let key = r#"{"key": "a-key-of-a-provider"}"#;
     let put_key =
         |client: &mut Client, place: &str| client.put(&format!("/v1/tool-keys/crm{place}"), key);
     assert_eq!(put_key(&mut above, "?in=support").code(), "private");
+    let allow = "/v1/boundary/own-tools/allow?in=support";
+    above.post(allow, "").expect(200);
     put_key(&mut inside[0], "").expect(200);
     inside[0].post("/v1/boundary/show", "").expect(200);
     // To be shown something is no right to change it.
@@ -286,7 +298,6 @@ fn a_private_boundary_can_be_shown_and_hidden_again() {
     above.post("/v1/boundary/pause?in=support", "").expect(200);
 }
 
-#[test]
 fn whoever_drew_their_own_secret_is_the_only_one_who_has_the_key() {
     let town = town();
     let secret = "3".repeat(64);
@@ -302,7 +313,6 @@ fn whoever_drew_their_own_secret_is_the_only_one_who_has_the_key() {
     Client::new(town.address, start).get("/v1/me").expect(401);
 }
 
-#[test]
 fn a_new_key_is_shown_once() {
     let town = town();
     let mut client = town.client();

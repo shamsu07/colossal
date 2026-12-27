@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use colossal_core::{AgentRef, Attempt, Caller, EffectId, Name, RequestId};
-use colossal_door::{Json, Live, RequestName, Signature, Speech};
+use colossal_core::{AgentRef, CallName, Caller, EffectId, Name, RequestId};
+use colossal_door::{Held, Json, Live, RequestName, Signature, Speech};
 
 /// The kernel says when a request is settled, but not of those that were settled while this machine
 /// was behind. So each is looked at now and then, and whether its caller may still know.
@@ -39,11 +39,11 @@ pub(crate) enum Subject {
 }
 
 /// A part of the body of a good answer, as a gateway got it.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Piece {
-    pub(crate) attempt: Attempt,
-    pub(crate) at: u64,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) piece: colossal_gateway::Piece,
+    /// The room that it takes until it is told or dropped.
+    pub(crate) _held: Held,
 }
 
 /// Who hears a call, and how to read it.
@@ -185,7 +185,7 @@ impl Followers {
 
     /// Whom to tell of a piece. Gives those to look for an audience among, if nobody did yet.
     pub(crate) fn hear(&mut self, piece: Piece) -> Heard {
-        let call = piece.attempt.call;
+        let call = piece.piece.attempt.call;
         let Some(agent) = self.by_agent.get_mut(&call.agent) else {
             return Heard::Nothing;
         };
@@ -209,14 +209,21 @@ impl Followers {
         }
     }
 
-    /// Gives what to tell them of the pieces that came meanwhile.
+    /// Gives what to tell them of the pieces that came meanwhile. If nobody could say who hears the
+    /// call, those are lost, and the next one asks again.
     pub(crate) fn found(
         &mut self,
-        call: colossal_core::CallName,
-        audience: Audience,
+        call: CallName,
+        audience: Option<Audience>,
     ) -> Vec<(AskId, Live)> {
-        let known = self.by_agent.get_mut(&call.agent);
-        let Some(known) = known.and_then(|agent| agent.calls.get_mut(&call.effect)) else {
+        let Some(agent) = self.by_agent.get_mut(&call.agent) else {
+            return Vec::new();
+        };
+        let Some(audience) = audience else {
+            agent.calls.remove(&call.effect);
+            return Vec::new();
+        };
+        let Some(known) = agent.calls.get_mut(&call.effect) else {
             return Vec::new();
         };
         let told = match known {
@@ -239,7 +246,7 @@ pub(crate) enum Heard {
 }
 
 fn tell(audience: &Audience, piece: Piece) -> Vec<(AskId, Live)> {
-    let Piece { attempt, at, bytes } = piece;
+    let colossal_gateway::Piece { attempt, at, bytes } = piece.piece;
     let live = Live::Piece {
         attempt,
         tool: audience.tool.clone(),

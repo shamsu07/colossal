@@ -2,12 +2,15 @@
 //! the test tells it, and ends with it.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::{fs, io, process, thread};
 
-use colossal::server::{Cluster, Engine, Gateways, Handle, Probe, Server, Setup, Workers};
+use colossal::server::{
+    Cluster, Door, Engine, Gateways, Handle, Identity, Probe, Server, Setup, Workers,
+};
 use colossal_core::{
     Agent, AgentRef, BoundaryId, CodeVersion, Key, Money, Name, Part, RecordNumber, Rows,
     StepNumber, find_agent, find_boundary, items, program_text,
@@ -36,6 +39,21 @@ pub(crate) fn data(root: &Path, machine: u16) -> PathBuf {
 /// The file with a line for each machine's address.
 pub(crate) fn addresses(root: &Path) -> PathBuf {
     root.join("machines")
+}
+
+/// The file with a line for the address of each machine's door.
+pub(crate) fn doors(root: &Path) -> PathBuf {
+    root.join("doors")
+}
+
+/// The directory with what doors show to prove whose they are, if they do.
+pub(crate) fn identity(root: &Path) -> PathBuf {
+    root.join("identity")
+}
+
+/// This program, for playing doors.
+pub(crate) fn door(root: &Path) -> PathBuf {
+    root.join("door")
 }
 
 /// The file with the cluster's key.
@@ -75,12 +93,23 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = String>) {
     server.run().unwrap();
 }
 
+/// The addresses in a file, one for each machine.
+fn read_addresses(file: &Path) -> BTreeMap<NodeId, SocketAddr> {
+    let lines = fs::read_to_string(file).unwrap();
+    let addresses = lines.lines().map(|line| line.parse().unwrap());
+    (1..).map(NodeId).zip(addresses).collect()
+}
+
+fn read_identity(root: &Path, machine: u16) -> Option<Identity> {
+    let read = |name: &str| fs::read_to_string(keys::keys_of(&identity(root), machine).join(name));
+    Some(Identity {
+        certificates: read(&format!("node-{machine}.pem")).ok()?,
+        key: read("key.pem").ok()?,
+    })
+}
+
 fn setup(root: &Path, machine: u16) -> Setup {
-    let lines = fs::read_to_string(addresses(root)).unwrap();
-    let machines: BTreeMap<_, _> = (1..)
-        .map(NodeId)
-        .zip(lines.lines().map(|line| line.parse().unwrap()))
-        .collect();
+    let machines = read_addresses(&addresses(root));
     let cluster = if machines.len() == 1 {
         Cluster::Alone
     } else {
@@ -115,6 +144,11 @@ fn setup(root: &Path, machine: u16) -> Setup {
             network: Network::Private,
             answers: 64 << 20,
         },
+        door: Some(Door {
+            program: door(root),
+            address: read_addresses(&doors(root))[&NodeId(machine)],
+            identity: read_identity(root, machine),
+        }),
     }
 }
 

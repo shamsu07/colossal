@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{process, thread};
+use std::{env, process, thread};
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
@@ -31,7 +32,7 @@ pub(crate) struct Machines {
     /// For the threads that listen to the machines.
     sender: Sender<(u16, Report)>,
     questions: u64,
-    _ports: Ports,
+    ports: Ports,
 }
 
 /// What a machine starts.
@@ -39,6 +40,7 @@ pub(crate) struct Machines {
 pub(crate) enum Child {
     Worker,
     Gateway,
+    Door,
 }
 
 impl Child {
@@ -47,6 +49,8 @@ impl Child {
         match self {
             Self::Worker => " [0-9]+$",
             Self::Gateway => "--answers=",
+            // It has none.
+            Self::Door => "^[^ ]+$",
         }
     }
 }
@@ -57,6 +61,10 @@ struct Running {
     is_frozen: bool,
 }
 
+/// Whoever opens a socket or starts a machine has this. On a Mac a program that starts at that moment
+/// would get the socket too, and keep its port.
+static STARTS: Mutex<()> = Mutex::new(());
+
 /// Ports that no other test takes as long as this is there, even while the machines are down.
 struct Ports {
     first: u16,
@@ -64,8 +72,10 @@ struct Ports {
 }
 
 impl Ports {
-    /// The most machines of a test.
+    /// Those of the machines, and as many of their doors.
     const COUNT: u16 = 10;
+    /// The most machines of a test.
+    const MACHINES: u16 = Self::COUNT / 2;
 
     /// They are below those that a system gives to connections, or one of them could take a port
     /// while its machine is down.
@@ -75,6 +85,7 @@ impl Ports {
         for first in (20_000..32_000).step_by(usize::from(Self::COUNT)) {
             let lock = File::create(locks.join(first.to_string())).unwrap();
             let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
+            let _starts = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
             // Something that is no test may listen there too.
             if lock.try_lock().is_ok() && (first..first + Self::COUNT).all(is_free) {
                 return Self { first, _lock: lock };
@@ -83,12 +94,17 @@ impl Ports {
         panic!("no ports are left");
     }
 
-    /// The addresses of so many machines, one to a line.
-    fn addresses(&self, count: u16) -> String {
-        assert!(count <= Self::COUNT);
-        let ports = self.first..self.first + count;
+    /// So many addresses from this one on, one to a line.
+    fn addresses(first: u16, count: u16) -> String {
+        assert!(count <= Self::MACHINES);
+        let ports = first..first + count;
         let lines: Vec<_> = ports.map(|port| format!("127.0.0.1:{port}")).collect();
         lines.join("\n")
+    }
+
+    /// That of the first machine's door.
+    fn first_door(&self) -> u16 {
+        self.first + Self::MACHINES
     }
 }
 
@@ -107,7 +123,11 @@ impl Machines {
         }
         let ports = Ports::new();
         fs::write(machine::seal(root.path()), [7; 32]).unwrap();
-        fs::write(machine::addresses(root.path()), ports.addresses(count)).unwrap();
+        let addresses = Ports::addresses(ports.first, count);
+        fs::write(machine::addresses(root.path()), addresses).unwrap();
+        let doors = Ports::addresses(ports.first_door(), count);
+        fs::write(machine::doors(root.path()), doors).unwrap();
+        symlink(env::current_exe().unwrap(), machine::door(root.path())).unwrap();
         let (sender, reports) = channel();
         let mut machines = Self {
             root,
@@ -116,7 +136,7 @@ impl Machines {
             reports,
             sender,
             questions: 0,
-            _ports: ports,
+            ports,
         };
         machines.allow_workers();
         machines.allow_gateways();
@@ -129,12 +149,27 @@ impl Machines {
 
     /// From now on machines find the program of a gateway.
     pub(crate) fn allow_gateways(&self) {
-        let program = std::env::current_exe().unwrap();
+        let program = env::current_exe().unwrap();
         symlink(program, machine::gateway(self.root.path())).unwrap();
     }
 
     pub(crate) fn forbid_gateways(&self) {
         fs::remove_file(machine::gateway(self.root.path())).unwrap();
+    }
+
+    /// Where people and programs find this machine.
+    pub(crate) fn door(&self, id: u16) -> SocketAddr {
+        let port = self.ports.first_door() + id - 1;
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    /// From its next start on this machine's door shows a certificate for `node-1.colossal`, or its own
+    /// number. Returns that of whoever signed it.
+    pub(crate) fn certify_doors(&self) -> PathBuf {
+        let identity = machine::identity(self.root.path());
+        fs::create_dir(&identity).unwrap();
+        keys::certify(&identity, self.count);
+        keys::keys_of(&identity, 1).join("ca.pem")
     }
 
     /// The directory of a machine.
@@ -144,7 +179,7 @@ impl Machines {
 
     /// From now on machines find the program of a worker.
     pub(crate) fn allow_workers(&self) {
-        let program = std::env::current_exe().unwrap();
+        let program = env::current_exe().unwrap();
         symlink(program, machine::worker(self.root.path())).unwrap();
     }
 
@@ -163,7 +198,7 @@ impl Machines {
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut command = Command::new(env::current_exe().unwrap());
         let command = command
             .arg(machine::ROLE)
             .arg(root)
@@ -178,7 +213,10 @@ impl Machines {
                     .open(self.log(id))
                     .unwrap(),
             );
-        let mut process = command.spawn().unwrap();
+        let mut process = {
+            let _starts = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+            command.spawn().unwrap()
+        };
 
         let start = Instant::now();
         let orders = loop {
@@ -218,8 +256,8 @@ impl Machines {
         let _ = kill_process_group(Pid::from_child(&running.process), Signal::KILL);
     }
 
-    /// Ends one of a machine's workers or gateways, if it has any.
-    pub(crate) fn kill_child(&mut self, id: u16, child: Child) -> bool {
+    /// Ends a child of this machine, if it has any.
+    pub(crate) fn kill_child(&self, id: u16, child: Child) -> bool {
         // It may have ended by itself meanwhile.
         let end = |child| kill_process(child, Signal::KILL).is_ok();
         self.child(id, child).is_some_and(end)
@@ -229,7 +267,7 @@ impl Machines {
         self.child(id, child).is_some()
     }
 
-    fn child(&self, id: u16, child: Child) -> Option<Pid> {
+    pub(crate) fn child(&self, id: u16, child: Child) -> Option<Pid> {
         let machine = self.running[&id].process.id().to_string();
         let mut children = Command::new("pgrep");
         let children = children.args(["-P", &machine, "-f", "--", child.pattern()]);

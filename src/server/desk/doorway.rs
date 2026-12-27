@@ -39,6 +39,8 @@ pub(crate) struct Doorway {
     bytes: usize,
     started: Instant,
     pause: Duration,
+    /// Why no door starts, as far as it was reported.
+    trouble: Option<String>,
 }
 
 struct Running {
@@ -79,6 +81,7 @@ impl Doorway {
             bytes: 0,
             started: Instant::now(),
             pause: PAUSES.0,
+            trouble: None,
         };
         doorway.start();
         doorway
@@ -100,7 +103,15 @@ impl Doorway {
             socket,
             identity,
         } = &self.setup;
-        match Process::start(program, socket, identity.clone(), hear) {
+        let process = Process::start(program, socket, identity.clone(), hear);
+        let trouble = process.as_ref().err().map(ToString::to_string);
+        if let Some(trouble) = &trouble
+            && self.trouble.as_ref() != Some(trouble)
+        {
+            eprintln!("no door starts: {trouble}");
+        }
+        self.trouble = trouble;
+        match process {
             Ok(process) => {
                 self.door = Some(Running {
                     process,
@@ -221,11 +232,6 @@ impl Doorway {
         let door = self.door.as_mut();
         door.is_some_and(|door| send(&mut door.process).is_ok())
     }
-
-    /// The process that runs now.
-    pub(crate) fn id(&self) -> Option<u32> {
-        self.door.as_ref().map(|door| door.process.id())
-    }
 }
 
 #[cfg(test)]
@@ -233,23 +239,34 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
+    use tempfile::TempDir;
+
     use super::*;
 
-    const DOOR: &str = env!("CARGO_BIN_EXE_door");
-
-    fn doorway(program: &str) -> Doorway {
-        let (post, _) = super::super::post();
+    /// The way in, where doors run this program, and what the desk would hear.
+    fn doorway(program: impl Into<PathBuf>) -> (Doorway, Receiver<News>) {
+        let (post, inbox) = super::super::post();
         let setup = Setup {
             program: program.into(),
             socket: TcpListener::bind("127.0.0.1:0").unwrap(),
             identity: None,
         };
-        Doorway::new(setup, post)
+        (Doorway::new(setup, post), inbox)
     }
+
+    /// A door that does this. Its connection to the node is at 0.
+    fn door(folder: &TempDir, script: &str) -> PathBuf {
+        let program = folder.path().join("door");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
+        program
+    }
+
+    const LISTENS: &str = "exec cat <&0 >/dev/null";
 
     #[test]
     fn doors_that_do_not_last_start_ever_more_slowly() {
-        let mut doorway = doorway("/no/such/program");
+        let (mut doorway, _inbox) = doorway("/no/such/program");
         let mut pauses = Vec::new();
         for _ in 0..8 {
             let due = doorway.due().unwrap();
@@ -261,7 +278,8 @@ mod tests {
 
     #[test]
     fn a_door_that_was_ended_has_no_say() {
-        let mut doorway = doorway(DOOR);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut doorway, _inbox) = doorway(door(&folder, LISTENS));
         assert!(doorway.is_current(1));
         doorway.end();
         assert!(!doorway.is_current(1));
@@ -272,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_door_that_asks_more_than_ours_would_is_found_out() {
-        let mut doorway = doorway("/no/such/program");
+        let (mut doorway, _inbox) = doorway("/no/such/program");
         let most = u64::try_from(Process::ASKS).unwrap();
         assert!((1..=most).all(|number| doorway.asked(number, 1)));
         assert!(!doorway.asked(most + 1, 1));
@@ -281,7 +299,8 @@ mod tests {
     #[test]
     fn a_door_that_says_more_than_ours_would_is_found_out() {
         const LONG: usize = 16 << 20;
-        let mut doorway = doorway(DOOR);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut doorway, _inbox) = doorway(door(&folder, LISTENS));
         let id = |number| AskId { door: 1, number };
         let full = || Answer::Text(String::new());
         assert!((1..=16).all(|number| doorway.asked(number, LONG)));
@@ -304,20 +323,12 @@ mod tests {
     #[test]
     fn a_door_that_talks_on_has_to_wait_until_it_is_heard() {
         let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("door");
-        // Its connection to the node is at 0. It says that it is ready, and leaves the ask 0 for ever.
-        let script = "#!/bin/sh\nprintf '\\1\\0\\0\\0\\0' >&0\nwhile :; do printf '\\2\\0\\0\\0\\2\\0'; done >&0\n";
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
-        let (post, inbox) = super::super::post();
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        let setup = Setup {
-            program,
-            socket,
-            identity: None,
-        };
-        let doorway = Doorway::new(setup, post);
-        let next = |wait| inbox.0.recv_timeout(wait).ok();
+        // It says that it is ready, and leaves the ask 0 for ever.
+        let ready = r"printf '\1\0\0\0\0' >&0";
+        let leave = r"while :; do printf '\2\0\0\0\2\0'; done >&0";
+        let door = door(&folder, &format!("{ready}\n{leave}"));
+        let (doorway, inbox) = doorway(door);
+        let next = |wait| inbox.recv_timeout(wait).ok();
         let mut waiting = 0;
         while next(Duration::from_millis(500)).is_some() {
             waiting += 1;

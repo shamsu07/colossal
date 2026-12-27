@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::{fmt, io};
 
 use colossal_core::{BoundaryId, Digest, Name, Rows};
+use colossal_door::view;
 use colossal_gateway::Key;
 use colossal_node::{Answer, Asker, Node, Submission};
 use colossal_steps::Fault;
@@ -29,6 +30,7 @@ impl fmt::Debug for Handle {
 
 type Submitter = Box<dyn FnOnce(Answer) + Send>;
 type Reader = Box<dyn FnOnce(Option<&dyn Rows>) + Send>;
+pub(super) type Counter = Box<dyn FnOnce(view::Cluster) + Send>;
 
 pub(super) enum Question {
     Submit(Box<Submission>, Submitter),
@@ -52,6 +54,11 @@ impl Handle {
     /// can say now whether they do. Ask again then.
     pub fn read(&self, then: impl FnOnce(Option<&dyn Rows>) + Send + 'static) {
         self.ask(Question::Read(Box::new(then)));
+    }
+
+    /// Finds out how the machines are, as far as this one knows.
+    pub(super) fn cluster(&self, then: impl FnOnce(view::Cluster) + Send + 'static) {
+        self.post.send(News::Cluster(Box::new(then)));
     }
 
     /// Finds out whether a program for this boundary loads, and what its start is like, which

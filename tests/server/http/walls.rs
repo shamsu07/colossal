@@ -3,9 +3,19 @@
 
 use serde_json::{Value, json};
 
+use super::people::{RIGHTS, entrust};
+use super::town::Town;
+use crate::Test;
+use crate::agents::COUNTS;
 use crate::client::Client;
-use crate::people::{RIGHTS, entrust};
-use crate::town::Town;
+
+pub(crate) const TESTS: &[Test] = tests![
+    a_tool_is_handed_down_and_taken_back,
+    a_private_boundary_agrees_to_exactly_the_tool_that_it_saw,
+    people_inside_bring_tools_of_their_own_only_where_they_may,
+    a_private_boundary_takes_in_the_version_that_it_names,
+    a_boundary_whose_agents_run_programs_from_around_it_stays_open,
+];
 
 const TOOL: &str = r#"{"address": "https://bookings.example/v1/", "sending": "once",
     "price": {"each": "0.01"}, "key": {"name": "crm", "header": "x-api-key"}}"#;
@@ -13,9 +23,7 @@ const TOOL: &str = r#"{"address": "https://bookings.example/v1/", "sending": "on
 fn town() -> Town {
     let town = Town::new();
     let mut client = town.client();
-    client
-        .put("/v1/programs/assistant", "let it run")
-        .expect(200);
+    town.put_program();
     client.put("/v1/tools/bookings", TOOL).expect(200);
     client
         .post("/v1/boundaries", r#"{"name": "support"}"#)
@@ -33,7 +41,6 @@ fn handed(client: &mut Client, place: &str) -> Value {
     tools["handed"]["bookings"].take()
 }
 
-#[test]
 fn a_tool_is_handed_down_and_taken_back() {
     let town = town();
     let mut client = town.client();
@@ -54,7 +61,6 @@ fn a_tool_is_handed_down_and_taken_back() {
     assert!(again.body.contains("bookings"), "{}", again.body);
 }
 
-#[test]
 fn a_private_boundary_agrees_to_exactly_the_tool_that_it_saw() {
     let town = town();
     let mut client = town.client();
@@ -91,7 +97,6 @@ fn a_private_boundary_agrees_to_exactly_the_tool_that_it_saw() {
     assert_eq!(agreed["tool"]["address"], new["address"]);
 }
 
-#[test]
 fn people_inside_bring_tools_of_their_own_only_where_they_may() {
     let town = town();
     let mut client = town.client();
@@ -116,7 +121,6 @@ fn people_inside_bring_tools_of_their_own_only_where_they_may() {
     assert_eq!(eve.put("/v1/tools/own", TOOL).code(), "no_own_tools");
 }
 
-#[test]
 fn a_private_boundary_takes_in_the_version_that_it_names() {
     let town = town();
     let mut client = town.client();
@@ -126,7 +130,7 @@ fn a_private_boundary_takes_in_the_version_that_it_names() {
     // Nothing from around it runs in it.
     assert_eq!(inside.post(anna, hello).code(), "no_program");
     let offered = inside.get("/v1/programs/assistant/offered").expect(200);
-    let put = client.put("/v1/programs/assistant", "let it run better");
+    let put = client.put("/v1/programs/assistant", COUNTS);
     put.expect(200);
     let take = "/v1/programs/assistant/take";
     let version = |offered: &Value| json!({"version": offered["version"]}).to_string();
@@ -140,7 +144,6 @@ fn a_private_boundary_takes_in_the_version_that_it_names() {
     assert_eq!(nothing.code(), "no_program");
 }
 
-#[test]
 fn a_boundary_whose_agents_run_programs_from_around_it_stays_open() {
     let town = town();
     let mut client = town.client();

@@ -8,13 +8,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use rustix::event::{PollFd, PollFlags};
 
 use super::crew::{Done, Hand};
-use super::handle::{NewProgram, Question};
+use super::handle::{Counter, NewProgram, Question};
 
 pub(super) enum News {
     /// This hand has done its chore.
     Done(Hand, Done),
     Asked(Question),
     Program(NewProgram),
+    Cluster(Counter),
 }
 
 pub(super) struct Inbox {

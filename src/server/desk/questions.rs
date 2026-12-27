@@ -7,15 +7,14 @@ use colossal_door::view::{self, RequestState};
 use colossal_door::{Answer, Code, Json, Page, Path, Problem, Question, RequestName};
 
 use super::visitor::{Named, Result, Visitor, find_agent, read};
-use super::{Machines, agents, places, stuck, why};
+use super::{Reaction, agents, places, stuck, why};
 
 pub(crate) fn answer(
     rows: &dyn Rows,
     visitor: &Visitor,
     path: &Path,
     question: Question,
-    machines: &Machines,
-) -> Result<Answer> {
+) -> Result<Reaction> {
     let inside = if question.has_place() {
         visitor.check(Right::Read)?;
         visitor.find_inside(rows, Right::Read, path)?
@@ -68,14 +67,23 @@ pub(crate) fn answer(
 
         Question::Cluster => {
             check_outermost(visitor)?;
-            Json::of(&(machines.cluster)())
+            return Ok(Reaction::Cluster);
         }
         Question::Metrics => {
             check_outermost(visitor)?;
-            return Ok(Answer::Text((machines.metrics)().to_text()));
+            return Ok(Reaction::Answer(Answer::Text(metrics().to_text())));
         }
     };
-    Ok(Answer::Found(json))
+    Ok(Reaction::Answer(Answer::Found(json)))
+}
+
+/// What nobody measures yet isn't there.
+fn metrics() -> view::Metrics {
+    view::Metrics {
+        // There is one so far, and it has just said that these rows are new.
+        partitions_answering: Some(1.0),
+        ..view::Metrics::default()
+    }
 }
 
 /// The machines are the business of those who run them.
@@ -119,7 +127,7 @@ pub(crate) fn state_of(
         colossal_core::Reply::Done => RequestState::Done,
         colossal_core::Reply::Waiting => RequestState::Waiting,
         colossal_core::Reply::Answered(text) => RequestState::Answered {
-            reply: view::text(&text),
+            reply: view::said(&text),
         },
         colossal_core::Reply::Failed(reason) => RequestState::Failed(reason.into()),
         colossal_core::Reply::PutAside => RequestState::PutAside,

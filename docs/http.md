@@ -237,7 +237,10 @@ GET /v1/agents/anna/turns
 
 These are the last 20, as far as they are kept: a reply for an hour, and a failed turn for a week.
 
-What an agent keeps are values and lists. What an open turn writes counts once the turn is done.
+What an agent keeps are values and lists. What an open turn writes counts once the turn is done. Values,
+items, replies and questions are JSON to the agent. You get a string as its text, and anything else as the
+JSON that it is, in a text. What you say to an agent goes the other way: a text that is JSON arrives as such, and
+any other as a string.
 
 ```http
 POST /v1/agents/anna/messages?wait=30
@@ -251,7 +254,7 @@ POST /v1/agents/anna/messages?wait=30
 GET /v1/agents/anna/values
 
 200
-{"items": [{"name": "color", "bytes": 5}]}
+{"items": [{"name": "color", "bytes": 7}]}
 ```
 
 ```http
@@ -428,7 +431,7 @@ A key can be put and removed, and never read again:
 
 ```http
 PUT /v1/tool-keys/crm
-{"key": "the provider's key"}
+{"key": "the-key-of-the-provider"}
 
 200
 {"id": "019b5a10-0c00-7000-8000-000000000016", "record": 1216}
@@ -750,7 +753,8 @@ what cannot be shown as `�`, and the most that it can cost:
 {
   "agent": "anna", "needs": "decide", "tool": "bookings",
   "method": "POST", "address": "https://bookings.example/v1/book",
-  "headers": [["content-type", "application/json"]], "body": "{\"table\": 4}",
+  "headers": [["content-type", "application/json"], ["accept", "*/*"], ["user-agent", "node"]],
+  "body": "{\"table\": 4}",
   "most": "0.0125", "until": 1782570600003,
   "call": "37c9a04e6d15b28f-202-5-1-0-1",
   "request": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -827,7 +831,8 @@ GET /v1/cluster
 }
 ```
 
-`here` is the machine that answered. `GET /metrics` has the numbers to watch, in the text format of
+`here` is the machine that answered, and `address` where the others find each, which a machine that is alone
+doesn't have. `GET /metrics` has the numbers to watch, in the text format of
 Prometheus. No customer is named in them. A number that isn't measured yet is left out.
 
 | Metric | Meaning |

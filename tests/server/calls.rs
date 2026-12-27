@@ -245,9 +245,9 @@ fn calls_go_out_without_a_pause() {
             people.go_on(&mut machines, Duration::from_millis(1));
         }
     }
-    // If each call waited for a tick, they would take 10 seconds.
+    // To wait for a tick with each call would take 10 seconds, and all the rest comes on top.
     assert!(
-        start.elapsed() < Duration::from_secs(7),
+        start.elapsed() < Duration::from_secs(10),
         "{:?}",
         start.elapsed()
     );

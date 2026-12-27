@@ -29,7 +29,7 @@ pub(crate) mod limits;
 mod node;
 mod patient;
 mod response;
-mod room;
+pub(crate) mod room;
 mod routes;
 mod speech;
 mod stream;

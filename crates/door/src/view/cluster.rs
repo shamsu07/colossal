@@ -10,7 +10,9 @@ pub struct Cluster {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub machine: u64,
-    pub address: String,
+    /// Where the others find it. None if there are no others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     pub role: Role,
     /// Whether this is the machine that answered.
     pub here: bool,

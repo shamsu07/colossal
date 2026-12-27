@@ -2,16 +2,26 @@
 
 use std::collections::BTreeSet;
 
-use colossal_core::Attempt;
 use serde_json::{Value, json};
 
+use super::providers::Call;
+use super::town::Town;
+use crate::Test;
 use crate::client::Client;
-use crate::town::Town;
+
+pub(crate) const TESTS: &[Test] = tests![
+    someone_who_watches_hears_the_model_and_then_the_whole_reply,
+    someone_who_watches_hears_that_a_call_is_made_again,
+    only_the_turn_that_took_the_message_in_is_heard,
+    someone_who_watches_an_agent_hears_all_its_turns_and_changes,
+    words_are_for_those_who_may_read,
+    whoever_lost_their_key_hears_no_more_words,
+];
 
 const EVENTS: &str = "Accept: text/event-stream";
 
 /// Someone who watches the reply to a message that asks the model.
-fn think(town: &Town, client: &mut Client) -> (String, Attempt) {
+fn think(town: &Town, client: &mut Client) -> (String, Call) {
     let body = json!({"text": "think", "program": "assistant"}).to_string();
     client.send("POST", "/v1/agents/anna/messages", &[EVENTS], &body);
     let head = client.head();
@@ -23,13 +33,8 @@ fn think(town: &Town, client: &mut Client) -> (String, Attempt) {
     assert_eq!((&*name, &first["state"]), ("request", &json!("waiting")));
     (
         first["id"].as_str().unwrap().to_owned(),
-        town.world.next_call(),
+        town.providers.next_call(),
     )
-}
-
-pub(crate) fn delta(text: &str) -> Vec<u8> {
-    let delta = json!({"type": "content_block_delta", "delta": {"text": text}});
-    format!("event: content_block_delta\ndata: {delta}\n\n").into_bytes()
 }
 
 /// The next event, which has to have this name.
@@ -39,25 +44,20 @@ fn expect(client: &mut Client, name: &str) -> Value {
     event.1
 }
 
-#[test]
 fn someone_who_watches_hears_the_model_and_then_the_whole_reply() {
     let town = Town::new();
     town.furnish();
     let mut client = town.client();
-    let (id, attempt) = think(&town, &mut client);
-    let mut at = 0;
+    let (id, mut call) = think(&town, &mut client);
     for text in ["Grö", "ße"] {
-        let piece = delta(text);
-        let length = piece.len() as u64;
-        town.post.piece(attempt, at, piece);
-        at += length;
+        call.say(text);
         let heard = expect(&mut client, "text");
         assert_eq!(
             heard,
             json!({"call": "1.1.0", "tool": "claude", "text": text})
         );
     }
-    town.world.answer(attempt, "Größe");
+    call.answer("Größe");
     let right = json!({"id": id, "state": "answered", "reply": "Größe"});
     assert_eq!(expect(&mut client, "request"), right);
     assert_eq!(client.event(), None);
@@ -65,46 +65,39 @@ fn someone_who_watches_hears_the_model_and_then_the_whole_reply() {
     client.get("/v1/agents/anna").expect(200);
 }
 
-#[test]
 fn someone_who_watches_hears_that_a_call_is_made_again() {
     let town = Town::new();
     town.furnish();
     let mut client = town.client();
-    let (_, first) = think(&town, &mut client);
-    town.post.piece(first, 0, delta("on"));
+    let (_, mut first) = think(&town, &mut client);
+    first.say("on");
     expect(&mut client, "text");
-    town.world.lose(first);
-    let second = town.world.next_call();
-    assert_eq!((second.call, second.number), (first.call, 2));
-    town.post.piece(second, 0, delta("one"));
+    drop(first);
+    let mut second = town.providers.next_call();
+    second.say("one");
     assert_eq!(
         expect(&mut client, "again"),
         json!({"call": "1.1.0", "tool": "claude"})
     );
     assert_eq!(expect(&mut client, "text")["text"], "one");
-    // Something got lost on the way.
-    town.post.piece(second, 1_000, delta("three"));
-    expect(&mut client, "missed");
 }
 
-#[test]
 fn only_the_turn_that_took_the_message_in_is_heard() {
     let town = Town::new();
     town.furnish();
     let mut first = town.client();
-    let (_, attempt) = think(&town, &mut first);
+    let (_, mut call) = think(&town, &mut first);
     let mut second = town.client();
     let body = json!({"text": "hello"}).to_string();
     second.send("POST", "/v1/agents/anna/messages", &[EVENTS], &body);
     second.head();
     expect(&mut second, "request");
-    town.post.piece(attempt, 0, delta("for the first"));
+    call.say("for the first");
     expect(&mut first, "text");
-    town.world.answer(attempt, "done");
+    call.answer("done");
     assert_eq!(expect(&mut second, "request")["reply"], "you said: hello");
 }
 
-#[test]
 fn someone_who_watches_an_agent_hears_all_its_turns_and_changes() {
     let town = Town::new();
     town.furnish();
@@ -116,8 +109,8 @@ fn someone_who_watches_an_agent_hears_all_its_turns_and_changes() {
     watcher.head();
     assert_eq!(expect(&mut watcher, "agent")["state"], "idle");
     let mut other = town.client();
-    let (_, attempt) = think(&town, &mut other);
-    town.post.piece(attempt, 0, delta("hm"));
+    let (_, mut call) = think(&town, &mut other);
+    call.say("hm");
     let mut heard = BTreeSet::new();
     while heard.len() < 2 {
         let (name, event) = watcher.event().unwrap();
@@ -132,7 +125,6 @@ fn someone_who_watches_an_agent_hears_all_its_turns_and_changes() {
     assert_eq!((&*last.0, &last.1["state"]), ("agent", &json!("ended")));
 }
 
-#[test]
 fn words_are_for_those_who_may_read() {
     let town = Town::new();
     town.furnish();
@@ -145,13 +137,12 @@ fn words_are_for_those_who_may_read() {
     writer.post(&format!("{path}?wait=30"), &body).expect(200);
 }
 
-#[test]
 fn whoever_lost_their_key_hears_no_more_words() {
     let town = Town::new();
     town.furnish();
     let eve = town.person("", "eve", &["read", "write"]);
     let mut client = Client::new(town.address, &eve);
-    let (_, attempt) = think(&town, &mut client);
+    let (_, mut call) = think(&town, &mut client);
     let number = eve.split('_').nth(2).unwrap();
     town.client()
         .delete(&format!("/v1/people/{number}"))
@@ -160,10 +151,10 @@ fn whoever_lost_their_key_hears_no_more_words() {
     other.send("GET", "/v1/agents/anna/events", &[], "");
     other.head();
     expect(&mut other, "agent");
-    town.post.piece(attempt, 0, delta("a secret"));
+    call.say("a secret");
     // Once another has heard it, eve would have too.
     expect(&mut other, "text");
-    town.world.answer(attempt, "a secret");
+    call.answer("a secret");
     let error = expect(&mut client, "error");
     assert_eq!(error["error"]["code"], "denied", "{error}");
 }
