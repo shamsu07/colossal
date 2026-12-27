@@ -26,6 +26,8 @@ pub struct Agent {
     pub stage: Stage,
     /// Set while it takes no steps. Events still arrive.
     pub held: Option<Held>,
+    /// When its next step may run, if there is something for it to do.
+    pub next: Option<When>,
     /// Failed turns in a row.
     pub failed: u8,
     /// So many events are tried one at a time, because a first step failed on them together.
@@ -89,6 +91,17 @@ pub struct OpenTurn {
     pub receiving: Option<EffectId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum When {
+    Now,
+    /// A level that would be over its limit on steps gave it this time. So many levels further in
+    /// have let it pass.
+    Later {
+        time: Time,
+        passed: usize,
+    },
+}
+
 /// Why an agent takes no steps until someone resumes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Held {
@@ -116,6 +129,7 @@ impl Agent {
             turn: TurnNumber(0),
             stage: Stage::Idle,
             held: None,
+            next: None,
             failed: 0,
             alone: 0,
             next_number: 0,
@@ -131,8 +145,13 @@ impl Agent {
         }
     }
 
-    /// Whether there is something for its next step to do.
+    /// Whether its next step may run now, as far as the agent goes.
     pub fn is_ready(&self) -> bool {
+        self.next == Some(When::Now)
+    }
+
+    /// Whether there is something for its next step to do.
+    pub(crate) fn has_work(&self) -> bool {
         let events = match self.stage {
             Stage::Idle => self.inbox.events,
             Stage::Open(turn) => turn.events,

@@ -313,7 +313,8 @@ impl Calls {
                 node.leader() == Some(self.machine)
             }
             Some(CallState::Claimed { gateway, .. }) => Some(gateway) == chosen,
-            Some(CallState::Paused { .. } | CallState::Unknown { .. }) | None => false,
+            Some(CallState::Asking | CallState::Paused { .. } | CallState::Unknown { .. })
+            | None => false,
         })
     }
 

@@ -103,6 +103,9 @@ pub enum Refusal {
     /// It is about a turn or step that isn't the next one.
     #[error("the agent is past this step")]
     Stale,
+    /// It ran before the time that a limit on steps gave it.
+    #[error("the step is too early")]
+    NotYet,
     #[error("the step had other events than those that come next")]
     WrongEvents,
 
@@ -113,6 +116,8 @@ pub enum Refusal {
     NoAttempt,
     #[error("the call is in no state for this")]
     WrongState,
+    #[error("the call sends another request than the one that was agreed to")]
+    OtherRequest,
 }
 
 /// The rule that a step broke. Its turn fails, and the code's maker can read why.

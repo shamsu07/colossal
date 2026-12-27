@@ -274,6 +274,20 @@ cargo test --release --package colossal --lib server::engine -- --ignored
 cargo test --release --package colossal --test server javascript
 ```
 
+`engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or
+`crates/steps`, run its clippy at least, which needs no engine:
+
+```sh
+cd engine/rig && cargo clippy --all-targets -- -D warnings
+```
+
+`engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or
+`crates/steps`, run its clippy at least, which needs no engine:
+
+```sh
+cd engine/rig && cargo clippy --all-targets -- -D warnings
+```
+
 If you change `engine/` or `sdk/`, check the library in the engine that you built:
 
 ```sh

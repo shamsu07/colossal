@@ -15,7 +15,7 @@ use colossal_core::{
 use colossal_gateway::{Request, Response};
 use colossal_node::Ran;
 use colossal_steps::Done;
-use colossal_steps::testing::World;
+use colossal_steps::testing::{HOME, World};
 use colossal_worker::Tag;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -167,6 +167,7 @@ fn tool(address: &str) -> Result<Tool> {
         price: Price::Fixed(COST),
         room: 1 << 20,
         patience: Millis(120_000),
+        ask_first: false,
     })
 }
 
@@ -178,7 +179,7 @@ impl<'a> Trial<'a> {
         };
         let mut world = World::new(1, limits);
         for (name, address) in TOOLS {
-            world.put_tool(name, tool(address)?);
+            world.put_tool(HOME, name, tool(address)?);
         }
         let program = site.add(&mut world, name)?;
         let mut trial = Self {

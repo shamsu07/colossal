@@ -110,6 +110,7 @@ fn put_tool(machines: &mut Machines, people: &mut People, provider: &Provider, n
         price: Price::Fixed(Money(1)),
         room: 1_000,
         patience,
+        ask_first: false,
     };
     let command = Command::PutTool {
         boundary: BoundaryId::OUTERMOST,

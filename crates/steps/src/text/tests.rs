@@ -185,7 +185,8 @@ fn refusals() -> Vec<Event> {
         NoCall::UnknownTool => Some(NoCall::OtherAddress),
         NoCall::OtherAddress => Some(NoCall::NotAccepted),
         NoCall::NotAccepted => Some(NoCall::NotAllowed),
-        NoCall::NotAllowed | NoCall::BadAddress(_) | NoCall::TooMuch(_) => None,
+        NoCall::NotAllowed => Some(NoCall::SaidNo),
+        NoCall::SaidNo | NoCall::BadAddress(_) | NoCall::TooMuch(_) => None,
     });
     let core = addresses.map(NoCall::BadAddress);
     let core = core.chain(terms.map(NoCall::TooMuch)).chain(others);

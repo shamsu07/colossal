@@ -2,9 +2,11 @@
 
 use std::collections::HashSet;
 
-use colossal_core::{Limits, Money};
+use colossal_core::{Limits, Money, Tool};
 
-use crate::scripts::{booker, picky, racer, talker, thinker, world, world_with_money};
+use crate::scripts::{
+    PROVIDER, booker, picky, provider, racer, talker, thinker, world, world_with_money,
+};
 use crate::world::World;
 
 /// Goes through every world that `start` can become with at most `faults` faults, and checks each
@@ -41,6 +43,17 @@ fn booking() -> World {
     world_with_money(booker, Money(10)).with_agent(1, "trip")
 }
 
+/// The same, where a person has to agree to it.
+fn agreed_booking() -> World {
+    let mut world = world_with_money(booker, Money(10));
+    let tool = Tool {
+        ask_first: true,
+        ..provider()
+    };
+    world.put_tool(PROVIDER, tool);
+    world.with_agent(1, "trip")
+}
+
 /// One `repeat` call, with money for two attempts.
 fn question() -> World {
     world_with_money(thinker, Money(10)).with_agent(1, "think")
@@ -69,6 +82,11 @@ fn a_booking_survives_three_faults_in_every_order() {
 }
 
 #[test]
+fn a_booking_that_someone_agrees_to_survives_two_faults_in_every_order() {
+    explore(agreed_booking(), 2);
+}
+
+#[test]
 fn a_question_survives_two_faults_in_every_order() {
     explore(question(), 2);
 }
@@ -92,6 +110,7 @@ fn a_bad_message_survives_three_faults_in_every_order() {
 #[ignore = "takes a minute with --release"]
 fn all_survive_up_to_six_faults_in_every_order() {
     explore(booking(), 6);
+    explore(agreed_booking(), 4);
     explore(question(), 6);
     explore(bad_message(), 6);
     explore(race(), 4);
