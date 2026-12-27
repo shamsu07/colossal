@@ -19,13 +19,13 @@ use crate::world::World;
 const MB: usize = 1 << 20;
 
 /// Notes which rows are read.
-struct Watched {
+pub(crate) struct Watched {
     rows: BTreeMap<Key, Row>,
     read: RefCell<Vec<Key>>,
 }
 
 impl Watched {
-    fn new(world: &World) -> Self {
+    pub(crate) fn new(world: &World) -> Self {
         let rows = world.state.iter();
         Self {
             rows: rows.map(|(key, row)| (key.clone(), row.clone())).collect(),
@@ -33,7 +33,7 @@ impl Watched {
         }
     }
 
-    fn steps_read(&self) -> usize {
+    pub(crate) fn steps_read(&self) -> usize {
         let is_step = |key: &&Key| matches!(key, Key::Agent(_, Part::Step(..)));
         self.read.borrow().iter().filter(is_step).count()
     }
