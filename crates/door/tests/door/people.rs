@@ -184,6 +184,10 @@ fn every_bad_key_hears_the_same() {
             heard.push(reply.body);
         }
     }
+    // Without a key nobody hears which addresses there are.
+    let nowhere = Client::new(town.address, "").get("/v1/nothing");
+    assert_eq!(nowhere.status, 401);
+    heard.push(nowhere.body);
     // Two keys are none, even if both are good.
     let again = format!("Authorization: Bearer {}", town.key);
     let twice = town.client().ask("GET", "/v1/me", &[&again], "");

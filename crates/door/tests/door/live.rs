@@ -144,3 +144,20 @@ fn words_are_for_those_who_may_read() {
     assert_eq!((refused.status, &*refused.code()), (403, "denied"));
     writer.post(&format!("{path}?wait=30"), &body).expect(200);
 }
+
+#[test]
+fn whoever_lost_their_key_hears_no_more_words() {
+    let town = Town::new();
+    town.furnish();
+    let eve = town.person("", "eve", &["read", "write"]);
+    let mut client = Client::new(town.address, &eve);
+    let (_, attempt) = think(&town, &mut client);
+    let number = eve.split('_').nth(2).unwrap();
+    town.client()
+        .delete(&format!("/v1/people/{number}"))
+        .expect(200);
+    town.post.piece(attempt, 0, delta("a secret"));
+    town.world.answer(attempt, "a secret");
+    let error = expect(&mut client, "error");
+    assert_eq!(error["error"]["code"], "denied", "{error}");
+}

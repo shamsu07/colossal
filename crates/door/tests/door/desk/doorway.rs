@@ -65,7 +65,10 @@ impl Doorway {
             socket,
             identity,
         } = &self.setup;
-        self.door = Process::start(program, socket, identity.clone(), hear).ok();
+        match Process::start(program, socket, identity.clone(), hear) {
+            Ok(door) => self.door = Some(door),
+            Err(_) => self.end(),
+        }
     }
 
     /// Ends the door that runs, and everyone's connections with it.
@@ -144,5 +147,54 @@ impl Doorway {
     /// The process that runs now.
     pub(crate) fn id(&self) -> Option<u32> {
         self.door.as_ref().map(Process::id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doorway(program: &str) -> Doorway {
+        let (post, _) = super::super::post();
+        let setup = Setup {
+            program: program.into(),
+            socket: TcpListener::bind("127.0.0.1:0").unwrap(),
+            identity: None,
+        };
+        Doorway::new(setup, post)
+    }
+
+    #[test]
+    fn doors_that_do_not_last_start_ever_more_slowly() {
+        let mut doorway = doorway("/no/such/program");
+        let mut pauses = Vec::new();
+        for _ in 0..8 {
+            let due = doorway.due().unwrap();
+            pauses.push((due - doorway.started).as_millis());
+            doorway.tend(due);
+        }
+        assert_eq!(pauses, [100, 200, 400, 800, 1_600, 3_200, 5_000, 5_000]);
+    }
+
+    #[test]
+    fn a_door_that_was_ended_has_no_say() {
+        let mut doorway = doorway(env!("CARGO_BIN_EXE_door"));
+        assert!(doorway.is_current(1));
+        doorway.end();
+        assert!(!doorway.is_current(1));
+        let due = doorway.due().unwrap();
+        doorway.tend(due);
+        assert!(doorway.is_current(2) && !doorway.is_current(1));
+    }
+
+    #[test]
+    fn a_door_that_asks_more_than_ours_would_is_found_out() {
+        let mut doorway = doorway("/no/such/program");
+        let most = u64::try_from(ASKS).unwrap();
+        assert!((1..=most).all(|number| doorway.asked(number)));
+        assert!(!doorway.asked(most + 1));
+        doorway.left(7);
+        doorway.left(8);
+        assert!(doorway.asked(most + 2));
     }
 }
