@@ -422,9 +422,9 @@ each. With larger answers from the tools the longest requests had 50 to 85 KB an
   round it is 9 to 10 times, and 2.7. What is left is mostly answers. They are new, and squeezing them alone halves
   them. The Anthropic SDK's requests were short before: it keeps the conversation with the provider and sends all of it
   only when that is gone.
-- **Packing a request takes 11–15 µs at the median and unpacking it 5–7 µs,** with the reading of the rows. The
-  slowest took 54 and 29 µs. An answer takes 6 and 3 µs. The code of a program, 1–2.4 MB, takes 2–6 ms and 0.6–1.5 ms,
-  and 6 MB take 20–22 and 3.5 ms.
+- **Packing a request takes 10–13 µs at the median and unpacking it 4.5–6 µs,** with the reading of the rows, in three
+  runs. The slowest took 50 and 19 µs. An answer takes 5–6 and 2.4 µs. The code of a program, 1–2.4 MB, takes 2–5.6 ms
+  and 0.5–1.4 ms, and 6 MB take 17–22 and 3–3.6 ms.
 - **zstd against the old request beat our own copy ranges.** Ranges with zstd or LZ4 behind them took 13–35% more
   bytes and as long to unpack. zstd's level 3 saved another 5% for twice the time.
 
