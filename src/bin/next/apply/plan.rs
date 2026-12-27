@@ -1,8 +1,8 @@
 //! What has to change until a boundary is as a file says.
 
-use colossal_core::{Name, Right};
+use colossal_core::{Digest, Name, Right};
 use colossal_door::view::Tool;
-use colossal_door::{Limits, Part, Path, form};
+use colossal_door::{Hash, Limits, Part, Path, form};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use ureq::http::Method;
@@ -74,14 +74,15 @@ impl<'a> Comparison<'a> {
         self.tools(wanted, found);
         for (name, file) in &wanted.programs {
             let change = programs::put(self.address(["programs", name]), file)?;
-            let what = if found.programs.contains(name) {
-                format!("a new version of the program {name}")
-            } else {
-                format!("the program {name}")
+            let hash = Hash(Digest::of(&change.body));
+            let what = match found.programs.get(name) {
+                Some(before) if *before == Some(hash) => continue,
+                Some(_) => format!("a new version of the program {name}"),
+                None => format!("the program {name}"),
             };
             self.make(format!("{what}, from {}", file.display()), change);
         }
-        self.leave("program", found.programs.iter(), |name| {
+        self.leave("program", found.programs.keys(), |name| {
             wanted.programs.contains_key(name)
         });
         self.people(wanted, found)?;

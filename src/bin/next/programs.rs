@@ -6,7 +6,7 @@ use std::process::Command;
 use std::{env, fs};
 
 use colossal_door::form;
-use colossal_door::view::{Done, Versions};
+use colossal_door::view::{Done, Program, Versions};
 use ureq::http::Method;
 
 use crate::arguments::Arguments;
@@ -30,9 +30,11 @@ pub(crate) fn deploy(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
     let done: Done = client.make(&put(address.clone(), file)?)?;
     let now: Versions = client.get(&address)?;
-    screen.show(&now.program, |program| {
-        let version = done.record;
-        match program.agents {
+    screen.show(&now.program, |Program { version, agents, .. }| {
+        if *version < done.record {
+            return format!("{name} has this text already, in version {version}. Nothing was changed.");
+        }
+        match agents {
             0 => format!(
                 "{name} is there, as version {version}. `colossal send NAME TEXT --program {name}` makes an \
                  agent that runs it."

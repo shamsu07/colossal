@@ -4,7 +4,7 @@ use colossal_core::{Budget, Money, Period, Right, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::name::Part;
-use crate::units::{Dollars, Limits};
+use crate::units::{Dollars, Hash, Limits};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Boundary {
@@ -79,6 +79,8 @@ pub struct Offered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub version: u64,
+    /// The SHA-256 of its text.
+    pub sha256: Hash,
     /// When it goes, unless it becomes current again. The current one stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes: Option<u64>,

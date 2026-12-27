@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use colossal_core::Right;
-use colossal_door::view::{Boundary, Page, Person, Program, Tools};
-use colossal_door::{Limits, Path};
+use colossal_door::view::{Boundary, Page, Person, Program, Tools, Versions};
+use colossal_door::{Hash, Limits, Path};
 use serde::de::DeserializeOwned;
 
 use crate::client::{Address, Client};
@@ -13,7 +13,8 @@ use crate::failure::Result;
 pub(super) struct Found {
     pub(super) limits: Limits,
     pub(super) tools: Tools,
-    pub(super) programs: BTreeSet<String>,
+    /// With the hash of the text that each has now, unless it was changed that moment.
+    pub(super) programs: BTreeMap<String, Option<Hash>>,
     pub(super) people: BTreeMap<String, Vec<Right>>,
     pub(super) boundaries: BTreeSet<String>,
 }
@@ -21,22 +22,23 @@ pub(super) struct Found {
 impl Found {
     pub(super) fn read(client: &Client, place: &Path) -> Result<Self> {
         let place = place.to_string();
-        let address = |what| {
-            let address = Address::new([what]);
-            if place.is_empty() {
-                address
-            } else {
-                address.with("in", &place)
-            }
-        };
+        let inside = (!place.is_empty()).then_some(&*place);
+        let address = |what| Address::new([what]).inside(inside);
         let boundary: Boundary = client.get(&address("boundary"))?;
         let people = all::<Person>(client, &address("people"))?;
         let programs = all::<Program>(client, &address("programs"))?;
+        let programs = programs.into_iter().map(|program| {
+            let address = Address::new(["programs", &program.name]).inside(inside);
+            let Versions { program, versions } = client.get(&address)?;
+            let now = versions.iter().find(|it| it.version == program.version);
+            let now = now.map(|now| now.sha256);
+            Ok((program.name, now))
+        });
         let boundaries = all::<Boundary>(client, &address("boundaries"))?;
         Ok(Self {
             limits: boundary.limits,
             tools: client.get(&address("tools"))?,
-            programs: programs.into_iter().map(|program| program.name).collect(),
+            programs: programs.collect::<Result<_>>()?,
             people: people
                 .into_iter()
                 .map(|person| (person.name, person.rights))
@@ -51,7 +53,7 @@ impl Found {
         Self {
             limits: Limits::default(),
             tools: Tools { tools: own, handed },
-            programs: BTreeSet::new(),
+            programs: BTreeMap::new(),
             people: BTreeMap::new(),
             boundaries: BTreeSet::new(),
         }

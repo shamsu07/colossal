@@ -21,6 +21,8 @@ fn a_new_version_is_taken_back() {
         "{said}"
     );
     assert_eq!(home.run("send anna hello").good(), "new\n");
+    let same = home.run("deploy other.js --name assistant").good();
+    assert!(same.contains("Nothing was changed"), "{same}");
     let said = home.run("rollback assistant").good();
     assert_eq!(home.run("send anna hello").good(), "you said: hello\n");
     // It says how to undo that, too.

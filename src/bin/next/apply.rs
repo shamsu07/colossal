@@ -2,7 +2,7 @@
 //! people, and the boundaries inside. It adds and changes, and never deletes what the file leaves out.
 //!
 //! Whoever applies a file again changes only what isn't there yet, so a file that failed in the middle
-//! can be applied again. A program is the exception: nobody can see that its text is the same.
+//! can be applied again.
 
 use std::collections::BTreeMap;
 use std::env;

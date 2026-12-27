@@ -2,8 +2,12 @@
 
 use std::fs;
 
+use serde_json::json;
+
 use crate::home::{Home, Outcome, change, words};
 use crate::terminal::Terminal;
+
+const PROGRAM: &str = r#"{"status":"done","result":"hi","effects":[]}"#;
 
 const SHOP: &str = r#"
 [limits]
@@ -30,11 +34,7 @@ fn shop() -> Home {
     let mut home = Home::new();
     home.init("shop");
     home.serve("shop");
-    fs::write(
-        home.path("assistant.js"),
-        r#"{"status":"done","result":"hi","effects":[]}"#,
-    )
-    .unwrap();
+    fs::write(home.path("assistant.js"), PROGRAM).unwrap();
     fs::write(home.path("shop.toml"), SHOP).unwrap();
     home
 }
@@ -56,17 +56,12 @@ fn a_file_that_is_applied_again_changes_only_what_is_new() {
         "hi\n"
     );
 
-    // Nobody can see whether a program is the same.
     let again = home.run("apply shop.toml --dry-run --json").json();
-    let changes = again["changes"].as_array().unwrap();
-    let changes: Vec<_> = changes
-        .iter()
-        .map(|it| it["what"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        changes,
-        ["a new version of the program assistant, from assistant.js"]
-    );
+    assert_eq!(again["changes"], json!([]));
+    fs::write(home.path("assistant.js"), PROGRAM.replace("hi", "hello")).unwrap();
+    let again = home.run("apply shop.toml --dry-run --json").json();
+    let what = "a new version of the program assistant, from assistant.js";
+    assert_eq!(again["changes"], json!([{"in": "support", "what": what}]));
 
     // What the file leaves out stays, and so does a limit.
     let left = "[limits]\nday = \"20\"\n\n[tools.crm]\naddress = \"https://crm.example/v2/\"\nprice = { each = \"0.01\" }\n";

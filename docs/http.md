@@ -372,9 +372,18 @@ GET /v1/programs/assistant
 200
 {
   "name": "assistant", "version": 213, "agents": 1,
-  "versions": [{"version": 201, "goes": 1783780200002}, {"version": 213}]
+  "versions": [
+    {
+      "version": 201, "goes": 1783780200002,
+      "sha256": "a1ff3921174f00ce120c12f5971af441b8ef7970b985fd4e86a83b5323488837"
+    },
+    {"version": 213, "sha256": "49d265939cf15235bb28cce7ea8c52559dbf2846926e2736a1aa697e3cbe4c58"}
+  ]
 }
 ```
+
+`sha256` is that of the version's text. If you put the text that is current already, nothing changes, and there is no
+new version.
 
 A version that isn't current goes after two weeks. Until then it can be made current again:
 
