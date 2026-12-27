@@ -113,6 +113,21 @@ fn many_agents_stop_and_go_on_a_part_at_a_time() {
     assert_eq!(desk.ready(), 450);
 }
 
+/// Otherwise the leader would go round and round until there is room.
+#[test]
+fn a_round_that_wants_no_jobs_calls_for_no_other() {
+    let mut desk = Desk::new(picky);
+    desk.crowd(HOME, 0..150);
+    desk.pause(&[HOME]);
+    assert_eq!(desk.take_job(), None);
+    assert_eq!(desk.work.next_wake(), Some(Time(0)));
+    desk.work.begin_round(&desk.rows).unwrap();
+    assert_ne!(desk.work.next_wake(), Some(Time(0)));
+    assert_eq!(desk.ready(), 50);
+    assert_eq!(desk.take_job(), None);
+    assert_eq!(desk.ready(), 0);
+}
+
 /// All of a customer's boundaries are looked for among the same tasks.
 #[test]
 fn boundaries_of_one_customer_share_a_look() {

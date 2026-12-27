@@ -42,7 +42,7 @@ pub(crate) struct Work {
     /// Those that are [`Stepping::Paused`], and the tick that ends it.
     paused: VecDeque<(u64, AgentRef)>,
     jobs: u64,
-    /// Whether [`take_job`](Self::take_job) gave up before it had looked at all of them.
+    /// Whether [`take_job`](Self::take_job) gave up in this round, before it had looked at all of them.
     gave_up: bool,
     /// Whose boundaries went on, in the order in which they get their next part.
     looks: VecDeque<Look>,
@@ -195,6 +195,13 @@ impl Work {
             self.wake = Wake::Ticking;
         }
         Ok(())
+    }
+
+    /// Does the next part of what would take too long in one go. Jobs may not be wanted in a round, as
+    /// long as there is no room for them, so what is left of them doesn't call for another one.
+    pub(crate) fn begin_round(&mut self, rows: &dyn Rows) -> io::Result<()> {
+        self.gave_up = false;
+        self.look_on(rows)
     }
 
     /// When there is something to do next: at once, if this is behind with it, or for

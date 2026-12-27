@@ -50,7 +50,7 @@ impl Work {
     }
 
     /// Does the next part, of each look in turn.
-    pub(crate) fn look_on(&mut self, rows: &dyn Rows) -> io::Result<()> {
+    pub(super) fn look_on(&mut self, rows: &dyn Rows) -> io::Result<()> {
         let Some(mut look) = self.looks.pop_front() else {
             return Ok(());
         };
