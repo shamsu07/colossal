@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use prost::Message as _;
 use raft::eraftpb;
 use rustix::event::{Timespec, poll};
@@ -44,14 +42,11 @@ fn cluster(count: u16) -> (Vec<Links>, TempDir) {
         .collect();
     let addresses = ports.iter().map(|port| port.local_addr().unwrap());
     let addresses: BTreeMap<_, _> = (1..).map(NodeId).zip(addresses).collect();
-    drop(ports);
-    let open = |id| open(root.path(), id, addresses.clone());
-    ((1..=count).map(open).collect(), root)
-}
-
-fn open(root: &Path, id: u16, addresses: BTreeMap<NodeId, SocketAddr>) -> Links {
-    let listen = addresses[&NodeId(id)];
-    Links::open(NodeId(id), listen, addresses, &keys_of(root, id)).unwrap()
+    let open = |(id, port)| {
+        let keys = keys_of(root.path(), id);
+        Links::open(NodeId(id), port, addresses.clone(), &keys).unwrap()
+    };
+    ((1..).zip(ports).map(open).collect(), root)
 }
 
 /// What the loop does with links, once.
@@ -184,31 +179,6 @@ fn trouble_with_a_machine_is_told_in_plain_words() {
     let refused = io::Error::from(ErrorKind::ConnectionRefused);
     assert!(report(&mut troubles, machine, Err(refused)));
     assert_eq!(troubles[&NodeId(3)], "nobody listens there");
-}
-
-#[test]
-fn a_machine_listens_where_it_is_told_and_not_where_the_others_find_it() {
-    let root = tempfile::tempdir().unwrap();
-    certify(root.path(), 2);
-    let ports = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
-    let [one, two] = ports.map(|port| port.local_addr().unwrap());
-    // As behind a router, whose address is none of the machine's own.
-    let router: SocketAddr = "192.0.2.1:7000".parse().unwrap();
-    let open = |id, listen, first| {
-        let addresses = BTreeMap::from([(NodeId(1), first), (NodeId(2), two)]);
-        Links::open(NodeId(id), listen, addresses, &keys_of(root.path(), id))
-    };
-    let mut links = [open(1, one, router).unwrap(), open(2, two, one).unwrap()];
-    links[0].tell(NodeId(2), &message(1, 0));
-    links[1].tell(NodeId(1), &message(2, 0));
-    let mut all = Vec::new();
-    until(&mut links, |_, heard| {
-        all.extend(heard);
-        all.len() == 2
-    });
-
-    let taken = open(1, one, router).err().unwrap().to_string();
-    assert!(taken.contains(&one.to_string()), "{taken}");
 }
 
 #[test]

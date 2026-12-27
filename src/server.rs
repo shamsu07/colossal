@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -126,7 +126,11 @@ impl Cluster {
                 keys,
             } => {
                 let members = machines.keys().copied().collect();
-                let links = Links::open(id, listen, machines, &keys)?;
+                let listener = TcpListener::bind(listen).map_err(|source| Error::Listen {
+                    address: listen,
+                    source,
+                })?;
+                let links = Links::open(id, listener, machines, &keys)?;
                 Ok((members, Some(links)))
             }
         }

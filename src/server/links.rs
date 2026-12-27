@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use colossal_node::{Message, NodeId};
 use rustix::event::{PollFd, PollFlags};
 
+use super::Result;
 use super::connection::{Connection, Word, dial, frame, prepare};
 use super::keys::Keys;
 use super::live::Live;
-use super::{Error, Result};
 
 /// How long to wait before another try to reach a machine.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -63,18 +63,14 @@ struct Link {
 }
 
 impl Links {
-    /// The links of machine `id`, which listens at this address.
+    /// The links of machine `id`, which the others reach through this listener.
     pub(super) fn open(
         id: NodeId,
-        listen: SocketAddr,
+        listener: TcpListener,
         addresses: BTreeMap<NodeId, SocketAddr>,
         keys: &Path,
     ) -> Result<Self> {
         let keys = Keys::open(keys, id, &addresses.keys().copied().collect())?;
-        let listener = TcpListener::bind(listen).map_err(|source| Error::Listen {
-            address: listen,
-            source,
-        })?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             keys,
