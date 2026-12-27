@@ -825,15 +825,27 @@ GET /v1/cluster
 200
 {
   "machines": [
-    {"machine": 1, "address": "10.0.0.1:7400", "role": "leads", "here": true},
-    {"machine": 2, "address": "10.0.0.2:7400", "role": "follows", "here": false},
+    {"machine": 1, "address": "10.0.0.1:7400", "role": "leads", "health": "well", "here": true},
+    {"machine": 2, "address": "10.0.0.2:7400", "role": "follows", "health": "well", "here": false},
     {"machine": 3, "address": "10.0.0.3:7400", "role": "away", "here": false}
   ]
 }
 ```
 
 `here` is the machine that answered, and `address` where the others find each, which a machine that is alone
-doesn't have. `GET /metrics` has the numbers to watch, in the text format of
+doesn't have. `health` is one of these:
+
+| Health | Meaning |
+|---|---|
+| `well` | It can lead. |
+| `workers_fail` | Even a small program of ours fails there, so another machine leads if it can. |
+| `disk_full` | Its disk is nearly full. Another machine leads if it can, and while at least half of the disks or that of the one that leads are full, nothing new begins. |
+
+A machine knows this of itself, and only the one that `leads` hears it from the others. So ask that one, and there
+`health` is missing only for a machine that is `away`, and for all others in the first seconds of its lead. Any other
+machine leaves out what it doesn't know.
+
+`GET /metrics` has the numbers to watch, in the text format of
 Prometheus. No customer is named in them. A number that isn't measured yet is left out.
 
 | Metric | Meaning |

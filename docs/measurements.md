@@ -595,6 +595,55 @@ cargo test --release -p colossal-door --test door cost_of_waiting_without_tls --
 cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
 ```
 
+### From a message to its reply
+
+Servers of the new kernel as programs of their own, all on one Mac, with doors, workers and disks. Each client talks
+over plain HTTP to an agent of its own, which repeats the message, and sends the next one once it has the reply.
+Others worked on the Mac meanwhile, with a load average of 3 to 15. The made-up engine shows the kernel alone and
+ran three times, JavaScript twice.
+
+| Machines | Clients | Made-up engine, p50 | p99 | Replies a second | JavaScript, p50 | p99 | Replies a second |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 8 ms | 20–28 ms | 108–116 | 8–9 ms | 19–20 ms | 97–117 |
+| 1 | 4 | 24–32 ms | 42–79 ms | 116–158 | 24–31 ms | 44–48 ms | 128–152 |
+| 1 | 16 | 25–38 ms | 42–57 ms | 421–603 | 35–39 ms | 47–58 ms | 412–459 |
+| 1 | 64 | 36–40 ms | 42–55 ms | 1,593–1,805 | 37–38 ms | 42–48 ms | 1,664–1,766 |
+| 3 | 1 | 15–21 ms | 24–59 ms | 44–64 | 14–15 ms | 21–38 ms | 61–70 |
+| 3 | 4 | 29–53 ms | 52–92 ms | 75–132 | 28–41 ms | 47–86 ms | 95–137 |
+| 3 | 16 | 29–68 ms | 57–113 ms | 229–531 | 33–39 ms | 62–73 ms | 401–462 |
+| 3 | 64 | 30–63 ms | 64–112 ms | 1,009–1,989 | 40–53 ms | 76–86 ms | 1,185–1,502 |
+
+- **Most of it is the disk.** The message has to be on it before the turn begins, and the turn before the reply goes
+  out. One sync took 3 to 4 ms on this Mac, and 9 to 12 ms if four programs asked for one at once. All machines
+  share that disk here, so three of them say nothing about three computers.
+- With four clients a reply takes longer than with one, since several writes are on their way at once.
+- The engine makes no difference that shows beside the disk.
+
+```sh
+cargo test --release --test server how_long_replies_over_http
+cargo test --release --test server how_long_replies_from_our_engine
+```
+
+### What people read
+
+A machine reads for people in the loop that also does everything else, so it reads for at most 2 ms at a time, and
+then goes on. These are single reads among 50,000 agents, right after the store was opened and again, with a load
+average of 4.
+
+| Read | At first | Again |
+|---|---:|---:|
+| An agent | 230 µs | 2 µs |
+| A page of 100 agents | 471 µs | 151 µs |
+| A page of what is stuck, where all agents sleep | 541 µs | 344 µs |
+| The same where all ask someone | 462 µs | 339 µs |
+| Why an agent waits | 100 µs | 5 µs |
+| An agent that asks questions of 7 MB, of which 1 MB is shown | 515 µs | 180 µs |
+| 900 items of 1 KB from a list | 2.1 ms | 1.5 ms |
+
+```sh
+cargo test --release --lib server::desk::cost -- --ignored --nocapture
+```
+
 ## Faults and recovery
 
 | Check | How to run it |

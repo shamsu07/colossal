@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
 
+use colossal::server::Probe;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
@@ -107,11 +108,21 @@ impl Ports {
 impl Machines {
     /// Starts so many machines, which know nothing yet, with an engine that is made up.
     pub(crate) fn start(count: u16) -> Self {
-        Self::with_engine(count, &wat::parse_str(ENGINE).unwrap(), "an adapter")
+        let module = wat::parse_str(ENGINE).unwrap();
+        // Its programs are what their steps come to.
+        let nothing = r#"{"status":"done","effects":[]}"#.to_owned();
+        let probe = Probe {
+            text: nothing.clone(),
+            outcome: nothing,
+        };
+        Self::with_engine(count, (&module, "an adapter"), &probe)
     }
 
-    pub(crate) fn with_engine(count: u16, module: &[u8], adapter: &str) -> Self {
+    /// The probe goes for all adapters that are installed later, too.
+    pub(crate) fn with_engine(count: u16, (module, adapter): (&[u8], &str), probe: &Probe) -> Self {
         let root = tempfile::tempdir().unwrap();
+        fs::write(machine::probe(root.path()), &probe.text).unwrap();
+        fs::write(machine::outcome(root.path()), &probe.outcome).unwrap();
         if count > 1 {
             keys::certify(root.path(), count);
         }

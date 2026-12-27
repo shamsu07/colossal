@@ -148,6 +148,26 @@ fn a_slow_disk_makes_pages_shorter_and_loses_nothing() {
 }
 
 #[test]
+fn a_page_of_long_items_ends_early() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let agent = world.agent(1, HOME);
+    let item = Effect::Append {
+        list: "list".into(),
+        item: vec![b'1'; MB / 10],
+    };
+    world.step(agent, done(vec![item; 70]));
+    let list = Question::Items {
+        agent: "1".into(),
+        list: "list".into(),
+        from: 0,
+        limit: 100,
+    };
+    let shown = ask(&world, world.rows(), "home", list);
+    assert_eq!(shown["items"].as_array().unwrap().len(), 11);
+}
+
+#[test]
 fn an_agent_that_asks_much_is_shown_in_part() {
     let directory = tempfile::tempdir().unwrap();
     let mut world = World::new(directory.path());

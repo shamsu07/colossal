@@ -22,7 +22,7 @@ pub use boundary::{
     Boundary, BoundaryState, Door, Doors, Member, Offered, Person, Privacy, Program, Spent,
     Version, Versions,
 };
-pub use cluster::{Cluster, Machine, Metrics, Role};
+pub use cluster::{Cluster, Health, Machine, Metrics, Role};
 pub use tool::{Handed, Line, Price, Tool, ToolKey, Tools};
 
 /// Some of many, and where the next ones begin.
