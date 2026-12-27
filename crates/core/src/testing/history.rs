@@ -84,7 +84,7 @@ fn check_kept(before: &State, after: &State) {
         };
         assert!(
             now.starts_with(&rows),
-            "15: {step:?} had {rows:?}, not {now:?}"
+            "16: {step:?} had {rows:?}, not {now:?}"
         );
     }
 }
