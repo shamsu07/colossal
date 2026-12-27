@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
+use colossal_core::testing::Dice;
 use colossal_core::{BoundaryId, Command, Money, Price, Tool, ToolKey};
 use colossal_gateway::testing::{Provider, Then, response};
 
@@ -243,19 +244,21 @@ fn calls_go_out_without_a_pause() {
     let mut people = People::new(&mut machines, 1);
     put_all(&mut machines, &mut people, &provider, |it| program(it, ""));
     let mut agents = Vec::new();
-    let mut took = Vec::new();
+    let mut dice = Dice(1);
+    let first = Instant::now();
+    let mut quarters = [0; 4];
     for _ in 0..100 {
-        let start = Instant::now();
+        thread::sleep(Duration::from_millis(dice.roll(100)));
         begin(&mut machines, &mut people, &mut agents, ONCE);
         while provider.heard().len() < agents.len() {
             people.go_on(&mut machines, Duration::from_millis(1));
         }
-        took.push(start.elapsed());
+        let quarter = first.elapsed().as_millis() % 100 / 25;
+        quarters[usize::try_from(quarter).unwrap()] += 1;
     }
-    // If each call waited for a tick, it would take nearly all of its 100 ms, since the one before
-    // left right after a tick. On a busy computer some are slow anyway.
-    took.sort();
-    assert!(took[10] < Duration::from_millis(60), "{took:?}");
+    // Calls that waited for a tick, which comes every 100 ms, would all leave right after one. How
+    // long each takes says less, since that depends on what else the computer does.
+    assert!(quarters.iter().all(|calls| *calls >= 5), "{quarters:?}");
 }
 
 fn calls_that_can_never_go_out_are_refused() {
