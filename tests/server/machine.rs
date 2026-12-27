@@ -69,6 +69,16 @@ pub(crate) fn adapter(root: &Path) -> PathBuf {
     root.join("adapter.js")
 }
 
+/// The program that shows whether a machine is well.
+pub(crate) fn probe(root: &Path) -> PathBuf {
+    root.join("probe")
+}
+
+/// What it comes to then.
+pub(crate) fn outcome(root: &Path) -> PathBuf {
+    root.join("outcome")
+}
+
 /// This program, for playing gateways.
 pub(crate) fn gateway(root: &Path) -> PathBuf {
     root.join("gateway")
@@ -139,7 +149,10 @@ fn setup(root: &Path, machine: u16) -> Setup {
             engine: Engine {
                 module: module(root),
                 adapter: adapter(root),
-                probe: Probe::new(),
+                probe: Probe {
+                    text: fs::read_to_string(probe(root)).unwrap(),
+                    outcome: fs::read_to_string(outcome(root)).unwrap(),
+                },
             },
             processors: 2,
             processes: 20,
