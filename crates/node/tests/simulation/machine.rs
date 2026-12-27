@@ -6,7 +6,7 @@ use std::mem;
 use colossal_core::testing::Dice;
 use colossal_core::testing::scripts::build;
 use colossal_core::{Attempt, Evidence, GatewayId, Record, Reply, Time, reply};
-use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
+use colossal_node::{Action, Chore, Config, Error, Fitness, Job, Message, Node, NodeId, Ran};
 use colossal_store::Memory;
 use colossal_store::faults::SimulatedDisk;
 use tempfile::TempDir;
@@ -28,6 +28,7 @@ pub(crate) struct Machine {
     pub(crate) life: Life,
     /// The engine of its release, which may be another one after a restart.
     engine: u8,
+    fitness: Fitness,
     /// How far its clock is ahead, in milliseconds.
     pub(crate) ahead: u64,
     /// How long its disk may take for one thing, in milliseconds.
@@ -79,6 +80,7 @@ impl Machine {
             disk: SimulatedDisk::default(),
             life: Life::Down(0),
             engine: 0,
+            fitness: Fitness::Fit,
             ahead: dice.roll(500),
             latency: 10,
             chores: Vec::new(),
@@ -109,7 +111,7 @@ impl Machine {
         for bytes in self.config.seed.chunks_mut(8) {
             bytes.copy_from_slice(&shared.dice.roll(u64::MAX).to_be_bytes());
         }
-        if !shared.is_calm && shared.dice.roll(3) == 0 {
+        if !shared.is_calm {
             self.engine = shared.dice.pick(&[0, 1]);
         }
         let config = self.config.clone();
@@ -123,7 +125,19 @@ impl Machine {
         };
         node.set_time(self.clock(shared.now));
         self.life = Life::Runs(Box::new(node));
+        self.set_fitness(self.fitness);
         self.compare(&shared.truth);
+    }
+
+    pub(crate) fn fitness(&self) -> Fitness {
+        self.fitness
+    }
+
+    pub(crate) fn set_fitness(&mut self, fitness: Fitness) {
+        self.fitness = fitness;
+        if let Some(node) = self.node() {
+            node.set_fitness(fitness);
+        }
     }
 
     pub(crate) fn compare(&self, truth: &Truth) {

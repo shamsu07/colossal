@@ -70,7 +70,7 @@ pub(crate) fn run(run: &Run, engine: u8) -> Ran {
 fn digest(inputs: &[Input], result: &StepResult, engine: u8) -> Digest {
     let mut digest = [0; 32];
     digest[..8].copy_from_slice(&hash(&(inputs, result)).to_be_bytes());
-    if hash(&inputs[0]).is_multiple_of(4) {
+    if hash(&inputs[0]).is_multiple_of(2) {
         digest[8] = engine;
     }
     Digest(digest)

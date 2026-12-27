@@ -2,6 +2,7 @@
 
 use colossal_core::Time;
 use colossal_core::testing::Dice;
+use colossal_node::Fitness;
 
 use crate::cluster::Cluster;
 use crate::machine::{End, Life};
@@ -46,10 +47,11 @@ impl Cluster {
             7 => self.machines[machine].kill_any_gateway(dice),
             8 => self.machines[machine].freeze_gateways(until, dice),
             9 => {
-                let to = self.machines[(machine + 1) % 3].id;
-                if let Some(node) = self.machines[machine].node() {
-                    node.hand_over(to);
+                let fitness = dice.pick(&[Fitness::Fit, Fitness::Sick]);
+                if fitness == Fitness::Sick && self.leader() == Some(self.machines[machine].id) {
+                    self.shared.note("sick leaders");
                 }
+                self.machines[machine].set_fitness(fitness);
             }
             10 => self.machines[machine].fail_after(dice.roll(50)),
             11 => self.machines[machine].latency = dice.pick(&[5, 10, 100, 1_500]),
@@ -91,6 +93,8 @@ impl Cluster {
                 *until = 0;
             }
         }
+        // The others may stay as they are.
+        self.machines[0].set_fitness(Fitness::Fit);
     }
 }
 

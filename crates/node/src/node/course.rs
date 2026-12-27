@@ -5,7 +5,7 @@ use std::mem;
 
 use colossal_core::Refusal;
 
-use super::Node;
+use super::{Node, REPEAT};
 use crate::Result;
 use crate::action::{Action, Answer};
 use crate::lead::{Lead, encode};
@@ -40,6 +40,7 @@ impl Node {
         if self.lead.as_ref().map(|lead| lead.term) == term {
             return;
         }
+        self.fitnesses.begin_lead(self.ticks + REPEAT + 1);
         if let Some(mut lead) = mem::replace(&mut self.lead, term.map(Lead::new)) {
             if let Some(work) = lead.work.take() {
                 self.actions.extend(work.end());
