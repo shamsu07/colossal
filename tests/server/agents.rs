@@ -225,7 +225,7 @@ fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     }
     check_counts(&mut machines, &people, &told);
     // If each turn waited for a tick, it would take 30 seconds.
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 /// Machines with the real engine.

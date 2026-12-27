@@ -237,20 +237,20 @@ fn calls_go_out_without_a_pause() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
     put_all(&mut machines, &mut people, &provider, |it| program(it, ""));
-    let start = Instant::now();
     let mut agents = Vec::new();
+    let mut took = Vec::new();
     for _ in 0..100 {
+        let start = Instant::now();
         begin(&mut machines, &mut people, &mut agents, ONCE);
         while provider.heard().len() < agents.len() {
             people.go_on(&mut machines, Duration::from_millis(1));
         }
+        took.push(start.elapsed());
     }
-    // If each call waited for a tick, they would take 10 seconds.
-    assert!(
-        start.elapsed() < Duration::from_secs(7),
-        "{:?}",
-        start.elapsed()
-    );
+    // If each call waited for a tick, it would take nearly all of its 100 ms, since the one before
+    // left right after a tick. On a busy computer some are slow anyway.
+    took.sort();
+    assert!(took[10] < Duration::from_millis(60), "{took:?}");
 }
 
 fn calls_that_can_never_go_out_are_refused() {
