@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use colossal_core::testing::hash;
 use colossal_core::{Applied, Entry, Error, Key, Row, Rows};
+use colossal_store::{OwnerCount, decode_record, encode_record, is_record};
 
 use crate::node::Node;
 
@@ -67,6 +68,7 @@ impl State {
 
 #[expect(clippy::needless_pass_by_value, reason = "it stands in for the core's")]
 pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Applied, Error> {
+    check_bytes(&state.rows, &entry);
     let right = colossal_core::apply(&mut state.rows, entry.clone());
     // The tests that go through all worlds clone one for each record. Some of those have to do.
     if matches!(state.follower, Follower::None)
@@ -92,6 +94,15 @@ pub(crate) fn apply(state: &mut State, entry: Entry) -> Result<Applied, Error> {
         }
     }
     right
+}
+
+/// What the log holds of a record is read as the same by whoever has the rows before it.
+fn check_bytes(rows: &BTreeMap<Key, Row>, entry: &Entry) {
+    let mut bytes = Vec::new();
+    encode_record(rows, (OwnerCount(1), entry.time), &entry.record, &mut bytes).unwrap();
+    assert!(is_record(&bytes));
+    let (stamp, record) = decode_record(rows, &mut &*bytes).unwrap();
+    assert_eq!((stamp.time, &record), (entry.time, &entry.record));
 }
 
 impl Clone for State {

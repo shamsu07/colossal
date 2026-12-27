@@ -35,7 +35,7 @@ record the same confirmation from the contributor in the review.
 - **Correct, then measured, then fast.** A performance claim cites a number from
   [measurements](docs/measurements.md) or a benchmark.
 - **Proven crates for hard, solved problems:** consensus (raft-rs), Wasm (wasmtime), storage
-  (redb), HTTP and TLS (ureq, rustls), checksums, randomness. Our own code for what is Colossal's: the agent model,
+  (redb), HTTP and TLS (ureq, rustls), compression (zstd), checksums, randomness. Our own code for what is Colossal's: the agent model,
   replay, and what the journal holds.
 - **Determinism is a rule.** Anything an agent can observe comes from the journal.
 
@@ -48,7 +48,7 @@ record the same confirmation from the contributor in the review.
 | `colossal`, in `src` | A node, its agents and their processes, in the modules below, and the two programs. |
 | `colossal-core`, in `crates/core` | The rules of agents, turns, calls and money, as one state machine without I/O. |
 | `colossal-log`, in `crates/log` | The Raft logs, knowing nothing of agents. `replica` drives raft-rs: what to write before what may go out, and messages, without I/O. `journal` is the one file for all of a node's logs, and the archive of what compaction trims. `journal::offline` reads a stopped node's files and never writes. |
-| `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and records. Knows nothing of the log. |
+| `colossal-store`, in `crates/store` | The core's rows on disk: what changed lately in memory, checkpoints of it, and copies for another node. Also the bytes of rows and of records, which are packed against the rows. Knows nothing of the log. |
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel, which `src` doesn't use yet: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
 | `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel, which `src` doesn't use yet: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |

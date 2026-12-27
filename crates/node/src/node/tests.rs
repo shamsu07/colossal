@@ -346,6 +346,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
+    // Zeros would take up next to nothing in the log.
     let mut dice = Dice(1);
     let noise = (0..1 << 20).map(|_| u8::try_from(dice.roll(256)).unwrap());
     let large = to(HOME, 1, noise.collect());

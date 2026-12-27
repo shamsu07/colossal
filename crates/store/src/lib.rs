@@ -5,7 +5,8 @@
 //! What a node does with it:
 //!
 //! 1. Open the log first, then [`Store::open`] with what the log still holds. Apply every committed
-//!    record after [`Store::applied`], each read with [`decode_record`].
+//!    record after [`Store::applied`], each read with [`decode_record`] once those before it are
+//!    applied.
 //! 2. [`Store::apply`] a record once it is committed and in this node's own log on disk. Anything
 //!    that only reads gets [`Store::rows`].
 //! 3. When [`Store::room`] is low, or enough time has passed, take a [`Store::checkpoint`],
@@ -18,6 +19,7 @@
 //!    write in the log that it starts after that record, sync it, and then [`Store::replace`].
 //! 7. After any error but a refusal or a peer's bad piece, stop and open everything again.
 
+mod against;
 mod copy;
 mod database;
 mod disk;
@@ -30,11 +32,13 @@ mod formats;
 mod key;
 mod layers;
 mod partition;
+mod record;
+mod squeeze;
 mod store;
 
 pub use copy::{Incoming, Outgoing, Received, Whole};
 pub use database::Sums;
-pub use envelope::{Stamp, decode_record, encode_record, is_record};
 pub use error::{Error, Result};
 pub use partition::{OwnerCount, Partition};
+pub use record::{Stamp, decode_record, encode_record, is_record};
 pub use store::{Checkpoint, Log, Memory, Room, Store, Written};

@@ -9,16 +9,18 @@ use std::fmt::{Debug, Write};
 
 use colossal_core::testing::State;
 use colossal_core::{
-    AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Door, Due,
-    Effect, Event, Evidence, Fate, Held, Key, Life, Lock, Member, NoCall, Origin, Outcome, OwnDoor,
-    Part, Period, Place, Price, Reason, Record, Row, Section, Sender, Sending, Stage, StepResult,
-    StuckCause, Task, Term, Time, WaitOn, Within,
+    Agent, AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, CodeVersion, Command,
+    Deed, Door, Due, Effect, EffectId, Event, Evidence, Fate, Held, Key, Life, Lock, Longest,
+    Member, Micros, NoCall, OpenTurn, Origin, Outcome, OwnDoor, Part, Period, Place, Price, Queued,
+    Reason, Record, Row, SavedStep, Section, Sender, Sending, Stage, Step, StepNumber, StepResult,
+    StuckCause, Task, Term, Time, ToolRequest, WaitOn, Within,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::envelope::{self, decode_record, decode_row, encode_record, encode_row};
+use crate::envelope::{self, decode_row, encode_row};
 use crate::key::Ordered;
 use crate::partition::OwnerCount;
+use crate::record::{Packed, decode_record, encode_record};
 
 /// Each line has a type, bytes in hex, and what they mean.
 const LINES: &str = include_str!("formats.txt");
@@ -150,6 +152,7 @@ fn what_was_stored_once_keeps_its_meaning() {
     let missing = [
         check("Row", take, row, |bytes| decode_row(bytes).ok()),
         check("Record", take, write_record, read_record),
+        inner::<Packed>("Packed"),
         in_key::<Key>("Key"),
         in_key::<Section>("Section"),
         in_key::<Part>("Part"),
@@ -192,6 +195,85 @@ fn what_was_stored_once_keeps_its_meaning() {
     ];
     let missing = missing.concat();
     assert!(missing.is_empty(), "formats.txt lacks:\n{missing}");
+}
+
+/// Rows with all that a step is packed against: a request, and events of a saved and of the next step.
+fn open_turn(step: &Step) -> State {
+    let rows = LINES.lines().filter_map(|line| {
+        let hex = line.strip_prefix("Row ")?.split(' ').next()?;
+        decode_row(&from_hex(hex)).ok()
+    });
+    let mut rows = rows.collect::<Vec<_>>().into_iter();
+    let head = rows.find_map(|row| Agent::try_from(row).ok()).unwrap();
+    let saved = rows.find_map(|row| SavedStep::try_from(row).ok()).unwrap();
+    let call = EffectId {
+        turn: step.turn,
+        step: StepNumber(1),
+        place: 0,
+    };
+    let answered = |text: &str| Event::Resolved {
+        wait: call,
+        tag: "ask".into(),
+        outcome: Outcome::Answered(text.into()),
+    };
+    let turn = OpenTurn {
+        code: CodeVersion(1),
+        step: StepNumber(2),
+        events: 1,
+        ran: Micros(0),
+        saved: 0,
+        written: 0,
+        requests: 0,
+        chain: 0,
+        receiving: None,
+        longest: Some(Longest { call, bytes: 0 }),
+    };
+    let head = Agent {
+        turn: step.turn,
+        stage: Stage::Open(turn),
+        ..head
+    };
+    let request = ToolRequest {
+        tool: "model".into(),
+        address: "https://a".to_owned(),
+        content: "The request before this one, ".into(),
+    };
+    let saved = SavedStep {
+        events: vec![answered("the answer of a saved step, ")],
+        ..saved
+    };
+    let queued = Queued {
+        chain: 0,
+        event: answered("and what came for this step."),
+    };
+    let rows = [
+        (Part::Head, Row::Agent(head)),
+        (Part::Request(call), Row::Request(request)),
+        (Part::Step(step.turn, StepNumber(2)), Row::Step(saved)),
+        (Part::Event(step.turn, 1), Row::Queued(queued)),
+    ];
+    let rows = rows.map(|(part, row)| (Key::Agent(step.agent, part), row));
+    rows.into_iter().collect()
+}
+
+/// These lines are only read, since another version of zstd may pack the same differently.
+#[test]
+fn what_was_packed_once_can_be_unpacked() {
+    let mut found = 0;
+    let lines = LINES.lines();
+    for line in lines.filter_map(|line| line.strip_prefix("PackedRecord ")) {
+        let (hex, meaning) = line.split_once(' ').unwrap();
+        let bytes = from_hex(hex);
+        let (_, alone) = decode_record(&State::new(), &mut &*bytes).unwrap();
+        let rows = match &alone {
+            Record::Step(step) => open_turn(step),
+            _ => State::new(),
+        };
+        let (_, record) = decode_record(&rows, &mut &*bytes).unwrap();
+        assert_eq!(format!("{record:?}"), meaning, "{line}");
+        found += 1;
+    }
+    assert_eq!(found, 2, "a step, and another record");
 }
 
 /// A peer can send a right checksum around anything.
