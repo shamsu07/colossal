@@ -26,5 +26,6 @@ mod scripts;
 mod state;
 mod tools;
 mod tree;
+mod trees;
 mod turns;
 mod world;

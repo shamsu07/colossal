@@ -22,6 +22,7 @@ pub mod scripts;
 mod stranger;
 mod tools;
 mod tree;
+mod walls;
 
 pub use history::{History, check_named_state};
 pub use invariants::check;
@@ -29,6 +30,7 @@ pub use people::{check_right_of, is_allowed, people, who_may};
 pub use provider::{Deed, Entry, Provider};
 pub use stranger::{Dice, NAMES, about, any_setup, stranger};
 pub use tree::{crowded, levels};
+pub use walls::{check_arrivals, reached};
 
 /// All rows, in memory.
 pub type State = BTreeMap<Key, Row>;
