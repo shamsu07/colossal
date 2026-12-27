@@ -1,9 +1,10 @@
 //! Turns and steps, by the rules in 3.1 of the design.
 
 use colossal_core::testing::expect_step;
+use colossal_core::testing::scripts::put_program;
 use colossal_core::{
-    AgentChange, Body, Breach, Effect, Event, Held, Limits, Micros, Millis, Name, Outcome, Part,
-    Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, StuckCause, Time, items,
+    AgentChange, Body, Breach, Command, Effect, Event, Held, Limits, Micros, Millis, Name, Outcome,
+    Part, Reason, Record, Refusal, Sending, Step, StepNumber, StepResult, StuckCause, Time, items,
     limits, value,
 };
 
@@ -286,6 +287,29 @@ fn a_step_that_ends_its_worker_is_held_with_its_event() {
     world.apply(crash(step.turn, step.step)).unwrap();
     assert_eq!(world.apply(Record::Step(step)), Err(Refusal::Held));
     assert_eq!(world.by_id(1).inbox.events, 1);
+}
+
+#[test]
+fn an_agent_whose_program_does_not_load_goes_on_with_another() {
+    let mut world = one_agent(Limits::NONE);
+    let step = world.step(1, done(vec![]));
+    let agent = step.agent;
+    let not_loaded = Record::Stuck {
+        agent,
+        turn: step.turn,
+        step: step.step,
+        cause: StuckCause::NotLoaded,
+    };
+    world.apply(not_loaded).unwrap();
+    assert_eq!(world.by_id(1).held, Some(Held::NotLoaded));
+    assert_eq!(world.apply(Record::Step(step)), Err(Refusal::Held));
+    world.command(put_program(HOME, "another")).unwrap();
+    for change in [AgentChange::Program("another".into()), AgentChange::Resume] {
+        world.command(Command::Agent { agent, change }).unwrap();
+    }
+    let step = world.step(1, done(vec![]));
+    world.apply(Record::Step(step)).unwrap();
+    assert_eq!(world.by_id(1).inbox.events, 0);
 }
 
 #[test]

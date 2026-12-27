@@ -189,6 +189,10 @@ counts the messages that wait for the next turn, `agents` the living helpers ins
 money for calls that aren't settled. Money is in dollars, as text, so that nothing is lost in
 rounding.
 
+An agent that is held has `held` too: `by_person`, `failed_turns`, `crashed` (a step ended its worker twice),
+`diverged` (its turn asked for something else when it ran again) or `not_loaded` (its program doesn't load on this
+release of Colossal).
+
 `GET /v1/agents` lists them, without `waits`. `POST /v1/agents` makes one and fails if there is one with
 this name, and else is the same as a message:
 
