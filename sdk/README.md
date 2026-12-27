@@ -89,14 +89,14 @@ on. The agent's state keeps the list for as long as the server says, or an hour.
 
 ```ts
 import { connect } from "colossal/client";
-import type support from "./agents/support.ts";
+import type writer from "./agents/writer.ts";
 
 const colossal = connect({ address: "https://colossal.example", key: process.env.COLOSSAL_KEY ?? "" });
-const anna = colossal.agent<typeof support>("anna", { program: "support" });
+const anna = colossal.agent<typeof writer>("anna", { program: "writer" });
 
-console.log(await anna.ask("Where is order 17?"));
+console.log(await anna.ask("Write a line about rhinos."));
 
-for await (const part of anna.stream("And order 18?")) {
+for await (const part of anna.stream("And one about owls.")) {
   if (part.kind === "text") process.stdout.write(part.text);
 }
 ```
@@ -159,4 +159,5 @@ The tests in `test/cluster` need three machines, which this starts, stops and ki
 cargo test --release --test server an_app_in_javascript
 ```
 
-The package isn't on npm, since its name there isn't settled.
+The package isn't on npm, since its name there isn't settled. Before it goes there, it also needs the notices of the
+[engine's C library](../engine/README.md). Those of all other code in it are in `dist/engine/licenses`.
