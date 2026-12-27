@@ -8,8 +8,8 @@ use std::time::Instant;
 use colossal_core::testing::expect_step;
 use colossal_core::testing::scripts::{HOME, ROOM, done, groundwork, make, name};
 use colossal_core::{
-    AgentRef, Command, Effect, Entry, Limits, Micros, Name, Record, RecordNumber, Request, Seed,
-    Step, StepResult, Time, find_agent, next_input,
+    AgentRef, Command, Digest, Effect, Entry, Limits, Micros, Name, Record, RecordNumber, Request,
+    Seed, Step, StepResult, Time, find_agent, next_input,
 };
 use colossal_door::{Page, Path, Question};
 use colossal_store::{Log, Memory, Store};

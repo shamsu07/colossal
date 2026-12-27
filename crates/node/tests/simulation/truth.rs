@@ -14,7 +14,7 @@ use colossal_core::testing::{
 use colossal_core::{
     Agent, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Caller, Command, Digest, Due,
     Entry, Error, Evidence, Key, NewAgent, Part, Record, RecordNumber, Refusal, RequestId, Row,
-    Rows, Section, Sending, Task, Time, Verdict, apply, find_tool,
+    Rows, Section, Sending, StuckCause, Task, Time, Verdict, apply, find_tool,
 };
 use colossal_node::Submission;
 
@@ -35,6 +35,8 @@ pub(crate) struct Truth {
     agreed: BTreeMap<CallName, (Digest, Time)>,
     /// How often a step had to wait because of a limit on steps.
     put_off: u64,
+    /// How often a turn failed since it came to something else on another engine.
+    other_engine: u64,
     accepted: BTreeMap<(Caller, RequestId), RecordNumber>,
     /// The attempts that were said not to have happened.
     denied: BTreeSet<Attempt>,
@@ -137,6 +139,14 @@ impl Truth {
             {
                 self.lost.push(*attempt);
             }
+            (
+                Record::Stuck {
+                    agent,
+                    cause: StuckCause::Diverged,
+                    ..
+                },
+                Ok(()),
+            ) if head(&after, *agent).held.is_none() => self.other_engine += 1,
             _ => {}
         }
         check(&after);
@@ -254,6 +264,7 @@ impl Truth {
                 },
                 (Record::Claim { .. }, _) => "claims",
                 (Record::Tick, _) => "ticks",
+                (Record::Rebuild { .. }, _) => "rebuilds",
                 (Record::Stuck { .. }, _) => "stuck",
                 (
                     Record::Outside {
@@ -278,6 +289,7 @@ impl Truth {
             *seen.entry(what).or_default() += 1;
         }
         *seen.entry("put off").or_default() += self.put_off;
+        *seen.entry("other engine").or_default() += self.other_engine;
     }
 
     /// Nothing is left to do, and every message was used in its sender's order.

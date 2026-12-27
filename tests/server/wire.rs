@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 
-use colossal_core::{Digest, Money, Name};
+use colossal_core::{Build, Money, Name};
 use colossal_gateway::Key;
 use colossal_node::Submission;
 use serde::de::DeserializeOwned;
@@ -58,7 +58,7 @@ pub(crate) enum Outcome {
     AskAgain,
     Boundaries(Vec<Option<u64>>),
     Hash(Option<[u8; 32]>),
-    Start(Digest),
+    Prepared(Build),
     Lists(Vec<Vec<String>>),
 }
 

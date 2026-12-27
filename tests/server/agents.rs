@@ -64,13 +64,13 @@ pub(crate) fn name(agent: u64) -> Name {
 
 pub(crate) fn put_program(machines: &mut Machines, people: &mut People, name: &str, text: &str) {
     let prepared = ask_one(machines, 1, || Wish::Prepare(text.to_owned()));
-    let Outcome::Start(start) = prepared else {
+    let Outcome::Prepared(build) = prepared else {
         panic!("{prepared:?}");
     };
     let command = Command::PutProgram {
         boundary: BoundaryId::OUTERMOST,
         name: name.into(),
-        start,
+        build,
         text: text.into(),
     };
     people.ask(machines, command);
@@ -228,11 +228,16 @@ fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
-/// Machines with the real engine.
-pub(crate) fn with_javascript(count: u16) -> Machines {
+/// The real engine, and its adapter.
+pub(crate) fn javascript() -> (Vec<u8>, String) {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/target");
     let module = fs::read(target.join("engine.wasm")).unwrap();
     let adapter = fs::read_to_string(target.join("adapter.js")).unwrap();
+    (module, adapter)
+}
+
+pub(crate) fn with_javascript(count: u16) -> Machines {
+    let (module, adapter) = javascript();
     Machines::with_engine(count, &module, &adapter)
 }
 
@@ -256,8 +261,8 @@ fn a_program_that_does_not_load_says_why() {
     let mut prepare = |text: &str| ask_one(&mut machines, 1, || Wish::Prepare(text.to_owned()));
     let why = Outcome::Refused("! it throws".to_owned());
     assert_eq!(prepare("! it throws"), why);
-    let Outcome::Start(start) = prepare(COUNTS) else {
+    let Outcome::Prepared(build) = prepare(COUNTS) else {
         panic!("it doesn't load");
     };
-    assert_ne!(start, Digest([0; 32]));
+    assert_ne!(build.start, Digest([0; 32]));
 }

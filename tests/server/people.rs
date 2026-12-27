@@ -178,7 +178,7 @@ impl People {
             Outcome::Refused(why) => panic!("request {number} was refused: {why}"),
             Outcome::Boundaries(_)
             | Outcome::Hash(_)
-            | Outcome::Start(_)
+            | Outcome::Prepared(_)
             | Outcome::Lists(_)
             | Outcome::Money(_)
             | Outcome::Description(_)

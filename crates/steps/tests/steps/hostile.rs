@@ -134,7 +134,7 @@ fn whatever_a_worker_says_the_record_is_one_that_the_core_takes() {
                 records += 1;
             }
             Ran::Crashed => crashes += 1,
-            ran @ (Ran::Diverged | Ran::NotRun) => panic!("{ran:?} of {result}"),
+            ran @ (Ran::Diverged { .. } | Ran::NotRun) => panic!("{ran:?} of {result}"),
         }
     }
     assert!(records > 20 && crashes > 20, "{records} and {crashes}");

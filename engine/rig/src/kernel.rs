@@ -279,6 +279,7 @@ impl<'a> Trial<'a> {
             ran: _,
             digest,
             result,
+            build: _,
         } = done.ran
         else {
             return Err(format!("{:?}: {:?}", done.ran, done.log).into());

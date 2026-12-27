@@ -18,7 +18,7 @@ use super::people::People;
 use super::provider::{
     AGAIN, ANSWER, FAILED, ONCE, OTHER, REFUSED, TIMED_OUT, UNKNOWN, address, agent_of, asked,
     begin, ends, in_javascript, let_through, money, patient_provider, program, put_all, put_tool,
-    slow_provider, tool, writes_down,
+    slow_provider, tool, wait_until_heard, writes_down,
 };
 use super::{Needs, Test};
 
@@ -156,14 +156,6 @@ fn strict_provider(pause: u64) -> (Provider, Arc<Mutex<BTreeMap<u64, Instant>>>)
         Then::Keep
     });
     (provider, times)
-}
-
-fn wait_until_heard(provider: &Provider, count: usize) {
-    let start = Instant::now();
-    while provider.heard().len() < count {
-        assert!(start.elapsed() < PATIENCE);
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// Waits until the provider has heard so many requests, and long enough for more of them, if they

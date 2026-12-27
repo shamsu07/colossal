@@ -1,9 +1,9 @@
 //! Agents' code, as functions of what the turn was given so far.
 
 use crate::{
-    AgentId, Body, BoundaryChange, BoundaryId, Command, Digest, Door, Effect, Event, HashKey,
-    Input, Less, Limits, Lock, Millis, Money, Name, NewAgent, NewCall, Outcome, Prefix, Price,
-    Recipient, Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
+    AgentId, Body, BoundaryChange, BoundaryId, Build, Command, Digest, Door, Effect, Event,
+    HashKey, Input, Less, Limits, Lock, Millis, Money, Name, NewAgent, NewCall, Outcome, Prefix,
+    Price, Recipient, Sending, Setup, StepResult, Time, Tool, ToolKey, limits,
 };
 
 /// Code, as a function of all inputs of its turn so far. It has no other memory, so what it does
@@ -75,11 +75,19 @@ pub fn begin() -> Command {
     }
 }
 
+/// What an engine of this number makes of a program.
+pub fn build(engine: u8) -> Build {
+    Build {
+        engine: Digest([engine; 32]),
+        start: Digest([engine + 1; 32]),
+    }
+}
+
 pub fn put_program(boundary: BoundaryId, name: &str) -> Command {
     Command::PutProgram {
         boundary,
         name: name.into(),
-        start: Digest([0; 32]),
+        build: build(0),
         text: b"let it run".to_vec(),
     }
 }

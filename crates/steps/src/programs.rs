@@ -2,14 +2,15 @@
 //! machine.
 //!
 //! The memory is a customer's, so nothing but its hash is looked at here. That has to be the one in
-//! the program's row, which is what the machine that added the program came to. A start that is lost
+//! the program's row, which is what the machine that added the program came to. If that one had
+//! another engine, this one makes the start anew, and the row is changed. A start that is lost
 //! or damaged is made again, and jobs that need it wait meanwhile without holding up any other.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 
-use colossal_core::{BoundaryId, CodeVersion, Digest, Micros};
+use colossal_core::{BoundaryId, Build, CodeVersion, Digest, Micros};
 use colossal_worker::{End, Job, Limits, Start, Task};
 use sha2::{Digest as _, Sha256};
 
@@ -70,7 +71,8 @@ pub(crate) struct Programs {
     files: Files,
     blank: Start,
     adapter: String,
-    /// The hash of a file's name, but for the program's text.
+    /// The hash of the engine and the adapter, which is that of a file's name but for the program's
+    /// text.
     hash: Sha256,
     ready: BTreeMap<CodeVersion, Ready>,
     makings: BTreeMap<MakingId, Making>,
@@ -79,7 +81,7 @@ pub(crate) struct Programs {
 }
 
 struct Ready {
-    start: Start,
+    made: Made,
     file: FileName,
     /// The number of the last use, among all programs'.
     used: u64,
@@ -100,7 +102,8 @@ enum Purpose {
     /// These jobs wait for it.
     Run {
         code: CodeVersion,
-        start: Digest,
+        /// None if another engine made what its row knows, so that there is nothing to compare.
+        start: Option<Digest>,
         jobs: Vec<Ticket>,
     },
     /// Its author wants to know whether it loads.
@@ -121,10 +124,10 @@ pub(crate) enum News {
     /// A worker has to do this, and [`Programs::loaded`] has to hear of its end.
     Load(MakingId, Job),
     /// These jobs can begin.
-    Ready(Vec<Ticket>, Start),
+    Ready(Vec<Ticket>, Made),
     /// These jobs can't run on this machine.
     Lost(Vec<Ticket>, Fault),
-    Prepared(Ticket, Result<Digest, Fault>),
+    Prepared(Ticket, Result<Build, Fault>),
     /// What [`Programs::check`] has found.
     Checked(Ticket, Health),
 }
@@ -134,7 +137,14 @@ pub(crate) enum News {
 pub(crate) struct Wanted {
     pub(crate) code: CodeVersion,
     pub(crate) owner: BoundaryId,
-    pub(crate) start: Digest,
+    pub(crate) build: Build,
+}
+
+/// A program as this machine's engine has made it.
+#[derive(Clone, Debug)]
+pub(crate) struct Made {
+    pub(crate) start: Start,
+    pub(crate) build: Build,
 }
 
 impl Programs {
@@ -154,13 +164,29 @@ impl Programs {
         })
     }
 
+    fn engine(&self) -> Digest {
+        Digest(self.hash.clone().finalize().into())
+    }
+
+    /// What the program's start has to be like here, if that can be known.
+    fn known_start(&self, wanted: Wanted) -> Option<Digest> {
+        let Build { engine, start } = wanted.build;
+        (engine == self.engine()).then_some(start)
+    }
+
     /// The program's start, if it is at hand.
-    pub(crate) fn ready(&mut self, code: CodeVersion) -> Option<Start> {
+    pub(crate) fn ready(&mut self, wanted: Wanted) -> Option<Made> {
+        let known = self.known_start(wanted);
         self.last += 1;
-        let ready = self.ready.get_mut(&code)?;
+        let ready = self.ready.get_mut(&wanted.code)?;
+        if known.is_some_and(|start| start != ready.made.build.start) {
+            // Another machine with the same engine came to something else since.
+            self.ready.remove(&wanted.code);
+            return None;
+        }
         ready.used = self.last;
         self.files.touch(ready.file);
-        Some(ready.start.clone())
+        Some(ready.made.clone())
     }
 
     /// Finds out whether what a job began from is damaged, for [`News::Checked`].
@@ -190,7 +216,7 @@ impl Programs {
         }
         let purpose = Purpose::Run {
             code: wanted.code,
-            start: wanted.start,
+            start: self.known_start(wanted),
             jobs: vec![job],
         };
         self.make(wanted.owner, purpose, text()?);
@@ -288,25 +314,33 @@ impl Programs {
 
     fn end(&mut self, id: MakingId, made: Result<(FileName, Found), Fault>) -> Option<News> {
         let making = self.makings.remove(&id)?;
+        let engine = self.engine();
         let made = made.map(|(file, found)| {
             self.keep(file, found.bytes);
-            (file, found)
+            let (start, build) = (
+                found.start,
+                Build {
+                    engine,
+                    start: found.digest,
+                },
+            );
+            (file, Made { start, build })
         });
         Some(match (making.purpose, made) {
             (Purpose::Prepare(ticket), made) => {
-                News::Prepared(ticket, made.map(|(_, found)| found.digest))
+                News::Prepared(ticket, made.map(|(_, made)| made.build))
             }
             (Purpose::Run { jobs, .. }, Err(fault)) => News::Lost(jobs, fault),
-            (Purpose::Run { code, jobs, .. }, Ok((file, found))) => {
+            (Purpose::Run { code, jobs, .. }, Ok((file, made))) => {
                 self.last += 1;
                 let ready = Ready {
-                    start: found.start.clone(),
+                    made: made.clone(),
                     file,
                     used: self.last,
                 };
                 self.ready.insert(code, ready);
                 self.close_surplus();
-                News::Ready(jobs, found.start)
+                News::Ready(jobs, made)
             }
         })
     }
@@ -335,7 +369,7 @@ impl Purpose {
     /// What the start has to be, if that is known.
     fn start(&self) -> Option<Digest> {
         match self {
-            Self::Run { start, .. } => Some(*start),
+            Self::Run { start, .. } => *start,
             Self::Prepare(_) => None,
         }
     }

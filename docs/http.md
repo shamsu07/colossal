@@ -122,7 +122,7 @@ GET /v1/requests/019b5a10-0c00-7000-8000-000000000003?wait=30
 |---|---|
 | `waiting` | The turn that takes the message in isn't over. The status is 202 after a wait. |
 | `answered` | With the `reply` |
-| `failed` | The turn failed. `why` is `threw`, `broke` (a rule or a limit), `ended` (by a person) or `outdated` (its version is gone), and `reason` is a sentence. |
+| `failed` | The turn failed. `why` is `threw`, `broke` (a rule or a limit), `ended` (by a person), `outdated` (its version is gone) or `other_engine` (a new release of Colossal runs it differently), and `reason` is a sentence. |
 | `put_aside` | Nobody will answer: a person ended the turn, or the agent ended. |
 | `deleted` | The agent was deleted, and its reply with it. |
 | `done` | It was no message, and was carried out. |

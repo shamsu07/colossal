@@ -13,7 +13,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{panic, thread};
 
-use colossal_core::{CallName, Caller, Digest, RequestId};
+use colossal_core::{Build, CallName, Caller, RequestId};
 use colossal_door::{
     About, Answer, Heard, How, Identity, Json, Problem, RequestName, Room, Signature,
 };
@@ -72,8 +72,8 @@ struct Post(Sender<News>);
 enum News {
     Door(u64, Heard),
     Came(AskId, Reaction),
-    /// What a program's start is like, or what is wrong with it.
-    Prepared(AskId, Box<Submission>, Accepted, Result<Digest, Problem>),
+    /// What the engine makes of a program, or what is wrong with it.
+    Prepared(AskId, Box<Submission>, Accepted, Result<Build, Problem>),
     Submitted(AskId, Accepted, colossal_node::Answer),
     Settled(Caller, RequestId),
     Piece(Piece),

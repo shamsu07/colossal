@@ -2,15 +2,15 @@
 
 use colossal_core::{
     AgentChange, AgentRef, BoundaryChange, BoundaryId, Breach, Caller, CodeVersion, Command,
-    Digest, Effect, Key, Limits, Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal,
-    Reply, Right, Row, Section, Seed, Sending, StepResult, StuckCause, Time, Within, find_program,
+    Effect, Key, Limits, Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal, Reply,
+    Right, Row, Section, Seed, Sending, StepResult, StuckCause, Time, Within, find_program,
     find_version, limits, next_input, offered_program, program_text, reply,
 };
 
 use crate::by_hand::{answered, attempt, one_agent, outcomes, set};
 use crate::replies::asked;
 use crate::scripts::{
-    HOME, PROGRAM, ROOM, TOP, call, make, new_agent, put_program, request, setup,
+    HOME, PROGRAM, ROOM, TOP, build, call, make, new_agent, put_program, request, setup,
 };
 use crate::world::World;
 
@@ -105,7 +105,7 @@ fn whoever_brings_a_program_learns_its_version_from_the_receipt() {
     let command = Command::PutProgram {
         boundary: HOME,
         name: "mine".into(),
-        start: Digest([1; 32]),
+        build: build(1),
         text: b"let it run".to_vec(),
     };
     world.apply(Record::Outside { request, command }).unwrap();
@@ -118,7 +118,7 @@ fn whoever_brings_a_program_learns_its_version_from_the_receipt() {
     assert_eq!(text.unwrap(), Some(b"let it run".to_vec()));
     assert_eq!(world.program(ROOM, "mine").current, code);
     let (level, version) = find_version(&world.state, ROOM, code).unwrap().unwrap();
-    assert_eq!((level, version.start), (HOME, Digest([1; 32])));
+    assert_eq!((level, version.build), (HOME, build(1)));
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn a_program_counts_against_the_bytes_of_its_boundary() {
     let put = |size: usize| Command::PutProgram {
         boundary: ROOM,
         name: "it".into(),
-        start: Digest([1; 32]),
+        build: build(1),
         text: vec![b' '; size],
     };
     let before = world.boundary(HOME).budget.bytes;
@@ -323,7 +323,7 @@ fn a_program_has_a_name_and_at_most_16_mb() {
     let put = |name: &str, size| Command::PutProgram {
         boundary: HOME,
         name: name.into(),
-        start: Digest([1; 32]),
+        build: build(1),
         text: vec![b' '; size],
     };
     let nameless = world.command(put("", 1));

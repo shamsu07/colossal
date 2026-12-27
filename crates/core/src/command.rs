@@ -11,6 +11,7 @@ use crate::ids::{
 };
 use crate::names::HashKey;
 use crate::people::Person;
+use crate::program::Build;
 use crate::record::{NewAgent, Setup};
 use crate::tool::Tool;
 use crate::toolbox::Line;
@@ -52,8 +53,8 @@ pub enum Command {
     PutProgram {
         boundary: BoundaryId,
         name: Name,
-        /// The hash of the machine's start that was made of its text.
-        start: Digest,
+        /// What was made of its text.
+        build: Build,
         #[serde(with = "serde_bytes")]
         text: Vec<u8>,
     },

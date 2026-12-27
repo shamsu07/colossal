@@ -10,8 +10,8 @@
 use std::io;
 
 use colossal_core::{
-    AgentRef, Error, Given, Input, Next, Record, Rows, Seed, Step, StepNumber, StuckCause, Time,
-    TurnNumber, next_run,
+    AgentRef, Build, CodeVersion, Error, Given, Input, Next, Record, Rows, Seed, Step, StepNumber,
+    StuckCause, Time, TurnNumber, find_version, next_run,
 };
 
 use super::Work;
@@ -107,17 +107,21 @@ impl Work {
     }
 
     /// Takes in what came of a job, unless it was forgotten.
-    pub(crate) fn ran(&mut self, job: JobId, ran: Ran, tick: u64) {
+    pub(crate) fn ran(
+        &mut self,
+        rows: &dyn Rows,
+        job: JobId,
+        ran: Ran,
+        tick: u64,
+    ) -> io::Result<()> {
         let agent = job.agent;
-        let Some(stepping) = self.steps.get_mut(&agent) else {
-            return;
-        };
-        let Stepping::Running(running) = stepping else {
-            return;
+        let Some(Stepping::Running(running)) = self.steps.get(&agent) else {
+            return Ok(());
         };
         if running.job != job {
-            return;
+            return Ok(());
         }
+        let given = running.given.clone();
         let (turn, step) = (running.turn, running.step);
         let stuck = |cause| Record::Stuck {
             agent,
@@ -131,26 +135,62 @@ impl Work {
                 ran,
                 digest,
                 result,
-            } => Record::Step(Step {
-                agent,
-                turn,
-                step,
-                given: running.given.clone(),
-                events,
-                ran,
-                digest,
-                result,
-            }),
+                build,
+            } => {
+                self.built(rows, agent, given.code, build)?;
+                Record::Step(Step {
+                    agent,
+                    turn,
+                    step,
+                    given,
+                    events,
+                    ran,
+                    digest,
+                    result,
+                })
+            }
             Ran::Crashed => stuck(StuckCause::Crashed),
-            Ran::Diverged => stuck(StuckCause::Diverged),
+            Ran::Diverged { build } => {
+                self.built(rows, agent, given.code, build)?;
+                stuck(StuckCause::Diverged)
+            }
             Ran::NotRun => {
-                *stepping = Stepping::Paused;
+                self.steps.insert(agent, Stepping::Paused);
                 self.paused.push_back((tick + PAUSE, agent));
-                return;
+                return Ok(());
             }
         };
-        *stepping = Stepping::Reported;
+        self.steps.insert(agent, Stepping::Reported);
         self.records.push(record);
+        Ok(())
+    }
+
+    /// Has the log say with what this version of the agent's program begins now, if that is
+    /// something else than before. It has to come before the record of what ran.
+    fn built(
+        &mut self,
+        rows: &dyn Rows,
+        agent: AgentRef,
+        code: CodeVersion,
+        build: Build,
+    ) -> io::Result<()> {
+        // Without them the record of what ran is refused too.
+        let Some(head) = rows::head(rows, agent)? else {
+            return Ok(());
+        };
+        let Some((boundary, version)) = find_version(rows, head.boundary, code)? else {
+            return Ok(());
+        };
+        let last = self.builds.get(&code).unwrap_or(&version.build);
+        if *last != build {
+            self.builds.insert(code, build);
+            self.records.push(Record::Rebuild {
+                boundary,
+                code,
+                build,
+            });
+        }
+        Ok(())
     }
 
     /// Ends the pauses that are over by this tick.

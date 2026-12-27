@@ -20,7 +20,7 @@ use super::wire::{self, Order, Report};
 use super::{keys, machine};
 
 /// Its programs are what their steps come to.
-const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
+pub(crate) const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
 /// How long a test gives a machine for anything that isn't about time.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -116,8 +116,6 @@ impl Machines {
 
     pub(crate) fn with_engine(count: u16, module: &[u8], adapter: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        fs::write(machine::module(root.path()), module).unwrap();
-        fs::write(machine::adapter(root.path()), adapter).unwrap();
         if count > 1 {
             keys::certify(root.path(), count);
         }
@@ -138,6 +136,7 @@ impl Machines {
             questions: 0,
             ports,
         };
+        machines.install(module, adapter);
         machines.allow_workers();
         machines.allow_gateways();
         for id in machines.all() {
@@ -145,6 +144,12 @@ impl Machines {
             machines.begin(id);
         }
         machines
+    }
+
+    /// From its next start on a machine has this engine.
+    pub(crate) fn install(&self, module: &[u8], adapter: &str) {
+        fs::write(machine::module(self.root.path()), module).unwrap();
+        fs::write(machine::adapter(self.root.path()), adapter).unwrap();
     }
 
     /// From now on machines find the program of a gateway.

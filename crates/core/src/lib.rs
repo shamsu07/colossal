@@ -102,7 +102,7 @@ pub use key::{Key, Part, Section};
 pub use names::{HashKey, find_agent, find_boundary, find_helper, path};
 pub use people::{Denied, Look, Person, Right, check_right, find_person, may};
 pub use program::{
-    Program, ProgramRef, Version, find_program, find_version, offered_program, program_text,
+    Build, Program, ProgramRef, Version, find_program, find_version, offered_program, program_text,
 };
 pub use receipt::{Fate, Receipt, Reply, reply};
 pub use record::{

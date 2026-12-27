@@ -1,9 +1,11 @@
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
-use colossal_core::testing::scripts::{HOME, Script, booker, groundwork, make, picky, thinker, to};
+use colossal_core::testing::scripts::{
+    HOME, Script, booker, build, groundwork, make, picky, thinker, to,
+};
 use colossal_core::testing::{self, State};
 use colossal_core::{
     Agent, AgentChange, BoundaryChange, CallState, Caller, Command, Digest, Entry, Evidence, Key,
-    Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row, Seed, apply,
+    Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row, Seed, Stage, apply,
 };
 
 use super::*;
@@ -20,6 +22,8 @@ struct Desk {
     time: Time,
     tick: u64,
     script: Script,
+    /// The one that the leader has.
+    engine: u8,
 }
 
 impl Desk {
@@ -32,6 +36,7 @@ impl Desk {
             time: Time(1_798_329_540_000),
             tick: 0,
             script,
+            engine: 0,
         };
         for command in groundwork(Limits::NONE) {
             desk.ask(command);
@@ -116,7 +121,7 @@ impl Desk {
     }
 
     fn ran(&mut self, job: JobId, ran: Ran) {
-        self.work.ran(job, ran, self.tick);
+        self.work.ran(&self.rows, job, ran, self.tick).unwrap();
         self.check();
     }
 
@@ -128,6 +133,7 @@ impl Desk {
             ran: Micros(1),
             digest: Digest([0; 32]),
             result: (self.script)(&inputs),
+            build: build(self.engine),
         }
     }
 
@@ -224,7 +230,7 @@ fn a_step_that_comes_too_late_is_followed_by_the_one_that_is_next() {
 
 #[test]
 fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
-    for ran in [Ran::Crashed, Ran::Diverged] {
+    for ran in [Ran::Crashed, Ran::Diverged { build: build(0) }] {
         let mut desk = Desk::new(picky).with_agent("a");
         let job = desk.take_job().unwrap();
         desk.ran(job.id, ran);
@@ -236,6 +242,64 @@ fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
         desk.change(agent, AgentChange::Resume);
         assert!(desk.take_job().is_some());
     }
+}
+
+fn rebuilds(records: &[Record]) -> usize {
+    let is_rebuild = |record: &&Record| matches!(record, Record::Rebuild { .. });
+    records.iter().filter(is_rebuild).count()
+}
+
+#[test]
+fn another_engine_is_in_the_log_before_what_it_ran_and_once() {
+    let mut desk = Desk::new(picky).with_agent("a");
+    for id in 2..4 {
+        desk.make(id, "a");
+    }
+    desk.run_step();
+    // The next leader is of another release.
+    desk.depose();
+    desk.engine = 1;
+    let [first, second] = [desk.take_job().unwrap(), desk.take_job().unwrap()];
+    for job in [&first, &second] {
+        desk.ran(job.id, desk.step(job));
+    }
+    let records = desk.work.take_records();
+    assert!(matches!(records[0], Record::Rebuild { build: it, .. } if it == build(1)));
+    assert_eq!((records.len(), rebuilds(&records)), (3, 1));
+    for record in records {
+        desk.apply(record);
+    }
+    assert!(desk.work.builds.is_empty(), "the rows say it now");
+    desk.make(4, "a");
+    let job = desk.take_job().unwrap();
+    desk.ran(job.id, desk.step(&job));
+    assert_eq!(rebuilds(&desk.work.take_records()), 0);
+    // One of the release before it may lead again.
+    desk.depose();
+    desk.engine = 0;
+    let job = desk.take_job().unwrap();
+    desk.ran(job.id, desk.step(&job));
+    assert_eq!(rebuilds(&desk.work.take_records()), 1);
+}
+
+#[test]
+fn a_turn_that_another_engine_runs_otherwise_fails_and_holds_nobody_up() {
+    let mut desk = Desk::new(thinker).with_agent("a");
+    desk.run_step();
+    let attempt = desk.take_call().attempt;
+    desk.depose();
+    desk.engine = 1;
+    let evidence = ANSWERED;
+    desk.apply(Record::Settle { attempt, evidence });
+    let job = desk.take_job().unwrap();
+    let build = build(desk.engine);
+    desk.ran(job.id, Ran::Diverged { build });
+    desk.apply_proposed();
+    let (_, head) = desk.agent();
+    assert_eq!((head.held, head.turn), (None, job.run.next.turn));
+    assert!(!matches!(head.stage, Stage::Open(_)), "{head:?}");
+    desk.send("b");
+    assert!(desk.take_job().is_some());
 }
 
 #[test]

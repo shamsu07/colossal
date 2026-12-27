@@ -21,6 +21,7 @@ mod people;
 mod programs;
 mod random;
 mod reads;
+mod rebuilds;
 mod replies;
 mod scripts;
 mod state;

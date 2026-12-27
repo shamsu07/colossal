@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::{io, mem};
 
 use colossal_core::{
-    AgentChange, AgentRef, Applied, Attempt, Command, GatewayId, Record, Rows, Task, Time,
-    next_wake, tasks,
+    AgentChange, AgentRef, Applied, Attempt, Build, CodeVersion, Command, GatewayId, Record, Rows,
+    Task, Time, next_wake, tasks,
 };
 
 use crate::action::Action;
@@ -42,6 +42,8 @@ pub(crate) struct Work {
     out: BTreeSet<Attempt>,
     /// The `once` attempts that a gateway may have sent, whoever led then.
     claimed: BTreeMap<GatewayId, BTreeSet<Attempt>>,
+    /// What the records on their way say that versions are made of now.
+    builds: BTreeMap<CodeVersion, Build>,
     wake: Wake,
     records: Vec<Record>,
     actions: Vec<Action>,
@@ -66,6 +68,7 @@ pub(crate) enum News {
     Interrupt(AgentRef),
     Settled(Attempt),
     Tick,
+    Rebuilt(CodeVersion),
     Other,
 }
 
@@ -76,6 +79,7 @@ impl From<&Record> for News {
             Record::Stuck { agent, .. } => Self::Report(*agent),
             Record::Settle { attempt, .. } => Self::Settled(*attempt),
             Record::Tick => Self::Tick,
+            Record::Rebuild { code, .. } => Self::Rebuilt(*code),
             Record::Claim { .. } => Self::Other,
             Record::Outside { command, .. } => command.into(),
         }
@@ -126,6 +130,7 @@ impl Work {
             jobs: 0,
             out: BTreeSet::new(),
             claimed: BTreeMap::new(),
+            builds: BTreeMap::new(),
             wake: Wake::Never,
             records: Vec::new(),
             actions: Vec::new(),
@@ -157,6 +162,9 @@ impl Work {
             News::Interrupt(agent) => self.interrupted(rows, agent)?,
             News::Settled(attempt) => self.watch_no_more(rows, attempt)?,
             News::Tick => self.wake = Wake::first(rows)?,
+            News::Rebuilt(code) => {
+                self.builds.remove(&code);
+            }
             News::Other => {}
         }
         for task in &applied.tasks {

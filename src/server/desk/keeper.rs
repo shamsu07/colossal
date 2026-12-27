@@ -3,7 +3,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Refusal, Right, Rows};
+use colossal_core::{BoundaryId, Build, Caller, Command, Name, Refusal, Right, Rows};
 use colossal_door::{
     Answer, Ask, Code, Follow, Heard, How, Json, Live, Path, Problem, Question, RequestName,
     Signature, What, view,
@@ -198,7 +198,7 @@ impl Keeper {
         }
     }
 
-    /// Finds out first what a new program's start is like, which the command has to say.
+    /// Finds out first what the engine makes of a new program, which the command has to say.
     fn prepare(&mut self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
         let Command::PutProgram { boundary, text, .. } = &submission.command else {
             return self.submit(id, submission, accepted);
@@ -219,14 +219,14 @@ impl Keeper {
         id: AskId,
         mut submission: Box<Submission>,
         accepted: Accepted,
-        made: std::result::Result<Digest, Problem>,
+        made: std::result::Result<Build, Problem>,
     ) {
         let made = match made {
             Ok(made) => made,
             Err(problem) => return self.answer(id, problem.into()),
         };
-        if let Command::PutProgram { start, .. } = &mut submission.command {
-            *start = made;
+        if let Command::PutProgram { build, .. } = &mut submission.command {
+            *build = made;
         }
         self.submit(id, submission, accepted);
     }

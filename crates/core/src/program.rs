@@ -32,10 +32,21 @@ pub struct Program {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub program: Name,
-    /// The hash of the machine's start that was made of its text.
-    pub start: Digest,
+    pub build: Build,
+    /// How often another engine has made it anew.
+    pub rebuilt: u32,
     /// When it goes, unless it becomes current again. None while it is current.
     pub goes: Option<Time>,
+}
+
+/// What an engine makes of a program's text: the memory that each step begins with. Another engine
+/// makes another one, so both have to be known where two machines compare theirs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Build {
+    /// The hash of the engine and of what it loads before the program.
+    pub engine: Digest,
+    /// The hash of the memory.
+    pub start: Digest,
 }
 
 /// A program, by the boundary that has it.
@@ -127,6 +138,12 @@ pub(crate) fn next_code(rows: &dyn Rows, agent: &Agent) -> io::Result<CodeVersio
             Ok(program.current)
         }
     }
+}
+
+/// How often the version that the agent's next step runs has been made anew.
+pub(crate) fn times_rebuilt(rows: &dyn Rows, agent: &Agent) -> io::Result<u32> {
+    let version = find_version(rows, agent.boundary, next_code(rows, agent)?)?;
+    Ok(version.map_or(0, |(_, version)| version.rebuilt))
 }
 
 /// Whether the version is gone that the agent's open turn runs.

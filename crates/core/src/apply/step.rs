@@ -10,7 +10,7 @@ use crate::event::{Event, Queued, length};
 use crate::ids::{AgentRef, CallName, EffectId, Micros, Name, Place, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
-use crate::program::next_code;
+use crate::program::{next_code, times_rebuilt};
 use crate::record::{Effect, Step, StepResult};
 use crate::rows::{Row, Rows, walk_agent};
 use crate::state;
@@ -120,6 +120,7 @@ impl Changes<'_> {
                 Stage::Open(turn) => turn,
                 Stage::Idle | Stage::Ended => OpenTurn {
                     code: step.given.code,
+                    rebuilt: 0,
                     step: step.step,
                     events: 0,
                     ran: Micros(0),
@@ -152,7 +153,10 @@ impl Changes<'_> {
             requests += 1;
         }
         let (key, row) = (Key::Agent(agent, Part::Step(turn, step)), Row::from(saved));
+        let head = state::agent(self, agent)?;
+        let rebuilt = times_rebuilt(self, &head)?;
         self.update_turn(agent, |turn| {
+            turn.rebuilt = rebuilt;
             turn.requests += requests;
             turn.saved += key.bytes(&row);
         })?;

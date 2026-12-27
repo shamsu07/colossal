@@ -191,9 +191,9 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let record = |BoundaryId(id)| id >> 10;
             Outcome::Boundaries(names.iter().map(|name| find(name).map(record)).collect())
         }),
-        Wish::Prepare(text) => handle.prepare(BoundaryId::OUTERMOST, text, |start| {
-            reporter.say(match start {
-                Ok(start) => Outcome::Start(start),
+        Wish::Prepare(text) => handle.prepare(BoundaryId::OUTERMOST, text, |made| {
+            reporter.say(match made {
+                Ok(build) => Outcome::Prepared(build),
                 Err(fault) => Outcome::Refused(fault.to_string()),
             });
         }),

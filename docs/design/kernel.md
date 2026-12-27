@@ -346,8 +346,9 @@ JavaScript (m).
 
 **The engine** is wasmtime 48, which [gets repairs](https://docs.wasmtime.dev/stability-release.html) for 24 months;
 most versions get them for two. Today an agent opens only with the exact version that made it (`src/agent.rs`), so no
-security fix could reach it. From step 2 a repaired engine opens everything, and each open turn runs again and is
-compared.
+security fix could reach it. From step 2 a repaired engine opens everything. A leader makes a program's start anew
+before it runs the program on another engine, and one record tells the others. Each open turn runs again and is
+compared. If it comes to something else, it fails and says why, and the agent goes on with its next event.
 
 ### 3.5 Calls to models and tools
 

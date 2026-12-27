@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Digest, Micros};
+use colossal_core::{BoundaryId, Build, Micros};
 use colossal_node::{JobId, Node, Ran};
 use colossal_steps::{Chore, Did, Fault, Prepared, Steps, Ticket, Workshop};
 use colossal_worker::{Job, Limits, Setup, Task, Turn};
@@ -34,8 +34,8 @@ const PROBE: Limits = Limits {
     time: Micros(1_000_000),
 };
 
-/// Hears whether a program loads, and what its start is like.
-pub(super) type Preparer = Box<dyn FnOnce(Result<Digest, Fault>) + Send>;
+/// Hears whether a program loads, and what this machine's engine makes of it.
+pub(super) type Preparer = Box<dyn FnOnce(Result<Build, Fault>) + Send>;
 
 /// The jobs that this machine's workers have.
 pub(super) struct Shift {
@@ -102,9 +102,9 @@ impl Shift {
                 node.ran(job, done.ran);
             }
         }
-        for Prepared { ticket, start } in self.steps.take_prepared() {
+        for Prepared { ticket, build } in self.steps.take_prepared() {
             if let Some(then) = self.preparers.remove(&ticket) {
-                then(start);
+                then(build);
             }
         }
         Ok(())
