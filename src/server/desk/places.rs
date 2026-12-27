@@ -56,7 +56,7 @@ pub(crate) fn boundaries(
             Key::Boundary(id, Section::Boundary(first))..Key::Boundary(id, end)
         }
         Place::Agent(id) => {
-            let end = colossal_core::Door::Among;
+            let end = Box::new(colossal_core::Door::Among);
             let end = Part::Door(Place::Boundary(BoundaryId::OUTERMOST), end);
             Key::Agent(id, Part::Boundary(first))..Key::Agent(id, end)
         }
@@ -246,12 +246,15 @@ pub(crate) fn doors(rows: &dyn Rows, home: BoundaryId, place: Place) -> Result<v
         Place::Boundary(id) => {
             let next = BoundaryId(id.0 + 1);
             let head: Boundary = read(rows, &Key::Boundary(id, Section::Head))?;
-            let first = Key::Boundary(id, Section::Door(FIRST, colossal_core::Door::Among));
+            let first = Key::Boundary(
+                id,
+                Section::Door(FIRST, Box::new(colossal_core::Door::Among)),
+            );
             (head.among, first..Key::Boundary(next, Section::Head))
         }
         Place::Agent(id) => {
             let head: Agent = read(rows, &Key::Agent(id, Part::Head))?;
-            let first = Key::Agent(id, Part::Door(FIRST, colossal_core::Door::Among));
+            let first = Key::Agent(id, Part::Door(FIRST, Box::new(colossal_core::Door::Among)));
             let end = Part::Step(colossal_core::TurnNumber(0), colossal_core::StepNumber(0));
             (head.among, first..Key::Agent(id, end))
         }
@@ -266,7 +269,7 @@ pub(crate) fn doors(rows: &dyn Rows, home: BoundaryId, place: Place) -> Result<v
         else {
             continue;
         };
-        open.extend(view_door(rows, home, member, door)?);
+        open.extend(view_door(rows, home, member, *door)?);
     }
     Ok(view::Doors { open })
 }

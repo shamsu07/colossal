@@ -172,7 +172,7 @@ pub(crate) fn look_at(
     let Some(colossal_core::Row::Agent(head)) = rows.get(&Key::Agent(agent, Part::Head))? else {
         return Ok(None);
     };
-    let head: Agent = head;
+    let head: Agent = *head;
     let may = colossal_core::may(
         rows,
         visitor.caller,

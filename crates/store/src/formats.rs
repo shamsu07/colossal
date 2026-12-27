@@ -247,7 +247,7 @@ fn open_turn(step: &Step) -> State {
         event: answered("and what came for this step."),
     };
     let rows = [
-        (Part::Head, Row::Agent(head)),
+        (Part::Head, Row::from(head)),
         (Part::Request(call), Row::Request(request)),
         (Part::Step(step.turn, StepNumber(2)), Row::Step(saved)),
         (Part::Event(step.turn, 1), Row::Queued(queued)),

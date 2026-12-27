@@ -70,7 +70,8 @@ macro_rules! rows {
 
 rows! {
     Time(Time),
-    Boundary(Boundary),
+    // Heads are much larger than the rest, and a row takes as much memory as the largest kind.
+    Boundary(Box<Boundary>),
     HashKey(HashKey),
     /// One that has a name for its maker.
     Made(BoundaryId),
@@ -83,7 +84,7 @@ rows! {
     Look(Look),
     Receipt(Receipt),
     Birth(RecordNumber),
-    Agent(Agent),
+    Agent(Box<Agent>),
     Call(Call),
     Request(ToolRequest),
     Wait(Wait),
@@ -101,6 +102,34 @@ rows! {
     Span(Span),
     /// The key says it all.
     Mark(()),
+}
+
+impl From<Boundary> for Row {
+    fn from(boundary: Boundary) -> Self {
+        Box::new(boundary).into()
+    }
+}
+
+impl TryFrom<Row> for Boundary {
+    type Error = io::Error;
+
+    fn try_from(row: Row) -> io::Result<Self> {
+        Ok(*Box::try_from(row)?)
+    }
+}
+
+impl From<Agent> for Row {
+    fn from(agent: Agent) -> Self {
+        Box::new(agent).into()
+    }
+}
+
+impl TryFrom<Row> for Agent {
+    type Error = io::Error;
+
+    fn try_from(row: Row) -> io::Result<Self> {
+        Ok(*Box::try_from(row)?)
+    }
 }
 
 impl Row {
@@ -269,4 +298,16 @@ where
             None
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every row that is read, kept in memory or on its way to the disk is moved as a whole.
+    #[test]
+    fn a_row_and_its_key_stay_small_in_memory() {
+        assert!(size_of::<Key>() <= 112, "{}", size_of::<Key>());
+        assert!(size_of::<Row>() <= 192, "{}", size_of::<Row>());
+    }
 }

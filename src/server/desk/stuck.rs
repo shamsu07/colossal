@@ -92,7 +92,7 @@ fn next_member(rows: &dyn Rows, at: Cursor) -> Result<Option<Place>> {
     let first = at.last.unwrap_or(Place::Boundary(BoundaryId::OUTERMOST));
     let end = Section::Door(
         Place::Boundary(BoundaryId::OUTERMOST),
-        colossal_core::Door::Among,
+        Box::new(colossal_core::Door::Among),
     );
     let first = Key::Boundary(at.boundary, Section::Member(first));
     let end = Key::Boundary(at.boundary, end);

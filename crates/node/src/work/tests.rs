@@ -179,7 +179,7 @@ impl Desk {
     /// The only agent.
     fn agent(&self) -> (AgentRef, &Agent) {
         let head = self.rows.iter().find_map(|(key, row)| match (key, row) {
-            (Key::Agent(agent, Part::Head), Row::Agent(head)) => Some((*agent, head)),
+            (Key::Agent(agent, Part::Head), Row::Agent(head)) => Some((*agent, &**head)),
             _ => None,
         });
         head.unwrap()

@@ -48,7 +48,7 @@ pub enum Section {
     /// An agent or boundary that has this one as the nearest around it.
     Member(Place),
     /// A door that is open for this one, which is directly inside.
-    Door(Place, Door),
+    Door(Place, Box<Door>),
     /// A key for the boundary's tools, sealed by those who run the kernel.
     ToolKey(Name),
 }
@@ -81,7 +81,7 @@ pub enum Part {
     /// What the agent calls a boundary that it made.
     Boundary(Name),
     /// A door that is open for this one, which is directly inside.
-    Door(Place, Door),
+    Door(Place, Box<Door>),
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),

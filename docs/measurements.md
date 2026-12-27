@@ -387,6 +387,11 @@ step that each sets off, and 12,000 steps that take ten messages.
   the cache, a million messages took 20 checkpoints and 12–18 µs of the second thread each, and the
   first thread waited for it: 53,000–76,000 a second, while the Mac was building other things.
 
+- **A row in memory should be small, whatever it holds.** Rows are moved and compared all the time, and each takes
+  as much room as the largest kind. Since the heads of agents and boundaries and the doors in keys are in boxes, a
+  key with its row takes 304 bytes instead of 656. 100,000 agents that are made and 300,000 messages with a step each
+  take 247 instead of 288 billion instructions. Those don't depend on how busy the Mac is.
+
 A million agents that sleep after their first step, with their requests forgotten:
 
 | | |
