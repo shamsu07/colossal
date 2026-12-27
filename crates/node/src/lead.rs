@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use colossal_core::{Record, Time};
+use colossal_core::{Record, Rows, Time};
 use colossal_log::Replica;
 use colossal_store::{OwnerCount, encode_record};
 
@@ -61,11 +61,19 @@ impl Lead {
         self.bytes >= MAX_UNDER_WAY
     }
 
-    pub(crate) fn propose(&mut self, record: &Record, now: Time, who: Option<Who>) {
+    /// An agent's last step has to be applied to these rows before its next one is proposed.
+    pub(crate) fn propose(
+        &mut self,
+        rows: &dyn Rows,
+        record: &Record,
+        now: Time,
+        who: Option<Who>,
+    ) -> Result<()> {
         let mut bytes = Vec::new();
-        encode_record(OWNER, now, record, &mut bytes);
+        encode_record(rows, (OWNER, now), record, &mut bytes)?;
         self.bytes += bytes.len();
         self.queue.push((bytes, who));
+        Ok(())
     }
 
     /// Puts everything that waits into the log. False if there was nothing, or if the lead is about

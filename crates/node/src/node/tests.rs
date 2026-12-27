@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use colossal_core::testing::Dice;
 use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, make, to};
 use colossal_core::{
     AgentChange, Attempt, BoundaryId, Caller, Command, Digest, Key, Limits, Micros, Money,
@@ -345,7 +346,9 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    let large = to(HOME, 1, vec![0; 1 << 20]);
+    let mut dice = Dice(1);
+    let noise = (0..1 << 20).map(|_| u8::try_from(dice.roll(256)).unwrap());
+    let large = to(HOME, 1, noise.collect());
     for _ in 0..32 {
         machines.submit(1, large.clone());
     }

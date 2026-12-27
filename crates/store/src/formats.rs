@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
+use colossal_core::testing::State;
 use colossal_core::{
     AgentChange, BadAddress, Body, BoundaryChange, Breach, CallState, Command, Deed, Door, Due,
     Effect, Event, Evidence, Fate, Held, Key, Life, Lock, Member, NoCall, Origin, Outcome, OwnDoor,
@@ -131,6 +132,13 @@ fn in_key<T: Debug + Ordered>(kind: &str) -> String {
     check(kind, T::take, write, |mut bytes| T::take(&mut bytes))
 }
 
+fn write_record(record: &Record) -> Vec<u8> {
+    let (rows, stamp) = (State::new(), (OwnerCount(3), Time(500)));
+    let mut bytes = Vec::new();
+    encode_record(&rows, stamp, record, &mut bytes).unwrap();
+    bytes
+}
+
 #[test]
 fn what_was_stored_once_keeps_its_meaning() {
     let row = |row: &Row| {
@@ -138,15 +146,10 @@ fn what_was_stored_once_keeps_its_meaning() {
         encode_row(row, &mut bytes);
         bytes
     };
-    let record = |record: &Record| {
-        let mut bytes = Vec::new();
-        encode_record(OwnerCount(3), Time(500), record, &mut bytes);
-        bytes
-    };
-    let read_record = |mut bytes: &[u8]| Some(decode_record(&mut bytes).ok()?.1);
+    let read_record = |mut bytes: &[u8]| Some(decode_record(&State::new(), &mut bytes).ok()?.1);
     let missing = [
         check("Row", take, row, |bytes| decode_row(bytes).ok()),
-        check("Record", take, record, read_record),
+        check("Record", take, write_record, read_record),
         in_key::<Key>("Key"),
         in_key::<Section>("Section"),
         in_key::<Part>("Part"),
@@ -212,7 +215,7 @@ fn bytes_that_mean_nothing_are_an_error_and_no_panic() {
                 let is_refused = if start == 0 {
                     decode_row(&other).is_err()
                 } else {
-                    decode_record(&mut &*other).is_err()
+                    decode_record(&State::new(), &mut &*other).is_err()
                 };
                 refused += usize::from(is_refused);
             }

@@ -34,7 +34,7 @@ mod store;
 
 pub use copy::{Incoming, Outgoing, Received, Whole};
 pub use database::Sums;
-pub use envelope::{Stamp, decode_record, encode_record};
+pub use envelope::{Stamp, decode_record, encode_record, is_record};
 pub use error::{Error, Result};
 pub use partition::{OwnerCount, Partition};
 pub use store::{Checkpoint, Log, Memory, Room, Store, Written};

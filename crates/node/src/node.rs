@@ -154,11 +154,10 @@ impl Node {
     pub fn submit(&mut self, asker: Asker, submission: Submission) {
         self.run(|node| {
             if node.lead.is_some() {
-                node.take_submission(Who::Here(asker), submission);
-            } else {
-                let submission = Box::new(submission);
-                node.ask(asker, |number| Word::Submit { number, submission });
+                return node.take_submission(Who::Here(asker), submission);
             }
+            let submission = Box::new(submission);
+            node.ask(asker, |number| Word::Submit { number, submission });
             Ok(())
         });
     }
@@ -351,15 +350,17 @@ impl Node {
     }
 
     /// Lets a submission in if this machine leads and has room for it.
-    fn take_submission(&mut self, who: Who, submission: Submission) {
+    fn take_submission(&mut self, who: Who, submission: Submission) -> Result<()> {
         let has_room = self.state.has_room();
         let reply = match &mut self.lead {
             None => Reply::AskAgain,
             Some(lead) if submission.is_new_work() && (lead.is_busy() || !has_room) => Reply::Busy,
             Some(lead) => {
-                return lead.propose(&submission.into_record(), self.now, Some(who));
+                let record = submission.into_record();
+                return lead.propose(self.state.rows(), &record, self.now, Some(who));
             }
         };
         self.reply(who, reply);
+        Ok(())
     }
 }

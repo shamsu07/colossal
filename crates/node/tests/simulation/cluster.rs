@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use colossal_core::testing::{Dice, Provider};
-use colossal_core::{RecordNumber, Time, next_wake};
+use colossal_core::testing::{Dice, Provider, State};
+use colossal_core::{RecordNumber, Time, apply, next_wake};
 use colossal_node::NodeId;
 use colossal_store::decode_record;
 
@@ -179,28 +179,33 @@ impl Cluster {
 
     /// What a machine has on disk of the log is what was applied.
     fn check_history(&self, machine: &Machine) {
-        let truth = &self.shared.truth;
-        let mut found = Vec::new();
+        let mut found = BTreeMap::new();
         let path = machine.directory().join("journal");
         let history = colossal_log::history(&path, 0, 0, |entry| {
             if !entry.data.is_empty() {
-                let mut bytes = entry.data.as_slice();
-                let (stamp, record) = decode_record(&mut bytes).unwrap();
-                found.push((RecordNumber(entry.index), stamp.time, record));
+                found.insert(RecordNumber(entry.index), entry.data);
             }
             Ok::<(), colossal_log::Error>(())
         });
         let history = history.unwrap();
-        found.retain(|(number, ..)| number.0 <= history.committed);
-        for (number, time, record) in &found {
-            let (entry, _) = truth.entry(*number);
-            assert_eq!((&entry.time, &entry.record), (time, record));
+        // The log on disk may not know yet that its last entries are committed.
+        found.retain(|number, _| number.0 <= history.committed);
+        let truth = &self.shared.truth;
+        let mut state = State::new();
+        for number in truth.numbers().filter(|it| it.0 <= history.committed) {
+            let (entry, _) = truth.entry(number);
+            if let Some(bytes) = found.remove(&number) {
+                let (stamp, record) = decode_record(&state, &mut &*bytes).unwrap();
+                assert_eq!((entry.time, &entry.record), (stamp.time, &record));
+            } else {
+                assert!(history.gap.is_some(), "a machine's history has holes");
+            }
+            // It may be refused, as it was then.
+            let _ = apply(&mut state, entry.clone());
         }
-        if history.gap.is_none() {
-            // The log on disk may not know yet that its last entries are committed.
-            let right = truth.numbers().filter(|it| it.0 <= history.committed);
-            let numbers = found.iter().map(|(number, ..)| *number);
-            assert!(numbers.eq(right), "a machine's history has holes");
-        }
+        assert!(
+            found.is_empty(),
+            "a machine has records that nobody applied"
+        );
     }
 }

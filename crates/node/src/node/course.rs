@@ -108,7 +108,7 @@ impl Node {
             work.look_at_time(self.state.rows(), self.now)?;
             self.actions.extend(work.take_actions());
             for record in work.take_records() {
-                lead.propose(&record, self.now, None);
+                lead.propose(self.state.rows(), &record, self.now, None)?;
             }
         }
         let replica = &mut self.log.replica;

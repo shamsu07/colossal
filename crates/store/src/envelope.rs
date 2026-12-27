@@ -15,7 +15,7 @@
 //! number of its place and a struct is its fields. So any change to a type that is stored needs a
 //! new version, and `formats.rs` notices one that was forgotten.
 
-use colossal_core::{Record, Row, Time};
+use colossal_core::{Record, Row, Rows, Time};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::partition::{OwnerCount, Partition};
@@ -94,8 +94,13 @@ pub struct Stamp {
 }
 
 /// Appends a record behind the length of its envelope, so that several can lie in one entry of the
-/// log.
-pub fn encode_record(owner: OwnerCount, time: Time, record: &Record, out: &mut Vec<u8>) {
+/// log. The rows are those that the record will be applied to, as far as it is about them.
+pub fn encode_record(
+    _rows: &dyn Rows,
+    (owner, time): (OwnerCount, Time),
+    record: &Record,
+    out: &mut Vec<u8>,
+) -> Result<()> {
     let stamp = Stamp {
         partition: Partition::of_record(record),
         owner,
@@ -106,10 +111,22 @@ pub fn encode_record(owner: OwnerCount, time: Time, record: &Record, out: &mut V
     wrap(Kind::Record, out, |out| put(&(stamp, record), out));
     let length = u32::try_from(out.len() - start - 4).expect("a record is far below 4 GB");
     out[start..start + 4].copy_from_slice(&length.to_le_bytes());
+    Ok(())
 }
 
-/// Takes a record off the front of `bytes`. After an error the log can't be read on.
-pub fn decode_record(bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
+/// Whether these bytes are one whole record of a kind that this program knows, as far as that shows
+/// without the rows.
+pub fn is_record(mut bytes: &[u8]) -> bool {
+    take_record(&mut bytes).is_ok() && bytes.is_empty()
+}
+
+/// Takes a record off the front of `bytes`. The rows are those that the records before it lead to.
+/// After an error the log can't be read on.
+pub fn decode_record(_rows: &dyn Rows, bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
+    take_record(bytes)
+}
+
+fn take_record(bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
     const CUT: Error = Error::Damaged("record, which is cut off");
     let (length, rest) = bytes.split_first_chunk().ok_or(CUT)?;
     let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| CUT)?;
@@ -124,9 +141,14 @@ pub fn decode_record(bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
 
 #[cfg(test)]
 mod tests {
+    use colossal_core::testing::State;
     use colossal_core::{AgentId, AgentRef, RecordNumber, StepNumber, StuckCause, TurnNumber};
 
     use super::*;
+
+    fn decode(bytes: &mut &[u8]) -> Result<(Stamp, Record)> {
+        decode_record(&State::new(), bytes)
+    }
 
     fn record() -> Vec<u8> {
         let agent = AgentRef {
@@ -140,7 +162,7 @@ mod tests {
             step: StepNumber(1),
             cause: StuckCause::Crashed,
         };
-        encode_record(OwnerCount(1), Time(5), &stuck, &mut bytes);
+        encode_record(&State::new(), (OwnerCount(1), Time(5)), &stuck, &mut bytes).unwrap();
         bytes
     }
 
@@ -154,7 +176,7 @@ mod tests {
     }
 
     fn unknown(bytes: &[u8]) -> (&'static str, u16) {
-        match decode_record(&mut &*bytes) {
+        match decode(&mut &*bytes) {
             Err(Error::Unknown { what, number }) => (what, number),
             other => panic!("{other:?}"),
         }
@@ -169,12 +191,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_record_is_one() {
+        let bytes = record();
+        assert!(is_record(&bytes));
+        assert!(!is_record(&[]));
+        assert!(!is_record(&bytes[..bytes.len() - 1]));
+        assert!(!is_record(&[&*bytes, &*bytes].concat()));
+    }
+
+    #[test]
     fn records_in_one_entry_are_read_one_by_one() {
         let bytes = [record(), record()].concat();
         let mut rest = &bytes[..];
-        let (stamp, first) = decode_record(&mut rest).unwrap();
+        let (stamp, first) = decode(&mut rest).unwrap();
         assert_eq!((stamp.owner, stamp.time), (OwnerCount(1), Time(5)));
-        assert_eq!(decode_record(&mut rest).unwrap().1, first);
+        assert_eq!(decode(&mut rest).unwrap().1, first);
         assert!(rest.is_empty());
     }
 
@@ -184,18 +215,15 @@ mod tests {
         for bit in 0..bytes.len() * 8 {
             let mut damaged = bytes.clone();
             damaged[bit / 8] ^= 1 << (bit % 8);
-            assert!(decode_record(&mut &*damaged).is_err(), "bit {bit}");
+            assert!(decode(&mut &*damaged).is_err(), "bit {bit}");
         }
         for length in 0..bytes.len() {
-            assert!(decode_record(&mut &bytes[..length]).is_err());
+            assert!(decode(&mut &bytes[..length]).is_err());
         }
     }
 
     #[test]
     fn a_record_in_the_wrong_partition_is_refused() {
-        assert!(matches!(
-            decode_record(&mut &*with(8, 3)),
-            Err(Error::Damaged(_))
-        ));
+        assert!(matches!(decode(&mut &*with(8, 3)), Err(Error::Damaged(_))));
     }
 }
