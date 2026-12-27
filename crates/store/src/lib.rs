@@ -41,4 +41,4 @@ pub use database::Sums;
 pub use error::{Error, Result};
 pub use partition::{OwnerCount, Partition};
 pub use record::{Stamp, decode_record, encode_record, is_record};
-pub use store::{Checkpoint, Log, Memory, Room, Store, Written};
+pub use store::{Checkpoint, Log, Memory, Room, Store, Unused, Written};

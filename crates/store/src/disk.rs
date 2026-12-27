@@ -3,6 +3,7 @@
 use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 
 use redb::{Builder, Database};
@@ -24,6 +25,9 @@ pub(crate) trait Disk: Debug + Send + Sync {
     fn open(&self, name: Name, builder: &Builder) -> Result<Database>;
 
     fn has(&self, name: Name) -> io::Result<bool>;
+
+    /// How many bytes of the disk a file takes up.
+    fn taken(&self, name: Name) -> io::Result<u64>;
 
     /// Gives a file another name, whose own file goes.
     fn rename(&self, from: Name, to: Name) -> io::Result<()>;
@@ -57,6 +61,11 @@ impl Disk for Directory {
         self.path(name).try_exists()
     }
 
+    fn taken(&self, name: Name) -> io::Result<u64> {
+        // redb makes a file longer than what it has written to it.
+        Ok(self.path(name).metadata()?.blocks() * 512)
+    }
+
     fn rename(&self, from: Name, to: Name) -> io::Result<()> {
         fs::rename(self.path(from), self.path(to))
     }
@@ -70,5 +79,24 @@ impl Disk for Directory {
 
     fn sync(&self) -> io::Result<()> {
         File::open(&self.0)?.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_takes_up_no_more_than_what_was_written_to_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = Directory(directory.path().to_owned());
+        fs::write(disk.path(Name::State), [1; 10_000]).unwrap();
+        let file = File::options()
+            .write(true)
+            .open(disk.path(Name::State))
+            .unwrap();
+        file.set_len(1 << 30).unwrap();
+        let taken = disk.taken(Name::State).unwrap();
+        assert!((10_000..1 << 20).contains(&taken), "{taken}");
     }
 }

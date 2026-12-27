@@ -103,6 +103,14 @@ impl Store {
         &self.layers.saved.sums
     }
 
+    /// The room that is left in the state's file.
+    pub fn unused(&self) -> Unused {
+        Unused {
+            disk: self.disk.clone(),
+            stored: self.sums().bytes(),
+        }
+    }
+
     /// Applies the log's next record, as [`colossal_core::apply`] does. Numbers may have gaps.
     pub fn apply(&mut self, entry: Entry) -> colossal_core::Result<Applied> {
         if self.has_failed {
@@ -220,6 +228,25 @@ fn make_empty(disk: &dyn Disk, log: Log, memory: Memory) -> Result<()> {
     database.close()?;
     disk.rename(Name::Half, Name::State)?;
     Ok(disk.sync()?)
+}
+
+/// Room in the state's file where rows were deleted. The file keeps it, and new rows go there first.
+#[derive(Debug)]
+pub struct Unused {
+    disk: Arc<dyn Disk>,
+    stored: u64,
+}
+
+impl Unused {
+    /// About how many bytes redb's tree takes for each that is stored: 1.4 to 2.4, by the rows. Only
+    /// a walk through the whole tree tells exactly.
+    const TREE: u64 = 2;
+
+    /// Finds out how many bytes that is, as of the last checkpoint. It asks the disk.
+    pub fn measure(&self) -> io::Result<u64> {
+        let taken = self.disk.taken(Name::State)?;
+        Ok(taken.saturating_sub(Self::TREE * self.stored))
+    }
 }
 
 /// The state through one record, before it is on disk.
