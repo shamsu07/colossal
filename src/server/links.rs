@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use colossal_node::{Message, NodeId};
 use rustix::event::{PollFd, PollFlags};
 
-use super::Result;
 use super::connection::{Connection, Word, dial, frame, prepare};
 use super::keys::Keys;
 use super::live::Live;
+use super::{Error, Result};
 
 /// How long to wait before another try to reach a machine.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -71,7 +71,10 @@ impl Links {
         keys: &Path,
     ) -> Result<Self> {
         let keys = Keys::open(keys, id, &addresses.keys().copied().collect())?;
-        let listener = TcpListener::bind(listen)?;
+        let listener = TcpListener::bind(listen).map_err(|source| Error::Listen {
+            address: listen,
+            source,
+        })?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             keys,
@@ -188,7 +191,11 @@ impl Links {
             if !link.is_stranger() {
                 self.troubles.remove(&machine);
             }
-            report(&mut self.troubles, machine, outcome)
+            report(
+                &mut self.troubles,
+                (machine, self.addresses[&machine]),
+                outcome,
+            )
         });
         broken.for_each(drop);
     }
@@ -275,7 +282,7 @@ impl Links {
                 self.to.insert((to, lane), link);
             }
             Err(error) => {
-                report(&mut self.troubles, to, Err(error));
+                report(&mut self.troubles, (to, *address), Err(error));
             }
         }
     }
@@ -284,7 +291,11 @@ impl Links {
     pub(super) fn flush(&mut self) {
         self.from.retain_mut(|link| link.connection.flush().is_ok());
         let broken = self.to.extract_if(.., |(machine, _), link| {
-            report(&mut self.troubles, *machine, link.connection.flush())
+            report(
+                &mut self.troubles,
+                (*machine, self.addresses[machine]),
+                link.connection.flush(),
+            )
         });
         broken.for_each(drop);
     }
@@ -328,15 +339,28 @@ impl Link {
 /// Says why a connection to a machine failed, but not the same twice in a row. True if it did.
 fn report(
     troubles: &mut BTreeMap<NodeId, String>,
-    machine: NodeId,
+    (machine, address): (NodeId, SocketAddr),
     outcome: io::Result<()>,
 ) -> bool {
     let Err(error) = outcome else {
         return false;
     };
-    let trouble = error.to_string();
+    let trouble = match error.kind() {
+        ErrorKind::ConnectionRefused => "nobody listens there".to_owned(),
+        ErrorKind::TimedOut => "it doesn't answer".to_owned(),
+        ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => {
+            "there is no way to it".to_owned()
+        }
+        ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof => {
+            "it hung up".to_owned()
+        }
+        _ => error.to_string(),
+    };
     if troubles.get(&machine) != Some(&trouble) {
-        eprintln!("no connection to machine {}: {trouble}", machine.0);
+        eprintln!(
+            "no connection to machine {} at {address}: {trouble}",
+            machine.0
+        );
         troubles.insert(machine, trouble);
     }
     true

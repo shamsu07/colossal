@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
-use std::iter;
 use std::ops::Range;
+use std::{io, iter};
 
 use colossal_core::testing::scripts::{HOME, ROOM, done};
 use colossal_core::{

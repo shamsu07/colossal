@@ -174,8 +174,16 @@ fn a_machine_that_isnt_there_holds_up_nobody() {
     links[0].tell(NodeId(2), &message(2, 0));
     until(&mut links, |_, heard| heard == [(NodeId(1), message(2, 0))]);
     until(&mut links, |links, _| links[0].to.len() == 1);
-    let trouble = &links[0].troubles[&NodeId(3)];
-    assert!(trouble.contains("refused"), "{trouble}");
+    assert!(links[0].troubles.contains_key(&NodeId(3)));
+}
+
+#[test]
+fn trouble_with_a_machine_is_told_in_plain_words() {
+    let mut troubles = BTreeMap::new();
+    let machine = (NodeId(3), "192.0.2.3:7400".parse().unwrap());
+    let refused = io::Error::from(ErrorKind::ConnectionRefused);
+    assert!(report(&mut troubles, machine, Err(refused)));
+    assert_eq!(troubles[&NodeId(3)], "nobody listens there");
 }
 
 #[test]
@@ -198,6 +206,9 @@ fn a_machine_listens_where_it_is_told_and_not_where_the_others_find_it() {
         all.extend(heard);
         all.len() == 2
     });
+
+    let taken = open(1, one, router).err().unwrap().to_string();
+    assert!(taken.contains(&one.to_string()), "{taken}");
 }
 
 #[test]
