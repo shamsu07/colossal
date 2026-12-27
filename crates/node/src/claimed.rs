@@ -163,13 +163,15 @@ impl Claimed {
         claim.is_some_and(|claim| matches!(claim.state, State::Out))
     }
 
-    /// Keeps what became of one of these attempts until the log has it. The first word counts.
-    pub(crate) fn settled(&mut self, attempt: Attempt, evidence: Evidence) {
-        if let Some(claim) = self.calls.get_mut(&attempt)
-            && matches!(claim.state, State::Out)
-        {
-            claim.state = State::Settled(evidence);
+    /// Keeps what became of one of these attempts until the log has it. Returns it if it is the first
+    /// word, which counts.
+    pub(crate) fn settled(&mut self, attempt: Attempt, evidence: Evidence) -> Option<Evidence> {
+        let claim = self.calls.get_mut(&attempt)?;
+        if let State::Settled(_) = claim.state {
+            return None;
         }
+        claim.state = State::Settled(evidence.clone());
+        Some(evidence)
     }
 
     /// All that the log still lacks, to be said again.

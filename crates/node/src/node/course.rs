@@ -61,7 +61,7 @@ impl Node {
             {
                 lead.work = Some(Work::begin(lead.term, self.state.rows())?);
                 self.ask_for_gateways();
-                self.tell_evidence();
+                self.tell_all_evidence();
             }
         }
         Ok(())
