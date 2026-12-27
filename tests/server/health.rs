@@ -118,16 +118,26 @@ fn whoever_deletes_something_makes_room_for_new_work() {
     let large = BoundaryId::made_by(RecordNumber(people.record(large)), 0);
     let mut noise = ChaCha20Rng::seed_from_u64(1);
     let mut count = 0;
-    while people.turned_away == 0 {
+    let mut accepted = Instant::now();
+    // History goes first and makes room again, so being turned away once isn't enough.
+    while accepted.elapsed() < Duration::from_secs(15) {
         if people.open_count() == 0 {
+            accepted = Instant::now();
             count += 1;
             assert!(count < 100, "that is more than there is room for");
             let mut text = vec![0; 7 << 20];
             noise.fill_bytes(&mut text);
-            people.ask(&mut machines, put(large, count, text));
+            // What stays lies between what goes, so the file can't get shorter.
+            let boundary = if count % 4 == 0 {
+                BoundaryId::OUTERMOST
+            } else {
+                large
+            };
+            people.ask(&mut machines, put(boundary, count, text));
         }
         people.go_on(&mut machines, Duration::from_millis(50));
     }
+    assert!(people.turned_away > 0);
     people.give_up();
     println!("{count} programs of 7 MB fill the disks");
     let full: Vec<_> = machines.all().map(|id| history(&machines, id)).collect();

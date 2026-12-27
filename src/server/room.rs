@@ -10,8 +10,8 @@ use colossal_node::Unused;
 use rustix::fs::statvfs;
 use rustix::io::retry_on_intr;
 
-/// A machine that writes a gigabyte a second needs longer for a hundredth of its disk.
-const EVERY: Duration = Duration::from_secs(5);
+/// What is written between two looks is room that a full machine lacks, so they are close together.
+const EVERY: Duration = Duration::from_secs(1);
 
 /// How much of the disk a machine may use.
 #[derive(Clone, Copy, Debug)]
@@ -128,8 +128,9 @@ impl Room {
         } else {
             spare
         };
-        // What is unused in the state's file is only estimated, and the log can't use it.
-        self.is_full = disk.free + disk.unused < enough || disk.free < enough / 2;
+        // What is unused in the state's file is only estimated, and the log can't use it. But that file
+        // never gets shorter, so a machine whose disk has less than this stays full for good.
+        self.is_full = disk.free + disk.unused < enough || disk.free < enough / 4;
         (spare + spare / 2).saturating_sub(disk.free)
     }
 }
@@ -182,10 +183,10 @@ mod tests {
         let mut room = room();
         assert_eq!(measured(&mut room, 60, 39), (true, 90));
         assert_eq!(measured(&mut room, 60, 50), (false, 90));
-        assert_eq!(measured(&mut room, 50, 900), (false, 100));
-        assert_eq!(measured(&mut room, 49, 900), (true, 101));
-        assert_eq!(measured(&mut room, 54, 900), (true, 96));
-        assert_eq!(measured(&mut room, 55, 900), (false, 95));
+        assert_eq!(measured(&mut room, 25, 900), (false, 125));
+        assert_eq!(measured(&mut room, 24, 900), (true, 126));
+        assert_eq!(measured(&mut room, 26, 900), (true, 124));
+        assert_eq!(measured(&mut room, 27, 900), (false, 123));
     }
 
     #[test]

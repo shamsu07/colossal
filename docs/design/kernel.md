@@ -302,7 +302,7 @@ records in order. There are rows for agents, values, list items, events, waits, 
 counters and rentals. Each begins with its partition's number, so a partition can be copied alone, and each partition
 keeps the sum of its rows' hashes, so two copies can be compared. Nothing about a waiting agent stays in memory.
 redb's file doesn't shrink when rows are deleted, but new ones take their room. So what the file has beyond twice its
-rows counts as free, as long as the disk itself has half of its spare tenth.
+rows counts as free, as long as the disk itself has a quarter of its spare tenth.
 
 **Requests are saved as what is new in them.** A request to a model repeats the whole conversation, but the log
 already has the turn's longest request and the answers since. So zstd squeezes what a step asks for against those, and
