@@ -19,7 +19,7 @@ use crate::failure::{Failure, Kind, Result};
 /// A machine that is off says nothing at all.
 const CONNECT: Duration = Duration::from_secs(5);
 /// A cluster has a new leader within two seconds of losing one, and a busy one has room again.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(6);
 const AGAIN: Duration = Duration::from_millis(250);
 /// Longer than any answer of ours takes, and than a stream is silent.
 const SILENCE: Duration = Duration::from_secs(90);
@@ -150,9 +150,14 @@ fn refused(mut answer: Response<Body>) -> Said {
         return Said::Nothing(format!("something that isn't Colossal says {status}"));
     };
     let Problem { code, message } = error;
+    let code = Code::ALL.iter().find(|known| known.word() == code);
     let kind = match status {
         401 | 403 => Kind::Denied,
         404 => Kind::Missing,
+        // What it says is for whoever sends requests by hand.
+        503 if code == Some(&Code::AskAgain) => {
+            return Said::NotNow("it runs, but doesn't reach enough of the others".into());
+        }
         408 | 429 | 500.. => return Said::NotNow(message),
         _ => Kind::Refused,
     };
@@ -161,10 +166,9 @@ fn refused(mut answer: Response<Body>) -> Said {
         Kind::Missing => "Look at how the name is written, and for which boundary your key is.",
         Kind::Here | Kind::Typing | Kind::Away | Kind::Refused => "Nothing was changed.",
     };
-    let known = Code::ALL.iter().find(|known| known.word() == code);
     let failure = Failure::new(kind, message, next);
     Said::No(Failure {
-        code: known.map_or(failure.code, |known| known.word()),
+        code: code.map_or(failure.code, |code| code.word()),
         ..failure
     })
 }

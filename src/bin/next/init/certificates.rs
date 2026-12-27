@@ -5,6 +5,8 @@
 //! cluster. The certificates have no end that anyone will see: nobody replaces them, and one that ran
 //! out would stop the cluster. The machines know each other's anyway and take no others.
 
+use std::collections::BTreeSet;
+
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, Error, ExtendedKeyUsagePurpose as For, IsCa,
     Issuer, KeyPair, KeyUsagePurpose,
@@ -45,10 +47,11 @@ impl Certificates {
         let machines = (1..).zip(hosts).map(|(number, host)| {
             let peer = format!("node-{number}.colossal");
             // A command on the machine itself may say it like this.
-            let door = [host, "localhost", "127.0.0.1"].map(str::to_owned);
+            let door = BTreeSet::from([*host, "localhost", "127.0.0.1"]);
+            let door = door.into_iter().map(str::to_owned);
             Ok(Machine {
                 peer: sign(&issuer, vec![peer], &[For::ServerAuth, For::ClientAuth])?,
-                door: sign(&issuer, door.into(), &[For::ServerAuth])?,
+                door: sign(&issuer, door.collect(), &[For::ServerAuth])?,
             })
         });
         Ok(Self {

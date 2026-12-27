@@ -42,7 +42,7 @@ impl Machine<'_> {
             text,
             "\n# Where people and programs come in, with HTTP.\n[door]\naddress = \"{door}\"\n"
         );
-        text += &match together {
+        let identity = match together {
             Some(_) => format!(
                 "# What proves to them that this is your cluster. These are signed by `ca.pem`, which your own\n\
                  # commands know. Put others here if programs come in that know only public authorities.\n\
@@ -53,7 +53,7 @@ impl Machine<'_> {
                  # certificate = \"door.pem\"\n# key = \"door-key.pem\"\n"
                 .to_owned(),
         };
-        text + REST
+        text + &identity + REST
     }
 }
 
@@ -62,6 +62,7 @@ const REST: &str = "
 [computer]
 # memory = \"8 GB\"
 # processors = 4
+# disk = \"100 GB\"
 # So many hundredths of the disk stay free. Below that, nothing new begins.
 # spare = 10
 

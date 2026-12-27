@@ -60,7 +60,9 @@ pub(crate) struct Door {
 pub(crate) struct Share {
     pub(crate) memory: Option<Bytes>,
     pub(crate) processors: Option<usize>,
-    /// So many hundredths of the disk stay free.
+    /// For all files of the machine.
+    pub(crate) disk: Option<Bytes>,
+    /// So many hundredths of that stay free.
     pub(crate) spare: u8,
 }
 
@@ -94,6 +96,7 @@ impl Default for Share {
         Self {
             memory: None,
             processors: None,
+            disk: None,
             spare: 10,
         }
     }
@@ -205,8 +208,7 @@ impl Settings {
 }
 
 fn check_secret(file: &Path) -> Result<()> {
-    let found = fs::metadata(file).map_err(|error| unreadable(file, &error))?;
-    if found.permissions().mode() & 0o077 == 0 {
+    if !may_others_read(file).map_err(|error| unreadable(file, &error))? {
         return Ok(());
     }
     let file = file.display();
@@ -214,6 +216,11 @@ fn check_secret(file: &Path) -> Result<()> {
         format!("others on this computer may read {file}, which is secret"),
         format!("Run `chmod 600 {file}`."),
     ))
+}
+
+/// Whether anyone but its owner may read or change a file.
+pub(crate) fn may_others_read(file: &Path) -> io::Result<bool> {
+    Ok(fs::metadata(file)?.permissions().mode() & 0o077 != 0)
 }
 
 pub(crate) fn unreadable(file: &Path, error: &io::Error) -> Failure {
@@ -260,14 +267,16 @@ mod tests {
         let Share {
             memory,
             processors,
+            disk,
             spare,
         } = machine.settings.computer;
-        assert_eq!((memory, processors, spare), (None, None, 10));
+        assert_eq!((memory, processors, disk, spare), (None, None, None, 10));
         assert_eq!(machine.settings.tools.network, Network::Public);
-        let less = "[computer]\nmemory = \"500 MB\"\nprocessors = 2\n";
+        let less = "[computer]\nmemory = \"500 MB\"\ndisk = \"20 GB\"\n";
         let machine = open(&format!("machine = 1\n{DOOR}{less}")).unwrap();
-        let memory = machine.settings.computer.memory;
+        let Share { memory, disk, .. } = machine.settings.computer;
         assert_eq!(memory, Some(Bytes(500_000_000)));
+        assert_eq!(disk, Some(Bytes(20_000_000_000)));
     }
 
     #[test]

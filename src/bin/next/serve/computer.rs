@@ -19,11 +19,14 @@ pub(crate) struct Computer {
     pub(crate) processors: usize,
 }
 
-/// In bytes.
+/// The room for a machine's files, in bytes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Disk {
-    pub(crate) free: u64,
     pub(crate) total: u64,
+    /// The files that the machine has already may take up some of what it may use.
+    pub(crate) free: u64,
+    /// Below that, nothing new begins.
+    pub(crate) spare: u64,
 }
 
 impl Computer {
@@ -72,23 +75,21 @@ impl Computer {
 }
 
 impl Disk {
-    /// The one that this directory is on.
-    pub(crate) fn of(directory: &Path) -> io::Result<Self> {
+    /// The one that this directory is on, or as much of it as the settings say.
+    pub(crate) fn of(directory: &Path, share: &Share) -> io::Result<Self> {
         let found = statvfs(directory)?;
+        let most = share.disk.map_or(u64::MAX, |Bytes(most)| most);
+        let total = most.min(found.f_blocks * found.f_frsize);
         Ok(Self {
-            free: found.f_bavail * found.f_frsize,
-            total: found.f_blocks * found.f_frsize,
+            total,
+            free: total.min(found.f_bavail * found.f_frsize),
+            spare: total / 100 * u64::from(share.spare),
         })
-    }
-
-    /// What this many hundredths of it are.
-    pub(crate) fn part(self, hundredths: u8) -> u64 {
-        self.total / 100 * u64::from(hundredths)
     }
 
     /// For what programs begin with, which is made again if it isn't there.
     pub(crate) fn starts(self) -> u64 {
-        (self.total / 50).clamp(256 * MIB, 10 * 1024 * MIB)
+        (self.total / 50).min(10 * 1024 * MIB)
     }
 }
 
@@ -151,7 +152,7 @@ mod tests {
         let share = Share {
             memory: Some(Bytes(1_000)),
             processors: Some(3),
-            spare: 10,
+            ..Share::default()
         };
         let computer = Computer::of(&share).unwrap();
         assert_eq!((computer.memory, computer.processors), (1_000, 3));

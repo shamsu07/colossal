@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
 use colossal::server::{
-    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Workers,
+    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Workers,
 };
 use colossal_core::{Caller, Command, HashKey, Limits, Refusal, Request, RequestId, Time};
 use colossal_door::Hash;
@@ -21,7 +21,7 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use crate::arguments::Arguments;
 use crate::failure::{Failure, Result};
 use crate::screen::{self, Screen, bytes};
-use crate::settings::{self, Machine, Network, Settings};
+use crate::settings::{self, Bytes, Machine, Network, Settings};
 
 pub(crate) mod computer;
 pub(crate) mod parts;
@@ -104,7 +104,7 @@ fn setup(machine: &Machine) -> Result<Setup> {
         Failure::here(what, "Give `memory` and `processors` in colossal.toml.")
     };
     let computer = Computer::of(&settings.computer).map_err(unknown)?;
-    let disk = Disk::of(&directory).map_err(unknown)?;
+    let disk = Disk::of(&directory, &settings.computer).map_err(unknown)?;
     let parts = Parts::find()?;
     Ok(Setup {
         directory,
@@ -113,7 +113,10 @@ fn setup(machine: &Machine) -> Result<Setup> {
         seal: machine.path(settings::CLUSTER_KEY),
         memory: computer.state(),
         log: LOG,
-        spare: settings.computer.spare,
+        space: Space {
+            most: settings.computer.disk.map(|Bytes(most)| most),
+            spare: settings.computer.spare,
+        },
         workers: Workers {
             program: parts.worker,
             engine: Engine {
@@ -180,12 +183,11 @@ pub(crate) fn find(number: u16, address: &str) -> Result<SocketAddr> {
 fn describe(machine: &Machine, setup: &Setup) -> Result<String> {
     let settings = &machine.settings;
     let computer = Computer::of(&settings.computer);
-    let disk = Disk::of(&setup.directory);
+    let disk = Disk::of(&setup.directory, &settings.computer);
     let (Ok(computer), Ok(disk)) = (computer, disk) else {
         return Err(Failure::here("this computer has changed", "Start again."));
     };
     let bytes_of = |count: usize| bytes(u64::try_from(count).unwrap_or(u64::MAX));
-    let spare = disk.part(settings.computer.spare);
     let mut lines = vec![
         format!(
             "Machine {} of {}",
@@ -207,13 +209,13 @@ fn describe(machine: &Machine, setup: &Setup) -> Result<String> {
             "  disk        {} free of {}, and nothing new begins below {}",
             bytes(disk.free),
             bytes(disk.total),
-            bytes(spare),
+            bytes(disk.spare),
         ),
     ];
     if let Some(listen) = settings.listen {
         lines.push(format!("  listens     for the other machines at {listen}"));
     }
-    if disk.free < spare {
+    if disk.free < disk.spare {
         lines.push("The disk is nearly full. Make room, or this machine takes nothing new.".into());
     }
     if !setup.directory.join("engine").exists() {
@@ -259,14 +261,13 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
             let _ = answers.send(answer);
         });
         match answer.recv() {
-            Ok(Answer::Done(_) | Answer::Refused(Refusal::HasBegun)) => return,
+            // If there is no answer, the server has ended, and says why.
+            Ok(Answer::Done(_) | Answer::Refused(Refusal::HasBegun)) | Err(_) => return,
             Ok(Answer::Refused(refusal)) => {
                 eprintln!("the cluster can't begin: {refusal}");
                 return;
             }
             Ok(Answer::Current | Answer::Busy | Answer::Full | Answer::AskAgain) => {}
-            // The server has ended, and says why.
-            Err(_) => return,
         }
         if is_quiet && start.elapsed() > QUIET {
             is_quiet = false;

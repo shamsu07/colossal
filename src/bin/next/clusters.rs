@@ -8,13 +8,14 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::{env, process};
 
 use serde::{Deserialize, Serialize};
 
 use crate::failure::{Failure, Kind, Result};
+use crate::settings::may_others_read;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,9 +131,9 @@ impl Clusters {
                 return Err(Failure::here(what, "It has to belong to you."));
             }
         };
+        let is_open = may_others_read(path).unwrap_or(true);
         let path = path.display();
-        let mode = fs::metadata(path.to_string()).map(|found| found.permissions().mode());
-        if mode.is_ok_and(|mode| mode & 0o077 != 0) {
+        if is_open {
             let what = format!("others on this computer may read {path}, which has your keys");
             return Err(Failure::here(what, format!("Run `chmod 600 {path}`.")));
         }
@@ -164,6 +165,8 @@ impl Clusters {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     #[test]

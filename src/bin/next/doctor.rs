@@ -164,19 +164,18 @@ fn computer(machine: &Machine) -> Finding {
 }
 
 fn space(machine: &Machine) -> Finding {
-    let disk = match Disk::of(&machine.path(DATA)) {
+    let disk = match Disk::of(&machine.path(DATA), &machine.settings.computer) {
         Ok(disk) => disk,
         Err(error) => return Finding::unknown("disk space", &error),
     };
     let found = format!("{} of {} are free.", bytes(disk.free), bytes(disk.total));
-    let spare = disk.part(machine.settings.computer.spare);
-    if disk.free >= spare {
+    if disk.free >= disk.spare {
         return Finding::good("disk space", found);
     }
     let what = format!(
         "only {} are free, and nothing new begins below {}",
         bytes(disk.free),
-        bytes(spare)
+        bytes(disk.spare)
     );
     Finding::bad("disk space", &Failure::here(what, "Make room."))
 }

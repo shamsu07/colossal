@@ -33,7 +33,8 @@ fn row(machine: &Machine) -> [Cell; 4] {
         Role::Away => Cell::new("away", Colour::Red),
     };
     let health = match machine.health {
-        None => "".into(),
+        None if machine.role == Role::Away => "".into(),
+        None => "not known yet".into(),
         Some(Health::Well) => Cell::new("well", Colour::Green),
         Some(Health::WorkersFail) => Cell::new("workers fail", Colour::Red),
         Some(Health::DiskFull) => Cell::new("disk nearly full", Colour::Yellow),

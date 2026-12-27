@@ -49,7 +49,7 @@ const COMMANDS: &[Command] = &[
         reach: Reach::Here,
         usage: "DIR [--machines HOST:PORT,...]",
         about: "make the directory of a machine, or one for each of several",
-        example: "colossal init shop --machines 10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000",
+        example: "colossal init shop",
         run: init::run,
     },
     Command {
@@ -57,7 +57,7 @@ const COMMANDS: &[Command] = &[
         reach: Reach::Here,
         usage: "DIR",
         about: "run the machine of this directory",
-        example: "colossal serve shop/1",
+        example: "colossal serve shop",
         run: serve::run,
     },
     Command {
@@ -65,7 +65,7 @@ const COMMANDS: &[Command] = &[
         reach: Reach::Here,
         usage: "DIR",
         about: "find out whether this computer is fit for the machine of this directory",
-        example: "colossal doctor shop/1",
+        example: "colossal doctor shop",
         run: doctor::run,
     },
     Command {

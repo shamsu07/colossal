@@ -1,0 +1,236 @@
+//! Someone's computer: a release that is unpacked there, their files, and the machines that they run.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, thread};
+
+use rustix::process::{Pid, Signal, kill_process_group};
+use serde_json::Value;
+use tempfile::TempDir;
+
+use crate::ports::Ports;
+
+/// Its programs are what their steps come to.
+const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
+/// What a well engine makes of the probe that a release has.
+const ADAPTER: &str = r#"{"status":"done","result":[2,4,6],"effects":[]}"#;
+/// For anything that isn't about time.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+pub(crate) struct Home {
+    folder: TempDir,
+    ports: Ports,
+    machines: BTreeMap<String, Child>,
+}
+
+/// What came of a command.
+#[derive(Debug)]
+pub(crate) struct Outcome {
+    pub(crate) code: i32,
+    pub(crate) out: String,
+    pub(crate) error: String,
+}
+
+impl Outcome {
+    /// What it printed, if it did what it should.
+    pub(crate) fn good(self) -> String {
+        assert_eq!(self.code, 0, "{self:?}");
+        self.out
+    }
+
+    /// What it complained of, if it ended with this code.
+    pub(crate) fn bad(self, code: i32) -> String {
+        assert_eq!(self.code, code, "{self:?}");
+        assert_eq!(self.out, "", "{self:?}");
+        self.error
+    }
+
+    pub(crate) fn json(self) -> Value {
+        serde_json::from_str(&self.good()).unwrap()
+    }
+}
+
+impl Home {
+    pub(crate) fn new() -> Self {
+        let home = Self {
+            folder: tempfile::tempdir().unwrap(),
+            ports: Ports::new(),
+            machines: BTreeMap::new(),
+        };
+        let own = Path::new(env!("CARGO_BIN_EXE_colossal-next"));
+        let release = home.path("release");
+        fs::create_dir(&release).unwrap();
+        fs::copy(own, home.program()).unwrap();
+        for name in ["worker", "gateway", "door"] {
+            let built = own.with_file_name(name);
+            fs::copy(&built, release.join(name)).unwrap_or_else(|error| {
+                panic!(
+                    "{}: {error}. Run `cargo build --workspace`",
+                    built.display()
+                )
+            });
+        }
+        fs::write(release.join("engine.wasm"), wat::parse_str(ENGINE).unwrap()).unwrap();
+        fs::write(release.join("adapter.js"), ADAPTER).unwrap();
+        home
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn program(&self) -> PathBuf {
+        self.path("release").join("colossal")
+    }
+
+    /// The program in this folder, as if nothing were set around it.
+    pub(crate) fn colossal(&self, words: &[&str]) -> Command {
+        let mut command = Command::new(self.program());
+        command
+            .args(words)
+            .current_dir(self.folder.path())
+            .env_clear()
+            .env("HOME", self.folder.path())
+            .stdin(Stdio::null());
+        command
+    }
+
+    pub(crate) fn run(&self, line: &str) -> Outcome {
+        let words: Vec<_> = line.split_whitespace().collect();
+        Outcome::of(&mut self.colossal(&words))
+    }
+
+    /// The port of a machine's door.
+    pub(crate) fn door(&self, machine: u16) -> u16 {
+        self.ports.first_door() + machine - 1
+    }
+
+    /// Makes a cluster of one machine, whose door has a port of its own.
+    pub(crate) fn init(&self, name: &str) {
+        self.run(&format!("init {name}")).good();
+        self.move_doors(name, 1);
+    }
+
+    /// The same for three. Their directories are in this one.
+    pub(crate) fn init_three(&self, name: &str) {
+        let machines = Ports::addresses(self.ports.first(), 3).replace('\n', ",");
+        self.run(&format!("init {name} --machines {machines}"))
+            .good();
+        self.move_doors(name, 3);
+    }
+
+    /// `init` gives every first machine the same port, and tests run beside each other.
+    fn move_doors(&self, name: &str, count: u16) {
+        let known = self.path(".config/colossal/clusters.toml");
+        for machine in 1..=count {
+            let (old, new) = (7399 + machine, self.door(machine));
+            let old = format!("127.0.0.1:{old}");
+            let new = format!("127.0.0.1:{new}");
+            let settings = if count == 1 {
+                self.path(name)
+            } else {
+                self.path(name).join(machine.to_string())
+            };
+            change(&settings.join("colossal.toml"), &old, &new);
+            change(&known, &old, &new);
+        }
+    }
+
+    /// Starts the machine of this directory, and returns once it answers.
+    pub(crate) fn serve(&mut self, directory: &str) {
+        self.begin(directory);
+        self.wait_for(directory, "Ready.");
+    }
+
+    pub(crate) fn begin(&mut self, directory: &str) {
+        let log = File::create(self.log(directory)).unwrap();
+        let mut serve = self.colossal(&["serve", directory]);
+        // Its workers belong to it.
+        serve.process_group(0);
+        let serve = serve.stdout(log.try_clone().unwrap()).stderr(log).spawn();
+        self.machines.insert(directory.to_owned(), serve.unwrap());
+    }
+
+    /// Waits until a machine says this.
+    pub(crate) fn wait_for(&mut self, directory: &str, words: &str) {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let said = fs::read_to_string(self.log(directory)).unwrap();
+            if said.contains(words) {
+                return;
+            }
+            let ended = self.machines.get_mut(directory).unwrap().try_wait();
+            assert_eq!(ended.unwrap(), None, "{directory} ended: {said}");
+            assert!(Instant::now() < end, "{directory} only said {said}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn log(&self, directory: &str) -> PathBuf {
+        self.path(&format!("{}.log", directory.replace('/', "-")))
+    }
+
+    pub(crate) fn kill(&mut self, directory: &str) {
+        end(&mut self.machines.remove(directory).unwrap());
+    }
+
+    /// Runs this until what it prints has these words.
+    pub(crate) fn run_until(&self, line: &str, words: &str) -> String {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let outcome = self.run(line);
+            if outcome.out.contains(words) {
+                return outcome.good();
+            }
+            assert!(
+                Instant::now() < end,
+                "{line} never says {words}: {outcome:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Outcome {
+    pub(crate) fn of(command: &mut Command) -> Self {
+        let output = command.output().unwrap();
+        Self {
+            code: output.status.code().unwrap(),
+            out: String::from_utf8(output.stdout).unwrap(),
+            error: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+}
+
+fn end(machine: &mut Child) {
+    // macOS doesn't end the workers with it.
+    let _ = kill_process_group(Pid::from_child(machine), Signal::KILL);
+    machine.wait().unwrap();
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for (directory, machine) in &mut self.machines {
+            end(machine);
+            if thread::panicking() {
+                let said = self
+                    .folder
+                    .path()
+                    .join(directory.replace('/', "-") + ".log");
+                let said = fs::read_to_string(said).unwrap_or_default();
+                eprintln!("{directory} said:\n{said}");
+            }
+        }
+    }
+}
+
+/// Replaces all of these words in a file.
+pub(crate) fn change(file: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(file).unwrap();
+    assert!(text.contains(old), "{} has no {old}", file.display());
+    fs::write(file, text.replace(old, new)).unwrap();
+}
