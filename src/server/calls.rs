@@ -241,8 +241,19 @@ impl Calls {
         Ok(())
     }
 
+    /// Whether the log has nothing of it yet, so that it can wait until there is room.
+    fn is_new(&self, need: Need) -> bool {
+        match need {
+            Need::Claim(_) => true,
+            Need::Send(attempt) => matches!(
+                self.sent.get(&attempt),
+                Some(Sent::Waiting { gateway: None, .. })
+            ),
+        }
+    }
+
     fn take_turn(&mut self, node: &mut Node, keeper: &Keeper, need: Need) -> io::Result<Turn> {
-        if !self.pool.has_room(keeper.owner) {
+        if !self.pool.has_room(keeper.owner) || self.is_new(need) && !node.may_begin() {
             return Ok(Turn::Blocked);
         }
         match need {

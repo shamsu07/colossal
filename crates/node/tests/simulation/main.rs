@@ -42,7 +42,7 @@ const EXPECTED: [&str; 22] = [
     "settled",
     "kills",
     "power cuts",
-    "sick leaders",
+    "unfit leaders",
     "failures",
     "Checkpoint",
     "Take",

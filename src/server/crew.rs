@@ -6,6 +6,7 @@ use std::thread::{Builder, JoinHandle};
 use std::{io, panic};
 
 use super::inbox::{News, Post};
+use super::room::{Disk, Measure};
 
 /// Who did a chore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,12 +29,14 @@ pub(super) enum Duty {
 pub(super) enum Chore {
     Node(colossal_node::Chore),
     Steps(colossal_steps::Chore),
+    Measure(Measure),
 }
 
 /// What came of a [`Chore`].
 pub(super) enum Done {
     Node(colossal_node::Done),
     Steps(colossal_steps::Did),
+    Measured(io::Result<Disk>),
 }
 
 impl Chore {
@@ -41,6 +44,7 @@ impl Chore {
         match self {
             Self::Node(chore) => Done::Node(chore.run()),
             Self::Steps(chore) => Done::Steps(chore.run()),
+            Self::Measure(measure) => Done::Measured(measure.run()),
         }
     }
 }

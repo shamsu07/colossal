@@ -12,7 +12,7 @@ pub struct Submission {
 }
 
 impl Submission {
-    /// Whether it may be refused when there is too much under way. Whatever ends something, or
+    /// Whether it may be refused when there is too much under way, or no room on the disks. Whatever ends something, or
     /// answers someone who waits, makes room and is always let in.
     pub(crate) fn is_new_work(&self) -> bool {
         match self.command {

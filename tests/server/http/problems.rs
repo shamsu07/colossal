@@ -9,6 +9,8 @@ use super::town::Town;
 use crate::Test;
 use crate::client::{Client, Reply};
 use crate::machines::Child;
+use crate::people::ask_one;
+use crate::wire::Wish;
 
 pub(crate) const TESTS: &[Test] = tests![every_code_is_met,];
 
@@ -254,4 +256,15 @@ fn faults(tour: &mut Tour) {
     while machines.kill_child(1, Child::Worker) {}
     let busy = tour.meet(Code::Busy, ("PUT", "/v1/programs/late"), "a program");
     assert!(busy.header("retry-after").is_some());
+
+    let machines = &mut tour.town.machines;
+    machines.begin_again(1, true);
+    ask_one(machines, 1, || Wish::FindBoundaries(Vec::new()));
+    tour.client = tour.town.client();
+    tour.meet(
+        Code::Full,
+        ("POST", "/v1/boundaries"),
+        r#"{"name": "late"}"#,
+    );
+    tour.does("DELETE", "/v1/agents/anna", "");
 }
