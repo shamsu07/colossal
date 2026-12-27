@@ -20,7 +20,7 @@ pub(crate) const TESTS: &[Test] = &[
         }
     }),
     (
-        "how_long_replies_from_javascript_over_http_take",
+        "how_long_replies_from_our_engine_over_http_take",
         Needs::Quiet,
         || {
             for count in [1, 3] {

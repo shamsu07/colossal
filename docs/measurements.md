@@ -620,7 +620,7 @@ ran twice. JavaScript ran once.
 
 ```sh
 cargo test --release --test server how_long_replies_over_http
-cargo test --release --test server how_long_replies_from_javascript
+cargo test --release --test server how_long_replies_from_our_engine
 ```
 
 ### What people read
