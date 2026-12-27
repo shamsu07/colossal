@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 
@@ -119,4 +119,32 @@ test("the command writes the script and its map, and finds the lines of an error
   assert.match((await command(["--lines", `${out}.map`], reason)).stdout, /Error: late\n +at .*late\.ts:3:/);
   assert.equal((await command([await write({ "bad.ts": "}" })])).code, 1);
   assert.equal((await command([])).code, 2);
+});
+
+test("the bundler says which files an agent is made of and which tools they name", async () => {
+  const entry = await write({
+    "tools.ts": `import { agent, mcp } from "colossal";
+import { customer } from "./crm.ts";
+mcp("github"); // and not tool:nothing
+export default agent(async (id: string) => [await customer(id), await fetch("tool:" + id)]);`,
+    "crm.ts": `export const customer = (id: string) => fetch(\`tool:crm/customers/\${id}\`, { headers: { a: "tool:spare" } });`,
+  });
+  const { files, tools } = await bundle(entry);
+  const own = files.filter((file) => file.includes("colossal-bundle-")).map((file) => basename(file));
+  assert.deepEqual(own.sort(), ["crm.ts", "tools.ts"]);
+  assert.deepEqual(tools, ["crm", "github", "spare"]);
+});
+
+test("an agent can call another address than its files say, and its lines stay the same", async () => {
+  const files = {
+    "far.ts": `import { agent } from "colossal";
+const far = "https://api.example.com/v1";
+agent(() => {
+  throw new Error(far);
+});`,
+  };
+  const { text, map } = await bundle(await write(files), { instead: { "https://api.example.com": "tool:near" } });
+  const { reason } = await (await worldOf(text)).message("");
+  assert.match(inAuthorsFiles(reason ?? "", map), /^Error: tool:near\/v1\n +at .*far\.ts:4:/);
+  assert((await bundle(await write(files))).text.includes("https://api.example.com/v1"));
 });
