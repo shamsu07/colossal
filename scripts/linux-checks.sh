@@ -68,6 +68,11 @@ preflight() {
     local restore_test=network::restoring_all_voters_preserves_authenticated_retries_and_mail
     runtime_test "$restore_test" -- --exact 2>&1 | tee "$trial/restore.log"
     grep -Fq "$restore_test ... ok" "$trial/restore.log" || fail "Missing successful three-voter restore."
+    cargo test --release --locked --offline --workspace --exclude colossal 2>&1 | tee "$trial/crates.log"
+    grep -Fq 'a_gateway_is_locked_down_when_it_is_ready ... ok' "$trial/crates.log" || fail "Missing successful gateway lock."
+    cargo test --release --locked --offline --package colossal --test server 2>&1 | tee "$trial/server.log"
+    grep -Fq 'calls_go_out_as_often_as_they_may_while_everything_dies ... ok' "$trial/server.log" ||
+        fail "Missing successful drill of the new server."
     export COLOSSAL_SEEDS=${COLOSSAL_SEEDS:-20}
     [[ $COLOSSAL_SEEDS =~ ^[1-9][0-9]*$ ]] || fail "Set a positive simulation seed count."
     printf 'simulation seeds 0 through %d\n' "$((COLOSSAL_SEEDS - 1))" | tee -a "$trial/host.log"

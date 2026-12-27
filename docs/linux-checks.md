@@ -89,6 +89,15 @@ use the network beyond it. They also need OpenSSL. They haven't run on Linux yet
 cargo test --release -p colossal-gateway
 ```
 
+## The new server
+
+Three servers on one machine, whose processes, workers and gateways are killed and frozen under load. They
+haven't run on Linux yet either. This takes an hour:
+
+```bash
+COLOSSAL_SECONDS=3600 cargo test --release --test server calls_go_out
+```
+
 ## One trial
 
 Choose a **fresh RUN on every trial**, including repeats and depth changes.
@@ -105,7 +114,8 @@ scripts/linux-checks.sh preflight "$RUN"
 
 Preflight records hostname, boot time, CPU, memory, kernel, filesystem, storage
 and build metadata. It runs the isolation, authentication and seeded fault
-tests, builds the release binaries and exports the workload. A separate
+tests, those of the new crates and the new server, builds the release binaries
+and exports the workload. A separate
 three-voter test restores local copies on this filesystem and checks
 authenticated retries and mail across partitions. The runner checks
 for changes to tracked sources and verifies the same hostname, revision and
