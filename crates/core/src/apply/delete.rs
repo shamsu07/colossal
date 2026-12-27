@@ -133,7 +133,12 @@ impl Changes<'_> {
     pub(super) fn leave_boundary(&mut self, id: BoundaryId, gone: Place) -> io::Result<()> {
         self.delete(&member(id, gone))?;
         let is_ending = matches!(tree::boundary(self, id)?.life, Life::Ending { .. });
-        if is_ending && members(self, id, Place::FIRST).next().is_none() {
+        // Members go from the first to the last. So there is mostly one behind this one, and a store
+        // would have to step over all that went before to find it from the front.
+        if is_ending
+            && members(self, id, gone).next().is_none()
+            && members(self, id, Place::FIRST).next().is_none()
+        {
             self.clear_later(id, Place::FIRST)?;
         }
         Ok(())
