@@ -1,9 +1,14 @@
+use std::iter;
+
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
-use colossal_core::testing::scripts::{HOME, Script, booker, groundwork, make, picky, thinker, to};
+use colossal_core::testing::scripts::{
+    HOME, ROOM, Script, booker, groundwork, make, name, picky, thinker, to,
+};
 use colossal_core::testing::{self, State};
 use colossal_core::{
-    Agent, AgentChange, BoundaryChange, CallState, Caller, Command, Digest, Entry, Evidence, Key,
-    Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row, Seed, apply,
+    Agent, AgentChange, BoundaryChange, BoundaryId, CallState, Caller, Command, Digest, Entry,
+    Evidence, Key, Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row,
+    Seed, apply, find_agent,
 };
 
 use super::*;
@@ -115,6 +120,13 @@ impl Desk {
         job
     }
 
+    /// How many jobs others get before this agent does, if none ends.
+    fn place_in_line(&mut self, boundary: BoundaryId, agent: u64) -> usize {
+        let agent = find_agent(&self.rows, boundary, &name(agent)).unwrap();
+        let mut jobs = iter::from_fn(|| self.take_job());
+        jobs.position(|job| Some(job.id.agent) == agent).unwrap()
+    }
+
     fn ran(&mut self, job: JobId, ran: Ran) {
         self.work.ran(job, ran, self.tick);
         self.check();
@@ -190,6 +202,33 @@ fn an_agent_has_one_job_at_a_time_whatever_arrives() {
     desk.apply_proposed();
     let next = desk.take_job().unwrap();
     assert_eq!(next.run.next.turn.0, 2);
+}
+
+/// The workers take only a few jobs at a time, so whoever isn't among those has no share of them.
+#[test]
+fn a_customer_with_many_ready_agents_does_not_hold_up_another() {
+    let mut desk = Desk::new(picky);
+    for id in 0..50 {
+        desk.make(id, "a");
+    }
+    desk.ask(make(50, ROOM, "a"));
+    assert_eq!(desk.place_in_line(ROOM, 50), 1);
+}
+
+#[test]
+fn a_customer_gets_no_more_turns_for_boundaries_inside() {
+    let mut desk = Desk::new(picky);
+    for id in 0..20 {
+        let inner = BoundaryId::made_by(RecordNumber(desk.records + 1), 0);
+        desk.ask(Command::MakeBoundary {
+            parent: ROOM,
+            name: name(id),
+            limits: Limits::NONE,
+        });
+        desk.ask(make(id, inner, "a"));
+    }
+    desk.make(20, "a");
+    assert_eq!(desk.place_in_line(HOME, 20), 1);
 }
 
 #[test]

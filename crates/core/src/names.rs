@@ -22,6 +22,20 @@ use crate::tree;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HashKey(pub [u8; 32]);
 
+impl AgentId {
+    /// Whose agent it is, or 0 where that is nobody's.
+    pub fn prefix(self) -> Prefix {
+        let number = |low: u32| {
+            let bits = self.0 >> low & u128::from(u32::MAX);
+            u32::try_from(bits).expect("only 32 bits are left")
+        };
+        Prefix {
+            client: number(96),
+            customer: number(64),
+        }
+    }
+}
+
 /// The low bits of an id in which a helper differs from its maker. Those above are the client, the
 /// customer and the family.
 const HELPER: u128 = (1 << 40) - 1;

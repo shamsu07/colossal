@@ -22,19 +22,21 @@ use crate::action::Action;
 mod calls;
 #[cfg(any(test, feature = "faults"))]
 mod invariants;
+mod queue;
 mod steps;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use calls::NEVER_LEFT;
+use queue::Queue;
 use steps::Stepping;
 
 pub(crate) struct Work {
     term: u64,
     /// The agents with a step to do or under way. All others sleep.
     steps: BTreeMap<AgentRef, Stepping>,
-    /// Those of them that are [`Stepping::Ready`], in the order in which they became so.
-    ready: VecDeque<AgentRef>,
+    /// Those of them that are [`Stepping::Ready`], and how many jobs of whom are out.
+    ready: Queue,
     /// Those that are [`Stepping::Paused`], and the tick that ends it.
     paused: VecDeque<(u64, AgentRef)>,
     jobs: u64,
@@ -121,7 +123,7 @@ impl Work {
         let mut work = Self {
             term,
             steps: BTreeMap::new(),
-            ready: VecDeque::new(),
+            ready: Queue::default(),
             paused: VecDeque::new(),
             jobs: 0,
             out: BTreeSet::new(),
