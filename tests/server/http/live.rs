@@ -17,6 +17,8 @@ use crate::people::now;
 pub(crate) const TESTS: &[Test] = tests![
     someone_who_watches_hears_the_model_and_then_the_whole_reply,
     someone_who_watches_hears_that_a_call_is_made_again,
+    whoever_comes_back_to_the_same_attempt_hears_that_words_are_missing,
+    whoever_comes_back_to_another_attempt_sees_it_by_its_number,
     people_at_any_machine_hear_the_model,
     only_the_turn_that_took_the_message_in_is_heard,
     someone_who_watches_an_agent_hears_all_its_turns_and_changes,
@@ -43,6 +45,17 @@ fn think(town: &Town, client: &mut Client) -> (String, Call) {
     )
 }
 
+/// The same reader once their connection broke.
+fn come_back(town: &Town, id: &str) -> Client {
+    let mut client = town.client();
+    let id = format!("Idempotency-Key: {id}");
+    let body = json!({"text": "think", "program": "assistant"}).to_string();
+    client.send("POST", "/v1/agents/anna/messages", &[EVENTS, &id], &body);
+    client.head();
+    assert_eq!(expect(&mut client, "request")["state"], "waiting");
+    client
+}
+
 /// The next event, which has to have this name.
 fn expect(client: &mut Client, name: &str) -> Value {
     let event = client.event().unwrap();
@@ -60,7 +73,7 @@ fn someone_who_watches_hears_the_model_and_then_the_whole_reply() {
         let heard = expect(&mut client, "text");
         assert_eq!(
             heard,
-            json!({"call": "1.1.0", "tool": "claude", "text": text})
+            json!({"call": "1.1.0", "attempt": 1, "tool": "claude", "text": text})
         );
     }
     call.answer("Größe");
@@ -83,9 +96,48 @@ fn someone_who_watches_hears_that_a_call_is_made_again() {
     second.say("one");
     assert_eq!(
         expect(&mut client, "again"),
-        json!({"call": "1.1.0", "tool": "claude"})
+        json!({"call": "1.1.0", "attempt": 2, "tool": "claude"})
     );
     assert_eq!(expect(&mut client, "text")["text"], "one");
+}
+
+fn whoever_comes_back_to_the_same_attempt_hears_that_words_are_missing() {
+    let town = Town::new();
+    town.furnish();
+    let mut client = town.client();
+    let (id, mut call) = think(&town, &mut client);
+    call.say("one");
+    assert_eq!(expect(&mut client, "text")["attempt"], 1);
+    drop(client);
+    call.say("two");
+    let mut client = come_back(&town, &id);
+    call.say("three");
+    expect(&mut client, "missed");
+    let mut heard = expect(&mut client, "text");
+    // It may have come back in time for this.
+    if heard["text"] == "two" {
+        heard = expect(&mut client, "text");
+    }
+    assert_eq!(
+        (&heard["text"], &heard["attempt"]),
+        (&json!("three"), &json!(1))
+    );
+}
+
+fn whoever_comes_back_to_another_attempt_sees_it_by_its_number() {
+    let town = Town::new();
+    town.furnish();
+    let mut client = town.client();
+    let (id, mut first) = think(&town, &mut client);
+    first.say("on");
+    expect(&mut client, "text");
+    drop(client);
+    drop(first);
+    let mut second = town.providers.next_call();
+    let mut client = come_back(&town, &id);
+    second.say("one");
+    let right = json!({"call": "1.1.0", "attempt": 2, "tool": "claude", "text": "one"});
+    assert_eq!(expect(&mut client, "text"), right);
 }
 
 /// One machine makes the call, and here is someone at each.

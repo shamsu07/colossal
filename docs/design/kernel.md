@@ -301,6 +301,8 @@ late answer for a deleted agent can't reach a new one with the same name.
 records in order. There are rows for agents, values, list items, events, waits, timers, boundaries, people, tools,
 counters and rentals. Each begins with its partition's number, so a partition can be copied alone, and each partition
 keeps the sum of its rows' hashes, so two copies can be compared. Nothing about a waiting agent stays in memory.
+redb's file doesn't shrink when rows are deleted, but new ones take their room. So what the file has beyond twice its
+rows counts as free, as long as the disk itself has a quarter of its spare tenth.
 
 **Requests are saved as what is new in them.** A request to a model repeats the whole conversation, but the log
 already has the turn's longest request and the answers since. So zstd squeezes what a step asks for against those, and
@@ -317,7 +319,8 @@ agent keeps none, so a turn's first request is only squeezed by itself, and so a
 **History** is the log itself, kept 7 days. Without a bucket it may fill a third of the disk: 4 days for a small team,
 only two hours for a million agents (e). Beside it lies the state as it was where the history starts, since a step can
 only be unpacked and run again on what it saw. `colossal replay` runs any step in it again and compares. A machine that
-was away catches up from the same log.
+was away catches up from the same log. The oldest history goes sooner when less than 15% of the disk is free. Until the
+state at history's start is kept too, replay begins with the first record, so it ends when that is gone.
 
 ### 3.4 Processes on a machine
 
@@ -710,7 +713,7 @@ JavaScript program. Whoever needs a Linux for each agent all day should use thei
 | Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from the third, which can lack the newest records |
 | All three disks | Restore from the backup | First release: all since the last copy. From step 9: 10 to 30 s |
 | A disk that lies | The checksum notices. That copy is thrown away and fetched from the others | Nothing |
-| A disk that fills up | History shrinks first. At 90% another machine leads. If most are that full, new messages are refused, and steps and calls wait; answers, timers and "stop" still go through | Refused messages |
+| A disk that fills up | History shrinks first, from 85% on. At 90% another machine leads. If most are that full, new messages are refused, and steps and calls wait; answers, timers and "stop" still go through. Deleting agents makes room again | Refused messages |
 | A wrong clock | Time in a log never goes back, and promises are timed by what has passed, not by the date | Timers that are off by as much as the clock |
 | A model provider | Paced and tried again until the deadline; then the code gets the error | Time |
 | The bucket | Until step 12 only the backup falls behind. After it, sleeping agents can't wake, the others go on, and the log waits on disk | Waiting |

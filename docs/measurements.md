@@ -418,6 +418,16 @@ A million agents that sleep after their first step, with their requests forgotte
 | Time to open | 3–6 ms, and 6–13 ms after a crash |
 | Memory after opening | 1.1–1.6 MiB |
 
+**What is free in redb's file.** redb 5.0.1 by itself on the Mac, with 240 to 1,040 MB of rows that were put, replaced
+and deleted at random, or for a quarter of the agents at once:
+
+- Its pages took 1.67 to 1.80 bytes for each byte of rows of mixed sizes. When all rows were about as long, between 60
+  and 5,000 bytes, it was 1.38 to 1.97, but for one case: 2.44 after two of three rows of 1,500 bytes were gone. With 40
+  bytes it was up to 2.07. A server takes it to be 2, and so it can think that more is free than there is.
+- The file never shrank: 2,282 MB of it were left with 403 MB in use.
+- redb can count its free pages, but goes through the whole tree for it. That took 0.2 s for each GB in the system's
+  cache. On a disk with 3,000 reads of 4 KB a second it would be over a minute.
+
 To run it:
 
 ```sh
