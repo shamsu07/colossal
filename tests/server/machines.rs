@@ -300,6 +300,9 @@ impl Drop for Machines {
             }
         }
         if thread::panicking() {
+            // Whoever looks for the reason needs the logs of what was agreed on.
+            self.root.disable_cleanup(true);
+            eprintln!("the machines' data is in {}", self.root.path().display());
             for id in self.all() {
                 let log = fs::read_to_string(self.log(id)).unwrap_or_default();
                 eprintln!("machine {id} said:\n{log}");
