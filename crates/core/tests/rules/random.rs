@@ -12,6 +12,7 @@ use colossal_core::{
 use crate::scripts::{
     HOME, KEY, PROGRAM, PROVIDER, TOP, add_person, name, provider, put_program, world_with_key,
 };
+use crate::tool_keys::{put_key, remove_key};
 use crate::world::World;
 
 /// Limits so tight that everything runs out now and then.
@@ -144,8 +145,10 @@ pub(crate) fn from_outside(world: &mut World, nonce: u64, dice: &mut Dice) {
 
 fn about_tools(boundary: BoundaryId, dice: &mut Dice) -> Command {
     let name = dice.pick(&[PROVIDER, "other"]).into();
-    match dice.roll(2) {
-        0 => Command::RemoveTool { boundary, name },
+    match dice.roll(6) {
+        0 => remove_key(boundary, PROVIDER),
+        1 => put_key(boundary, PROVIDER, 40),
+        2 | 3 => Command::RemoveTool { boundary, name },
         _ => Command::PutTool {
             boundary,
             name,

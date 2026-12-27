@@ -49,6 +49,8 @@ pub enum Section {
     Member(Place),
     /// A door that is open for this one, which is directly inside.
     Door(Place, Door),
+    /// A key for the boundary's tools, sealed by those who run the kernel.
+    ToolKey(Name),
 }
 
 /// The rows of one agent, side by side.
@@ -116,7 +118,8 @@ impl Key {
                 | Section::Handed(_)
                 | Section::Person(_)
                 | Section::Boundary(_)
-                | Section::Door(..),
+                | Section::Door(..)
+                | Section::ToolKey(_),
             ) => Some(Place::Boundary(*boundary)),
             Self::Agent(agent, _) => Some(Place::Agent(*agent)),
         }
@@ -145,7 +148,8 @@ impl Key {
                 Section::Program(name)
                 | Section::Tool(name)
                 | Section::Handed(name)
-                | Section::Boundary(name),
+                | Section::Boundary(name)
+                | Section::ToolKey(name),
             ) => length(name.0.as_bytes()),
             Self::Agent(_, part) => part.bytes(),
         };

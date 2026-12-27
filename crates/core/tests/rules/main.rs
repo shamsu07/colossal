@@ -24,6 +24,7 @@ mod reads;
 mod replies;
 mod scripts;
 mod state;
+mod tool_keys;
 mod tools;
 mod tree;
 mod trees;

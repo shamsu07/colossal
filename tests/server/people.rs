@@ -177,7 +177,8 @@ impl People {
             | Outcome::Start(_)
             | Outcome::Lists(_)
             | Outcome::Money(_)
-            | Outcome::Description(_) => {
+            | Outcome::Description(_)
+            | Outcome::Sealed(_) => {
                 panic!("nobody asked for {outcome:?}")
             }
         }

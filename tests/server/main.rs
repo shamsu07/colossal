@@ -19,6 +19,7 @@ mod machine;
 mod machines;
 mod people;
 mod provider;
+mod secrets;
 mod wire;
 
 /// Its name, what it needs, and what panics if it fails.
@@ -56,7 +57,8 @@ fn main() -> ExitCode {
 /// Runs tests beside each other, since they wait most of the time.
 fn run(name: Option<&str>) -> ExitCode {
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
-    let tests = tests.chain(calls::TESTS).chain(load::TESTS);
+    let tests = tests.chain(calls::TESTS).chain(secrets::TESTS);
+    let tests = tests.chain(load::TESTS);
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
     let (now, later): (Vec<&Test>, Vec<_>) =
         tests.partition(|(_, needs, _)| *needs == Needs::Nothing || name.is_some());

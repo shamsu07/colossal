@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
@@ -26,6 +27,7 @@ mod handle;
 mod inbox;
 mod keys;
 mod links;
+mod seal;
 #[cfg(test)]
 mod testing;
 mod workers;
@@ -41,6 +43,7 @@ use crew::{Chore, Crew, Done, Duty};
 use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
 use links::Links;
+use seal::Seal;
 use workers::Shift;
 
 /// As the node wants it. A leader that is gone is replaced after one to two seconds.
@@ -64,6 +67,9 @@ pub struct Setup {
     pub directory: PathBuf,
     pub id: NodeId,
     pub cluster: Cluster,
+    /// The cluster's key: 32 random bytes that are the same on every machine. It opens the keys of
+    /// tools, so nobody else may read it, and it belongs in no copy of the data.
+    pub seal: PathBuf,
     pub memory: Memory,
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
@@ -100,6 +106,7 @@ pub struct Server {
     calls: Calls,
     inbox: Inbox,
     post: Post,
+    seal: Arc<Seal>,
     askers: Askers,
     next_tick: Instant,
     /// When the next batch may begin beside others.
@@ -122,11 +129,13 @@ impl Server {
             directory,
             id,
             cluster,
+            seal,
             memory,
             log,
             workers,
             gateways,
         } = setup;
+        let seal = Arc::new(Seal::read(&seal)?);
         let (members, links) = match cluster {
             Cluster::Alone => (BTreeSet::from([id]), None),
             Cluster::Together { machines, keys } => {
@@ -147,7 +156,7 @@ impl Server {
         let (inbox, post) = Inbox::new()?;
         let lock = wait_for_the_last_ones(&directory)?;
         let mut node = Node::open(&directory, config)?;
-        let calls = Calls::new(gateways, lock, &mut node, id);
+        let calls = Calls::new(gateways, lock, seal.clone(), &mut node);
         let now = Instant::now();
         Ok(Self {
             node,
@@ -159,6 +168,7 @@ impl Server {
             calls,
             inbox,
             post,
+            seal,
             askers: Askers::default(),
             next_tick: now + TICK,
             next_batch: now,
@@ -167,7 +177,10 @@ impl Server {
     }
 
     pub fn handle(&self) -> Handle {
-        Handle(self.post.clone())
+        Handle {
+            post: self.post.clone(),
+            seal: self.seal.clone(),
+        }
     }
 
     /// Runs until something fails. The server then has to be opened again.
@@ -214,8 +227,7 @@ impl Server {
         let batch = self.is_batch_late.then(|| until(self.next_batch));
         let wake = self.node.next_wake();
         let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
-        let calls = self.calls.due().map(until);
-        let others = [batch, wake, calls].into_iter().flatten();
+        let others = [batch, wake].into_iter().flatten();
         let first = self.next_tick.min(self.shift.due());
         others.fold(until(first), Duration::min)
     }

@@ -12,6 +12,7 @@ publish = false
 
 # Those that more than one crate uses.
 [workspace.dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 crc32fast = "1.5.6"
 getrandom = "0.4.4"
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
@@ -66,6 +67,7 @@ name = "server"
 harness = false
 
 [dependencies]
+aws-lc-rs.workspace = true
 colossal-core = { path = "crates/core" }
 colossal-gateway = { path = "crates/gateway" }
 colossal-loader = { path = "crates/loader" }

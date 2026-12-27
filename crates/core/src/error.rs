@@ -81,6 +81,12 @@ pub enum Refusal {
     /// Those around the boundary where they are at home don't allow it.
     #[error("no tools of one's own here")]
     NoOwnTools,
+    #[error("no such key")]
+    NoToolKey,
+    #[error("the key's name can't be one, or the key is empty or longer than 4 KB")]
+    BadToolKey,
+    #[error("the boundary has 100 keys")]
+    TooManyToolKeys,
 
     #[error("no such agent")]
     NoAgent,

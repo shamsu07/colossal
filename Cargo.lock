@@ -178,6 +178,7 @@ dependencies = [
 name = "colossal"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "colossal-core",
  "colossal-gateway",
  "colossal-loader",

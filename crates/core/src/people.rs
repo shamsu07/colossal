@@ -224,7 +224,9 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
             BoundaryChange::Lock { .. }
             | BoundaryChange::Accept { .. }
             | BoundaryChange::Show
-            | BoundaryChange::Hide => (Right::Rule, Subject::Inside(*id)),
+            | BoundaryChange::Hide
+            | BoundaryChange::PutToolKey { .. }
+            | BoundaryChange::RemoveToolKey(_) => (Right::Rule, Subject::Inside(*id)),
         },
         Command::Agent { agent, change } => {
             let right = match change {

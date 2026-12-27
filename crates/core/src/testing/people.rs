@@ -115,7 +115,9 @@ pub fn is_allowed(state: &State, caller: Caller, command: &Command, now: Time) -
             BoundaryChange::Lock { .. }
             | BoundaryChange::Accept { .. }
             | BoundaryChange::Show
-            | BoundaryChange::Hide => reaches(Right::Rule, inside(id)),
+            | BoundaryChange::Hide
+            | BoundaryChange::PutToolKey { .. }
+            | BoundaryChange::RemoveToolKey(_) => reaches(Right::Rule, inside(id)),
         },
     }
 }

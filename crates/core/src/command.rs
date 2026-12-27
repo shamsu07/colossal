@@ -133,7 +133,7 @@ pub enum Command {
     },
 }
 
-/// Locks, accepting, showing and hiding belong to those inside, the rest to those around.
+/// Locks, accepting, showing, hiding and keys belong to those inside, the rest to those around.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BoundaryChange {
     /// Limits below what is used up refuse whatever is new and take nothing back.
@@ -164,6 +164,15 @@ pub enum BoundaryChange {
     /// Lets those above read what is inside, once they said that they [look](Command::Look).
     Show,
     Hide,
+    /// Adds a key for its tools, or puts it in the place of the one with this name. Calls have it from
+    /// the next time they go out.
+    PutToolKey {
+        name: Name,
+        /// Only those who run the kernel can open it.
+        #[serde(with = "serde_bytes")]
+        sealed: Vec<u8>,
+    },
+    RemoveToolKey(Name),
 }
 
 /// What someone outside may do with an agent.

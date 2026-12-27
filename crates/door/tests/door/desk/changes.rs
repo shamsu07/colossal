@@ -144,7 +144,9 @@ fn right(change: &Change) -> Right {
             | BoundaryChange::Accept { .. }
             | BoundaryChange::Lock { .. }
             | BoundaryChange::Show
-            | BoundaryChange::Hide => Right::Rule,
+            | BoundaryChange::Hide
+            | BoundaryChange::PutToolKey { .. }
+            | BoundaryChange::RemoveToolKey(_) => Right::Rule,
         },
         Change::Look => Right::Read,
         Change::Call(_, CallChange::Decide(..) | CallChange::Settle(_)) => Right::Operate,

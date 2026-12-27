@@ -866,11 +866,12 @@ silence.
 | 400 | `bad_request` | The address, a header or the body can't be read. |
 | 400 | `bad_name` | A name has 1 to 256 bytes. |
 | 400 | `bad_tool` | The tool's name or header can't be one, or its answers are too long. |
+| 400 | `bad_tool_key` | The key's name can't be one, or the key is empty or longer than 4 KB. |
 | 400 | `bad_program` | The program's text doesn't run. The sentence says why. |
 | 401, 403 | `denied` | There is no key, or it doesn't allow this. |
 | 403 | `private` | Nobody above this boundary may do that inside. |
 | 404 | `no_route` | There is nothing at this address. |
-| 404 | `no_boundary`, `no_agent`, `no_program`, `no_version`, `no_tool`, `no_value`, `no_person`, `no_request`, `no_call` | There is no such thing, or none that you may see. |
+| 404 | `no_boundary`, `no_agent`, `no_program`, `no_version`, `no_tool`, `no_tool_key`, `no_value`, `no_person`, `no_request`, `no_call` | There is no such thing, or none that you may see. |
 | 405 | `wrong_method` | The header `Allow` says which ones the address takes. |
 | 408 | `too_slow` | The body didn't come in time. |
 | 409 | `exists` | Another one has this name. |
@@ -890,7 +891,7 @@ silence.
 | 409 | `key_shown` | The person was added before, and the key was shown then. |
 | 409 | `request_reused` | The id was used for another request. |
 | 409 | `request_expired` | The id is over an hour old, or from the future. |
-| 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `no_room` | A limit is reached. The sentence says where. |
+| 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `too_many_tool_keys`, `no_room` | A limit is reached. The sentence says where. |
 | 413 | `too_large` | The body, the message or the answer is too long. |
 | 429 | `too_many` | This key has too many requests under way. |
 | 500 | `broken` | A fault of ours. Nobody can say whether something was done. |

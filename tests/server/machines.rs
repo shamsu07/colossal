@@ -8,7 +8,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use std::{process, thread};
@@ -32,6 +31,7 @@ pub(crate) struct Machines {
     /// For the threads that listen to the machines.
     sender: Sender<(u16, Report)>,
     questions: u64,
+    _ports: Ports,
 }
 
 /// What a machine starts.
@@ -57,16 +57,38 @@ struct Running {
     is_frozen: bool,
 }
 
-/// A port that nothing uses. It is below those that a system gives to connections, or one of them
-/// could take it while its machine is down.
-fn free_port() -> u16 {
-    static TAKEN: AtomicU32 = AtomicU32::new(0);
-    loop {
-        let next = process::id() * 100 + TAKEN.fetch_add(1, Ordering::Relaxed);
-        let port = 20_000 + u16::try_from(next % 12_000).unwrap();
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+/// Ports that no other test takes as long as this is there, even while the machines are down.
+struct Ports {
+    first: u16,
+    _lock: File,
+}
+
+impl Ports {
+    /// The most machines of a test.
+    const COUNT: u16 = 10;
+
+    /// They are below those that a system gives to connections, or one of them could take a port
+    /// while its machine is down.
+    fn new() -> Self {
+        let locks = std::env::temp_dir().join("colossal-test-ports");
+        fs::create_dir_all(&locks).unwrap();
+        for first in (20_000..32_000).step_by(usize::from(Self::COUNT)) {
+            let lock = File::create(locks.join(first.to_string())).unwrap();
+            let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
+            // Something that is no test may listen there too.
+            if lock.try_lock().is_ok() && (first..first + Self::COUNT).all(is_free) {
+                return Self { first, _lock: lock };
+            }
         }
+        panic!("no ports are left");
+    }
+
+    /// The addresses of so many machines, one to a line.
+    fn addresses(&self, count: u16) -> String {
+        assert!(count <= Self::COUNT);
+        let ports = self.first..self.first + count;
+        let lines: Vec<_> = ports.map(|port| format!("127.0.0.1:{port}")).collect();
+        lines.join("\n")
     }
 }
 
@@ -83,8 +105,9 @@ impl Machines {
         if count > 1 {
             keys::certify(root.path(), count);
         }
-        let lines = (0..count).map(|_| format!("127.0.0.1:{}\n", free_port()));
-        fs::write(machine::addresses(root.path()), lines.collect::<String>()).unwrap();
+        let ports = Ports::new();
+        fs::write(machine::seal(root.path()), [7; 32]).unwrap();
+        fs::write(machine::addresses(root.path()), ports.addresses(count)).unwrap();
         let (sender, reports) = channel();
         let mut machines = Self {
             root,
@@ -93,6 +116,7 @@ impl Machines {
             reports,
             sender,
             questions: 0,
+            _ports: ports,
         };
         machines.allow_workers();
         machines.allow_gateways();
