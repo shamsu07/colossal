@@ -46,6 +46,8 @@ pub(crate) enum Word {
         record: RecordNumber,
         pieces: u64,
     },
+    /// For the leader: the sender can't do a leader's work for now.
+    Unfit,
     /// Goes in Raft's own format. Serde numbers the others wrongly if this isn't the last.
     #[serde(skip)]
     Raft(Box<eraftpb::Message>),

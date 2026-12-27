@@ -184,7 +184,8 @@ turn. The outermost boundary may raise the limit to 10 seconds.
 3. If a turn that runs again asks for something else than it did, it is held and `colossal why` shows both requests. A
    person can put the right version back, or end the turn, and then its answers go to the next one.
 4. Crashes of customers' code never count against the machine, since anyone can make their own code crash. Every ten
-   seconds the node runs a small agent of its own. If that one dies too, the machine gives up the lead.
+   seconds the node runs a small agent of its own. If that one dies too, the machine gives up the lead to one that is
+   well, if there is one.
 
 | Limit | Normal | Most | | Limit | Normal and most |
 |---|---|---|---|---|---|

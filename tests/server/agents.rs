@@ -198,7 +198,7 @@ fn agents_wait_while_no_worker_starts() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
     put_program(&mut machines, &mut people, PROGRAM, COUNTS);
-    machines.forbid_workers();
+    machines.forbid_workers(1);
     machines.kill(1);
     machines.begin(1);
     let mut told = Told::new();
@@ -207,7 +207,7 @@ fn agents_wait_while_no_worker_starts() {
         tell(&mut machines, &mut people, &mut told, agent);
     }
     people.wait(&mut machines);
-    machines.allow_workers();
+    machines.allow_workers(1);
     // Now all of them are ready at once.
     machines.kill(1);
     machines.begin(1);

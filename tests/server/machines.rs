@@ -133,9 +133,9 @@ impl Machines {
             ports,
         };
         machines.install(module, adapter);
-        machines.allow_workers();
         machines.allow_gateways();
         for id in machines.all() {
+            machines.allow_workers(id);
             fs::create_dir(machine::data(machines.root.path(), id)).unwrap();
             machines.begin(id);
         }
@@ -178,14 +178,14 @@ impl Machines {
         machine::data(self.root.path(), id)
     }
 
-    /// From now on machines find the program of a worker.
-    pub(crate) fn allow_workers(&self) {
+    /// From now on this machine finds the program of a worker.
+    pub(crate) fn allow_workers(&self, id: u16) {
         let program = env::current_exe().unwrap();
-        symlink(program, machine::worker(self.root.path())).unwrap();
+        symlink(program, machine::worker(self.root.path(), id)).unwrap();
     }
 
-    pub(crate) fn forbid_workers(&self) {
-        fs::remove_file(machine::worker(self.root.path())).unwrap();
+    pub(crate) fn forbid_workers(&self, id: u16) {
+        fs::remove_file(machine::worker(self.root.path(), id)).unwrap();
     }
 
     pub(crate) fn all(&self) -> impl Iterator<Item = u16> + use<> {

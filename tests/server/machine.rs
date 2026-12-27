@@ -74,9 +74,9 @@ pub(crate) fn gateway(root: &Path) -> PathBuf {
     root.join("gateway")
 }
 
-/// This program, for playing workers.
-pub(crate) fn worker(root: &Path) -> PathBuf {
-    root.join("worker")
+/// This program, for playing the workers of this machine.
+pub(crate) fn worker(root: &Path, machine: u16) -> PathBuf {
+    root.join(format!("{machine}.worker"))
 }
 
 /// Runs until it is killed, or until the test is over.
@@ -128,7 +128,7 @@ fn setup(root: &Path, machine: u16) -> Setup {
         // So little that a machine soon lacks what the others have trimmed.
         log: 1 << 20,
         workers: Workers {
-            program: worker(root),
+            program: worker(root, machine),
             engine: Engine {
                 module: module(root),
                 adapter: adapter(root),
