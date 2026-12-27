@@ -139,6 +139,18 @@ test("a person agrees to a call or refuses it", async () => {
   assert.equal(await codeOf(colossal.agent("emil").look()), "no_agent");
 });
 
+test("the helpers of an agent are found inside of it", async () => {
+  const hanna = agentOf("hanna");
+  assert.equal(await hanna.ask({ do: "make", what: "part" }), null);
+  const inside = colossal.in("@hanna");
+  const [helper] = await first(async () => {
+    const helpers = await all(inside.agents());
+    return helpers.some(({ turn, state }) => turn === 1 && state === "idle") ? helpers : undefined;
+  });
+  assert.equal(helper?.name, "helper");
+  assert.deepEqual(await all(inside.agent("helper").list("heard")), ["part"]);
+});
+
 test("an agent is held, goes on, and ends", async () => {
   const fred = agentOf("fred");
   await fred.ask({ do: "say", what: "hi" });

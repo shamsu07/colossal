@@ -41,7 +41,7 @@ export class Colossal {
    * An agent by its name. If you say which `program` it runs, it is made with its first message. Its type gives
    * messages and replies theirs:
    *
-   *     import type support from "../agents/support.ts";
+   *     import type support from "./agents/support.ts";
    *     colossal.agent<typeof support>("anna", { program: "support" });
    */
   agent<Program extends Agent<unknown, unknown>>(

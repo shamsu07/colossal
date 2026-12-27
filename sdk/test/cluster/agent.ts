@@ -2,11 +2,11 @@
 import { agent, reasonOf } from "colossal";
 
 interface Job {
-  do: "say" | "think" | "ask" | "pay" | "fail";
+  do: "say" | "think" | "ask" | "pay" | "make" | "fail";
   what: string;
 }
 
-export default agent(async ({ do: job, what }: Job, { state, ask }) => {
+export default agent(async ({ do: job, what }: Job, { state, ask, helpers }) => {
   state.list("heard").append(what);
   state.set("last", { job, what });
   switch (job) {
@@ -20,6 +20,8 @@ export default agent(async ({ do: job, what }: Job, { state, ask }) => {
       return { answer: await ask({ title: what }, "1 hour") };
     case "pay":
       return await fetch("tool:bank/pay", { method: "POST", body: what }).then((paid) => paid.text(), reasonOf);
+    case "make":
+      return helpers.make("helper", { do: "say", what });
     case "fail":
       throw new Error(what);
   }
