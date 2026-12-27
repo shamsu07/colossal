@@ -301,14 +301,21 @@ counters and rentals. Each begins with its partition's number, so a partition ca
 keeps the sum of its rows' hashes, so two copies can be compared. Nothing about a waiting agent stays in memory.
 
 **Requests are saved as what is new in them.** A request to a model repeats the whole conversation, but the log
-already has the last request and the answers since. So it stores where the new one starts to differ, and the rest
-squeezed against those answers. In a job of 40 rounds whose requests grew from 10 to 205 KB that came to 0.7 KB each
-(m, Mac, text of our own). `src/agent/history.rs` does the first half today and gets 5.1 KB.
+already has the turn's longest request and the answers since. So zstd squeezes what a step asks for against those, and
+only says where in them a piece stood before. The leader does so when it proposes the step, and every machine undoes it
+when it applies the step, both against their own rows. The record names the rows, with a hash of them and of what was
+squeezed. A machine whose rows don't fit has another state than the leader had, and stops. In jobs of 40 rounds that
+came to 0.4 to 0.6 KB for each request of four frameworks, and to 0.8 to 1.3 KB with five tools a round ([measured on a
+Mac](../measurements.md#what-the-log-takes)). `src/agent/history.rs` finds only where a request starts to differ, and
+gets 5.1 KB.
+
+For this a turn keeps the row of its longest request until one as long takes its place or the turn ends. A sleeping
+agent keeps none, so a turn's first request is only squeezed by itself, and so are answers and people's texts.
 
 **History** is the log itself, kept 7 days. Without a bucket it may fill a third of the disk: 4 days for a small team,
 only two hours for a million agents (e). Beside it lies the state as it was where the history starts, since a step can
-only run again on what it saw. `colossal replay` runs any step in it again and compares. A machine that was away
-catches up from the same log.
+only be unpacked and run again on what it saw. `colossal replay` runs any step in it again and compares. A machine that
+was away catches up from the same log.
 
 ### 3.4 Processes on a machine
 
@@ -749,7 +756,7 @@ Drafts of seven parts came before this document. Where two of them disagreed, th
 | Programs that run elsewhere | Not at first. The exit only. Running them too | The exit, in the first release | The draft on hands put all of it last. That would shut out Python and the Claude Agent SDK, and the exit is only the door and the gateway we need anyway | Nobody uses it |
 | Any Linux program on our machines? | Yes: 40 to 256 MB each while awake, and a wall like gVisor's to keep up. No: rent it | No | One developer can't keep such a wall, and vendors sell it | Clients who ask for it and can't rent |
 | How is a rented computer held? | As a call that stays open after the agent's turn. As a row of its own | A row | The agents draft wanted no new object. But a call ends with its agent, can't set money aside by the second, and isn't there to answer when the sweep asks whose computer this is | Vendors that all end a computer by themselves and charge nothing while it sleeps |
-| How is a request saved? | Whole: $6.6 million a month in copies at a billion. Only its hash: can't be sent again. What is new: 0.7 KB (m) | What is new | The log already holds the rest | Providers that keep the conversation reliably |
+| How is a request saved? | Whole: $6.6 million a month in copies at a billion. Only its hash: can't be sent again. What is new: 0.4 to 1.3 KB (m) | What is new | The log already holds the rest | Providers that keep the conversation reliably |
 | Are streamed pieces saved? | Yes: twelve times the records. No: a viewer may see an answer start over | No | The whole answer is saved | A client who must prove what was on the screen |
 | What is sealed, and with whose key? | Nothing: a stolen disk is readable. A key service asked in every step: a second system that must always answer. Our own keys, one for each boundary: a few µs a step (e) | Tools' keys at once, backups from step 9, each boundary's text from step 11 | Destroying one key then deletes a boundary everywhere, backups too | A client who has to hold the key himself |
 | Which wasmtime? | Newest: 7% faster, repairs for two months. 48: repairs for 24 | 48 | A security fix must not force an upgrade | The next one with 24 months |

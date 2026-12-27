@@ -21,6 +21,7 @@ impl Node {
             let committed = self.log.replica.advance();
             self.state.committed(committed);
             self.apply()?;
+            self.tell_evidence();
             if !self.lead_on()? {
                 break;
             }
@@ -61,7 +62,7 @@ impl Node {
             {
                 lead.work = Some(Work::begin(lead.term, self.state.rows())?);
                 self.ask_for_gateways();
-                self.tell_evidence();
+                self.claimed.tell_again();
             }
         }
         Ok(())
@@ -108,7 +109,7 @@ impl Node {
             work.look_at_time(self.state.rows(), self.now)?;
             self.actions.extend(work.take_actions());
             for record in work.take_records() {
-                lead.propose(encode(&record, self.now), None);
+                lead.propose(encode(self.state.rows(), &record, self.now)?, None);
             }
         }
         let replica = &mut self.log.replica;

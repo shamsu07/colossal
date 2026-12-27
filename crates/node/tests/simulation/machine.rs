@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use colossal_core::testing::Dice;
-use colossal_core::{Attempt, Evidence, GatewayId, Reply, Time, reply};
+use colossal_core::{Attempt, Evidence, GatewayId, Record, Reply, Time, reply};
 use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
 use colossal_store::Memory;
 use colossal_store::faults::SimulatedDisk;
@@ -273,8 +273,21 @@ impl Machine {
             return Ok(());
         };
         let actions = node.take_actions()?;
-        shared.truth.take(node.take_history());
+        let history = node.take_history();
         node.check()?;
+        let claims = history.iter().filter_map(|entry| match entry.record {
+            Record::Claim { attempt, gateway } => Some((entry.number, attempt, gateway)),
+            _ => None,
+        });
+        let claims: Vec<_> = claims.collect();
+        shared.truth.take(history);
+        for (number, attempt, gateway) in claims {
+            let is_sent = |it: &Action| matches!(it, Action::Call(it) if it.attempt == attempt);
+            let is_its = self.gateways.ids().contains(&Some(gateway));
+            if is_its && shared.truth.entry(number).1.is_ok() && !actions.iter().any(is_sent) {
+                shared.note("late claims");
+            }
+        }
         for action in actions {
             self.take(action, shared);
         }

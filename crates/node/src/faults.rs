@@ -3,7 +3,7 @@
 use std::mem;
 use std::path::Path;
 
-use colossal_core::{Entry, RecordNumber};
+use colossal_core::{Attempt, Entry, RecordNumber};
 use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
 
@@ -29,6 +29,11 @@ impl Node {
     /// The last record that is applied here.
     pub fn applied(&self) -> RecordNumber {
         self.state.store.applied()
+    }
+
+    /// The `once` calls whose end this machine knows, and the log lacks.
+    pub fn unsaved(&self) -> impl Iterator<Item = Attempt> {
+        self.claimed.unsaved()
     }
 
     /// Checks what always holds for a leader's work.

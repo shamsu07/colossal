@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AgentRef, Body, EffectId, Event, Key, Message, Outcome, Part, Record, Row, Stage, StepResult,
+    AgentRef, Body, EffectId, Event, Key, Message, Outcome, Part, Record, Row, Stage, StepNumber,
+    StepResult, TurnNumber,
 };
 
 use super::State;
@@ -29,6 +30,7 @@ enum Used {
 impl History {
     /// Notes which events were used up by the record that changed `before`.
     pub fn note(&mut self, before: &State, after: &State) {
+        check_kept(before, after);
         let was = events(before);
         let is = events(after);
         for ((agent, event), place) in &is {
@@ -71,6 +73,48 @@ pub fn check_named_state(before: &State, after: &State, record: &Record) {
     if !may_change || failed(before) < failed(after) {
         assert_eq!(named(before), named(after), "3: {record:?} wrote");
     }
+}
+
+/// As long as an open turn's next step is the same, so is what its record may be packed against.
+fn check_kept(before: &State, after: &State) {
+    let after = kept(after);
+    for (step, rows) in kept(before) {
+        let Some(now) = after.get(&step) else {
+            continue;
+        };
+        assert!(
+            now.starts_with(&rows),
+            "16: {step:?} had {rows:?}, not {now:?}"
+        );
+    }
+}
+
+type NextStep = (AgentRef, TurnNumber, StepNumber);
+
+/// By the next steps of open turns, the rows of the turn: its longest request, its steps, and at
+/// last its events.
+fn kept(state: &State) -> BTreeMap<NextStep, Vec<(&Key, &Row)>> {
+    let mut kept = BTreeMap::new();
+    for (key, row) in state {
+        let (Key::Agent(agent, Part::Head), Row::Agent(head)) = (key, row) else {
+            continue;
+        };
+        let Stage::Open(turn) = head.stage else {
+            continue;
+        };
+        let part = |part| Key::Agent(*agent, part);
+        let next = head.turn.next();
+        let steps =
+            part(Part::Step(head.turn, StepNumber(0)))..part(Part::Step(next, StepNumber(0)));
+        let events = part(Part::Event(head.turn, 0))..part(Part::Event(next, 0));
+        let request = turn.longest.map(|it| part(Part::Request(it.call)));
+        let request = request.and_then(|request| state.get_key_value(&request));
+        let rows = request.into_iter();
+        let rows = rows.chain(state.range(steps)).chain(state.range(events));
+        let (turn, step) = head.next_step();
+        kept.insert((*agent, turn, step), rows.collect());
+    }
+    kept
 }
 
 /// Where an event is.

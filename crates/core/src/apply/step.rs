@@ -128,6 +128,7 @@ impl Changes<'_> {
                     requests: 0,
                     chain: 0,
                     receiving: None,
+                    longest: None,
                 },
             };
             turn.step = step.step;

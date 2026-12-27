@@ -80,7 +80,7 @@ impl State {
             return Ok(None);
         }
         let mut bytes = entry.data.as_slice();
-        let (stamp, record) = decode_record(&mut bytes)?;
+        let (stamp, record) = decode_record(self.rows(), &mut bytes)?;
         if !bytes.is_empty() {
             return Err(colossal_store::Error::Damaged("entry with more than a record").into());
         }

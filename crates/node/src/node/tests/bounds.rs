@@ -3,7 +3,7 @@
 use colossal_core::testing::scripts::to;
 use colossal_core::{Command, Refusal};
 
-use super::{HOME, Machines};
+use super::{HOME, Machines, noise};
 use crate::action::{Action, Answer};
 use crate::ids::NodeId;
 
@@ -11,7 +11,7 @@ const MIB: usize = 1 << 20;
 
 /// Nobody has a key yet, so all that comes of it is an entry of the log.
 fn large(bytes: usize) -> Command {
-    to(HOME, 1, vec![0; bytes])
+    to(HOME, 1, noise(bytes))
 }
 
 #[test]
