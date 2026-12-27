@@ -11,6 +11,7 @@ mod calls;
 mod cost;
 mod doors;
 mod explore;
+mod extremes;
 mod handing;
 mod limits;
 mod mail;
