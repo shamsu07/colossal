@@ -52,7 +52,7 @@ record the same confirmation from the contributor in the review.
 | `colossal-worker`, in `crates/worker` | Running customers' code in the new kernel: the program of a worker, for one boundary and one start, and the pool that shares the processors between them. |
 | `colossal-loader`, in `crates/loader` | Mapping the engine's compiled code, once its hash is right, and the memory that a program begins with. |
 | `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |
-| `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
+| `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
 | `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
 
@@ -77,7 +77,7 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
-| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, and `server::handle` the way in for other threads. |
+| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.
@@ -87,8 +87,8 @@ Files that aren't in the table say what they own in their first lines.
 `partition`, `record`, `store`, `worker` and `colossal-log`; `worker` and `gateway` use `agent`,
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. `server` uses none of these, and the crates `colossal-core`,
-`colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and `colossal-worker`. A lower module never reaches up, and a crate in `crates` never
-uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
+`colossal-gateway`, `colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and `colossal-worker`.
+A lower module never reaches up, and a crate in `crates` never uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
 `colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
 `colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
 `colossal-loader`. `colossal-steps` uses `colossal-core`, `colossal-node`, `colossal-worker` and
@@ -217,7 +217,7 @@ Write for a reader who knows Rust and has the design open.
 - `crates/node/tests/simulation` does the same with three whole machines of the new kernel, their
   disks, gateways and people. It takes the same variables.
 - `tests/server` runs servers of the new kernel as programs of their own, on real disks and sockets, and
-  kills and freezes them and their workers under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
+  kills and freezes them, their workers and their gateways under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
   does so for an hour. What happens when is seeded, but how the programs take it is up to the machine. It is
   a program of its own too, which takes nothing but a part of a test's name.
 - For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
@@ -272,13 +272,6 @@ quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && no
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
 cargo test --release --package colossal --lib server::engine -- --ignored
 cargo test --release --package colossal --test server javascript
-```
-
-`engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or
-`crates/steps`, run its clippy at least, which needs no engine:
-
-```sh
-cd engine/rig && cargo clippy --all-targets -- -D warnings
 ```
 
 `engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or
