@@ -9,8 +9,8 @@ use std::{fs, io, process, thread};
 
 use colossal::server::{Cluster, Engine, Gateways, Handle, Probe, Server, Setup, Workers};
 use colossal_core::{
-    Agent, BoundaryId, CodeVersion, Key, Money, Name, Part, Rows, StepNumber, find_agent,
-    find_boundary, items, program_text,
+    Agent, AgentRef, BoundaryId, CodeVersion, Key, Money, Name, Part, RecordNumber, Rows,
+    StepNumber, find_agent, find_boundary, items, program_text,
 };
 use colossal_gateway::Network;
 use colossal_node::{Answer, NodeId};
@@ -161,6 +161,9 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let read = |agent| read_list(rows, agent, &list).unwrap();
             Outcome::Lists(agents.iter().map(read).collect())
         }),
+        Wish::Describe(agent) => read(handle, reporter, move |rows| {
+            Outcome::Description(describe(rows, &agent).unwrap())
+        }),
         Wish::ReadMoney(agents) => read(handle, reporter, move |rows| {
             let read = |agent| read_money(rows, agent).unwrap();
             Outcome::Money(agents.iter().map(read).collect())
@@ -170,6 +173,18 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             Outcome::Hash(text.map(|text| Sha256::digest(text).into()))
         }),
     }
+}
+
+fn describe(rows: &dyn Rows, agent: &Name) -> io::Result<String> {
+    let agent = find_agent(rows, BoundaryId::OUTERMOST, agent)?.unwrap();
+    let next = AgentRef {
+        birth: RecordNumber(agent.birth.0 + 1),
+        ..agent
+    };
+    let keys = [agent, next].map(|agent| Key::Agent(agent, Part::Head));
+    let rows = rows.scan(&keys[0]..&keys[1]);
+    rows.map(|row| row.map(|(key, row)| format!("{key:?}: {row:?}\n")))
+        .collect()
 }
 
 fn read_money(rows: &dyn Rows, agent: &Name) -> io::Result<(Money, Money)> {

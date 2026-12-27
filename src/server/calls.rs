@@ -4,7 +4,7 @@
 //! is read from the rows when its turn comes. A provider that wants to be left alone holds up its
 //! own line and no other.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use std::{io, mem};
 
 use colossal_core::{
     Attempt, BoundaryId, CallName, CallState, EffectId, Evidence, Found, GatewayId, Key, Millis,
-    Money, Name, Part, Price, Row, Rows, Sending, Terms, Time, ToolRequest, find_tool,
+    Money, Part, Price, Row, Rows, Sending, Terms, Time, ToolRequest, find_tool,
 };
 use colossal_gateway::{
     Answer, Call, Meter, Network, News, Patience, Pool, PriceList, Prices, Refusal, Request, Setup,
@@ -21,6 +21,10 @@ use colossal_gateway::{
 use colossal_node::{Errand, Node, NodeId};
 use colossal_steps::PRICE_LIST;
 use rustix::event::PollFd;
+
+mod lines;
+
+use lines::{Keeper, Lines, Need, Turn};
 
 /// What it takes to make agents' calls.
 #[derive(Clone, Debug)]
@@ -49,29 +53,6 @@ const NEVER_LEFT: Evidence = Evidence::Failed {
     pause: Millis(0),
 };
 
-/// Whose calls wait for each other.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Keeper {
-    owner: BoundaryId,
-    what: What,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum What {
-    Key(Name),
-    /// It has no key.
-    Tool(Name),
-}
-
-/// An attempt that needs a gateway.
-#[derive(Clone, Copy, Debug)]
-enum Need {
-    /// To be named in the claim of a `once` call.
-    Claim(Attempt),
-    /// To send it.
-    Send(Attempt),
-}
-
 /// An attempt that the node wants sent, until it hears what became of it.
 #[derive(Debug)]
 enum Sent {
@@ -84,11 +65,10 @@ enum Sent {
     Out(Keeper, Sending),
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Turn {
-    Taken,
-    /// Nothing of this line can go on now.
-    Blocked,
+#[derive(Debug)]
+struct Claim {
+    gateway: GatewayId,
+    since: Instant,
 }
 
 pub(super) struct Calls {
@@ -98,13 +78,12 @@ pub(super) struct Calls {
     prices: Prices,
     /// Stands for no gateway, for calls that are to end without one.
     nobody: GatewayId,
-    lines: BTreeMap<Keeper, VecDeque<Need>>,
-    /// The lines that aren't empty, by when their next turn is.
-    turns: VecDeque<Keeper>,
-    /// The lines in which nothing goes on before then.
-    pauses: BTreeMap<Keeper, Instant>,
+    lines: Lines,
     sent: BTreeMap<Attempt, Sent>,
-    claims: BTreeMap<Attempt, Instant>,
+    /// The claims on their way through the log.
+    claims: BTreeMap<Attempt, Claim>,
+    /// Gateways that are gone. The node doesn't know yet, since claims may still name them.
+    ended: Vec<GatewayId>,
     /// Why no gateway starts, as far as it was reported.
     trouble: Option<String>,
     /// Whether a gateway may have said something.
@@ -138,11 +117,10 @@ impl Calls {
             network: gateways.network,
             prices: Prices::Models(PriceList::shipped()),
             nobody: node.name_gateway(),
-            lines: BTreeMap::new(),
-            turns: VecDeque::new(),
-            pauses: BTreeMap::new(),
+            lines: Lines::default(),
             sent: BTreeMap::new(),
             claims: BTreeMap::new(),
+            ended: Vec::new(),
             trouble: None,
             is_called: false,
         }
@@ -159,11 +137,10 @@ impl Calls {
 
     /// When to go on even if nothing happens.
     pub(super) fn due(&self) -> Option<Instant> {
-        self.pool
-            .due()
-            .into_iter()
-            .chain(self.pauses.values().copied())
-            .min()
+        let claims = self.claims.values().filter(|_| !self.ended.is_empty());
+        let landed = claims.map(|claim| claim.since + CLAIM).min();
+        let dues = [self.pool.due(), self.lines.due(), landed];
+        dues.into_iter().flatten().min()
     }
 
     /// Tells the node what became of its calls.
@@ -185,7 +162,7 @@ impl Calls {
                 News::Overcharged { attempt, by } => {
                     eprintln!("{attempt:?} cost {by:?} more than it could");
                 }
-                News::Ended(gateway) => self.gateway_ended(node, gateway),
+                News::Ended(gateway) => self.ended.push(gateway),
             }
         }
     }
@@ -193,27 +170,38 @@ impl Calls {
     fn pause(&mut self, keeper: Keeper, Millis(pause): Millis) {
         if pause > 0 {
             let until = Instant::now() + Duration::from_millis(pause);
-            let last = self.pauses.entry(keeper).or_insert(until);
-            *last = until.max(*last);
+            self.lines.pause(keeper, until);
         }
     }
 
-    /// What was only waiting for this gateway never left, which nobody could say later.
-    fn gateway_ended(&mut self, node: &mut Node, ended: GatewayId) {
-        let waited = self.sent.extract_if(.., |_, sent| {
-            matches!(sent, Sent::Waiting { gateway: Some(gateway), .. } if *gateway == ended)
-        });
-        for (attempt, _) in waited {
-            node.settled(attempt, NEVER_LEFT);
+    /// Tells the node which gateways are gone. It takes the calls that are claimed for one of them for
+    /// lost, but those that waited here never left. So the claims on their way have to land first.
+    fn bury(&mut self, node: &mut Node) {
+        if self.ended.is_empty() {
+            return;
         }
-        node.gateway_ended(ended);
+        self.claims.retain(|_, claim| claim.since.elapsed() < CLAIM);
+        let claims = &self.claims;
+        let is_named = |gateway| claims.values().any(|claim| claim.gateway == gateway);
+        for ended in self.ended.extract_if(.., |gateway| !is_named(*gateway)) {
+            let waited = self.sent.extract_if(.., |_, sent| {
+                matches!(sent, Sent::Waiting { gateway: Some(gateway), .. } if *gateway == ended)
+            });
+            for (attempt, _) in waited {
+                node.settled(attempt, NEVER_LEFT);
+            }
+            node.gateway_ended(ended);
+        }
     }
 
     /// Finds a gateway for a `once` call, when it is its turn.
     pub(super) fn claim(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<()> {
         self.claims.remove(&attempt);
         match find(node.rows(), attempt)? {
-            Some((_, found)) => self.line(keeper(&found)).push_back(Need::Claim(attempt)),
+            Some((_, found)) => self
+                .lines
+                .of(Keeper::of(&found))
+                .push_back(Need::Claim(attempt)),
             // The agent has lost the tool. The core says so once the call is claimed.
             None => node.claim(attempt, self.nobody),
         }
@@ -234,7 +222,7 @@ impl Calls {
             node.settled(attempt, NEVER_LEFT);
             return Ok(());
         };
-        let line = self.line(keeper(&found));
+        let line = self.lines.of(Keeper::of(&found));
         match gateway {
             // It has had its turn.
             Some(_) => line.push_front(Need::Send(attempt)),
@@ -261,38 +249,17 @@ impl Calls {
         }
     }
 
-    /// The line of this keeper, for something to be put into it.
-    fn line(&mut self, keeper: Keeper) -> &mut VecDeque<Need> {
-        self.lines.entry(keeper).or_insert_with_key(|keeper| {
-            self.turns.push_back(keeper.clone());
-            VecDeque::new()
-        })
-    }
-
     /// Hands the gateways what they have room for, from each line in turn.
     pub(super) fn go_on(&mut self, node: &mut Node) -> io::Result<()> {
-        let now = Instant::now();
-        self.pauses.retain(|_, until| *until > now);
-        let mut blocked = VecDeque::new();
-        while let Some(keeper) = self.turns.pop_front() {
-            let Some(&need) = self.lines.get(&keeper).and_then(VecDeque::front) else {
-                self.lines.remove(&keeper);
-                continue;
-            };
-            match self.take_turn(node, &keeper, need)? {
-                Turn::Taken => {
-                    self.line(keeper.clone()).pop_front();
-                    self.turns.push_back(keeper);
-                }
-                Turn::Blocked => blocked.push_back(keeper),
-            }
-        }
-        self.turns = blocked;
+        let mut lines = mem::take(&mut self.lines);
+        lines.go_round(|keeper, need| self.take_turn(node, keeper, need))?;
+        self.lines = lines;
+        self.bury(node);
         Ok(())
     }
 
     fn take_turn(&mut self, node: &mut Node, keeper: &Keeper, need: Need) -> io::Result<Turn> {
-        if self.pauses.contains_key(keeper) || !self.pool.has_room(keeper.owner) {
+        if !self.pool.has_room(keeper.owner) {
             return Ok(Turn::Blocked);
         }
         match need {
@@ -324,29 +291,28 @@ impl Calls {
             return Ok(Turn::Taken);
         }
         if self.claims.len() >= MOST_CLAIMS {
-            self.claims.retain(|_, since| since.elapsed() < CLAIM);
+            self.claims.retain(|_, claim| claim.since.elapsed() < CLAIM);
             if self.claims.len() >= MOST_CLAIMS {
                 return Ok(Turn::Blocked);
             }
         }
-        let Some(gateway) = self.gateway(node, keeper) else {
-            return Ok(Turn::Blocked);
+        let Some(gateway) = self.gateway(node, keeper.owner) else {
+            return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
         };
-        self.claims.insert(attempt, Instant::now());
+        let since = Instant::now();
+        self.claims.insert(attempt, Claim { gateway, since });
         node.claim(attempt, gateway);
         Ok(Turn::Taken)
     }
 
-    /// The gateway for this keeper's calls. If there is none and none starts, its line has to wait.
-    fn gateway(&mut self, node: &mut Node, keeper: &Keeper) -> Option<GatewayId> {
-        let gateway = self.pool.gateway(keeper.owner, || node.name_gateway());
+    /// The gateway for this owner's calls. None if none starts.
+    fn gateway(&mut self, node: &mut Node, owner: BoundaryId) -> Option<GatewayId> {
+        let gateway = self.pool.gateway(owner, || node.name_gateway());
         let trouble = gateway.as_ref().err().map(ToString::to_string);
-        if let Some(trouble) = &trouble {
-            if self.trouble.as_ref() != Some(trouble) {
-                eprintln!("no gateway starts: {trouble}");
-            }
-            let again = Instant::now() + AGAIN;
-            self.pauses.insert(keeper.clone(), again);
+        if let Some(trouble) = &trouble
+            && self.trouble.as_ref() != Some(trouble)
+        {
+            eprintln!("no gateway starts: {trouble}");
         }
         self.trouble = trouble;
         gateway.ok()
@@ -364,7 +330,7 @@ impl Calls {
             return Ok(Turn::Taken);
         };
         let found = if self.is_wanted(node, attempt)? {
-            find(node.rows(), attempt)?.filter(|(_, found)| self::keeper(found) == *keeper)
+            find(node.rows(), attempt)?.filter(|(_, found)| Keeper::of(found) == *keeper)
         } else {
             None
         };
@@ -377,8 +343,8 @@ impl Calls {
             let cost = Money::ZERO;
             return Ok(self.settle(node, attempt, Evidence::Answered { answer, cost }));
         }
-        let Some(gateway) = self.gateway(node, keeper) else {
-            return Ok(Turn::Blocked);
+        let Some(gateway) = self.gateway(node, keeper.owner) else {
+            return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
         };
         if chosen.is_some_and(|chosen| chosen != gateway) {
             return Ok(self.settle(node, attempt, NEVER_LEFT));
@@ -422,17 +388,6 @@ impl Calls {
             }
             Price::List { .. } => None,
         }
-    }
-}
-
-fn keeper(found: &Found) -> Keeper {
-    let what = match &found.tool.key {
-        Some(key) => What::Key(key.name.clone()),
-        None => What::Tool(found.name.clone()),
-    };
-    Keeper {
-        owner: found.owner,
-        what,
     }
 }
 

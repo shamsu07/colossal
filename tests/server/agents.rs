@@ -161,13 +161,15 @@ fn heard_by(
         let Outcome::Lists(lists) = outcome else {
             panic!("{outcome:?}");
         };
-        let missing: usize = iter::zip(told, &lists)
-            .map(|((_, count), list)| count.saturating_sub(list.len()))
-            .sum();
-        if missing == 0 {
+        let mut missing = iter::zip(told, &lists).filter(|((_, count), list)| list.len() < **count);
+        let Some(((agent, _), _)) = missing.next() else {
             return lists;
+        };
+        if start.elapsed() > patience {
+            let more = missing.count();
+            let agent = ask_one(machines, id, || Wish::Describe(name(**agent)));
+            panic!("messages are missing to {more} agents and to this one: {agent:?}");
         }
-        assert!(start.elapsed() < patience, "{missing} messages are missing");
         // Whoever asks more often keeps a machine awake that may have fallen asleep.
         thread::sleep(Duration::from_millis(500));
     }

@@ -30,6 +30,8 @@ pub(crate) enum Wish {
     },
     /// What these agents of the outermost boundary have spent, and what is set aside for them.
     ReadMoney(Vec<Name>),
+    /// All rows of this agent of the outermost boundary, for whoever looks into a failure.
+    Describe(Name),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,6 +46,7 @@ pub(crate) enum Outcome {
     Accepted(u64),
     Refused(String),
     Money(Vec<(Money, Money)>),
+    Description(String),
     /// Busy, or without a leader. The wish may have come true all the same.
     AskAgain,
     Boundaries(Vec<Option<u64>>),
