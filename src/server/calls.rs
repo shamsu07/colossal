@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use std::{io, mem};
 
 use colossal_core::{
-    Attempt, BoundaryId, CallName, CallState, EffectId, Evidence, Found, GatewayId, Key, Millis,
-    Money, Part, Price, Row, Rows, Sending, Terms, Time, ToolRequest, find_tool,
+    Attempt, BoundaryId, CallState, Evidence, GatewayId, Millis, Money, Price, Sending, Terms, Time,
 };
 use colossal_gateway::{
     Answer, Call, Meter, Network, News, Patience, Pool, PriceList, Prices, Refusal, Request, Setup,
@@ -22,9 +21,13 @@ use colossal_node::{Errand, Node, NodeId};
 use colossal_steps::PRICE_LIST;
 use rustix::event::PollFd;
 
+mod claims;
 mod lines;
+mod rows;
 
+use claims::Claims;
 use lines::{Keeper, Lines, Need, Turn};
+use rows::{find, state, tool};
 
 /// What it takes to make agents' calls.
 #[derive(Clone, Debug)]
@@ -43,11 +46,6 @@ pub struct Gateways {
 const IDLE: Duration = Duration::from_secs(60);
 /// How long to wait before another gateway is started if one couldn't.
 const AGAIN: Duration = Duration::from_secs(1);
-/// How many claims may be on their way through the log. Whoever is named in one gets its call and
-/// loses it if it dies, so calls that can't leave soon aren't claimed.
-const MOST_CLAIMS: usize = 256;
-/// A claim that takes longer was refused, or went with the lead.
-const CLAIM: Duration = Duration::from_secs(1);
 const NEVER_LEFT: Evidence = Evidence::Failed {
     cost: Money::ZERO,
     pause: Millis(0),
@@ -65,12 +63,6 @@ enum Sent {
     Out(Keeper, Sending),
 }
 
-#[derive(Debug)]
-struct Claim {
-    gateway: GatewayId,
-    since: Instant,
-}
-
 pub(super) struct Calls {
     machine: NodeId,
     pool: Pool,
@@ -80,8 +72,7 @@ pub(super) struct Calls {
     nobody: GatewayId,
     lines: Lines,
     sent: BTreeMap<Attempt, Sent>,
-    /// The claims on their way through the log.
-    claims: BTreeMap<Attempt, Claim>,
+    claims: Claims,
     /// Gateways that are gone. The node doesn't know yet, since claims may still name them.
     ended: Vec<GatewayId>,
     /// Why no gateway starts, as far as it was reported.
@@ -119,7 +110,7 @@ impl Calls {
             nobody: node.name_gateway(),
             lines: Lines::default(),
             sent: BTreeMap::new(),
-            claims: BTreeMap::new(),
+            claims: Claims::default(),
             ended: Vec::new(),
             trouble: None,
             is_called: false,
@@ -137,9 +128,7 @@ impl Calls {
 
     /// When to go on even if nothing happens.
     pub(super) fn due(&self) -> Option<Instant> {
-        let claims = self.claims.values().filter(|_| !self.ended.is_empty());
-        let landed = claims.map(|claim| claim.since + CLAIM).min();
-        let dues = [self.pool.due(), self.lines.due(), landed];
+        let dues = [self.pool.due(), self.lines.due()];
         dues.into_iter().flatten().min()
     }
 
@@ -177,13 +166,9 @@ impl Calls {
     /// Tells the node which gateways are gone. It takes the calls that are claimed for one of them for
     /// lost, but those that waited here never left. So the claims on their way have to land first.
     fn bury(&mut self, node: &mut Node) {
-        if self.ended.is_empty() {
-            return;
-        }
-        self.claims.retain(|_, claim| claim.since.elapsed() < CLAIM);
         let claims = &self.claims;
-        let is_named = |gateway| claims.values().any(|claim| claim.gateway == gateway);
-        for ended in self.ended.extract_if(.., |gateway| !is_named(*gateway)) {
+        let gone = |gateway: &mut GatewayId| !claims.has_one_for(*gateway);
+        for ended in self.ended.extract_if(.., gone) {
             let waited = self.sent.extract_if(.., |_, sent| {
                 matches!(sent, Sent::Waiting { gateway: Some(gateway), .. } if *gateway == ended)
             });
@@ -196,7 +181,7 @@ impl Calls {
 
     /// Finds a gateway for a `once` call, when it is its turn.
     pub(super) fn claim(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<()> {
-        self.claims.remove(&attempt);
+        self.claims.remove(attempt);
         match find(node.rows(), attempt)? {
             Some((_, found)) => self
                 .lines
@@ -217,7 +202,7 @@ impl Calls {
             deadline,
             ref request,
         } = *errand;
-        self.claims.remove(&attempt);
+        self.claims.remove(attempt);
         let Some(found) = tool(node.rows(), attempt, request)? else {
             node.settled(attempt, NEVER_LEFT);
             return Ok(());
@@ -251,6 +236,7 @@ impl Calls {
 
     /// Hands the gateways what they have room for, from each line in turn.
     pub(super) fn go_on(&mut self, node: &mut Node) -> io::Result<()> {
+        self.claims.tidy(node.rows())?;
         let mut lines = mem::take(&mut self.lines);
         lines.go_round(|keeper, need| self.take_turn(node, keeper, need))?;
         self.lines = lines;
@@ -290,17 +276,13 @@ impl Calls {
         if !self.is_wanted(node, attempt)? {
             return Ok(Turn::Taken);
         }
-        if self.claims.len() >= MOST_CLAIMS {
-            self.claims.retain(|_, claim| claim.since.elapsed() < CLAIM);
-            if self.claims.len() >= MOST_CLAIMS {
-                return Ok(Turn::Blocked);
-            }
+        if !self.claims.has_room() {
+            return Ok(Turn::Blocked);
         }
         let Some(gateway) = self.gateway(node, keeper.owner) else {
             return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
         };
-        let since = Instant::now();
-        self.claims.insert(attempt, Claim { gateway, since });
+        self.claims.add(attempt, gateway);
         node.claim(attempt, gateway);
         Ok(Turn::Taken)
     }
@@ -389,37 +371,6 @@ impl Calls {
             Price::List { .. } => None,
         }
     }
-}
-
-/// What a call sends and the tool that it goes through, if its agent still has that.
-fn find(rows: &dyn Rows, attempt: Attempt) -> io::Result<Option<(ToolRequest, Found)>> {
-    let Some(request) = read(rows, attempt, Part::Request)? else {
-        return Ok(None);
-    };
-    let found = tool(rows, attempt, &request)?;
-    Ok(found.map(|found| (request, found)))
-}
-
-fn tool(rows: &dyn Rows, attempt: Attempt, request: &ToolRequest) -> io::Result<Option<Found>> {
-    let agent = attempt.call.agent;
-    let found = find_tool(rows, agent, &request.address, Some(&request.tool))?;
-    Ok(found.ok())
-}
-
-/// What the log says of an attempt, if it is the last of its call.
-fn state(rows: &dyn Rows, attempt: Attempt) -> io::Result<Option<CallState>> {
-    let call: Option<colossal_core::Call> = read(rows, attempt, Part::Call)?;
-    let call = call.filter(|call| call.attempt == attempt.number);
-    Ok(call.map(|call| call.state))
-}
-
-fn read<T>(rows: &dyn Rows, attempt: Attempt, part: fn(EffectId) -> Part) -> io::Result<Option<T>>
-where
-    T: TryFrom<Row, Error = io::Error>,
-{
-    let CallName { agent, effect } = attempt.call;
-    let row = rows.get(&Key::Agent(agent, part(effect)))?;
-    row.map(T::try_from).transpose()
 }
 
 /// How long the provider wants no more calls.
