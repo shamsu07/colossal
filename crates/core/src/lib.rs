@@ -43,6 +43,9 @@
 //!     boundary and in each private one.
 //! 15. A step is taken only at the time that every level with a limit on steps a second gave it, one
 //!     level after the other from the inside. A level gives each step a time of its own.
+//! 16. As long as the same step of an open turn comes next, the turn's longest request, its saved
+//!     steps and the first of its events stay as they are, and new events come after those. So the
+//!     record of that step can be packed against these rows, and unpacked when it is applied.
 
 mod address;
 mod agent;
@@ -76,8 +79,8 @@ mod walls;
 
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
-    Agent, Deed, Failure, Given, Held, Inbox, Left, OpenTurn, Reason, SavedStep, Span, Stage,
-    Waiting, When,
+    Agent, Deed, Failure, Given, Held, Inbox, Left, Longest, OpenTurn, Reason, SavedStep, Span,
+    Stage, Waiting, When,
 };
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Life, Prefix, Privacy};

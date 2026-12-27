@@ -158,11 +158,10 @@ impl Node {
     pub fn submit(&mut self, asker: Asker, submission: Submission) {
         self.run(|node| {
             if node.lead.is_some() {
-                node.take_submission(Who::Here(asker), submission);
-            } else {
-                let submission = Box::new(submission);
-                node.ask(asker, |number| Word::Submit { number, submission });
+                return node.take_submission(Who::Here(asker), submission);
             }
+            let submission = Box::new(submission);
+            node.ask(asker, |number| Word::Submit { number, submission });
             Ok(())
         });
     }
@@ -355,19 +354,21 @@ impl Node {
     }
 
     /// Lets a submission in if this machine leads and has room for it.
-    fn take_submission(&mut self, who: Who, submission: Submission) {
+    fn take_submission(&mut self, who: Who, submission: Submission) -> Result<()> {
         let has_room = self.state.has_room();
         let reply = match &mut self.lead {
             None => Reply::AskAgain,
             Some(lead) if submission.is_new_work() && (lead.is_busy() || !has_room) => Reply::Busy,
             Some(lead) => {
-                let record = encode(&submission.into_record(), self.now);
+                let record = encode(self.state.rows(), &submission.into_record(), self.now)?;
                 if record.len() <= MOST_FROM_OUTSIDE {
-                    return lead.propose(record, Some(who));
+                    lead.propose(record, Some(who));
+                    return Ok(());
                 }
                 Reply::Refused(Refusal::TooLarge)
             }
         };
         self.reply(who, reply);
+        Ok(())
     }
 }

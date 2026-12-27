@@ -4,6 +4,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod node;
+mod packing;
 mod power;
 mod state;
 mod store;

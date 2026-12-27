@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use colossal_core::{Record, Time};
+use colossal_core::{Record, Rows, Time};
 use colossal_log::Replica;
 use colossal_store::{OwnerCount, encode_record};
 
@@ -19,10 +19,12 @@ const MAX_UNDER_WAY: usize = 32 << 20;
 /// Who owns a partition can't change yet.
 const OWNER: OwnerCount = OwnerCount(1);
 
-pub(crate) fn encode(record: &Record, now: Time) -> Vec<u8> {
+/// The bytes of a record for the log. An agent's last step has to be applied to these rows before its
+/// next one is encoded.
+pub(crate) fn encode(rows: &dyn Rows, record: &Record, now: Time) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    encode_record(OWNER, now, record, &mut bytes);
-    bytes
+    encode_record(rows, (OWNER, now), record, &mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) struct Lead {

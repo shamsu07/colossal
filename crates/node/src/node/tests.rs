@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use colossal_core::testing::Dice;
 use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, make, to};
 use colossal_core::{
     AgentChange, Attempt, BoundaryId, Caller, Command, Digest, Key, Limits, Micros, Money,
@@ -25,6 +26,13 @@ const ANSWERED: Evidence = Evidence::Answered {
     answer: Vec::new(),
     cost: Money(1),
 };
+
+/// Text that takes up as much in the log as it is long, unlike zeros.
+fn noise(bytes: usize) -> Vec<u8> {
+    let mut dice = Dice(1);
+    let words = (0..bytes.div_ceil(8)).flat_map(|_| dice.roll(u64::MAX).to_le_bytes());
+    words.take(bytes).collect()
+}
 
 /// Machines on a perfect network, with whatever they want from their caller.
 struct Machines {
@@ -346,7 +354,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    let large = to(HOME, 1, vec![0; 1 << 20]);
+    let large = to(HOME, 1, noise(1 << 20));
     for _ in 0..32 {
         machines.submit(1, large.clone());
     }

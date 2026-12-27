@@ -1,8 +1,8 @@
 //! Calls and money, by 3.5 and 3.6 of the design.
 
 use colossal_core::{
-    AgentChange, Boundary, Command, Effect, Evidence, GatewayId, Limits, Millis, Money, Outcome,
-    Period, Place, Record, Refusal, Sending, Short, Task,
+    AgentChange, Boundary, Command, Effect, Evidence, GatewayId, Key, Limits, Millis, Money,
+    Outcome, Part, Period, Place, Record, Refusal, Sending, Short, Task,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, outcomes};
@@ -284,4 +284,33 @@ fn a_person_settles_only_a_call_that_nobody_else_can_tell_about() {
         outcomes(&world.input(1)),
         [Outcome::Answered(b"yes".to_vec())]
     );
+}
+
+#[test]
+fn an_open_turn_keeps_its_longest_request_and_no_other() {
+    /// The steps of the turn whose requests are there.
+    fn kept(world: &World) -> Vec<u32> {
+        let requests = world.state.keys().filter_map(|key| match key {
+            Key::Agent(_, Part::Request(effect)) => Some(effect.step.0),
+            _ => None,
+        });
+        requests.collect()
+    }
+
+    let mut world = one_agent(Limits::NONE);
+    for (step, tag, longest) in [(1, "a tool", 1), (2, "a model", 2), (3, "tool", 2)] {
+        let ask = call(tag, Sending::Repeat, world.time);
+        world.opens(1, vec![ask]);
+        let asked = attempt(&world, 1, 1, step, 0);
+        world.settle(asked, answered(5)).unwrap();
+        assert_eq!(kept(&world), [longest]);
+    }
+    let ask = call("a model again", Sending::Repeat, world.time);
+    world.opens(1, vec![ask]);
+    let asked = attempt(&world, 1, 1, 4, 0);
+    world.passes(Millis(600_000));
+    world.finishes(1, vec![]);
+    assert_eq!(kept(&world), [4], "its call isn't settled");
+    world.settle(asked, answered(5)).unwrap();
+    assert_eq!(kept(&world), [0; 0]);
 }
