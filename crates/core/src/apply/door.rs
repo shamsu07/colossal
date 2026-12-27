@@ -100,15 +100,16 @@ impl Changes<'_> {
         let Some(at) = tree::around(self, member)? else {
             return Ok(Rest::Nothing);
         };
+        let first = Box::new(Door::Among);
         let keys = match at {
-            Place::Boundary(id) => id.rows_from(Section::Door(member, Door::Among)),
-            Place::Agent(agent) => agent.rows_from(Part::Door(member, Door::Among)),
+            Place::Boundary(id) => id.rows_from(Section::Door(member, first)),
+            Place::Agent(agent) => agent.rows_from(Part::Door(member, first)),
         };
         let doors = walk(self, &keys.start..&keys.end, |key| match key {
             Key::Boundary(_, Section::Door(of, door)) | Key::Agent(_, Part::Door(of, door))
                 if of == member =>
             {
-                Some(door)
+                Some(*door)
             }
             _ => None,
         });

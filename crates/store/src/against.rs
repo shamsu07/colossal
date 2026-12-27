@@ -65,6 +65,8 @@ impl Against {
         let first = turn.longest.map_or(1, |longest| longest.call.step.0 + 1);
         let first = first.max(step.step.0.saturating_sub(STEPS));
         let mut since = step.step.0 + 1;
+        // The newest first.
+        let mut found = Vec::new();
         while since > first {
             let texts = texts(rows, step, StepNumber(since - 1))?;
             let Some(left) = room.checked_sub(texts.len()) else {
@@ -72,26 +74,32 @@ impl Against {
             };
             room = left;
             since -= 1;
+            found.push(texts);
         }
         let against = Self {
             request,
             since: StepNumber(since),
         };
-        let base = against.read(rows, step)?;
+        let mut base = against.request(rows, step)?;
+        base.extend(found.into_iter().rev().flatten());
         Ok((!base.is_empty()).then_some((against, base)))
     }
 
     /// The rows' texts, for the step that comes next.
     pub(crate) fn read(self, rows: &dyn Rows, step: &Step) -> Result<Vec<u8>> {
-        let mut base = Vec::new();
-        if let Some(effect) = self.request {
-            let request: Option<ToolRequest> = get(rows, step, Part::Request(effect))?;
-            base = request.ok_or(MISSING)?.content;
-        }
+        let mut base = self.request(rows, step)?;
         for number in self.since.0..=step.step.0 {
             base.extend(texts(rows, step, StepNumber(number))?);
         }
         Ok(base)
+    }
+
+    fn request(self, rows: &dyn Rows, step: &Step) -> Result<Vec<u8>> {
+        let Some(effect) = self.request else {
+            return Ok(Vec::new());
+        };
+        let request: Option<ToolRequest> = get(rows, step, Part::Request(effect))?;
+        Ok(request.ok_or(MISSING)?.content)
     }
 }
 

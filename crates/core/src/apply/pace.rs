@@ -7,6 +7,7 @@
 
 use std::io;
 use std::mem;
+use std::sync::Arc;
 
 use crate::agent::{Agent, When};
 use crate::budget::Limits;
@@ -23,7 +24,7 @@ impl Changes<'_> {
     /// only those. It looks at the agents that changed since the last time.
     pub(super) fn plan_steps(&mut self) -> io::Result<()> {
         for agent in mem::take(&mut self.changed) {
-            let head: Option<Agent> = read(self, &Key::Agent(agent, Part::Head))?;
+            let head: Option<Arc<Agent>> = read(self, &Key::Agent(agent, Part::Head))?;
             let Some(head) = head else { continue };
             match (head.has_work(), head.next) {
                 (true, None) => self.ask_levels(agent, 0)?,

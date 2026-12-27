@@ -133,8 +133,8 @@ impl Door {
     /// none, and is in the head of its place.
     pub(crate) fn keys(self, at: Place) -> impl Iterator<Item = Key> {
         self.members().map(move |member| match at {
-            Place::Boundary(id) => Key::Boundary(id, Section::Door(member, self)),
-            Place::Agent(agent) => Key::Agent(agent, Part::Door(member, self)),
+            Place::Boundary(id) => Key::Boundary(id, Section::Door(member, Box::new(self))),
+            Place::Agent(agent) => Key::Agent(agent, Part::Door(member, Box::new(self))),
         })
     }
 }

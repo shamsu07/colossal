@@ -21,6 +21,10 @@ use crate::rows;
 /// How many ticks pass before a job that no worker could take comes again.
 const PAUSE: u64 = 10;
 
+/// How many agents that have nothing to do any more are passed over at once. When a boundary is
+/// paused, any number of them may be ready.
+const PASSED_OVER: usize = 100;
+
 /// Where the next step of an agent is.
 #[derive(Debug)]
 pub(super) enum Stepping {
@@ -38,6 +42,8 @@ pub(super) struct Running {
     turn: TurnNumber,
     step: StepNumber,
     given: Given,
+    /// How many events it had.
+    events: usize,
 }
 
 impl Stepping {
@@ -65,7 +71,11 @@ impl Work {
         now: Time,
         mut seed: impl FnMut() -> Seed,
     ) -> io::Result<Option<Job>> {
-        while let Some(agent) = self.ready.pop() {
+        self.gave_up = false;
+        for _ in 0..PASSED_OVER {
+            let Some(agent) = self.ready.pop() else {
+                return Ok(None);
+            };
             let run = match next_run(rows, agent, now, seed()) {
                 Ok(Next::Step(run)) => run,
                 Ok(Next::Outdated(turn, step)) => {
@@ -94,17 +104,23 @@ impl Work {
                 number: self.jobs,
             };
             let Input {
-                turn, step, given, ..
+                turn,
+                step,
+                given,
+                events,
+                ..
             } = &run.next;
             let running = Running {
                 job: id,
                 turn: *turn,
                 step: *step,
                 given: given.clone(),
+                events: events.len(),
             };
             self.steps.insert(agent, Stepping::Running(running));
             return Ok(Some(Job { id, run }));
         }
+        self.gave_up = true;
         Ok(None)
     }
 
@@ -132,7 +148,11 @@ impl Work {
             step,
             cause,
         };
+        let had =
+            |events| usize::try_from(events).is_ok_and(|it| (1..=running.events).contains(&it));
         let record = match ran {
+            // It may be about an event that came since, which nobody has seen.
+            Ran::Step { events, .. } if !had(events) => stuck(StuckCause::Crashed),
             Ran::Step {
                 events,
                 ran,

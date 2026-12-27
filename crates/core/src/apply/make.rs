@@ -1,6 +1,7 @@
 //! Making boundaries and agents, and messages from outside.
 
 use std::io;
+use std::sync::Arc;
 
 use crate::agent::{Agent, Deed};
 use crate::boundary::{Boundary, Life, Prefix};
@@ -104,7 +105,7 @@ impl Changes<'_> {
 
     fn place_boundary(&mut self, id: BoundaryId, boundary: Boundary) -> io::Result<()> {
         if let Some(parent) = boundary.parent {
-            self.write(member(parent, Place::Boundary(id)), ())?;
+            self.add_member(parent, Place::Boundary(id))?;
         }
         self.write(Key::Boundary(id, Section::Head), boundary)
     }
@@ -261,8 +262,8 @@ impl Changes<'_> {
     }
 
     /// A boundary that someone asks for. One that is being deleted is gone for them.
-    pub(super) fn boundary(&self, id: BoundaryId) -> Result<Boundary> {
-        let found: Option<Boundary> = read(self, &Key::Boundary(id, Section::Head))?;
+    pub(super) fn boundary(&self, id: BoundaryId) -> Result<Arc<Boundary>> {
+        let found: Option<Arc<Boundary>> = read(self, &Key::Boundary(id, Section::Head))?;
         let boundary = found.ok_or(Refusal::NoBoundary)?;
         for (_, level) in state::boundaries(self, id)? {
             if let Life::Ending { .. } = level.life {
@@ -274,7 +275,7 @@ impl Changes<'_> {
 
     /// An agent may delete what it made at any time, and may not hide it from those who can read the
     /// agent. So people have their own things elsewhere.
-    pub(super) fn boundary_for_people(&self, id: BoundaryId) -> Result<Boundary> {
+    pub(super) fn boundary_for_people(&self, id: BoundaryId) -> Result<Arc<Boundary>> {
         let boundary = self.boundary(id)?;
         if boundary.maker.is_some() {
             return Err(Refusal::MadeByAgent.into());
@@ -291,7 +292,7 @@ impl Changes<'_> {
         let (birth, boundary) = (self.number, head.boundary);
         let agent = AgentRef { id, birth };
         self.write(Key::Address(id), birth)?;
-        self.write(member(boundary, Place::Agent(agent)), ())?;
+        self.add_member(boundary, Place::Agent(agent))?;
         self.count_agent(boundary, &head.program, |agents| agents + 1)?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         if let Some(around) = tree::around(self, Place::Agent(agent))? {
@@ -299,8 +300,10 @@ impl Changes<'_> {
         }
         Ok(agent)
     }
-}
 
-pub(super) fn member(boundary: BoundaryId, member: Place) -> Key {
-    Key::Boundary(boundary, Section::Member(member))
+    fn add_member(&mut self, boundary: BoundaryId, member: Place) -> io::Result<()> {
+        self.write(Key::Boundary(boundary, Section::Member(member)), ())?;
+        let key = Key::Boundary(boundary, Section::Head);
+        self.update(key, |boundary: &mut Boundary| boundary.members += 1)
+    }
 }

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -127,7 +128,7 @@ fn check_walls(
     let mut answer = Ok(());
     let mut next = inside;
     while next != caller.home {
-        let boundary: Option<Boundary> = read(rows, &Key::Boundary(next, Section::Head))?;
+        let boundary: Option<Arc<Boundary>> = read(rows, &Key::Boundary(next, Section::Head))?;
         let Some((boundary, around)) = boundary.and_then(|it| it.parent.map(|parent| (it, parent)))
         else {
             return Ok(Err(Denied::Nothing));
@@ -245,11 +246,11 @@ fn need(command: &Command) -> Option<(Right, Subject)> {
 /// Where those are at home who decide about a boundary. Nobody is around the outermost, so its own
 /// people do.
 fn around(rows: &dyn Rows, id: BoundaryId) -> io::Result<Option<BoundaryId>> {
-    let boundary: Option<Boundary> = read(rows, &Key::Boundary(id, Section::Head))?;
+    let boundary: Option<Arc<Boundary>> = read(rows, &Key::Boundary(id, Section::Head))?;
     Ok(boundary.map(|boundary| boundary.parent.unwrap_or(id)))
 }
 
 fn boundary_of(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<BoundaryId>> {
-    let agent: Option<Agent> = read(rows, &Key::Agent(agent, Part::Head))?;
+    let agent: Option<Arc<Agent>> = read(rows, &Key::Agent(agent, Part::Head))?;
     Ok(agent.map(|agent| agent.boundary))
 }
