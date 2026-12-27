@@ -156,7 +156,13 @@ fn whoever_lost_their_key_hears_no_more_words() {
     town.client()
         .delete(&format!("/v1/people/{number}"))
         .expect(200);
+    let mut other = town.client();
+    other.send("GET", "/v1/agents/anna/events", &[], "");
+    other.head();
+    expect(&mut other, "agent");
     town.post.piece(attempt, 0, delta("a secret"));
+    // Once another has heard it, eve would have too.
+    expect(&mut other, "text");
     town.world.answer(attempt, "a secret");
     let error = expect(&mut client, "error");
     assert_eq!(error["error"]["code"], "denied", "{error}");
