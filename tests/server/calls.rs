@@ -157,13 +157,18 @@ fn strict_provider(pause: u64) -> (Provider, Arc<Mutex<BTreeMap<u64, Instant>>>)
     (provider, times)
 }
 
-/// Waits until the provider has heard so many requests, and a moment longer.
 fn wait_until_heard(provider: &Provider, count: usize) {
     let start = Instant::now();
     while provider.heard().len() < count {
         assert!(start.elapsed() < PATIENCE);
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Waits until the provider has heard so many requests, and long enough for more of them, if they
+/// could leave.
+fn wait_for_all(provider: &Provider, count: usize) {
+    wait_until_heard(provider, count);
     thread::sleep(Duration::from_millis(500));
 }
 
@@ -178,7 +183,7 @@ fn a_provider_that_wants_a_pause_gets_it() {
         begin(&mut machines, &mut people, &mut agents, name);
     }
     people.wait(&mut machines);
-    wait_until_heard(&provider, 2);
+    wait_for_all(&provider, 2);
 
     // These wait for a shorter time than the provider wants.
     let soon = SystemTime::now() + Duration::from_secs(1);
@@ -217,7 +222,7 @@ fn a_call_that_nobody_waits_for_gives_its_money_back() {
     let mut agents = Vec::new();
     begin(&mut machines, &mut people, &mut agents, AGAIN);
     people.wait(&mut machines);
-    wait_until_heard(&provider, 1);
+    wait_for_all(&provider, 1);
     begin(&mut machines, &mut people, &mut agents, AGAIN);
     let ends = ends(&mut machines, &mut people, &agents);
     assert_eq!(ends, [TIMED_OUT; 2]);
@@ -270,7 +275,7 @@ fn calls_that_can_never_go_out_are_refused() {
     let mut agents = Vec::new();
     begin(&mut machines, &mut people, &mut agents, ONCE);
     people.wait(&mut machines);
-    wait_until_heard(&provider, 1);
+    wait_for_all(&provider, 1);
     for name in [ONCE, OTHER] {
         begin(&mut machines, &mut people, &mut agents, name);
     }
@@ -332,7 +337,7 @@ fn a_busy_tool_keeps_no_other_waiting() {
         begin(&mut machines, &mut people, &mut agents, AGAIN);
     }
     people.wait(&mut machines);
-    wait_until_heard(&provider, ROOM);
+    wait_for_all(&provider, ROOM);
     begin(&mut machines, &mut people, &mut agents, OTHER);
     people.wait(&mut machines);
     thread::sleep(Duration::from_millis(500));
@@ -340,7 +345,7 @@ fn a_busy_tool_keeps_no_other_waiting() {
     // others take what is free while its claim is on the way.
     for heard in [ROOM + 10, ROOM + 20] {
         let_through(&gate, 10);
-        wait_until_heard(&provider, heard);
+        wait_for_all(&provider, heard);
     }
     let heard = provider.heard();
     assert_eq!(heard.len(), ROOM + 20);
@@ -352,20 +357,25 @@ fn a_busy_tool_keeps_no_other_waiting() {
 
 fn a_gateway_that_dies_loses_only_the_calls_that_it_had_room_for() {
     const ROOM: usize = 1_000;
+    const MORE: usize = 70;
     let (provider, gate) = patient_provider();
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
     put_all(&mut machines, &mut people, &provider, |it| program(it, ""));
     let mut agents = Vec::new();
-    for _ in 0..1_600 {
-        begin(&mut machines, &mut people, &mut agents, ONCE);
+    // If more than 128 come at once, macOS cuts some off after they said what they want, and
+    // nobody knows what became of those either.
+    for end in (50..ROOM).step_by(50).chain([ROOM + MORE]) {
+        while agents.len() < end {
+            begin(&mut machines, &mut people, &mut agents, ONCE);
+        }
+        people.wait(&mut machines);
+        wait_until_heard(&provider, end.min(ROOM));
     }
-    people.wait(&mut machines);
-    // The moment after is long enough for more of them, if they could leave.
-    wait_until_heard(&provider, ROOM);
+    wait_for_all(&provider, ROOM);
     assert_eq!(provider.heard().len(), ROOM);
     assert!(machines.kill_child(1, Child::Gateway));
-    // An answer that comes while it dies may still get through.
+    // On macOS its threads go on for a moment, so an answer that comes now may still get through.
     thread::sleep(Duration::from_millis(500));
     let_through(&gate, usize::MAX);
 
@@ -375,7 +385,7 @@ fn a_gateway_that_dies_loses_only_the_calls_that_it_had_room_for() {
     println!("{unknown} unknown, {failed} failed");
     assert_eq!(unknown, ROOM);
     // Those that were claimed for the gateway when it had no more room.
-    assert!(failed <= 256);
+    assert!(failed <= MORE);
     assert_eq!(count(ANSWER), agents.len() - unknown - failed);
     assert!(asked(&provider).values().all(|times| *times == 1));
 }
@@ -398,7 +408,7 @@ fn a_machine_that_lost_the_lead_sends_nothing_that_waited() {
     let mut agents = Vec::new();
     begin(&mut machines, &mut people, &mut agents, AGAIN);
     people.wait(&mut machines);
-    wait_until_heard(&provider, 1);
+    wait_for_all(&provider, 1);
     for _ in 0..5 {
         begin(&mut machines, &mut people, &mut agents, AGAIN);
     }
