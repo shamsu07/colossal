@@ -4,8 +4,9 @@ use std::iter;
 use std::sync::mpsc::channel;
 use std::thread;
 
-use colossal_core::testing::{assert_same, stranger};
-use colossal_core::{Limits, RecordNumber};
+use colossal_core::testing::scripts::{HOME, ROOM, build};
+use colossal_core::testing::{Dice, assert_same, stranger};
+use colossal_core::{BoundaryChange, Command, Entry, Limits, Millis, Name, RecordNumber};
 use colossal_store::faults::SimulatedDisk;
 use colossal_store::{Checkpoint, Error, Log, Memory, Received, Room, Store};
 
@@ -215,6 +216,48 @@ fn a_real_disk_takes_checkpoints_while_records_are_applied() {
 }
 
 #[test]
+fn what_was_deleted_leaves_room_for_new_rows() {
+    let mut world = world(stranger, Limits::NONE);
+    let program = |boundary, number: u64| Command::PutProgram {
+        boundary,
+        name: Name(number.to_string()),
+        build: build(1),
+        text: noise(number, 200_000),
+    };
+    let disk = SimulatedDisk::default();
+    let mut store = open(&disk, RecordNumber(0), &[]).unwrap();
+    let mut unused = Vec::new();
+    for boundary in [ROOM, HOME] {
+        for number in 0..20 {
+            world.command(program(boundary, number)).unwrap();
+        }
+        follow(&mut store, &world.state.entries());
+        unused.push(store.unused().measure().unwrap());
+        if boundary == ROOM {
+            let change = BoundaryChange::Delete;
+            world
+                .command(Command::Boundary {
+                    id: boundary,
+                    change,
+                })
+                .unwrap();
+            // The checkpoint before keeps its pages through the next one.
+            for _ in 0..2 {
+                world.passes(Millis(1_000));
+                follow(&mut store, &world.state.entries());
+            }
+            unused.push(store.unused().measure().unwrap());
+        }
+    }
+    let [full, empty, again] = unused[..] else {
+        unreachable!("it was measured three times");
+    };
+    // Some of the 4 MB may go back to the disk.
+    assert!(empty > full + 2_000_000, "{unused:?}");
+    assert!(again < full + 500_000, "{unused:?}");
+}
+
+#[test]
 fn a_store_that_missed_something_takes_no_more_records() {
     let (entries, _) = history(60);
     let is_over = |store: &mut Store| {
@@ -243,4 +286,19 @@ fn a_store_that_missed_something_takes_no_more_records() {
     let mut rest = entries[30..59].iter();
     assert!(rest.any(|entry| store.apply(entry.clone()).is_err()));
     is_over(&mut store);
+}
+
+/// Text that takes up as much on disk as it is long.
+fn noise(seed: u64, bytes: usize) -> Vec<u8> {
+    let mut dice = Dice(seed);
+    let bytes = iter::repeat_with(|| dice.roll(1 << 8).to_le_bytes()[0]).take(bytes);
+    bytes.collect()
+}
+
+/// Applies what the store doesn't have yet, up to a checkpoint.
+fn follow(store: &mut Store, entries: &[Entry]) {
+    let applied = store.applied();
+    let new = entries.iter().filter(|entry| entry.number > applied);
+    apply(store, &new.cloned().collect::<Vec<_>>());
+    checkpoint(store).unwrap();
 }

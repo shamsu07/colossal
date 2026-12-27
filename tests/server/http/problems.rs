@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::town::Town;
 use crate::Test;
 use crate::client::{Client, Reply};
+use crate::health::FULL;
 use crate::machines::Child;
 use crate::people::ask_one;
 use crate::wire::Wish;
@@ -258,7 +259,7 @@ fn faults(tour: &mut Tour) {
     assert!(busy.header("retry-after").is_some());
 
     let machines = &mut tour.town.machines;
-    machines.begin_again(1, true);
+    machines.begin_again(1, FULL);
     ask_one(machines, 1, || Wish::FindBoundaries(Vec::new()));
     tour.client = tour.town.client();
     tour.meet(

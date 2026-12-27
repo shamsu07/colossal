@@ -8,9 +8,11 @@ use crate::Result;
 use crate::action::Action;
 use crate::chore::{Kind, Outcome};
 use crate::copies::{Piece, Sending};
+use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::log::Durable;
 use crate::message::{Message, Word};
+use crate::state::{CHECKPOINT, CHECKPOINT_IF_FULL};
 
 impl Node {
     pub(super) fn take_outcome(&mut self, outcome: Outcome) -> Result<()> {
@@ -33,6 +35,7 @@ impl Node {
                 let free = self.state.checkpointed(&mut self.log.replica, checkpoint)?;
                 self.act(free);
             }
+            Outcome::Shrunk(archive) => self.state.shrunk(archive),
             Outcome::Freed => {}
             Outcome::Read(number, piece) => {
                 let ticks = self.ticks;
@@ -81,9 +84,15 @@ impl Node {
         if let Some(next) = self.log.start_next() {
             self.act(Kind::Extend(next));
         }
-        let checkpoint = self
-            .state
-            .begin_checkpoint(&mut self.log.replica, self.ticks)?;
+        if let Some(shrink) = self.state.begin_shrinking() {
+            self.act(shrink);
+        }
+        let pause = match self.fitnesses.own {
+            Fitness::Fit | Fitness::Sick => CHECKPOINT,
+            Fitness::Full => CHECKPOINT_IF_FULL,
+        };
+        let times = (self.ticks, pause);
+        let checkpoint = self.state.begin_checkpoint(&mut self.log.replica, times)?;
         if let Some(checkpoint) = checkpoint {
             self.act(checkpoint);
         }
