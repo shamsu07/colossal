@@ -59,6 +59,12 @@ export interface MessageContext extends Context {
   from: Sender;
 }
 
+/** What an app that writes to the agent needs of it: the types of its messages and of its replies. */
+export interface Agent<Message, Reply> {
+  /** Only the types. There is no such value. */
+  readonly types?: { message: Message; reply: Reply };
+}
+
 /**
  * Makes this program an agent. Call it once, while the program loads.
  *
@@ -80,10 +86,10 @@ export interface MessageContext extends Context {
  *
  * What a message holds is up to whoever sends it. The type that you give it is a promise that nobody checks.
  */
-export function agent<Message = unknown>(
-  onMessage: (message: Message, context: MessageContext) => unknown,
+export function agent<Message = unknown, Reply = unknown>(
+  onMessage: (message: Message, context: MessageContext) => Reply,
   onEvent?: (event: Event, context: Context) => unknown,
-): void {
+): Agent<Message, Awaited<Reply>> {
   const hear = onEvent ?? ignore;
   /** The events that come while a handler works, if one does. */
   let waiting: Event[] | undefined;
@@ -109,6 +115,7 @@ export function agent<Message = unknown>(
       else await work(context, (more) => hear(event, more));
     },
   );
+  return {};
 }
 
 function ignore(event: Event) {

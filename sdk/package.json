@@ -13,7 +13,8 @@
   },
   "exports": {
     ".": "./dist/index.js",
-    "./bundle": "./dist/bundle/index.js"
+    "./bundle": "./dist/bundle/index.js",
+    "./client": "./dist/client.js"
   },
   "engines": {
     "node": ">=24"
