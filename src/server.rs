@@ -17,6 +17,7 @@ use colossal_store::Memory;
 use rustix::event::{self, Timespec};
 use rustix::io::Errno;
 
+mod calls;
 mod connection;
 mod crew;
 mod engine;
@@ -29,11 +30,13 @@ mod links;
 mod testing;
 mod workers;
 
+pub use calls::Gateways;
 pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
 pub use workers::Workers;
 
+use calls::{Calls, wait_for_the_last_ones};
 use crew::{Chore, Crew, Done, Duty};
 use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
@@ -65,6 +68,7 @@ pub struct Setup {
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
     pub workers: Workers,
+    pub gateways: Gateways,
 }
 
 /// Where the machines of a cluster are. It can't change yet.
@@ -93,6 +97,7 @@ pub struct Server {
     others: Crew,
     starts: Crew,
     shift: Shift,
+    calls: Calls,
     inbox: Inbox,
     post: Post,
     askers: Askers,
@@ -120,6 +125,7 @@ impl Server {
             memory,
             log,
             workers,
+            gateways,
         } = setup;
         let (members, links) = match cluster {
             Cluster::Alone => (BTreeSet::from([id]), None),
@@ -139,14 +145,18 @@ impl Server {
             seed,
         };
         let (inbox, post) = Inbox::new()?;
+        let lock = wait_for_the_last_ones(&directory)?;
+        let mut node = Node::open(&directory, config)?;
+        let calls = Calls::new(gateways, lock, &mut node, id);
         let now = Instant::now();
         Ok(Self {
-            node: Node::open(&directory, config)?,
+            node,
             links,
             journal: Crew::new(Duty::Journal, BATCHES, &post)?,
             others: Crew::new(Duty::Other, OTHER_CHORES, &post)?,
             starts: Crew::new(Duty::Starts, START_CHORES, &post)?,
             shift: Shift::open(&directory, workers)?,
+            calls,
             inbox,
             post,
             askers: Askers::default(),
@@ -168,7 +178,6 @@ impl Server {
             self.hear()?;
             self.tick();
             self.act()?;
-            self.begin_steps()?;
             self.begin_batch()?;
             if let Some(links) = &mut self.links {
                 links.flush();
@@ -182,15 +191,19 @@ impl Server {
         let mut fds = vec![self.inbox.poll_fd()];
         fds.extend(self.links.iter().flat_map(Links::poll_fds));
         let links = fds.len();
+        fds.extend(self.calls.poll_fds());
+        let calls = fds.len();
         fds.extend(self.shift.poll_fds());
         match event::poll(&mut fds, Some(&left)) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(io::Error::from(error).into()),
         }
-        let ready = fds[1..links].iter().map(|fd| !fd.revents().is_empty());
-        let ready: Vec<bool> = ready.collect();
-        if let Some(links) = &mut self.links {
-            links.woken(ready);
+        let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
+        if let Some(own) = &mut self.links {
+            own.woken(ready[1..links].iter().copied());
+        }
+        if ready[links..calls].contains(&true) {
+            self.calls.woken();
         }
         Ok(())
     }
@@ -201,7 +214,8 @@ impl Server {
         let batch = self.is_batch_late.then(|| until(self.next_batch));
         let wake = self.node.next_wake();
         let wake = wake.map(|Time(wake)| Duration::from_millis(wake.saturating_sub(now().0)));
-        let others = [batch, wake].into_iter().flatten();
+        let calls = self.calls.due().map(until);
+        let others = [batch, wake, calls].into_iter().flatten();
         let first = self.next_tick.min(self.shift.due());
         others.fold(until(first), Duration::min)
     }
@@ -233,6 +247,7 @@ impl Server {
                 self.node.receive(from, message);
             }
         }
+        self.calls.hear(&mut self.node);
         Ok(self.shift.hear(&mut self.node)?)
     }
 
@@ -252,21 +267,38 @@ impl Server {
         }
     }
 
-    /// Does what the node wants done.
+    /// Does what the node wants done, and what that leads to. The node looks once more at the end, so
+    /// that nothing that it was told waits for the next time.
     fn act(&mut self) -> Result<()> {
-        for action in self.node.take_actions()? {
-            match action {
-                Action::Tell(to, message) => {
-                    if let Some(links) = &mut self.links {
-                        links.tell(to, &message);
-                    }
-                }
-                Action::Answer(asker, answer) => self.askers.answer(&self.node, asker, answer),
-                Action::Do(chore) => self.others.give(Chore::Node(chore)),
-                Action::Forget(job) => self.shift.forget(job),
-                // There are no gateways here, so calls wait.
-                Action::Settled(..) | Action::Claim(_) | Action::Call(_) | Action::Stop(_) => {}
+        let mut actions = self.node.take_actions()?;
+        loop {
+            for action in actions {
+                self.do_one(action)?;
             }
+            self.calls.go_on(&mut self.node)?;
+            self.begin_steps()?;
+            actions = self.node.take_actions()?;
+            if actions.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn do_one(&mut self, action: Action) -> Result<()> {
+        match action {
+            Action::Tell(to, message) => {
+                if let Some(links) = &mut self.links {
+                    links.tell(to, &message);
+                }
+            }
+            Action::Answer(asker, answer) => self.askers.answer(&self.node, asker, answer),
+            Action::Do(chore) => self.others.give(Chore::Node(chore)),
+            Action::Forget(job) => self.shift.forget(job),
+            Action::Claim(attempt) => self.calls.claim(&mut self.node, attempt)?,
+            Action::Call(errand) => self.calls.send(&mut self.node, &errand)?,
+            Action::Stop(attempt) => self.calls.stop(&mut self.node, attempt),
+            // Nobody waits for one here yet.
+            Action::Settled(..) => {}
         }
         Ok(())
     }

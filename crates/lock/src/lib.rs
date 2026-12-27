@@ -1,18 +1,18 @@
 //! Locking a process down, so that code that takes it over gets no more than the process holds:
 //! for a worker, its connection to the node and its own memory; for a gateway, also its one
-//! tenant's credentials and the network.
+//! tenant's credentials and the network; for a door, also the connections that people make to it.
 //!
 //! On Linux, Landlock denies every file access but, for a gateway, reading what name resolution
 //! needs, and tracing any process outside the sandbox. Seccomp then decides which system calls are
 //! left. A process that runs the engine has a list of those that it may make, and dies at any
 //! other. The others have a list of what is denied: creating `io_uring` rings, whose operations
 //! would get past seccomp, acting on another process, and sockets, of which a gateway may have IP
-//! ones. The process also asks the kernel to flush what the CPU remembers when it switches between
+//! ones. A door has its socket before, and may do nothing with one that begins a connection. The process also asks the kernel to flush what the CPU remembers when it switches between
 //! tenants, where the CPU needs that.
 //!
 //! On macOS, which is for development, the process starts itself again under `sandbox-exec`, with a
-//! profile that denies all but starting it, and for a gateway, connecting out over IP and asking
-//! the system's resolver. A process that can't lock down doesn't run.
+//! profile that denies all but starting it, for a gateway, connecting out over IP and asking the
+//! system's resolver, and for a door, taking connections. A process that can't lock down doesn't run.
 
 use std::io;
 
@@ -37,6 +37,8 @@ pub enum Sandbox {
     Engine { memory: u64 },
     /// Also connect out, and resolve names to do so.
     Gateway,
+    /// Also take connections at a socket that it has. It can't make another, or connect out with one.
+    Door,
 }
 
 /// Locks this process down. Call it before reading any untrusted input, and while the process has

@@ -1,0 +1,180 @@
+//! The answers to questions, each with the right that it takes.
+
+use colossal_core::{
+    Agent, Boundary, BoundaryId, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
+};
+use colossal_door::view::{self, RequestState};
+use colossal_door::{Answer, Code, Json, Page, Path, Problem, Question, RequestName};
+
+use super::visitor::{Named, Result, Visitor, find_agent, read};
+use super::{Machines, agents, places, stuck, why};
+
+pub(crate) fn answer(
+    rows: &dyn Rows,
+    visitor: &Visitor,
+    path: &Path,
+    question: Question,
+    machines: &Machines,
+) -> Result<Answer> {
+    let inside = if question.has_place() {
+        visitor.check(Right::Read)?;
+        visitor.find_inside(rows, Right::Read, path)?
+    } else {
+        visitor.home()
+    };
+    let now = visitor.now;
+    let find = |name: &Name| find_agent(rows, &inside, name);
+    let own = || own_boundary(&inside);
+    let json = match question {
+        Question::Me => me(rows, visitor)?,
+        Question::Request(name) | Question::Reply(name) => request(rows, visitor, name)?,
+
+        Question::Agents(page) => Json::of(&agents::list(rows, &inside, split(&page), now)?),
+        Question::Agent(name) | Question::Watch(name) => {
+            Json::of(&agents::detail(rows, find(&name)?, &inside.path, now)?)
+        }
+        Question::Why(name) => Json::of(&why::why(rows, find(&name)?, &inside.path, now)?),
+        Question::Turns(name) => Json::of(&agents::turns(rows, find(&name)?)?),
+        Question::Values(name, page) => {
+            Json::of(&agents::values(rows, find(&name)?, split(&page))?)
+        }
+        Question::Value { agent, value } => {
+            Json::of(&agents::one_value(rows, find(&agent)?, value)?)
+        }
+        Question::Lists(name, page) => Json::of(&agents::lists(rows, find(&name)?, split(&page))?),
+        Question::Items {
+            agent,
+            list,
+            from,
+            limit,
+        } => Json::of(&agents::items(rows, find(&agent)?, &list, (from, limit))?),
+
+        Question::Programs(page) => Json::of(&places::programs(rows, own()?, split(&page))?),
+        Question::Program(name) => Json::of(&places::program(rows, (own()?, &inside.path), name)?),
+        Question::OfferedProgram(name) => {
+            Json::of(&places::offered(rows, (own()?, &inside.path), name)?)
+        }
+        Question::Tools => Json::of(&places::tools(rows, own()?)?),
+        Question::Tool(name) => Json::of(&places::tool(rows, (own()?, &inside.path), &name)?),
+        Question::Boundaries(page) => {
+            Json::of(&places::boundaries(rows, &inside, split(&page), now)?)
+        }
+        Question::Boundary => {
+            Json::of(&places::boundary(rows, own()?, &around(&inside.path), now)?)
+        }
+        Question::Doors => Json::of(&places::doors(rows, visitor.caller.home, inside.place)?),
+        Question::People(page) => Json::of(&places::people(rows, own()?, split(&page))?),
+        Question::Stuck(page) => Json::of(&stuck::stuck(rows, visitor, own()?, split(&page))?),
+
+        Question::Cluster => {
+            check_outermost(visitor)?;
+            Json::of(&(machines.cluster)())
+        }
+        Question::Metrics => {
+            check_outermost(visitor)?;
+            return Ok(Answer::Text((machines.metrics)().to_text()));
+        }
+    };
+    Ok(Answer::Found(json))
+}
+
+/// The machines are the business of those who run them.
+fn check_outermost(visitor: &Visitor) -> Result<()> {
+    visitor.check(Right::Read)?;
+    if visitor.caller.home == BoundaryId::OUTERMOST {
+        return Ok(());
+    }
+    Err(Problem::denied(Code::NoRight).into())
+}
+
+fn me(rows: &dyn Rows, visitor: &Visitor) -> Result<Json> {
+    let home: Boundary = read(rows, &Key::Boundary(visitor.caller.home, Section::Head))?;
+    Ok(Json::of(&view::Me {
+        name: visitor.person.name.0.clone(),
+        person: visitor.caller.number.0,
+        home: home.name.0,
+        rights: visitor.person.rights.iter().copied().collect(),
+    }))
+}
+
+fn request(rows: &dyn Rows, visitor: &Visitor, name: RequestName) -> Result<Json> {
+    let state = state_of(rows, visitor.caller, name.id())?;
+    let state = state.ok_or_else(|| {
+        let message = "no such request of yours, or it is forgotten: an hour after its answer";
+        Problem::new(Code::NoRequest, message)
+    })?;
+    Ok(Json::of(&view::Request::new(name, state)))
+}
+
+/// None if nobody knows of it.
+pub(crate) fn state_of(
+    rows: &dyn Rows,
+    caller: colossal_core::Caller,
+    id: RequestId,
+) -> Result<Option<RequestState>> {
+    let Some((_, reply)) = reply(rows, caller, id)? else {
+        return Ok(None);
+    };
+    Ok(Some(match reply {
+        colossal_core::Reply::Done => RequestState::Done,
+        colossal_core::Reply::Waiting => RequestState::Waiting,
+        colossal_core::Reply::Answered(text) => RequestState::Answered {
+            reply: view::text(&text),
+        },
+        colossal_core::Reply::Failed(reason) => RequestState::Failed(reason.into()),
+        colossal_core::Reply::PutAside => RequestState::PutAside,
+        colossal_core::Reply::Deleted => RequestState::Deleted,
+    }))
+}
+
+fn split(page: &Page) -> (Option<&str>, u32) {
+    (page.after.as_deref(), page.limit)
+}
+
+fn around(path: &Path) -> Path {
+    Path(
+        path.0
+            .split_last()
+            .map_or(Vec::new(), |(_, around)| around.to_vec()),
+    )
+}
+
+/// What only boundaries have. An agent has none of its own.
+pub(crate) fn own_boundary(inside: &Named) -> Result<BoundaryId> {
+    match inside.place {
+        Place::Boundary(id) => Ok(id),
+        Place::Agent(_) => {
+            let message = format!("{} is an agent, and this is about boundaries", inside.path);
+            Err(Problem {
+                place: Some(inside.path.clone()),
+                ..Problem::new(Code::NoBoundary, message)
+            }
+            .into())
+        }
+    }
+}
+
+/// Whether someone may still watch an agent, and how it stands. None once it is gone.
+pub(crate) fn look_at(
+    rows: &dyn Rows,
+    visitor: &Visitor,
+    agent: colossal_core::AgentRef,
+) -> Result<Option<view::Detail>> {
+    visitor.check(Right::Read)?;
+    let Some(colossal_core::Row::Agent(head)) = rows.get(&Key::Agent(agent, Part::Head))? else {
+        return Ok(None);
+    };
+    let head: Agent = head;
+    let may = colossal_core::may(
+        rows,
+        visitor.caller,
+        Right::Read,
+        head.boundary,
+        visitor.now,
+    )?;
+    if may.is_err() {
+        return Err(Problem::denied(Code::NoRight).into());
+    }
+    let place = agents::place_of(rows, visitor.caller.home, agent)?;
+    agents::detail(rows, agent, &place, visitor.now).map(Some)
+}

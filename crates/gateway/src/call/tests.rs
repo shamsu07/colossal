@@ -20,6 +20,8 @@ use crate::testing::{KEY, LONG, Provider, Then, call_to, request_to, response};
 mod failures;
 mod tls;
 
+/// Enough for eight of the longest answers.
+const ANSWERS: u64 = 64 << 20;
 const PRICE: Money = Money(5);
 const WORST: Money = Money(1_000);
 
@@ -31,7 +33,11 @@ fn call(provider: SocketAddr) -> Call {
 }
 
 fn caller() -> Caller {
-    Caller::new(Arc::new(DefaultResolver::default()), TlsConfig::default())
+    Caller::new(
+        Arc::new(DefaultResolver::default()),
+        TlsConfig::default(),
+        ANSWERS,
+    )
 }
 
 fn make(call: &Call) -> Evidence {
@@ -82,7 +88,7 @@ fn names(said: &[&[&'static str]]) -> Arc<Names> {
 }
 
 fn caller_knowing(said: &[&[&'static str]]) -> Caller {
-    Caller::new(names(said), TlsConfig::default())
+    Caller::new(names(said), TlsConfig::default(), ANSWERS)
 }
 
 /// The order of headers has no meaning.

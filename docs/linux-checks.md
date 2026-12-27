@@ -80,6 +80,17 @@ somebody has taken over, with the kernel's own limit of 65,530 mappings. Ubuntu 
 sudo sysctl vm.max_map_count=65530
 ```
 
+## The door
+
+`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. **Neither has run on Linux yet.**
+The lock has been compiled for it, the door only on macOS. This tries what a door may do and what it may not, each also without the lock, and
+then runs whole doors:
+
+```bash
+cargo test --release -p colossal-lock --test door
+cargo test --release -p colossal-door
+```
+
 ## The new gateway
 
 `crates/gateway` makes the calls of the new kernel. Its tests play the providers on the machine itself and never
@@ -87,6 +98,15 @@ use the network beyond it. They also need OpenSSL. They haven't run on Linux yet
 
 ```bash
 cargo test --release -p colossal-gateway
+```
+
+## The new server
+
+Three servers on one machine, whose processes, workers and gateways are killed and frozen under load. They
+haven't run on Linux yet either. This takes an hour:
+
+```bash
+COLOSSAL_SECONDS=3600 cargo test --release --test server calls_go_out
 ```
 
 ## One trial
@@ -105,7 +125,8 @@ scripts/linux-checks.sh preflight "$RUN"
 
 Preflight records hostname, boot time, CPU, memory, kernel, filesystem, storage
 and build metadata. It runs the isolation, authentication and seeded fault
-tests, builds the release binaries and exports the workload. A separate
+tests, those of the new crates and the new server, builds the release binaries
+and exports the workload. A separate
 three-voter test restores local copies on this filesystem and checks
 authenticated retries and mail across partitions. The runner checks
 for changes to tracked sources and verifies the same hostname, revision and

@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -34,8 +34,25 @@ pub(crate) struct Machines {
     questions: u64,
 }
 
+/// What a machine starts.
+#[derive(Clone, Copy)]
+pub(crate) enum Child {
+    Worker,
+    Gateway,
+}
+
+impl Child {
+    /// What its arguments look like.
+    fn pattern(self) -> &'static str {
+        match self {
+            Self::Worker => " [0-9]+$",
+            Self::Gateway => "--answers=",
+        }
+    }
+}
+
 struct Running {
-    process: Child,
+    process: process::Child,
     orders: UnixStream,
     is_frozen: bool,
 }
@@ -78,11 +95,27 @@ impl Machines {
             questions: 0,
         };
         machines.allow_workers();
+        machines.allow_gateways();
         for id in machines.all() {
             fs::create_dir(machine::data(machines.root.path(), id)).unwrap();
             machines.begin(id);
         }
         machines
+    }
+
+    /// From now on machines find the program of a gateway.
+    pub(crate) fn allow_gateways(&self) {
+        let program = std::env::current_exe().unwrap();
+        symlink(program, machine::gateway(self.root.path())).unwrap();
+    }
+
+    pub(crate) fn forbid_gateways(&self) {
+        fs::remove_file(machine::gateway(self.root.path())).unwrap();
+    }
+
+    /// The directory of a machine.
+    pub(crate) fn data(&self, id: u16) -> PathBuf {
+        machine::data(self.root.path(), id)
     }
 
     /// From now on machines find the program of a worker.
@@ -161,17 +194,23 @@ impl Machines {
         let _ = kill_process_group(Pid::from_child(&running.process), Signal::KILL);
     }
 
-    /// Ends one of a machine's workers, if it has any.
-    pub(crate) fn kill_worker(&mut self, id: u16) -> bool {
-        let machine = self.running[&id].process.id().to_string();
-        let children = Command::new("pgrep").args(["-P", &machine]).output();
-        let children = String::from_utf8(children.unwrap().stdout).unwrap();
-        let Some(worker) = children.lines().last() else {
-            return false;
-        };
-        let worker = Pid::from_raw(worker.parse().unwrap()).unwrap();
+    /// Ends one of a machine's workers or gateways, if it has any.
+    pub(crate) fn kill_child(&mut self, id: u16, child: Child) -> bool {
         // It may have ended by itself meanwhile.
-        kill_process(worker, Signal::KILL).is_ok()
+        let end = |child| kill_process(child, Signal::KILL).is_ok();
+        self.child(id, child).is_some_and(end)
+    }
+
+    pub(crate) fn has_child(&self, id: u16, child: Child) -> bool {
+        self.child(id, child).is_some()
+    }
+
+    fn child(&self, id: u16, child: Child) -> Option<Pid> {
+        let machine = self.running[&id].process.id().to_string();
+        let mut children = Command::new("pgrep");
+        let children = children.args(["-P", &machine, "-f", "--", child.pattern()]);
+        let children = String::from_utf8(children.output().unwrap().stdout).unwrap();
+        Pid::from_raw(children.lines().last()?.parse().unwrap())
     }
 
     /// Lets a machine go on that is frozen or dead.

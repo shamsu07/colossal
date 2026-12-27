@@ -51,6 +51,7 @@ pub struct Terms {
 
 /// How often a call may go out, the least first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sending {
     /// Never a second time, whatever became of the first.
     Once,

@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::{fs, io, process, thread};
 
-use colossal::server::{Cluster, Engine, Handle, Probe, Server, Setup, Workers};
+use colossal::server::{Cluster, Engine, Gateways, Handle, Probe, Server, Setup, Workers};
 use colossal_core::{
-    BoundaryId, CodeVersion, Name, Rows, StepNumber, find_agent, find_boundary, items, program_text,
+    Agent, AgentRef, BoundaryId, CodeVersion, Key, Money, Name, Part, RecordNumber, Rows,
+    StepNumber, find_agent, find_boundary, items, program_text,
 };
+use colossal_gateway::Network;
 use colossal_node::{Answer, NodeId};
 use colossal_store::Memory;
 use sha2::{Digest as _, Sha256};
@@ -42,6 +44,11 @@ pub(crate) fn module(root: &Path) -> PathBuf {
 
 pub(crate) fn adapter(root: &Path) -> PathBuf {
     root.join("adapter.js")
+}
+
+/// This program, for playing gateways.
+pub(crate) fn gateway(root: &Path) -> PathBuf {
+    root.join("gateway")
 }
 
 /// This program, for playing workers.
@@ -96,6 +103,12 @@ fn setup(root: &Path, machine: u16) -> Setup {
             processes: 20,
             starts: 1 << 30,
         },
+        gateways: Gateways {
+            program: gateway(root),
+            // The tests are the providers.
+            network: Network::Private,
+            answers: 64 << 20,
+        },
     }
 }
 
@@ -148,11 +161,38 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let read = |agent| read_list(rows, agent, &list).unwrap();
             Outcome::Lists(agents.iter().map(read).collect())
         }),
+        Wish::Describe(agent) => read(handle, reporter, move |rows| {
+            Outcome::Description(describe(rows, &agent).unwrap())
+        }),
+        Wish::ReadMoney(agents) => read(handle, reporter, move |rows| {
+            let read = |agent| read_money(rows, agent).unwrap();
+            Outcome::Money(agents.iter().map(read).collect())
+        }),
         Wish::HashProgram(record) => read(handle, reporter, move |rows| {
             let text = program_text(rows, BoundaryId::OUTERMOST, CodeVersion(record)).unwrap();
             Outcome::Hash(text.map(|text| Sha256::digest(text).into()))
         }),
     }
+}
+
+fn describe(rows: &dyn Rows, agent: &Name) -> io::Result<String> {
+    let agent = find_agent(rows, BoundaryId::OUTERMOST, agent)?.unwrap();
+    let next = AgentRef {
+        birth: RecordNumber(agent.birth.0 + 1),
+        ..agent
+    };
+    let keys = [agent, next].map(|agent| Key::Agent(agent, Part::Head));
+    let rows = rows.scan(&keys[0]..&keys[1]);
+    rows.map(|row| row.map(|(key, row)| format!("{key:?}: {row:?}\n")))
+        .collect()
+}
+
+fn read_money(rows: &dyn Rows, agent: &Name) -> io::Result<(Money, Money)> {
+    let agent = find_agent(rows, BoundaryId::OUTERMOST, agent)?.unwrap();
+    let head = rows.get(&Key::Agent(agent, Part::Head))?.unwrap();
+    let head = Agent::try_from(head)?;
+    let [_, _, all] = head.budget.spending;
+    Ok((all.spent, all.held))
 }
 
 fn read_list(rows: &dyn Rows, agent: &Name, list: &Name) -> io::Result<Vec<String>> {

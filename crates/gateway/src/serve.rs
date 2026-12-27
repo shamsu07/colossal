@@ -1,14 +1,14 @@
 //! The program of a gateway. It makes the calls that its node sends, each on a thread of its own.
 //!
 //! The keys come with the calls, and never leave the process but in the header that a tool names.
-//! It prints nothing, and leaves no core dump.
+//! It prints nothing, and leaves no core dump. Its stdout is a file that it only keeps open.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::{env, thread};
 
 use colossal_core::{Attempt, Evidence};
 use colossal_lock::{Sandbox, lock_down};
@@ -24,6 +24,9 @@ use crate::wire::{self, Order, Report};
 /// A connection for each call and some more. Many systems start a process with fewer.
 const OPEN_FILES: u64 = 4_096;
 
+/// How its one argument begins. What follows is [`Setup::answers`](crate::Setup::answers).
+pub(crate) const ANSWERS: &str = "--answers=";
+
 struct Gateway {
     caller: Caller,
     calls: Mutex<HashMap<Attempt, Arc<Stop>>>,
@@ -33,11 +36,18 @@ struct Gateway {
 /// Works for the node at its stdin until that closes it. What is still under way then ends with
 /// the process.
 pub fn serve() -> io::Result<()> {
+    let answers = env::args().nth(1);
+    let answers = answers.and_then(|it| it.strip_prefix(ANSWERS)?.parse().ok());
+    let answers = answers.ok_or_else(|| io::Error::other("a gateway is told its memory"))?;
     set_limits()?;
     lock_down(Sandbox::Gateway)?;
     let mut orders = UnixStream::from(stdio::stdin().try_clone_to_owned()?);
     let gateway = Arc::new(Gateway {
-        caller: Caller::new(Arc::new(DefaultResolver::default()), TlsConfig::default()),
+        caller: Caller::new(
+            Arc::new(DefaultResolver::default()),
+            TlsConfig::default(),
+            answers,
+        ),
         calls: Mutex::default(),
         node: Mutex::new(orders.try_clone()?),
     });

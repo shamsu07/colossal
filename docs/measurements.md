@@ -367,7 +367,8 @@ cargo test --release cost -- --ignored --nocapture
 `colossal-core` and `colossal-store` together, on one thread, with neither a log nor a network: each
 record is encoded, read back and applied, and a second thread writes checkpoints. 100,000 agents in
 three nested boundaries, messages of 100 bytes, 1 GiB for changes and 1 GiB for redb's cache. The
-ranges are three runs.
+ranges are three runs of 25 December, before names, walls, tools and people were rules of the core. Since
+then an agent's rows have doubled, and the same test is slower.
 
 | | Each second | Encode and read back | Read what the step is given | Apply | Checkpoints, on their own thread |
 |---|---:|---:|---:|---:|---:|
@@ -390,9 +391,9 @@ A million agents that sleep after their first step, with their requests forgotte
 
 | | |
 |---|---|
-| On disk, in a fresh copy | 142 bytes each |
-| On disk, in the file that grew | 1,140 bytes each: redb doubles a file as it grows, and keeps the room of what is gone |
-| Sent for a copy | 86 bytes each, and 1.8–2.3 s for all of them |
+| On disk, in a fresh copy | 285 bytes each |
+| On disk, in the file that grew | 2,281 bytes each: redb doubles a file as it grows, and keeps the room of what is gone |
+| Sent for a copy | 224 bytes each, and 3.6 s for all of them on a busy Mac |
 | Time to open | 3–6 ms, and 6–13 ms after a crash |
 | Memory after opening | 1.1 MiB |
 
@@ -425,6 +426,9 @@ each. With larger answers from the tools the longest requests had 50 to 85 KB an
 - **Packing a request takes 10–13 µs at the median and unpacking it 4.5–6 µs,** with the reading of the rows, in three
   runs. The slowest took 50 and 19 µs. An answer takes 5–6 and 2.4 µs. The code of a program, 1–2.4 MB, takes 2–5.6 ms
   and 0.5–1.4 ms, and 6 MB take 17–22 and 3–3.6 ms.
+- **Small records cost a little more than before.** In turns with the build without packing, on a busy Mac, a message of
+  100 bytes took 0.9–1.1 µs more to encode and 0.3 µs more to read back, and a step that takes ten messages 4–7 µs and
+  0.5–0.9 µs. Applying them took as long as before, within the noise of that Mac.
 - **zstd against the old request beat our own copy ranges.** Ranges with zstd or LZ4 behind them took 13–35% more
   bytes and as long to unpack. zstd's level 3 saved another 5% for twice the time.
 
@@ -554,6 +558,37 @@ so Linux should need less.
 
 ```bash
 cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
+```
+
+## Cost of the door
+
+The new kernel's door (`crates/door`) in front of a node that answers at once, over plain HTTP on one machine, with
+a load average of 9 to 10. "Nothing" is a program that answers each request with fixed bytes, so it shows what the
+system and the client take. Each client sends its next small message once the last one is accepted. The ranges
+are three runs of 80,000 messages.
+
+| Clients | Nothing, p50 | A door, p50 | A door, p99 | Messages a second |
+|---:|---:|---:|---:|---:|
+| 1 | 11–12 µs | 28–29 µs | 73–87 µs | 26,700–33,400 |
+| 8 | 32–66 µs | 77–119 µs | 116–387 µs | 61,500–101,400 |
+| 64 | 448–501 µs | 592–715 µs | 1.1–1.3 ms | 85,600–102,300 |
+
+- **The door takes about 17 µs of a message** when it has nothing else to do. It would stop us at 300 µs.
+- With 64 clients the requests wait for each other, since a door has one thread.
+
+With 10,000 connections, each of which waits for a reply, the door needs for one of them:
+
+| | Memory | All 10,000 are open after |
+|---|---:|---:|
+| Plain | 39 KB | 0.3–0.5 s |
+| TLS 1.3 | 46 KB | 2.2–2.8 s |
+
+The system's own buffers for a connection aren't in it. All of this is from the Mac, and none of it from Linux yet.
+
+```sh
+cargo test --release -p colossal-door --test door cost_of_a_small_message -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_without_tls -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
 ```
 
 ## Faults and recovery

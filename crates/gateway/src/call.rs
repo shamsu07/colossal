@@ -14,7 +14,7 @@ use ureq::http::{self, HeaderMap};
 use ureq::tls::TlsConfig;
 use ureq::unversioned::resolver::Resolver;
 
-use crate::answer::{Answer, Refusal, Response};
+use crate::answer::{Answer, Refusal, Response, TURNED_AWAY, retry_after};
 use crate::line::{Line, Lines, Patience, Route, Stop, is_forbidden};
 use crate::price::Meter;
 use crate::request::{Method, Request};
@@ -50,19 +50,10 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// These ask to try again later: too many requests, no service, overloaded.
-///
-/// To a `once` call they are answers like any other. They don't prove that nothing was done: Envoy
-/// and Heroku's router, among others, say 503 also when the server behind them broke off or took
-/// too long. And as nobody tries such a call again, its code needs to know what the provider said.
-const TURNED_AWAY: [u16; 3] = [429, 503, 529];
-
 const KEY_AGAINST_DOUBLES: &str = "idempotency-key";
 
 /// The first bytes of an answer, which don't count towards the memory that calls share.
 const SHORT: usize = 256 << 10;
-/// Enough for eight of the longest answers.
-const SHARED: u64 = 64 << 20;
 
 /// Makes the calls of one gateway, each on a thread of its own.
 pub(crate) struct Caller {
@@ -71,10 +62,11 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig) -> Self {
+    /// `answers` is the memory that calls share for what is longer than [`SHORT`].
+    pub(crate) fn new(names: Arc<dyn Resolver>, trust: TlsConfig, answers: u64) -> Self {
         Self {
             lines: Lines::new(names, trust),
-            room: Room::new(SHARED),
+            room: Room::new(answers),
         }
     }
 
@@ -287,11 +279,8 @@ fn answered(call: &Call, response: Response) -> Evidence {
 
 /// How long the provider wants to be left alone.
 fn pause(headers: &HeaderMap) -> Millis {
-    let seconds = headers
-        .get("retry-after")
-        .and_then(|value| value.to_str().ok());
-    let seconds = seconds.and_then(|value| value.parse::<u64>().ok());
-    Millis(seconds.unwrap_or(0).saturating_mul(1_000))
+    let value = headers.get("retry-after");
+    retry_after(value.and_then(|value| value.to_str().ok()))
 }
 
 fn headers(tool: &Tool, headers: &HeaderMap) -> Vec<(String, String)> {

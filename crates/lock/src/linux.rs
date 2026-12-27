@@ -67,7 +67,7 @@ fn restrict_files(sandbox: Sandbox) -> io::Result<()> {
     // Handling every right denies all access to files not already open, but what is granted. ABI
     // 3 is the first to cover truncation.
     let readable = match sandbox {
-        Sandbox::Worker | Sandbox::Engine { .. } => &[][..],
+        Sandbox::Worker | Sandbox::Engine { .. } | Sandbox::Door => &[][..],
         Sandbox::Gateway => &RESOLVER[..],
     };
     let readable = readable.iter().filter(|path| Path::new(path).exists());

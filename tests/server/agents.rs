@@ -9,8 +9,8 @@ use colossal_core::{BoundaryId, Command, Digest, Limits, Name, Setup};
 
 use super::agreement::STILL;
 use super::faults::{Faults, setting};
-use super::machines::{Machines, PATIENCE};
-use super::people::{People, ask_one};
+use super::machines::Machines;
+use super::people::{People, ask_one, ask_within};
 use super::wire::{Outcome, Wish};
 use super::{Needs, Test};
 
@@ -43,32 +43,33 @@ pub(crate) const TESTS: &[Test] = &[
 ];
 
 /// Writes down that it heard something. The engine that is made up can't say what.
-const COUNTS: &str = r#"{"status":"done","effects":[{"append":{"name":"heard","items":[0]}}]}"#;
+pub(crate) const COUNTS: &str =
+    r#"{"status":"done","effects":[{"append":{"name":"heard","items":[0]}}]}"#;
 /// Writes down what it heard, once it has waited in the middle of its turn.
-const WRITES: &str = r#"
+pub(crate) const WRITES: &str = r#"
 process.getBuiltinModule("colossal").agent(async (message, { state }) => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   state.list("heard").append(message);
 });
 "#;
-/// The name of the program that all agents run.
-const PROGRAM: &str = "program";
+/// The name of the program that the agents here run.
+pub(crate) const PROGRAM: &str = "program";
 
-/// What the agents were told, by their number.
-type Told = BTreeMap<u64, Vec<String>>;
+/// How many messages the agents were sent, by their number.
+pub(crate) type Told = BTreeMap<u64, usize>;
 
-fn name(agent: u64) -> Name {
+pub(crate) fn name(agent: u64) -> Name {
     Name(format!("agent {agent}"))
 }
 
-fn put_program(machines: &mut Machines, people: &mut People, text: &str) {
+pub(crate) fn put_program(machines: &mut Machines, people: &mut People, name: &str, text: &str) {
     let prepared = ask_one(machines, 1, || Wish::Prepare(text.to_owned()));
     let Outcome::Start(start) = prepared else {
         panic!("{prepared:?}");
     };
     let command = Command::PutProgram {
         boundary: BoundaryId::OUTERMOST,
-        name: PROGRAM.into(),
+        name: name.into(),
         start,
         text: text.into(),
     };
@@ -76,21 +77,38 @@ fn put_program(machines: &mut Machines, people: &mut People, text: &str) {
     people.wait(machines);
 }
 
-/// Sends the agent its next message. The first one makes it.
-fn tell(machines: &mut Machines, people: &mut People, told: &mut Told, agent: u64) {
-    let told = told.entry(agent).or_default();
-    let text = format!("{}", told.len());
+/// Sends a message to an agent, which is made with this program if it isn't there. Returns the number
+/// of the request.
+pub(crate) fn send(
+    machines: &mut Machines,
+    people: &mut People,
+    (agent, program): (u64, &str),
+    text: &str,
+) -> u64 {
     let command = Command::Message {
         boundary: BoundaryId::OUTERMOST,
         name: name(agent),
-        text: text.clone().into(),
+        text: text.into(),
         otherwise_make: Some(Setup {
-            program: PROGRAM.into(),
+            program: program.into(),
             limits: Limits::NONE,
         }),
     };
-    people.ask(machines, command);
-    told.push(text);
+    people.ask(machines, command)
+}
+
+/// Sends the agent its next message, which is the count of those before it. Returns the number of the
+/// request.
+pub(crate) fn tell(
+    machines: &mut Machines,
+    people: &mut People,
+    told: &mut Told,
+    agent: u64,
+) -> u64 {
+    let told = told.entry(agent).or_default();
+    let request = send(machines, people, (agent, PROGRAM), &told.to_string());
+    *told += 1;
+    request
 }
 
 /// Sends messages while machines and workers die. Returns what the agents were told.
@@ -112,57 +130,71 @@ fn tell_while_all_goes_wrong(machines: &mut Machines, people: &mut People) -> To
     told
 }
 
-/// Waits until each machine says that all agents heard as much as they were told. Returns what each
-/// of them heard.
-fn heard(machines: &mut Machines, told: &Told) -> Vec<Vec<String>> {
-    let start = Instant::now();
-    let agents: Vec<_> = told.keys().map(|agent| name(*agent)).collect();
-    let counts: Vec<_> = told.values().map(Vec::len).collect();
+/// Waits until each machine says that all agents have heard as much as they were sent. Returns what
+/// each of them has in its list.
+pub(crate) fn heard(machines: &mut Machines, people: &People, told: &Told) -> Vec<Vec<String>> {
+    let told: Vec<_> = told.iter().collect();
     let mut heard = None;
     for id in machines.all() {
-        let lists = loop {
-            let outcome = ask_one(machines, id, || Wish::ReadLists {
-                agents: agents.clone(),
-                list: "heard".into(),
-            });
-            let Outcome::Lists(lists) = outcome else {
-                panic!("{outcome:?}");
-            };
-            let missing: usize = iter::zip(&counts, &lists)
-                .map(|(count, list)| count.saturating_sub(list.len()))
-                .sum();
-            if missing == 0 {
-                break lists;
-            }
-            assert!(start.elapsed() < PATIENCE, "{missing} messages are missing");
-            // Whoever asks more often keeps a machine awake that may have fallen asleep.
-            thread::sleep(Duration::from_millis(500));
-        };
-        assert_eq!(*heard.get_or_insert_with(|| lists.clone()), lists);
+        let parts = told.chunks(1_000);
+        let lists = parts.flat_map(|part| heard_by(machines, people, id, part));
+        let lists: Vec<_> = lists.collect();
+        let is_same = *heard.get_or_insert_with(|| lists.clone()) == lists;
+        assert!(is_same, "machine {id} says something else");
     }
     heard.unwrap()
 }
 
-/// Checks that each agent heard as many messages as it was told.
-fn check_counts(machines: &mut Machines, told: &Told) {
-    heard(machines, told);
+fn heard_by(
+    machines: &mut Machines,
+    people: &People,
+    id: u16,
+    told: &[(&u64, &usize)],
+) -> Vec<Vec<String>> {
+    let start = Instant::now();
+    let patience = people.patience();
+    loop {
+        let outcome = ask_within(machines, id, patience, || Wish::ReadLists {
+            agents: told.iter().map(|(agent, _)| name(**agent)).collect(),
+            list: "heard".into(),
+        });
+        let Outcome::Lists(lists) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let mut missing = iter::zip(told, &lists).filter(|((_, count), list)| list.len() < **count);
+        let Some(((agent, _), _)) = missing.next() else {
+            return lists;
+        };
+        if start.elapsed() > patience {
+            let more = missing.count();
+            let agent = ask_one(machines, id, || Wish::Describe(name(**agent)));
+            panic!("messages are missing to {more} agents and to this one: {agent:?}");
+        }
+        // Whoever asks more often keeps a machine awake that may have fallen asleep.
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Checks that each agent heard as many messages as it was sent.
+fn check_counts(machines: &mut Machines, people: &People, told: &Told) {
+    heard(machines, people, told);
     // One that is heard twice may come late.
-    let heard = heard(machines, told).into_iter().map(|list| list.len());
-    assert!(heard.eq(told.values().map(Vec::len)));
+    let heard = heard(machines, people, told).into_iter();
+    assert!(heard.map(|list| list.len()).eq(told.values().copied()));
 }
 
 fn agents_hear_every_message_once_while_machines_and_workers_die() {
     let mut machines = Machines::start(3);
     let mut people = People::new(&mut machines, setting("COLOSSAL_SEED", 1));
-    put_program(&mut machines, &mut people, COUNTS);
+    put_program(&mut machines, &mut people, PROGRAM, COUNTS);
     let told = tell_while_all_goes_wrong(&mut machines, &mut people);
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
 }
 
 fn agents_wait_while_no_worker_starts() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
-    put_program(&mut machines, &mut people, COUNTS);
+    put_program(&mut machines, &mut people, PROGRAM, COUNTS);
     machines.forbid_workers();
     machines.kill(1);
     machines.begin(1);
@@ -176,34 +208,41 @@ fn agents_wait_while_no_worker_starts() {
     // Now all of them are ready at once.
     machines.kill(1);
     machines.begin(1);
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
 }
 
 fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
-    put_program(&mut machines, &mut people, COUNTS);
+    put_program(&mut machines, &mut people, PROGRAM, COUNTS);
     let mut told = Told::new();
     let start = Instant::now();
     for _ in 0..300 {
         tell(&mut machines, &mut people, &mut told, 0);
     }
-    check_counts(&mut machines, &told);
+    check_counts(&mut machines, &people, &told);
     // If each turn waited for a tick, it would take 30 seconds.
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
-fn agents_in_javascript_hear_every_message_once() {
+/// Machines with the real engine.
+pub(crate) fn with_javascript(count: u16) -> Machines {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/target");
     let module = fs::read(target.join("engine.wasm")).unwrap();
     let adapter = fs::read_to_string(target.join("adapter.js")).unwrap();
-    let mut machines = Machines::with_engine(3, &module, &adapter);
+    Machines::with_engine(count, &module, &adapter)
+}
+
+fn agents_in_javascript_hear_every_message_once() {
+    let mut machines = with_javascript(3);
     let mut people = People::new(&mut machines, setting("COLOSSAL_SEED", 1));
-    put_program(&mut machines, &mut people, WRITES);
+    put_program(&mut machines, &mut people, PROGRAM, WRITES);
     let told = tell_while_all_goes_wrong(&mut machines, &mut people);
-    for (mut told, mut heard) in iter::zip(told.values().cloned(), heard(&mut machines, &told)) {
+    let heard = heard(&mut machines, &people, &told);
+    for (count, mut heard) in iter::zip(told.values(), heard) {
         // Two that were on their way at once may have come in any order.
         heard.sort_unstable();
+        let mut told: Vec<_> = (0..*count).map(|it| it.to_string()).collect();
         told.sort_unstable();
         assert_eq!(heard, told);
     }

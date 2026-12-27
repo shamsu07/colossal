@@ -67,6 +67,7 @@ harness = false
 
 [dependencies]
 colossal-core = { path = "crates/core" }
+colossal-gateway = { path = "crates/gateway" }
 colossal-loader = { path = "crates/loader" }
 colossal-lock = { path = "crates/lock" }
 colossal-log = { path = "crates/log" }
@@ -89,6 +90,7 @@ wasmtime = { version = "=51.0.1", default-features = false, features = ["craneli
 
 [dev-dependencies]
 colossal-core = { path = "crates/core", features = ["testing"] }
+colossal-gateway = { path = "crates/gateway", features = ["testing"] }
 colossal-log = { path = "crates/log", features = ["faults"] }
 postcard.workspace = true
 serde.workspace = true
