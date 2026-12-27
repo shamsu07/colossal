@@ -9,7 +9,8 @@ use std::{fs, io, process, thread};
 
 use colossal::server::{Cluster, Engine, Gateways, Handle, Probe, Server, Setup, Workers};
 use colossal_core::{
-    BoundaryId, CodeVersion, Name, Rows, StepNumber, find_agent, find_boundary, items, program_text,
+    Agent, BoundaryId, CodeVersion, Key, Money, Name, Part, Rows, StepNumber, find_agent,
+    find_boundary, items, program_text,
 };
 use colossal_gateway::Network;
 use colossal_node::{Answer, NodeId};
@@ -160,11 +161,23 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let read = |agent| read_list(rows, agent, &list).unwrap();
             Outcome::Lists(agents.iter().map(read).collect())
         }),
+        Wish::ReadMoney(agents) => read(handle, reporter, move |rows| {
+            let read = |agent| read_money(rows, agent).unwrap();
+            Outcome::Money(agents.iter().map(read).collect())
+        }),
         Wish::HashProgram(record) => read(handle, reporter, move |rows| {
             let text = program_text(rows, BoundaryId::OUTERMOST, CodeVersion(record)).unwrap();
             Outcome::Hash(text.map(|text| Sha256::digest(text).into()))
         }),
     }
+}
+
+fn read_money(rows: &dyn Rows, agent: &Name) -> io::Result<(Money, Money)> {
+    let agent = find_agent(rows, BoundaryId::OUTERMOST, agent)?.unwrap();
+    let head = rows.get(&Key::Agent(agent, Part::Head))?.unwrap();
+    let head = Agent::try_from(head)?;
+    let [_, _, all] = head.budget.spending;
+    Ok((all.spent, all.held))
 }
 
 fn read_list(rows: &dyn Rows, agent: &Name, list: &Name) -> io::Result<Vec<String>> {

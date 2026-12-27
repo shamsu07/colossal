@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 
-use colossal_core::{Digest, Name};
+use colossal_core::{Digest, Money, Name};
 use colossal_node::Submission;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub(crate) enum Wish {
         agents: Vec<Name>,
         list: Name,
     },
+    /// What these agents of the outermost boundary have spent, and what is set aside for them.
+    ReadMoney(Vec<Name>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -41,6 +43,7 @@ pub(crate) enum Outcome {
     /// In this record.
     Accepted(u64),
     Refused(String),
+    Money(Vec<(Money, Money)>),
     /// Busy, or without a leader. The wish may have come true all the same.
     AskAgain,
     Boundaries(Vec<Option<u64>>),

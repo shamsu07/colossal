@@ -57,7 +57,7 @@ const PROGRAM: &str = "program";
 /// How many messages the agents were sent, by their number.
 type Told = BTreeMap<u64, usize>;
 
-fn name(agent: u64) -> Name {
+pub(crate) fn name(agent: u64) -> Name {
     Name(format!("agent {agent}"))
 }
 

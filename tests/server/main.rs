@@ -17,6 +17,7 @@ mod keys;
 mod machine;
 mod machines;
 mod people;
+mod provider;
 mod wire;
 
 /// Its name, what it needs, and what panics if it fails.
