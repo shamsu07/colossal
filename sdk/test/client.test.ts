@@ -34,6 +34,8 @@ function answer(...answers: Answer[]) {
     sent.push(one);
     const next = answers[Math.min(sent.length, answers.length) - 1];
     assert.ok(next && init?.signal);
+    // What is made up here has no redirects, and a real one would follow them.
+    assert.equal(init.redirect, "manual");
     return next(one, init.signal);
   };
 }
