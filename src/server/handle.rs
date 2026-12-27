@@ -1,7 +1,8 @@
 //! The way into the loop for other threads, such as those that talk to people.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{fmt, io};
 
 use colossal_core::{BoundaryId, Digest, Name, Rows};
@@ -92,11 +93,16 @@ impl Handle {
     }
 }
 
+/// How long the loop goes on with reads before it does something else.
+const READS: Duration = Duration::from_millis(2);
+
 /// Those who wait for an answer of the node.
 #[derive(Default)]
 pub(super) struct Askers {
     last: u64,
     waiting: BTreeMap<Asker, Waiting>,
+    /// Those for whom the rows are current.
+    readers: VecDeque<Reader>,
 }
 
 enum Waiting {
@@ -122,13 +128,58 @@ impl Askers {
     }
 
     /// Passes on an answer. The node answers everyone once.
-    pub(super) fn answer(&mut self, node: &Node, asker: Asker, answer: Answer) {
+    pub(super) fn answer(&mut self, asker: Asker, answer: Answer) {
         match self.waiting.remove(&asker) {
             Some(Waiting::Submitter(then)) => then(answer),
-            Some(Waiting::Reader(then)) => {
-                then((answer == Answer::Current).then(|| node.rows()));
+            Some(Waiting::Reader(then)) if answer == Answer::Current => {
+                self.readers.push_back(then);
             }
+            Some(Waiting::Reader(then)) => then(None),
             None => {}
         }
+    }
+
+    /// Lets a few read, and at least one if there is any. The others have to wait for the next time.
+    pub(super) fn read(&mut self, rows: &dyn Rows) {
+        let end = Instant::now() + READS;
+        while let Some(then) = self.readers.pop_front() {
+            then(Some(rows));
+            if Instant::now() >= end {
+                return;
+            }
+        }
+    }
+
+    pub(super) fn has_readers(&self) -> bool {
+        !self.readers.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn reads_that_take_long_leave_the_loop_time_for_the_rest() {
+        let mut askers = Askers::default();
+        let (sender, read) = channel();
+        for number in 0..10 {
+            let sender = sender.clone();
+            askers.readers.push_back(Box::new(move |_| {
+                thread::sleep(READS / 2);
+                sender.send(number).unwrap();
+            }));
+        }
+        let rows = BTreeMap::new();
+        askers.read(&rows);
+        assert!((1..=2).contains(&read.try_iter().count()));
+        assert!(askers.has_readers());
+        while askers.has_readers() {
+            askers.read(&rows);
+        }
+        assert_eq!(read.try_iter().last(), Some(9));
     }
 }

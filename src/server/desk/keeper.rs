@@ -17,17 +17,16 @@ use super::changes::{self, Then};
 use super::doorway::{Doorway, Setup};
 use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject};
 use super::looks::{self, Look};
+use super::readers::Readers;
 use super::visitor::{self, Result, Visitor};
-use super::{Accepted, News, Post, Reaction, dry, questions};
-
-/// Followers that one read looks at.
-const LOOKS: usize = 500;
+use super::{Accepted, Found, News, Post, Reaction, dry, questions};
 
 pub(crate) struct Keeper {
     post: Post,
     handle: Handle,
     doorway: Doorway,
     followers: Followers,
+    readers: Readers,
 }
 
 impl Keeper {
@@ -37,6 +36,7 @@ impl Keeper {
             post,
             handle,
             followers: Followers::default(),
+            readers: Readers::default(),
         }
     }
 
@@ -61,16 +61,31 @@ impl Keeper {
     fn tend(&mut self) {
         let now = Instant::now();
         if self.doorway.tend(now) {
-            self.followers.clear();
+            self.forget_all();
         }
-        let due = self.followers.take_due(now, LOOKS);
+        let due = self.followers.take_due(now);
         self.look(due);
+        while let Some(read) = self.readers.next() {
+            let post = self.post.clone();
+            self.handle
+                .read(move |rows| post.send(News::Found(read(rows))));
+        }
+    }
+
+    /// Those who asked went with their door.
+    fn forget_all(&mut self) {
+        self.followers.clear();
+        self.readers.clear();
     }
 
     fn hear(&mut self, news: News) {
         match news {
             News::Door(door, heard) => self.hear_door(door, heard),
-            News::Came(id, reaction) => self.react(id, reaction),
+            News::Found(found) => {
+                self.readers.is_back();
+                self.found(found);
+            }
+            News::Counted(id, cluster) => self.answer(id, Answer::Found(Json::of(&cluster))),
             News::Prepared(id, submission, accepted, made) => {
                 self.prepared(id, submission, accepted, made);
             }
@@ -80,17 +95,24 @@ impl Keeper {
                 self.look(waiting);
             }
             News::Piece(piece) => self.hear_piece(piece),
-            News::Audience(call, audience) => {
-                for (id, live) in self.followers.found(call, audience) {
+            News::Stop => {}
+        }
+    }
+
+    fn found(&mut self, found: Found) {
+        match found {
+            Found::Reaction(id, reaction) => self.react(id, reaction),
+            Found::Audience(search, audience) => {
+                for (id, live) in self.followers.found(search, audience) {
                     self.tell(id, live);
                 }
             }
-            News::Looked(looks) => {
-                for (id, look) in looks {
+            Found::Look(id, look) => {
+                self.followers.was_looked_at(id, Instant::now());
+                if let Some(look) = look {
                     self.looked(id, look);
                 }
             }
-            News::Stop => {}
         }
     }
 
@@ -117,30 +139,35 @@ impl Keeper {
 
     fn end_door(&mut self) {
         self.doorway.end();
-        self.followers.clear();
+        self.forget_all();
     }
 
-    /// Reads the rows for someone, and goes on with what comes of it.
-    fn read(&self, id: AskId, look: impl FnOnce(&dyn Rows) -> Result<Reaction> + Send + 'static) {
-        let post = self.post.clone();
-        self.handle.read(move |rows| {
+    /// Reads the rows for someone when it is their turn, and goes on with what comes of it.
+    fn read(
+        &mut self,
+        id: AskId,
+        signature: Signature,
+        look: impl FnOnce(&dyn Rows) -> Result<Reaction> + Send + 'static,
+    ) {
+        let read = move |rows: Option<&dyn Rows>| {
             let reaction = match rows.map(look) {
                 None => Reaction::Answer(Problem::ask_again().into()),
                 Some(Ok(reaction)) => reaction,
                 Some(Err(stop)) => Reaction::Answer(Problem::from(stop).into()),
             };
-            post.send(News::Came(id, reaction));
-        });
+            Found::Reaction(id, reaction)
+        };
+        self.readers.add(signature, Box::new(read));
     }
 
-    fn ask(&self, id: AskId, ask: Ask) {
+    fn ask(&mut self, id: AskId, ask: Ask) {
         let Ask {
             signature,
             place,
             what,
         } = ask;
         match what {
-            What::Question(question) => self.read(id, move |rows| {
+            What::Question(question) => self.read(id, signature, move |rows| {
                 let visitor = Visitor::meet(rows, signature, now())?;
                 question_of(rows, (&visitor, signature), &place, question)
             }),
@@ -151,7 +178,7 @@ impl Keeper {
             } => {
                 let handle = self.handle.clone();
                 let digest = changes::digest(&handle, &place, &change);
-                self.read(id, move |rows| {
+                self.read(id, signature, move |rows| {
                     let visitor = Visitor::meet(rows, signature, now())?;
                     if how == How::Follow(Follow::Live) {
                         visitor.check(Right::Read)?;
@@ -190,10 +217,8 @@ impl Keeper {
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
             Reaction::Cluster => {
                 let post = self.post.clone();
-                self.handle.cluster(move |cluster| {
-                    let answer = Answer::Found(Json::of(&cluster));
-                    post.send(News::Came(id, Reaction::Answer(answer)));
-                });
+                self.handle
+                    .cluster(move |cluster| post.send(News::Counted(id, cluster)));
             }
         }
     }
@@ -231,9 +256,9 @@ impl Keeper {
         self.submit(id, submission, accepted);
     }
 
-    fn submit(&self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
+    fn submit(&mut self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
         if accepted.how == How::Try {
-            return self.read(id, move |rows| {
+            return self.read(id, accepted.signature, move |rows| {
                 match dry::refusal(rows, *submission, now())? {
                     None | Some(Refusal::Repeated(_)) => Ok(tried(accepted.id)),
                     Some(refusal) => {
@@ -261,7 +286,7 @@ impl Keeper {
         let record = match answer {
             colossal_node::Answer::Done(record) => record,
             colossal_node::Answer::Refused(refusal) => {
-                return self.read(id, move |rows| {
+                return self.read(id, signature, move |rows| {
                     Err(visitor::refuse(rows, caller, refusal, &about))
                 });
             }
@@ -277,10 +302,12 @@ impl Keeper {
         match (then, how) {
             (Then::Accepted, _) => self.answer(id, Answer::Found(done)),
             (Then::Message(..), How::Make | How::Try) => self.answer(id, Answer::Open(done)),
-            (Then::Message(boundary, agent), How::Follow(follow)) => self.read(id, move |rows| {
-                follow_message(rows, signature, (name, follow), (boundary, &agent))
-            }),
-            (Then::Person(boundary, key), _) => self.read(id, move |rows| {
+            (Then::Message(boundary, agent), How::Follow(follow)) => {
+                self.read(id, signature, move |rows| {
+                    follow_message(rows, signature, (name, follow), (boundary, &agent))
+                });
+            }
+            (Then::Person(boundary, key), _) => self.read(id, signature, move |rows| {
                 let person = Caller {
                     home: boundary,
                     number: record,
@@ -307,20 +334,14 @@ impl Keeper {
         }
     }
 
-    fn look(&self, followers: Vec<(AskId, Follower)>) {
-        if followers.is_empty() {
-            return;
+    fn look(&mut self, followers: Vec<(AskId, Follower)>) {
+        for (id, follower) in followers {
+            let signature = follower.signature;
+            let look = move |rows: Option<&dyn Rows>| {
+                Found::Look(id, rows.map(|rows| looks::look(rows, &follower, now())))
+            };
+            self.readers.add(signature, Box::new(look));
         }
-        let post = self.post.clone();
-        self.handle.read(move |rows| {
-            // Else they are looked at the next time.
-            if let Some(rows) = rows {
-                let now = now();
-                let looks = followers.into_iter();
-                let looks = looks.map(|(id, follower)| (id, looks::look(rows, &follower, now)));
-                post.send(News::Looked(looks.collect()));
-            }
-        });
     }
 
     fn looked(&mut self, id: AskId, look: Look) {
@@ -329,8 +350,8 @@ impl Keeper {
         }
         match look {
             Look::Same => {}
-            Look::Agent(json) => {
-                self.followers.saw(id, json.clone());
+            Look::Agent(json, digest) => {
+                self.followers.saw(id, digest);
                 self.tell(id, Live::Agent(json));
             }
             Look::Last(answer) => self.answer(id, answer),
@@ -338,7 +359,6 @@ impl Keeper {
     }
 
     fn hear_piece(&mut self, piece: Piece) {
-        let call = piece.piece.attempt.call;
         match self.followers.hear(piece) {
             Hearing::Nothing => {}
             Hearing::Tell(told) => {
@@ -346,12 +366,19 @@ impl Keeper {
                     self.tell(id, live);
                 }
             }
-            Hearing::Ask(followers) => {
-                let post = self.post.clone();
-                self.handle.read(move |rows| {
-                    let find = |rows| looks::audience(rows, call, &followers, now()).ok();
-                    post.send(News::Audience(call, rows.and_then(find)));
-                });
+            Hearing::Ask(search, parts) => {
+                for followers in parts {
+                    let Some((_, first)) = followers.first() else {
+                        continue;
+                    };
+                    let signature = first.signature;
+                    let find = move |rows: Option<&dyn Rows>| {
+                        let find =
+                            |rows| looks::audience(rows, search.call, &followers, now()).ok();
+                        Found::Audience(search, rows.and_then(find))
+                    };
+                    self.readers.add(signature, Box::new(find));
+                }
             }
         }
     }
@@ -370,7 +397,7 @@ fn question_of(
         visitor.check(Right::Read)?;
         let inside = visitor.find_inside(rows, Right::Read, path)?;
         let agent = visitor::find_agent(rows, &inside, name)?;
-        Some(Subject::Agent(agent, Json(Vec::new())))
+        Some(Subject::Agent(agent, Digest([0; 32])))
     } else {
         None
     };
@@ -378,7 +405,7 @@ fn question_of(
     Ok(match (subject, answer) {
         (Some(subject), Reaction::Answer(Answer::Found(json))) => {
             let subject = match subject {
-                Subject::Agent(agent, _) => Subject::Agent(agent, json.clone()),
+                Subject::Agent(agent, _) => Subject::Agent(agent, Digest::of(&json.0)),
                 other => other,
             };
             Reaction::Follow(json, Follower { signature, subject })

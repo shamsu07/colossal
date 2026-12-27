@@ -7,9 +7,10 @@ use colossal_door::view::{AgentState, CallStage, Detail, On, Refused, Wait, Why}
 use colossal_door::{Path, view};
 
 use super::agents;
+use super::pages::BYTES;
 use super::visitor::{Result, read};
 
-/// The last steps of the open turn that are looked through.
+/// The most steps of the open turn that are looked through, from the last one back.
 const STEPS: u32 = 20;
 
 pub(crate) fn why(rows: &dyn Rows, agent: AgentRef, place: &Path, now: Time) -> Result<Why> {
@@ -85,13 +86,21 @@ fn refused(rows: &dyn Rows, agent: AgentRef, head: &Agent) -> Result<Vec<Refused
         return Ok(Vec::new());
     };
     let mut refused = Vec::new();
-    for step in open.step.0.saturating_sub(STEPS)..=open.step.0 {
+    let mut bytes = 0;
+    for step in (open.step.0.saturating_sub(STEPS)..=open.step.0).rev() {
+        if bytes > BYTES {
+            break;
+        }
         let key = Key::Agent(agent, Part::Step(head.turn, StepNumber(step)));
-        let Some(Row::Step(step)) = rows.get(&key)? else {
+        let Some(row) = rows.get(&key)? else {
             continue;
         };
-        refused.extend(step.events.iter().filter_map(refusal));
+        bytes += row.bytes();
+        if let Row::Step(step) = row {
+            refused.extend(step.events.iter().rev().filter_map(refusal));
+        }
     }
+    refused.reverse();
     Ok(refused)
 }
 

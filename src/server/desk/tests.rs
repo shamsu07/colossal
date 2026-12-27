@@ -1,7 +1,15 @@
+use std::collections::BTreeSet;
 use std::iter;
+use std::ops::Range;
 
-use colossal_core::{AgentId, AgentRef, Attempt, EffectId, RecordNumber, StepNumber, TurnNumber};
+use colossal_core::testing::scripts::{HOME, ROOM, done};
+use colossal_core::{
+    AgentId, AgentRef, Attempt, CallName, Command, Effect, EffectId, Key, Limits, RecordNumber,
+    Row, Rows, StepNumber, TurnNumber, Within,
+};
+use colossal_door::{Code, Page, Path, Question};
 
+use super::testing::{NOW, World, asks};
 use super::*;
 
 const MB: usize = 1 << 20;
@@ -66,4 +74,125 @@ fn pieces_that_the_desk_has_not_told_take_no_more_than_their_room() {
         desk.piece(piece(0));
     }
     assert!(waiting().len() < PIECES / 32);
+}
+
+/// Rows on a disk that takes a millisecond for each.
+struct Slow<'a>(&'a dyn Rows);
+
+impl Rows for Slow<'_> {
+    fn get(&self, key: &Key) -> io::Result<Option<Row>> {
+        thread::sleep(Duration::from_millis(1));
+        self.0.get(key)
+    }
+
+    fn scan(&self, keys: Range<&Key>) -> Box<dyn Iterator<Item = io::Result<(Key, Row)>> + '_> {
+        let rows = self.0.scan(keys);
+        Box::new(rows.inspect(|_| thread::sleep(Duration::from_millis(1))))
+    }
+
+    fn put(&mut self, _: Key, _: Row) -> io::Result<()> {
+        unreachable!("the desk only reads")
+    }
+
+    fn delete(&mut self, _: &Key) -> io::Result<()> {
+        unreachable!("the desk only reads")
+    }
+}
+
+fn ask(world: &World, rows: &dyn Rows, place: &str, question: Question) -> serde_json::Value {
+    let place: Path = place.parse().unwrap();
+    let answer = questions::answer(rows, &world.visitor(), &place, question);
+    let Ok(Reaction::Answer(Answer::Found(json))) = answer else {
+        panic!("there is an answer");
+    };
+    serde_json::from_slice(&json.0).unwrap()
+}
+
+/// The names of the agents on each page, until there is no next one.
+fn pages(world: &World, name: &str, question: fn(Page) -> Question) -> Vec<Vec<String>> {
+    let mut after = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = Page { after, limit: 100 };
+        let page = ask(world, &Slow(world.rows()), "home", question(page));
+        let names = page["items"].as_array().unwrap().iter();
+        let names = names.map(|item| item[name].as_str().unwrap().to_owned());
+        pages.push(names.collect());
+        let Some(next) = page["next"].as_str() else {
+            return pages;
+        };
+        after = Some(next.to_owned());
+    }
+}
+
+#[test]
+fn a_slow_disk_makes_pages_shorter_and_loses_nothing() {
+    const AGENTS: usize = 40;
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    for number in 0..AGENTS {
+        let agent = world.agent(number as u64, HOME);
+        world.step(agent, asks(1, 10));
+    }
+    for (name, question) in [
+        ("name", Question::Agents as fn(Page) -> Question),
+        ("agent", Question::Stuck),
+    ] {
+        let pages = pages(&world, name, question);
+        assert!(pages.len() > 1, "a page takes as long as all agents");
+        assert!(pages.len() <= AGENTS / 8 + 1, "a page is worth nothing");
+        let all: Vec<_> = pages.concat();
+        assert_eq!(all.len(), AGENTS);
+        assert_eq!(BTreeSet::from_iter(&all).len(), AGENTS);
+    }
+}
+
+#[test]
+fn an_agent_that_asks_much_is_shown_in_part() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let agent = world.agent(1, HOME);
+    world.step(agent, asks(70, MB / 10));
+    let shown = ask(&world, world.rows(), "home", Question::Agent("1".into()));
+    assert_eq!(shown["waits"].as_array().unwrap().len(), 11);
+}
+
+#[test]
+fn nobody_changes_from_outside_what_an_agent_made() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let agent = world.agent(1, ROOM);
+    world.step(
+        agent,
+        done(vec![Effect::MakeBoundary {
+            name: "yard".into(),
+            within: Within::Itself,
+            limits: Limits::NONE,
+        }]),
+    );
+    let made = Key::Agent(agent, colossal_core::Part::Boundary("yard".into()));
+    let Some(Row::Made(yard)) = world.rows().get(&made).unwrap() else {
+        panic!("the boundary is there");
+    };
+    let command = Command::MakeBoundary {
+        parent: yard,
+        name: "inside".into(),
+        limits: Limits::NONE,
+    };
+    let submission = Submission {
+        request: world.request(),
+        command,
+    };
+    let refusal = dry::refusal(world.rows(), submission, NOW)
+        .unwrap()
+        .unwrap();
+    let about = About {
+        place: Path::default(),
+        name: "inside".into(),
+    };
+    let stop = visitor::refuse(world.rows(), Caller::FIRST, refusal, &about);
+    let visitor::Stop::Problem(problem) = stop else {
+        panic!("the rows can be read");
+    };
+    assert_eq!(problem.code, Code::MadeByAgent);
 }

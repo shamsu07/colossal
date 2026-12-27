@@ -211,6 +211,8 @@ impl Server {
             if let Some(links) = &mut self.links {
                 links.flush();
             }
+            // Everything else is on its way by now.
+            self.askers.read(self.node.rows());
         }
     }
 
@@ -239,6 +241,9 @@ impl Server {
 
     /// How long the loop may wait if nothing happens.
     fn time_left(&self) -> Duration {
+        if self.askers.has_readers() {
+            return Duration::ZERO;
+        }
         let until = |at: Instant| at.saturating_duration_since(Instant::now());
         let batch = self.is_batch_late.then(|| until(self.next_batch));
         let wake = self.node.next_wake();
@@ -331,7 +336,7 @@ impl Server {
                     links.tell(to, &message);
                 }
             }
-            Action::Answer(asker, answer) => self.askers.answer(&self.node, asker, answer),
+            Action::Answer(asker, answer) => self.askers.answer(asker, answer),
             Action::Do(chore) => self.others.give(Chore::Node(chore)),
             Action::Forget(job) => self.shift.forget(job),
             Action::Claim(attempt) => self.calls.claim(&mut self.node, attempt)?,
