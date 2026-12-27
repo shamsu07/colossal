@@ -1,8 +1,9 @@
 //! People who are slow, too many, or gone. The other end of the pipe to the node is in the tests' hands.
 //!
-//! So is the clock. It stands still, or else it would jump ahead while something is still on its way
-//! through the system. Once a test lets it run, it jumps to the next thing that waits for a time.
+//! So is the clock. It moves only when a test says so, since whatever is on its way through the system
+//! takes longer on a busy computer. So tests wait for that itself, and never for a time.
 
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -11,8 +12,8 @@ use rustls::ServerConfig;
 use rustls::server::ResolvesServerCertUsingSni;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixStream};
-use tokio::task::{JoinHandle, spawn_blocking, spawn_local};
-use tokio::time::{Instant, advance, sleep, timeout};
+use tokio::task::{spawn_blocking, spawn_local};
+use tokio::time::{Instant, advance, timeout};
 
 use colossal_core::Caller;
 
@@ -30,14 +31,11 @@ struct Door {
     address: std::net::SocketAddr,
     node: UnixStream,
     key: String,
-    clock: Option<Clock>,
+    /// Until this is dropped, a thread is at work, and so the clock doesn't jump.
+    _clock: mpsc::Sender<()>,
 }
 
-/// While a thread is at work, the clock doesn't jump.
-struct Clock {
-    stop: mpsc::Sender<()>,
-    thread: JoinHandle<()>,
-}
+const SECOND: Duration = Duration::from_secs(1);
 
 /// Runs a test on a door that has room for so many connections.
 fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door) -> F) {
@@ -55,13 +53,13 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
         spawn_local(node::speak(unsent, to_node));
         spawn_local(node::listen(node.clone(), from_node));
         spawn_local(connection::Connections::new(connections).accept(listener, None, node));
-        let (stop, is_stopped) = mpsc::channel();
+        let (clock, is_over) = mpsc::channel();
         let was_stuck = Arc::new(AtomicBool::new(false));
         let is_stuck = was_stuck.clone();
-        let thread = spawn_blocking(move || {
+        spawn_blocking(move || {
             // If a test waits for what never comes, the clock ends that, and the test has failed.
-            let stopped = is_stopped.recv_timeout(Duration::from_secs(20));
-            is_stuck.store(stopped == Err(mpsc::RecvTimeoutError::Timeout), Relaxed);
+            let over = is_over.recv_timeout(Duration::from_secs(20));
+            is_stuck.store(over == Err(mpsc::RecvTimeoutError::Timeout), Relaxed);
         });
         let secret = Secret::draw().unwrap();
         let key = format!("{}{}", Key::start(Caller::FIRST), secret.reveal());
@@ -69,7 +67,7 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
             address,
             node: ours,
             key,
-            clock: Some(Clock { stop, thread }),
+            _clock: clock,
         };
         let day = Duration::from_hours(24);
         timeout(day, test(door)).await.expect("it ends");
@@ -78,10 +76,21 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
 }
 
 impl Door {
-    async fn let_time_run(&mut self) {
-        let Clock { stop, thread } = self.clock.take().unwrap();
-        drop(stop);
-        thread.await.unwrap();
+    /// Waits until the door has met everyone who came before, and has done for them what it can now.
+    async fn has_met_all(&self) {
+        let mut last = self.send("GET /nowhere", "Connection: close\r\n\r\n").await;
+        rest(&mut last).await;
+    }
+
+    /// The door has to say no more for so long, and then something or the end. Returns all of that.
+    async fn ends_after(&self, time: Duration, stream: &mut TcpStream) -> String {
+        self.has_met_all().await;
+        advance(time - SECOND).await;
+        self.has_met_all().await;
+        let early = stream.try_read(&mut [0]);
+        assert!(early.is_err_and(|error| error.kind() == ErrorKind::WouldBlock));
+        advance(SECOND * 2).await;
+        rest(stream).await
     }
 
     async fn connect(&self) -> TcpStream {
@@ -140,23 +149,13 @@ fn found(json: &[u8]) -> Answer {
     Answer::Found(Json(json.to_vec()))
 }
 
-/// Whether something ended after this time, and not much later.
-#[track_caller]
-fn assert_took(begin: Instant, time: Duration) {
-    let took = begin.elapsed();
-    assert!(took >= time && took < time * 2, "{took:?}");
-}
-
 #[test]
 fn a_connection_that_asks_for_nothing_ends() {
     for start in ["", "GET /v1/me HTTP/1.1\r\nHost: x\r\nX-Slow: "] {
-        with_door(10, async |mut door| {
-            let begin = Instant::now();
+        with_door(10, async |door| {
             let mut stream = door.connect().await;
             stream.write_all(start.as_bytes()).await.unwrap();
-            door.let_time_run().await;
-            rest(&mut stream).await;
-            assert_took(begin, limits::HEAD);
+            door.ends_after(limits::HEAD, &mut stream).await;
         });
     }
 }
@@ -169,20 +168,13 @@ fn a_handshake_has_its_time() {
             .with_no_client_auth()
             .with_cert_resolver(certificates);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        door.address = listener.local_addr().unwrap();
         let (node, _unsent) = node::Node::new(room::Room::new(0));
         let connections = connection::Connections::new(2);
         spawn_local(connections.accept(listener, Some(Arc::new(tls)), node));
-        let mut slow = TcpStream::connect(address).await.unwrap();
+        let mut slow = door.connect().await;
         slow.write_all(b"\x16\x03\x01").await.unwrap();
-        // The door has met both once it has ended the one that speaks no TLS.
-        let mut wrong = TcpStream::connect(address).await.unwrap();
-        wrong.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
-        rest(&mut wrong).await;
-        let begin = Instant::now();
-        door.let_time_run().await;
-        assert_eq!(rest(&mut slow).await, "");
-        assert_took(begin, limits::HANDSHAKE);
+        assert_eq!(door.ends_after(limits::HANDSHAKE, &mut slow).await, "");
     });
 }
 
@@ -193,19 +185,18 @@ fn a_connection_ends_when_it_was_idle_after_an_answer() {
         let number = door.asked().await;
         advance(limits::HEAD * 3).await;
         door.say(Order::Answer(number, found(b"{}"))).await;
-        let answer = read(&mut stream, 12).await;
+        let mut answer = read(&mut stream, 12).await;
         assert_eq!(answer, "HTTP/1.1 200", "a request that waits isn't idle");
-        let begin = Instant::now();
-        door.let_time_run().await;
-        assert!(rest(&mut stream).await.ends_with("{}"));
-        assert_took(begin, limits::HEAD);
+        while !answer.ends_with("{}") {
+            answer += &read(&mut stream, 1).await;
+        }
+        assert_eq!(door.ends_after(limits::HEAD, &mut stream).await, "");
     });
 }
 
 #[test]
 fn a_body_has_its_time() {
     with_door(10, async |mut door| {
-        let begin = Instant::now();
         let line = "POST /v1/agents/anna/messages";
         let mut stream = door.send(line, "Content-Length: 100000\r\n\r\n").await;
         // After so much the door asks whether the key is good.
@@ -213,26 +204,12 @@ fn a_body_has_its_time() {
         stream.write_all(&start).await.unwrap();
         let number = door.asked().await;
         door.say(Order::Answer(number, found(b"{}"))).await;
-        door.let_time_run().await;
-        // A byte now and then doesn't help. They end before twice the time is over, since the clock
-        // jumps to the next one even if the answer is on its way.
-        let (mut reading, mut writing) = stream.split();
-        let drip = async {
-            for _ in 0..11 {
-                sleep(limits::BODY / 6).await;
-                let _ = writing.write_all(b" ").await;
-            }
-            std::future::pending::<()>().await;
-        };
-        let mut answer = vec![0; 4_096];
-        let length = tokio::select! {
-            length = reading.read(&mut answer) => length.unwrap(),
-            () = drip => unreachable!("it has no end"),
-        };
-        let answer = String::from_utf8_lossy(&answer[..length]);
+        // A byte now and then doesn't help.
+        advance(limits::BODY / 2).await;
+        stream.write_all(b" ").await.unwrap();
+        let answer = door.ends_after(limits::BODY / 2, &mut stream).await;
         assert!(answer.starts_with("HTTP/1.1 408 "), "{answer}");
         assert!(answer.contains("\"too_slow\""), "{answer}");
-        assert_took(begin, limits::BODY);
     });
 }
 
@@ -252,8 +229,11 @@ async fn slow_taker(door: &mut Door) -> TcpStream {
 fn an_answer_that_nobody_takes_is_given_up() {
     with_door(10, async |mut door| {
         let mut stream = slow_taker(&mut door).await;
-        door.let_time_run().await;
-        sleep(limits::WRITE * 2).await;
+        // The system takes some more of it now and then, until its room is used up.
+        for _ in 0..10 {
+            door.has_met_all().await;
+            advance(limits::WRITE).await;
+        }
         assert!(rest(&mut stream).await.len() < LONG);
     });
     with_door(10, async |mut door| {
