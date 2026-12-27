@@ -5,14 +5,13 @@
 
 use std::io;
 
+use crate::boundary::Prefix;
 use crate::ids::{
     AgentId, AgentRef, Attempt, BoundaryId, CallName, Caller, CodeVersion, EffectId, Name, Place,
     RecordNumber, RequestId, Time, TurnNumber,
 };
 use crate::key::Key;
 use crate::rows::{Rows, walk};
-use crate::state;
-use crate::tree;
 
 /// In the order in which [`tasks`] returns them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,49 +64,36 @@ pub enum Due {
 
 /// Everything there is to do, those with a time last and in their order.
 pub fn tasks(rows: &dyn Rows) -> impl Iterator<Item = io::Result<Task>> {
-    tasks_from(rows, FIRST)
+    tasks_between(rows, FIRST, LAST)
 }
 
-/// The steps and the `once` calls that wait inside a boundary. Ids that begin alike are side by side, so
-/// only those of its client or customer are looked through.
-pub fn waiting_inside(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Vec<Task>> {
-    let (first, last) = tree::boundary(rows, boundary)?.prefix.ids();
+/// The steps and the `once` calls that wait in the agents of a client or customer, from this one on. The
+/// ids of these agents begin alike, so nothing of others is looked at.
+pub fn waiting_of(
+    rows: &dyn Rows,
+    of: Prefix,
+    from: Option<Task>,
+) -> impl Iterator<Item = io::Result<Task>> {
+    let (first, last) = of.ids();
     // No agent has the last birth.
     let ends = [(first, 0), (last, u64::MAX)].map(|(id, birth)| AgentRef {
         id,
         birth: RecordNumber(birth),
     });
-    let [first, last] = ends.map(|agent| Key::Task(Task::Step(agent)));
-    let steps = walk(rows, &first..&last, |key| {
-        if let Key::Task(Task::Step(agent)) = key {
-            Some((agent, Task::Step(agent)))
-        } else {
-            None
-        }
-    });
-    let [first, last] = ends.map(|agent| {
-        let call = CallName {
+    let first_claim = |agent| Attempt {
+        call: CallName {
             agent,
             effect: EffectId::FIRST,
-        };
-        Key::Task(Task::Claim(Attempt { call, number: 0 }))
-    });
-    let claims = walk(rows, &first..&last, |key| {
-        if let Key::Task(Task::Claim(attempt)) = key {
-            Some((attempt.call.agent, Task::Claim(attempt)))
-        } else {
-            None
-        }
-    });
-    let mut waiting = Vec::new();
-    for row in steps.chain(claims) {
-        let ((agent, task), ()) = row?;
-        let around = state::boundaries(rows, state::agent(rows, agent)?.boundary)?;
-        if around.iter().any(|(id, _)| *id == boundary) {
-            waiting.push(task);
-        }
-    }
-    Ok(waiting)
+        },
+        number: 0,
+    };
+    let steps = ends.map(Task::Step);
+    let claims = ends.map(|agent| Task::Claim(first_claim(agent)));
+    let from = from.unwrap_or(FIRST);
+    [steps, claims].into_iter().flat_map(move |[first, last]| {
+        let first = first.max(from.clone()).min(last.clone());
+        tasks_between(rows, first, last)
+    })
 }
 
 /// When the next [`Tick`](crate::Record::Tick) has something to do.
@@ -118,15 +104,19 @@ pub fn next_wake(rows: &dyn Rows) -> io::Result<Option<Time>> {
 
 /// What happens at a time, in this order.
 pub(crate) fn dues(rows: &dyn Rows) -> impl Iterator<Item = io::Result<(Time, Due)>> {
-    tasks_from(rows, FIRST_WAKE).map_while(|task| match task {
+    tasks_between(rows, FIRST_WAKE, LAST).map_while(|task| match task {
         Ok(Task::Wake(time, due)) => Some(Ok((time, due))),
         Ok(_) => None,
         Err(error) => Some(Err(error)),
     })
 }
 
-fn tasks_from(rows: &dyn Rows, first: Task) -> impl Iterator<Item = io::Result<Task>> {
-    walk(rows, &Key::Task(first)..&Key::Task(LAST), |key| {
+fn tasks_between(
+    rows: &dyn Rows,
+    first: Task,
+    last: Task,
+) -> impl Iterator<Item = io::Result<Task>> {
+    walk(rows, &Key::Task(first)..&Key::Task(last), |key| {
         if let Key::Task(task) = key {
             Some(task)
         } else {

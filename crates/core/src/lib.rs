@@ -112,8 +112,8 @@ pub use record::{
 pub use rows::{Row, Rows, merge};
 pub use run::{Input, Next, Run, Start, next_input, next_run};
 pub use state::{Listing, items, list_length, value};
-pub use task::{Due, Task, next_wake, tasks, waiting_inside};
+pub use task::{Due, Task, next_wake, tasks, waiting_of};
 pub use tool::{Less, NoCall, Price, Term, Tool, ToolKey};
 pub use toolbox::{Found, Handed, Line, OwnTool, find_tool, named_tool, offered_tool, sealed_key};
-pub use tree::{around, is_running};
+pub use tree::{around, is_inside, is_running};
 pub use walls::{Door, Lock, Wall, wall_between};

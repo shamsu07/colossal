@@ -21,6 +21,10 @@ use crate::rows;
 /// How many ticks pass before a job that no worker could take comes again.
 const PAUSE: u64 = 10;
 
+/// How many agents that have nothing to do any more are passed over at once. When a boundary is
+/// paused, any number of them may be ready.
+const PASSED_OVER: usize = 100;
+
 /// Where the next step of an agent is.
 #[derive(Debug)]
 pub(super) enum Stepping {
@@ -67,7 +71,11 @@ impl Work {
         now: Time,
         mut seed: impl FnMut() -> Seed,
     ) -> io::Result<Option<Job>> {
-        while let Some(agent) = self.ready.pop() {
+        self.gave_up = false;
+        for _ in 0..PASSED_OVER {
+            let Some(agent) = self.ready.pop() else {
+                return Ok(None);
+            };
             let run = match next_run(rows, agent, now, seed()) {
                 Ok(Next::Step(run)) => run,
                 Ok(Next::Outdated(turn, step)) => {
@@ -112,6 +120,7 @@ impl Work {
             self.steps.insert(agent, Stepping::Running(running));
             return Ok(Some(Job { id, run }));
         }
+        self.gave_up = true;
         Ok(None)
     }
 

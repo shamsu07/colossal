@@ -61,6 +61,8 @@ pub struct Node {
     id: NodeId,
     members: BTreeSet<NodeId>,
     now: Time,
+    /// Whether the time was told since the leader last did a part of what takes long.
+    is_new_round: bool,
     ticks: u64,
     random: ChaCha20Rng,
     health: Health,
@@ -129,6 +131,7 @@ impl Node {
             id,
             members,
             now: Time(0),
+            is_new_round: true,
             ticks: 0,
             health: Health::Runs,
             log,
@@ -144,12 +147,15 @@ impl Node {
         })
     }
 
-    /// The time now. It may jump, but what a deadline or a pause means depends on it.
+    /// The time now. It may jump, but what a deadline or a pause means depends on it. Say it before
+    /// each round of [`take_actions`](Self::take_actions): in each, a leader does only a part of what
+    /// would keep everyone waiting.
     pub fn set_time(&mut self, now: Time) {
         self.now = now;
+        self.is_new_round = true;
     }
 
-    /// When to call [`take_actions`](Self::take_actions) even if nothing happens until then.
+    /// When to begin the next round even if nothing happens until then.
     pub fn next_wake(&self) -> Option<Time> {
         self.lead.as_ref()?.work.as_ref()?.next_wake()
     }

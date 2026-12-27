@@ -14,7 +14,7 @@ use std::{io, mem};
 
 use colossal_core::{
     AgentChange, AgentRef, Applied, Attempt, Command, GatewayId, Record, Rows, Task, Time,
-    next_wake, tasks, waiting_inside,
+    next_wake, tasks,
 };
 
 use crate::action::Action;
@@ -22,12 +22,14 @@ use crate::action::Action;
 mod calls;
 #[cfg(any(test, feature = "faults"))]
 mod invariants;
+mod look;
 mod queue;
 mod steps;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use calls::NEVER_LEFT;
+use look::Look;
 use queue::Queue;
 use steps::Stepping;
 
@@ -40,6 +42,10 @@ pub(crate) struct Work {
     /// Those that are [`Stepping::Paused`], and the tick that ends it.
     paused: VecDeque<(u64, AgentRef)>,
     jobs: u64,
+    /// Whether [`take_job`](Self::take_job) gave up before it had looked at all of them.
+    gave_up: bool,
+    /// Whose boundaries went on, in the order in which they get their next part.
+    looks: VecDeque<Look>,
     /// The attempts that may repeat and are out.
     out: BTreeSet<Attempt>,
     /// The `once` attempts that a gateway may have sent, whoever led then.
@@ -126,6 +132,8 @@ impl Work {
             ready: Queue::default(),
             paused: VecDeque::new(),
             jobs: 0,
+            gave_up: false,
+            looks: VecDeque::new(),
             out: BTreeSet::new(),
             claimed: BTreeMap::new(),
             wake: Wake::Never,
@@ -161,11 +169,10 @@ impl Work {
             News::Tick => self.wake = Wake::first(rows)?,
             News::Other => {}
         }
-        let again = match applied.resumed {
-            Some(boundary) => waiting_inside(rows, boundary)?,
-            None => Vec::new(),
-        };
-        for task in applied.tasks.iter().chain(&again) {
+        if let Some(boundary) = applied.resumed {
+            self.look_inside(rows, boundary)?;
+        }
+        for task in &applied.tasks {
             match *task {
                 Task::Step(agent) => self.step(agent),
                 Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
@@ -190,8 +197,12 @@ impl Work {
         Ok(())
     }
 
-    /// When [`look_at_time`](Self::look_at_time) has something to do next.
+    /// When there is something to do next: at once, if this is behind with it, or for
+    /// [`look_at_time`](Self::look_at_time).
     pub(crate) fn next_wake(&self) -> Option<Time> {
+        if self.gave_up || !self.looks.is_empty() {
+            return Some(Time(0));
+        }
         match self.wake {
             Wake::At(time) => Some(time),
             Wake::Never | Wake::Ticking => None,

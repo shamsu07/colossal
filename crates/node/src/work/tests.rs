@@ -12,6 +12,8 @@ use colossal_core::{
 };
 
 use super::*;
+
+mod looks;
 use crate::action::{Errand, Job, JobId, Ran};
 use crate::ids::NodeId;
 
@@ -62,6 +64,11 @@ impl Desk {
     }
 
     fn ask(&mut self, command: Command) {
+        let record = self.asked(command);
+        self.apply(record);
+    }
+
+    fn asked(&self, command: Command) -> Record {
         let request = Request {
             caller: Caller::FIRST,
             id: RequestId {
@@ -70,10 +77,15 @@ impl Desk {
             },
             digest: Digest([0; 32]),
         };
-        self.apply(Record::Outside { request, command });
+        Record::Outside { request, command }
     }
 
     fn apply(&mut self, record: Record) {
+        self.apply_unchecked(record);
+        self.check();
+    }
+
+    fn apply_unchecked(&mut self, record: Record) {
         self.records += 1;
         let news = News::from(&record);
         let entry = Entry {
@@ -83,7 +95,6 @@ impl Desk {
         };
         let applied = apply(&mut self.rows, entry).unwrap_or_default();
         self.work.applied(&self.rows, news, &applied).unwrap();
-        self.check();
     }
 
     fn check(&self) {
@@ -403,41 +414,6 @@ fn a_call_that_is_over_is_not_claimed() {
     desk.work.choose_again(&desk.rows, attempt).unwrap();
     assert_eq!(desk.work.take_records(), []);
     assert_eq!(desk.work.take_actions().len(), 0);
-}
-
-#[test]
-fn a_boundary_that_goes_on_has_its_steps_and_calls_again() {
-    let mut desk = Desk::new(booker).with_agent("a");
-    desk.make(2, "b");
-    desk.run_step();
-    let [Action::Claim(attempt)] = desk.work.take_actions()[..] else {
-        panic!("no call to claim");
-    };
-    let change = |change| Command::Boundary { id: HOME, change };
-    desk.ask(change(BoundaryChange::Pause));
-    assert!(desk.take_job().is_none());
-    desk.ask(change(BoundaryChange::Resume));
-    assert!(desk.take_job().is_some(), "of the second agent");
-    assert!(matches!(desk.work.take_actions()[..], [Action::Claim(again)] if again == attempt));
-}
-
-/// Others may have thousands of calls that wait for a gateway or stand still, and anyone who has a
-/// boundary may pause it and let it go on as often as they like.
-#[test]
-fn a_boundary_that_goes_on_leaves_the_calls_of_others_alone() {
-    let mut desk = Desk::new(booker).with_agent("a");
-    desk.run_step();
-    assert!(matches!(desk.work.take_actions()[..], [Action::Claim(_)]));
-    let small = BoundaryId::made_by(RecordNumber(desk.records + 1), 0);
-    desk.ask(Command::MakeBoundary {
-        parent: TOP,
-        name: "small".into(),
-        limits: Limits::NONE,
-    });
-    let change = |change| Command::Boundary { id: small, change };
-    desk.ask(change(BoundaryChange::Pause));
-    desk.ask(change(BoundaryChange::Resume));
-    assert!(desk.work.take_actions().is_empty());
 }
 
 #[test]

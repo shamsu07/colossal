@@ -107,6 +107,9 @@ impl Node {
         };
         if let Some(work) = &mut lead.work {
             work.look_at_time(self.state.rows(), self.now)?;
+            if mem::take(&mut self.is_new_round) {
+                work.look_on(self.state.rows())?;
+            }
             self.actions.extend(work.take_actions());
             for record in work.take_records() {
                 lead.propose(encode(self.state.rows(), &record, self.now)?, None);

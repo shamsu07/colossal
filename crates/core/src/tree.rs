@@ -3,6 +3,7 @@
 //! An agent is a boundary too. What it makes is inside it, and so a helper is either directly inside
 //! its maker or in a boundary that its maker made there.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -102,6 +103,16 @@ pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Arc<Bounda
 pub fn is_running(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<bool> {
     let levels = state::boundaries(rows, boundary)?;
     Ok(levels.iter().all(|(_, it)| it.life == Life::Running))
+}
+
+/// Whether an agent is inside one of these boundaries.
+pub fn is_inside(
+    rows: &dyn Rows,
+    agent: AgentRef,
+    boundaries: &BTreeSet<BoundaryId>,
+) -> io::Result<bool> {
+    let around = state::boundaries(rows, state::agent(rows, agent)?.boundary)?;
+    Ok(around.iter().any(|(id, _)| boundaries.contains(id)))
 }
 
 /// The agents and boundaries of which `boundary` is the nearest one around, from `first` on. Agents

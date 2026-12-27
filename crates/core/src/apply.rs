@@ -39,8 +39,8 @@ pub struct Applied {
     pub tasks: Vec<Task>,
     /// The requests that it settled, whose callers may be waiting for the [`reply`](crate::reply()).
     pub settled: Vec<(Caller, RequestId)>,
-    /// The boundary that goes on. What stood still with it may go on too, so the leader has to look again
-    /// at what is [`waiting_inside`](crate::waiting_inside).
+    /// The boundary that goes on. What stood still with it may go on too, so the leader has to look for
+    /// it among all that is [`waiting_of`](crate::waiting_of) the same client or customer.
     pub resumed: Option<BoundaryId>,
 }
 

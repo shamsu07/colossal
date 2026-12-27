@@ -2,7 +2,9 @@
 
 use std::io;
 
-use colossal_core::{CallState, Key, Part, Row, Rows, Task, is_running, next_wake, tasks};
+use colossal_core::{
+    CallState, Key, Part, Row, Rows, Task, is_inside, is_running, next_wake, tasks,
+};
 
 use super::steps::Stepping;
 use super::{Wake, Work};
@@ -19,8 +21,13 @@ impl Work {
                         panic!("1: a step of {agent}, which is gone");
                     };
                     let is_stopped = !is_running(rows, head.boundary)?;
+                    let mut looks = self
+                        .looks
+                        .iter()
+                        .map(|look| is_inside(rows, agent, &look.inside()));
+                    let is_looked_for = looks.any(|it| it.is_ok_and(|it| it));
                     assert!(
-                        is_known || is_stopped,
+                        is_known || is_stopped || is_looked_for,
                         "1: nobody knows that {agent} has a step to do"
                     );
                 }

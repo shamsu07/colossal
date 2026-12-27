@@ -496,6 +496,11 @@ each. The ranges are three runs on 15 cores, where the load average was 6 to 9.
 
 - **From a committed message to its job, a leader takes about 10 µs.** Taking the record in means applying
   it, answering whoever sent it, noting what it sets off and passing on Raft's messages.
+- **A boundary that goes on keeps nobody waiting.** The leader then looks for what stood still in it, among all that
+  waits in the agents of the same customer. With 100,000 of those, that took 49 to 82 ms in one go, however small the
+  boundary. Now it looks at 200 in each round of its loop, which takes 0.11 to 0.17 ms. (Three runs each on 27 December,
+  load average 8 to 10.)
+
 - **Turns between customers cost next to nothing.** With 100,000 agents that wait for a job, choosing the next
   one and putting it back in line takes 0.08 µs if they are of one customer, and 0.33–0.37 µs if they are of 10,000. The
   test above takes 0.8% more instructions than with one line for all. (27 December, load average 6 to 13.)

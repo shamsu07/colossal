@@ -4,13 +4,20 @@ use std::io;
 use std::sync::Arc;
 
 use colossal_core::{
-    Agent, AgentRef, Attempt, Call, CallName, CallState, GatewayId, Key, Part, Row, Rows, Wait,
+    Agent, AgentRef, Attempt, Boundary, BoundaryId, Call, CallName, CallState, GatewayId, Key,
+    Part, Row, Rows, Section, Wait,
 };
 
 use crate::action::Errand;
 
 pub(crate) fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
     read(rows, agent, Part::Head)
+}
+
+/// One that is there.
+pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Arc<Boundary>> {
+    let row = rows.get(&Key::Boundary(id, Section::Head))?;
+    row.ok_or_else(missing)?.try_into()
 }
 
 fn call(rows: &dyn Rows, name: CallName) -> io::Result<Option<Call>> {
@@ -66,6 +73,6 @@ where
 fn missing() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "a task for a call that isn't there",
+        "a row that others speak of isn't there",
     )
 }
