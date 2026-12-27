@@ -155,6 +155,34 @@ fn another_limit_counts_for_the_steps_after_it() {
     assert!(world.runs(10).len() <= 12);
 }
 
+/// Those who are in line keep their times. Whoever comes after them has the new limit.
+#[test]
+fn nobody_new_waits_for_a_line_that_a_lower_limit_made() {
+    let mut world = one_agent(a_second(1));
+    for id in 2..30 {
+        world.makes(id, HOME, Limits::NONE);
+    }
+    world.command(limit(HOME, a_second(100))).unwrap();
+    let new = world.makes(30, HOME, Limits::NONE);
+    assert!(world.head(new).is_ready());
+    let last = world.by_id(29).next;
+    assert!(
+        matches!(last, Some(When::Later { time, .. }) if time > world.time.after(Millis(27_000)))
+    );
+}
+
+/// What came while it ran is there already when its step is saved.
+#[test]
+fn a_step_that_leaves_something_to_do_does_not_lend_its_time() {
+    let mut world = one_agent(a_second(1)).with_message(1, "more");
+    let mut step = world.step(1, done(vec![]));
+    step.events = 1;
+    world.apply(Record::Step(step)).unwrap();
+    assert!(!world.by_id(1).is_ready());
+    world.passes(Millis(1_000));
+    world.finishes(1, vec![]);
+}
+
 #[test]
 fn a_step_that_ran_before_its_time_is_not_taken_in() {
     let mut world = one_agent(a_second(1));

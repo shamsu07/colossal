@@ -107,7 +107,7 @@ fn has_ended(state: &State, agent: AgentRef) -> bool {
 }
 
 /// What is directly around a place that is there.
-fn around(state: &State, place: Place) -> Option<Place> {
+pub(super) fn around(state: &State, place: Place) -> Option<Place> {
     let (maker, nearest) = match place {
         Place::Boundary(id) => {
             let head = boundary(state, id);
