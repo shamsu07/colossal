@@ -222,13 +222,24 @@ impl Machines {
         self.root.path().join(format!("{id}.log"))
     }
 
-    /// Ends a machine's program at once, wherever it is.
+    /// Ends a machine's program at once, wherever it is, and its children.
     pub(crate) fn kill(&mut self, id: u16) {
+        let group = self.group(id);
+        self.kill_alone(id);
+        // Usually there are none left.
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+
+    /// Ends nothing but the machine's own program.
+    pub(crate) fn kill_alone(&mut self, id: u16) {
         let mut running = self.running.remove(&id).unwrap();
         running.process.kill().unwrap();
         running.process.wait().unwrap();
-        // macOS doesn't end the workers with it. Usually there are none left.
-        let _ = kill_process_group(Pid::from_child(&running.process), Signal::KILL);
+    }
+
+    /// The processes that a machine and its children are.
+    pub(crate) fn group(&self, id: u16) -> Pid {
+        Pid::from_child(&self.running[&id].process)
     }
 
     /// Asks a machine to leave.

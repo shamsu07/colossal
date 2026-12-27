@@ -138,7 +138,13 @@ impl Process {
     }
 
     /// From now on it gets no processor time, whatever it would like to do.
+    ///
+    /// On macOS it does. A process ends with the node only on Linux. Here it has to see that its
+    /// connection closed, which one that is stopped never does.
     pub(super) fn pause(&self) -> io::Result<()> {
+        if cfg!(target_os = "macos") {
+            return Ok(());
+        }
         Ok(kill_process(Pid::from_child(&self.child), Signal::STOP)?)
     }
 
