@@ -77,7 +77,7 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
-| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, and `server::handle` the way in for other threads. |
+| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.

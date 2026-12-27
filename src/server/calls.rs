@@ -7,17 +7,19 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{io, mem};
 
 use colossal_core::{
-    Attempt, BoundaryId, CallState, Evidence, GatewayId, Millis, Money, Price, Sending, Terms, Time,
+    Attempt, BoundaryId, CallState, Evidence, Found, GatewayId, Millis, Money, Price, Rows,
+    Sending, Terms, Time, ToolKey, sealed_key,
 };
 use colossal_gateway::{
-    Answer, Call, Meter, Network, News, Patience, Pool, PriceList, Prices, Refusal, Request, Setup,
-    Tool,
+    Answer, Call, Meter, Network, News, Patience, Pool, PriceList, Prices, Refusal, Request,
+    Secret, Setup, Tool,
 };
-use colossal_node::{Errand, Node, NodeId};
+use colossal_node::{Errand, Node};
 use colossal_steps::PRICE_LIST;
 use rustix::event::PollFd;
 
@@ -28,6 +30,8 @@ mod rows;
 use claims::Claims;
 use lines::{Keeper, Lines, Need, Turn};
 use rows::{find, state, tool};
+
+use super::seal::Seal;
 
 /// What it takes to make agents' calls.
 #[derive(Clone, Debug)]
@@ -63,9 +67,12 @@ enum Sent {
     Out(Keeper, Sending),
 }
 
+/// The tool's owner hasn't put the key there that it goes with.
+struct NoKey;
+
 pub(super) struct Calls {
-    machine: NodeId,
     pool: Pool,
+    seal: Arc<Seal>,
     network: Network,
     prices: Prices,
     /// Stands for no gateway, for calls that are to end without one.
@@ -96,9 +103,9 @@ pub(super) fn wait_for_the_last_ones(directory: &Path) -> io::Result<File> {
 
 impl Calls {
     /// `lock` comes from [`wait_for_the_last_ones`].
-    pub(super) fn new(gateways: Gateways, lock: File, node: &mut Node, machine: NodeId) -> Self {
+    pub(super) fn new(gateways: Gateways, lock: File, seal: Arc<Seal>, node: &mut Node) -> Self {
         Self {
-            machine,
+            seal,
             pool: Pool::new(Setup {
                 program: gateways.program,
                 answers: gateways.answers,
@@ -124,12 +131,6 @@ impl Calls {
     /// Some of [`Self::poll_fds`] is ready.
     pub(super) fn woken(&mut self) {
         self.is_called = true;
-    }
-
-    /// When to go on even if nothing happens.
-    pub(super) fn due(&self) -> Option<Instant> {
-        let dues = [self.pool.due(), self.lines.due()];
-        dues.into_iter().flatten().min()
     }
 
     /// Tells the node what became of its calls.
@@ -250,30 +251,14 @@ impl Calls {
         }
         match need {
             Need::Claim(attempt) => self.name(node, keeper, attempt),
-            Need::Send(attempt) => self.hand_out(node, keeper, attempt),
+            Need::Send(attempt) => self.hand_out(node, attempt),
         }
-    }
-
-    /// Whether the attempt still waits for what it needs. Another machine that leads now sees to it
-    /// again, unless a gateway of this one was named already.
-    fn is_wanted(&self, node: &Node, attempt: Attempt) -> io::Result<bool> {
-        let chosen = match self.sent.get(&attempt) {
-            Some(Sent::Waiting { gateway, .. }) => *gateway,
-            Some(Sent::Out(..)) | None => None,
-        };
-        Ok(match state(node.rows(), attempt)? {
-            Some(CallState::Ready { .. } | CallState::Sent { .. }) => {
-                node.leader() == Some(self.machine)
-            }
-            Some(CallState::Claimed { gateway, .. }) => Some(gateway) == chosen,
-            Some(CallState::Asking | CallState::Paused { .. } | CallState::Unknown { .. })
-            | None => false,
-        })
     }
 
     /// Has a `once` call claimed for the gateway that will send it.
     fn name(&mut self, node: &mut Node, keeper: &Keeper, attempt: Attempt) -> io::Result<Turn> {
-        if !self.is_wanted(node, attempt)? {
+        if !matches!(state(node.rows(), attempt)?, Some(CallState::Ready { .. })) {
+            // Nobody waits for it any more.
             return Ok(Turn::Taken);
         }
         if !self.claims.has_room() {
@@ -300,8 +285,8 @@ impl Calls {
         gateway.ok()
     }
 
-    /// Gives an attempt to a gateway, as the rows say now.
-    fn hand_out(&mut self, node: &mut Node, keeper: &Keeper, attempt: Attempt) -> io::Result<Turn> {
+    /// Gives an attempt to the gateway of whoever has its tool now, which gets the tool's key too.
+    fn hand_out(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<Turn> {
         let Some(&Sent::Waiting {
             gateway: chosen,
             terms,
@@ -311,27 +296,22 @@ impl Calls {
             // It was stopped.
             return Ok(Turn::Taken);
         };
-        let found = if self.is_wanted(node, attempt)? {
-            find(node.rows(), attempt)?.filter(|(_, found)| Keeper::of(found) == *keeper)
-        } else {
-            None
-        };
+        let found = find(node.rows(), attempt)?;
         let Some((request, found)) = found else {
             return Ok(self.settle(node, attempt, NEVER_LEFT));
         };
-        if found.tool.key.is_some() {
-            // The core has no place for keys yet.
+        let Ok(secret) = self.secret(node.rows(), &found)? else {
             let answer = Answer::Refused(Refusal::NoKey).encode();
             let cost = Money::ZERO;
             return Ok(self.settle(node, attempt, Evidence::Answered { answer, cost }));
-        }
-        let Some(gateway) = self.gateway(node, keeper.owner) else {
+        };
+        let Some(gateway) = self.gateway(node, found.owner) else {
             return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
         };
         if chosen.is_some_and(|chosen| chosen != gateway) {
             return Ok(self.settle(node, attempt, NEVER_LEFT));
         }
-        let out = Sent::Out(keeper.clone(), terms.sending);
+        let out = Sent::Out(Keeper::of(&found), terms.sending);
         self.sent.insert(attempt, out);
         let Millis(patience) = found.tool.patience;
         let call = Call {
@@ -341,7 +321,7 @@ impl Calls {
                 name: found.name.0,
                 address: found.tool.address,
                 network: self.network,
-                secret: None,
+                secret,
             },
             request: request.content,
             terms,
@@ -353,6 +333,23 @@ impl Calls {
         };
         self.pool.send(gateway, call);
         Ok(Turn::Taken)
+    }
+
+    /// The key that goes with this tool's calls, for a gateway of its owner and nobody else.
+    fn secret(&self, rows: &dyn Rows, found: &Found) -> io::Result<Result<Option<Secret>, NoKey>> {
+        let Some(ToolKey { name, header }) = &found.tool.key else {
+            return Ok(Ok(None));
+        };
+        let owner = found.owner;
+        let Some(sealed) = sealed_key(rows, owner, name)? else {
+            return Ok(Err(NoKey));
+        };
+        let Some(key) = self.seal.open(owner, name, sealed) else {
+            eprintln!("key {name:?} of {owner:?} wasn't sealed with this machine's key");
+            return Ok(Err(NoKey));
+        };
+        let header = header.0.clone();
+        Ok(Ok(Some(Secret { header, key })))
     }
 
     fn settle(&mut self, node: &mut Node, attempt: Attempt, evidence: Evidence) -> Turn {

@@ -38,6 +38,11 @@ pub(crate) fn addresses(root: &Path) -> PathBuf {
     root.join("machines")
 }
 
+/// The file with the cluster's key.
+pub(crate) fn seal(root: &Path) -> PathBuf {
+    root.join("seal")
+}
+
 pub(crate) fn module(root: &Path) -> PathBuf {
     root.join("engine.wasm")
 }
@@ -86,6 +91,7 @@ fn setup(root: &Path, machine: u16) -> Setup {
         directory: data(root, machine),
         id: NodeId(machine),
         cluster,
+        seal: seal(root),
         memory: Memory {
             changes: CHANGES,
             cache: 16 << 20,
@@ -161,6 +167,10 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let read = |agent| read_list(rows, agent, &list).unwrap();
             Outcome::Lists(agents.iter().map(read).collect())
         }),
+        Wish::Seal { name, key } => {
+            let sealed = handle.seal(BoundaryId::OUTERMOST, &name, key).unwrap();
+            reporter.say(Outcome::Sealed(sealed));
+        }
         Wish::Describe(agent) => read(handle, reporter, move |rows| {
             Outcome::Description(describe(rows, &agent).unwrap())
         }),

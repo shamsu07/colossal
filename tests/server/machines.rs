@@ -84,6 +84,7 @@ impl Machines {
             keys::certify(root.path(), count);
         }
         let lines = (0..count).map(|_| format!("127.0.0.1:{}\n", free_port()));
+        fs::write(machine::seal(root.path()), [7; 32]).unwrap();
         fs::write(machine::addresses(root.path()), lines.collect::<String>()).unwrap();
         let (sender, reports) = channel();
         let mut machines = Self {
