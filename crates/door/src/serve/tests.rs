@@ -85,7 +85,7 @@ impl Door {
     /// The door has to say no more for so long, and then something or the end. Returns all of that.
     async fn ends_after(&self, time: Duration, stream: &mut TcpStream) -> String {
         self.has_met_all().await;
-        advance(time - SECOND).await;
+        advance(time.checked_sub(SECOND).unwrap()).await;
         self.has_met_all().await;
         let early = stream.try_read(&mut [0]);
         assert!(early.is_err_and(|error| error.kind() == ErrorKind::WouldBlock));
