@@ -35,7 +35,7 @@ impl Cluster {
         }
         let machine = usize::try_from(dice.roll(3)).unwrap();
         let until = self.shared.now + any_length(dice);
-        match dice.roll(13) {
+        match dice.roll(14) {
             0 | 1 => self.stop(machine, End::Kill, until),
             2 | 3 => self.stop(machine, End::PowerCut, until),
             4 => {
@@ -55,6 +55,7 @@ impl Cluster {
             }
             10 => self.machines[machine].fail_after(dice.roll(50)),
             11 => self.machines[machine].latency = dice.pick(&[5, 10, 100, 1_500]),
+            12 => self.lose_disk(machine, until),
             _ => self.machines[machine].ahead = dice.roll(5 * SECOND),
         }
     }
@@ -62,6 +63,19 @@ impl Cluster {
     fn stop(&mut self, machine: usize, end: End, until: u64) {
         if matches!(self.machines[machine].life, Life::Runs(_)) {
             self.machines[machine].stop(end, until, &mut self.shared);
+        }
+    }
+
+    /// Nobody survives that two of three machines lose their disks at the same time. An empty disk may
+    /// be there so soon that messages from before are still on their way.
+    fn lose_disk(&mut self, machine: usize, until: u64) {
+        let soon = self.shared.now + self.shared.dice.roll(100);
+        let until = self.shared.dice.pick(&[soon, until]);
+        let mut others = (0..3).filter(|other| *other != machine);
+        if others.all(|other| self.machines[other].is_whole()) {
+            self.stop(machine, End::PowerCut, until);
+            self.machines[machine].lose_disk();
+            self.shared.note("lost disks");
         }
     }
 

@@ -31,6 +31,8 @@
 //! 9. What the leader's own work proposes is never turned away. New work from outside is, as long
 //!    as too much is under way.
 //! 10. Any error of the log or the state stops the node, which then has to be opened again.
+//! 11. A machine that begins with an empty directory may have forgotten what it promised. It takes no
+//!     part in elections until it has all that the others have.
 
 mod action;
 mod askers;
@@ -45,6 +47,7 @@ mod ids;
 mod lead;
 mod log;
 mod message;
+mod newcomer;
 mod node;
 mod rows;
 mod state;
@@ -59,5 +62,6 @@ pub use error::{Error, Result};
 pub use fitness::Fitness;
 pub use ids::{Asker, NodeId};
 pub use message::{Message, Unreadable};
+pub use newcomer::{Waiting, is_new};
 pub use node::{Config, Node};
 pub use submission::Submission;

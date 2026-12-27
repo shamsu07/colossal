@@ -12,6 +12,9 @@ use super::*;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The bytes in every message that tell the lives of a disk apart.
+const LIFE: usize = 16;
+
 /// A message of about this size, which `index` tells from others.
 fn message(index: u64, bytes: usize) -> Message {
     let entry = eraftpb::Entry {
@@ -23,14 +26,15 @@ fn message(index: u64, bytes: usize) -> Message {
         entries: vec![entry],
         ..eraftpb::Message::default()
     };
-    Message::decode(&[vec![0], message.encode_to_vec()].concat()).unwrap()
+    Message::decode(&[vec![0], vec![0; LIFE], message.encode_to_vec()].concat()).unwrap()
 }
 
 /// A piece of a copy, as the node writes it.
 fn piece(bytes: usize) -> Message {
     let (variant, record, place) = (6_u32, 7_u64, 0_u64);
     let content = (variant, record, place, vec![7_u8; bytes]);
-    let message = Message::decode(&postcard::to_extend(&content, vec![1]).unwrap()).unwrap();
+    let start = [vec![1], vec![0; LIFE]].concat();
+    let message = Message::decode(&postcard::to_extend(&content, start).unwrap()).unwrap();
     assert!(message.is_bulk());
     message
 }

@@ -1,0 +1,168 @@
+//! A machine that begins with an empty directory.
+//!
+//! It may be new, or its disk died and it forgot what it once promised: that it has a record, and
+//! whom it voted for. The others still count on that. If it took part at once, it could help someone
+//! lead who lacks saved records. Nobody can tell the two apart, so both do the same, much like a
+//! machine that recovers in Viewstamped Replication:
+//!
+//! 1. It asks all others how far they are, and stays out of Raft until each has answered. Whoever
+//!    counted on a promise of it has at least its term and the record.
+//! 2. From then on it follows, in no earlier term than theirs. It neither votes nor leads until it has
+//!    applied as much as the furthest of them had.
+//!
+//! Each journal has a number of its own, which tells the lives of a machine's disk apart. Once a
+//! machine was asked by a new life of another, it hears nothing more from those before.
+//!
+//! All others have to be whole. If two forgot, what only they had is gone, and a person has to
+//! decide. Only if nobody has a record or ever knew a leader is it a new cluster, and it begins when
+//! all machines are there.
+//!
+//! A file says that a machine isn't whole. It is there before the journal is, and goes last. So a
+//! machine that stops on the way keeps what it has, since the others may count on that by now, and
+//! asks again.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use colossal_log::Mark;
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+use crate::ids::NodeId;
+
+/// The end of a log. The later one has every saved record that the earlier one has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct End {
+    pub(crate) term: u64,
+    pub(crate) index: u64,
+}
+
+impl From<(u64, u64)> for End {
+    fn from((term, index): (u64, u64)) -> Self {
+        Self { term, index }
+    }
+}
+
+/// One life of a machine's disk, by its journal's number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Life(pub(crate) u128);
+
+/// The lives of the other machines' disks that asked since this machine started, the last one last.
+#[derive(Default)]
+pub(crate) struct Lives(BTreeMap<NodeId, Vec<Life>>);
+
+pub(crate) enum Asks {
+    First,
+    Again,
+    /// Another life has asked since.
+    Late,
+}
+
+impl Lives {
+    /// Of one machine. A late question is no older than that.
+    const MOST: usize = 8;
+
+    pub(crate) fn ask(&mut self, machine: NodeId, life: Life) -> Asks {
+        let lives = self.0.entry(machine).or_default();
+        if lives.last() == Some(&life) {
+            return Asks::Again;
+        }
+        if lives.contains(&life) {
+            return Asks::Late;
+        }
+        if lives.len() == Self::MOST {
+            lives.remove(0);
+        }
+        lives.push(life);
+        Asks::First
+    }
+
+    pub(crate) fn is_over(&self, machine: NodeId, life: Life) -> bool {
+        let lives = self.0.get(&machine);
+        lives.is_some_and(|lives| lives.last() != Some(&life))
+    }
+}
+
+/// How far a machine is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Place {
+    pub(crate) is_whole: bool,
+    pub(crate) term: u64,
+    pub(crate) last: End,
+}
+
+impl Place {
+    /// Whether the machine knows of nothing that ever happened.
+    fn is_blank(&self) -> bool {
+        self.term == 0 && self.last == End::default()
+    }
+}
+
+/// Whether a machine knows what it promised.
+#[derive(Debug)]
+pub(crate) enum Standing {
+    Whole,
+    /// It waits for the others to say how far they are. These have.
+    Asking(BTreeMap<NodeId, Place>),
+    /// It follows until it has applied the log through here.
+    Filling(End),
+}
+
+/// Why a machine that began with an empty directory doesn't take part in everything yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// These machines haven't said yet how far they are.
+    Silent(Vec<NodeId>),
+    /// These have lost their files too, or never had any, while others have records. A person has
+    /// to go on from a backup, which can be of a machine that is left.
+    Lost(Vec<NodeId>),
+    /// The others send what it lacks.
+    Filling,
+}
+
+impl Standing {
+    pub(crate) fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole)
+    }
+
+    pub(crate) fn answered(&mut self, from: NodeId, place: Place) {
+        if let Self::Asking(places) = self {
+            places.insert(from, place);
+        }
+    }
+
+    /// The highest term and the furthest end of the others, once that is known and enough.
+    pub(crate) fn answers(&self, others: usize, own: Place) -> Option<(u64, End)> {
+        let Self::Asking(places) = self else {
+            return None;
+        };
+        let all = || places.values();
+        let is_first_start = own.is_blank() && all().all(Place::is_blank);
+        let is_enough = is_first_start || all().all(|it| it.is_whole);
+        let term = all().map(|it| it.term).max().unwrap_or_default();
+        let last = all().map(|it| it.last).max().unwrap_or_default();
+        (places.len() == others && is_enough).then_some((term, last))
+    }
+
+    pub(crate) fn waits_for(&self, others: impl Iterator<Item = NodeId>) -> Option<Waiting> {
+        match self {
+            Self::Whole => None,
+            Self::Filling(_) => Some(Waiting::Filling),
+            Self::Asking(places) => {
+                let (known, silent): (Vec<_>, Vec<_>) =
+                    others.partition(|id| places.contains_key(id));
+                if !silent.is_empty() {
+                    return Some(Waiting::Silent(silent));
+                }
+                let lost = known.into_iter().filter(|id| !places[id].is_whole);
+                Some(Waiting::Lost(lost.collect()))
+            }
+        }
+    }
+}
+
+/// Whether the machine of this directory hasn't got everything from the others yet. It can be asked
+/// of one that is stopped.
+pub fn is_new(directory: &Path) -> Result<bool> {
+    Ok(Mark::of(directory).is_there()?)
+}

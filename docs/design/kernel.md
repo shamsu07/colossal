@@ -267,6 +267,14 @@ a measurement: we know neither its memory nor its start.
 **Saved** means that two of the log's three machines have the record, and all before it, on disk. On a laptop it is
 one disk. We keep Raft, through raft-rs, as today. If the leading machine dies, another leads after 2.0 to 2.4 s (m).
 
+**A machine with an empty disk** may be new, or may have forgotten what it promised: which records it has, and whom it
+voted for. The others still count on that. If it took part at once, it could help a machine lead that lacks saved
+records. So it first asks all others how far they are, and then only follows, in no earlier term than theirs. It votes
+again when it has all that they had. Nobody has to copy anything, and the others go on meanwhile. Each journal has a
+number, and what comes from an earlier one of the same machine no longer counts. All others have to answer, and none of
+them may be filling its own disk. So a new cluster begins when all its machines are there, and after that a majority is
+enough. If two disks are lost at once, the machines wait for a person, who goes on from a backup.
+
 **One log at first.** It took in 35,200 small messages a second (m), and a million agents write about 5,600 records
 (e). In a longer test with eight logs, agents handled about 20,500 messages a second (m). With a single order of
 events every limit, wall and message is exact, and no protocol between logs is needed. The price is that one machine
@@ -710,7 +718,8 @@ JavaScript program. Whoever needs a Linux for each agent all day should use thei
 | A worker | The step runs once more in a new one, then the agent is held (3.1) | Nothing saved |
 | A gateway, or the node's program | Started again. `repeat` and `keyed` calls go out again, `once` calls become `unknown` | Answers that weren't saved yet, paid for twice |
 | One machine, one zone, or the network to it | The other two go on after 2.0 to 2.4 s (m). The side with one machine stops answering | The same: at a million agents up to 3,333 model calls, $4 to $167 |
-| Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from the third, which can lack the newest records |
+| One disk | The machine gets everything from the others once it has an empty one (3.3). An older copy of the disk must never come back: it has forgotten promises, and nobody can notice | Nothing |
+| Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from a backup of the third, which can lack the newest records |
 | All three disks | Restore from the backup | First release: all since the last copy. From step 9: 10 to 30 s |
 | A disk that lies | The checksum notices. That copy is thrown away and fetched from the others | Nothing |
 | A disk that fills up | History shrinks first, from 85% on. At 90% another machine leads. If most are that full, new messages are refused, and steps and calls wait; answers, timers and "stop" still go through. Deleting agents makes room again | Refused messages |

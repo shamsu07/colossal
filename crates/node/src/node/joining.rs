@@ -1,0 +1,66 @@
+//! How a machine that began with an empty directory comes to take part (see
+//! [`newcomer`](crate::newcomer)).
+
+use super::Node;
+use crate::Result;
+use crate::ids::NodeId;
+use crate::message::Word;
+use crate::newcomer::{Asks, Life, Place, Standing};
+
+impl Node {
+    pub(super) fn others(&self) -> impl Iterator<Item = NodeId> + use<> {
+        let own = self.id;
+        self.members
+            .clone()
+            .into_iter()
+            .filter(move |id| *id != own)
+    }
+
+    /// Entries that a leader has sent count, even if they aren't on its own disk yet. The machine that
+    /// asks may have confirmed them.
+    fn place(&self) -> Place {
+        Place {
+            is_whole: self.standing.is_whole(),
+            term: self.log.replica.term(),
+            last: self.log.last(),
+        }
+    }
+
+    /// Asks the others how far they are, as long as that isn't known.
+    pub(super) fn ask_places(&mut self) {
+        if matches!(self.standing, Standing::Asking(_)) {
+            for other in self.others() {
+                self.tell(other, Word::HowFar);
+            }
+        }
+    }
+
+    /// Tells a machine that isn't whole how far this one is.
+    pub(super) fn say_place(&mut self, to: NodeId, life: Life) {
+        match self.lives.ask(to, life) {
+            Asks::Late => return,
+            Asks::First => self.log.replica.begin_anew(to.raft()),
+            Asks::Again => {}
+        }
+        let place = self.place();
+        self.tell(to, Word::Place { life, place });
+    }
+
+    /// Goes one step further if there is what it takes.
+    pub(super) fn join(&mut self) -> Result<()> {
+        let others = self.members.len() - 1;
+        if let Some((term, through)) = self.standing.answers(others, self.place()) {
+            self.log.replica.abstain(term);
+            self.standing = Standing::Filling(through);
+        }
+        if let Standing::Filling(through) = self.standing
+            && let Some(applied) = self.log.replica.last_applied()
+            && through <= applied.into()
+        {
+            self.mark.remove()?;
+            self.log.replica.stop_abstaining();
+            self.standing = Standing::Whole;
+        }
+        Ok(())
+    }
+}

@@ -1,11 +1,12 @@
 //! A machine's part of the cluster, driven by its caller.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
 use std::path::Path;
 
 use colossal_core::{Attempt, Evidence, GatewayId, Refusal, Rows, Seed, Time};
+use colossal_log::Mark;
 use colossal_store::{Memory, Store, Unused};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng as _, SeedableRng as _};
@@ -20,6 +21,7 @@ use crate::ids::{Asker, NodeId};
 use crate::lead::{Lead, encode};
 use crate::log::{Log, Opened};
 use crate::message::{Message, Reply, Word};
+use crate::newcomer::{Lives, Standing, Waiting};
 use crate::state::State;
 use crate::submission::Submission;
 use crate::{Error, Result};
@@ -27,6 +29,7 @@ use crate::{Error, Result};
 mod chores;
 mod cluster;
 mod course;
+mod joining;
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +70,9 @@ pub struct Node {
     ticks: u64,
     random: ChaCha20Rng,
     health: Health,
+    standing: Standing,
+    mark: Mark,
+    lives: Lives,
     log: Log,
     pub(crate) state: State,
     /// Some while this machine leads.
@@ -121,14 +127,21 @@ impl Node {
         }
         let ids: Vec<_> = members.iter().map(|member| member.raft()).collect();
         let Opened {
-            log,
+            mut log,
             store,
             mut archive,
+            is_new,
         } = Log::open(directory, id.raft(), &ids, open_store)?;
         if let Some(bytes) = config.history {
             archive.set_bound(bytes);
         }
         let mut random = ChaCha20Rng::from_seed(config.seed);
+        let standing = if is_new {
+            log.replica.abstain(0);
+            Standing::Asking(BTreeMap::new())
+        } else {
+            Standing::Whole
+        };
         Ok(Self {
             id,
             members,
@@ -136,6 +149,9 @@ impl Node {
             is_new_round: true,
             ticks: 0,
             health: Health::Runs,
+            standing,
+            mark: Mark::of(directory),
+            lives: Lives::default(),
             log,
             state: State::new(store, archive, config.log),
             lead: None,
@@ -322,6 +338,11 @@ impl Node {
         self.log.replica.leader().and_then(NodeId::from_raft)
     }
 
+    /// What keeps this machine from taking part in everything, if anything does.
+    pub fn waits_for(&self) -> Option<Waiting> {
+        self.standing.waits_for(self.others())
+    }
+
     /// Does something unless the node has failed.
     fn run(&mut self, act: impl FnOnce(&mut Self) -> Result<()>) {
         if matches!(self.health, Health::Runs)
@@ -342,7 +363,8 @@ impl Node {
     }
 
     fn tell(&mut self, to: NodeId, word: Word) {
-        self.actions.push(Action::Tell(to, Message(word)));
+        let life = self.log.life;
+        self.actions.push(Action::Tell(to, Message { life, word }));
     }
 
     fn answer(&mut self, asker: Asker, answer: Answer) {
