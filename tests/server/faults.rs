@@ -1,4 +1,4 @@
-//! What goes wrong with machines, their workers and their gateways, at random.
+//! What goes wrong with machines, their workers, gateways and doors, at random.
 
 use std::time::{Duration, Instant};
 use std::{env, fmt};
@@ -19,6 +19,7 @@ pub(crate) struct Faults {
     machines: u64,
     workers: u64,
     gateways: u64,
+    doors: u64,
 }
 
 impl fmt::Display for Faults {
@@ -27,11 +28,12 @@ impl fmt::Display for Faults {
             machines,
             workers,
             gateways,
+            doors,
             ..
         } = self;
         write!(
             formatter,
-            "{machines} faults of machines, {workers} workers and {gateways} gateways killed"
+            "{machines} faults of machines, {workers} workers, {gateways} gateways and {doors} doors killed"
         )
     }
 }
@@ -47,6 +49,7 @@ impl Faults {
             machines: 0,
             workers: 0,
             gateways: 0,
+            doors: 0,
         }
     }
 
@@ -78,6 +81,11 @@ impl Faults {
             && machines.kill_child(id, Child::Gateway)
         {
             self.gateways += 1;
+        }
+        if let Some(id) = people.choose(&machines.awake())
+            && machines.kill_child(id, Child::Door)
+        {
+            self.doors += 1;
         }
         let Some(id) = people.choose(&machines.awake()) else {
             return;

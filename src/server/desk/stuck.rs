@@ -15,11 +15,8 @@ use colossal_gateway::{Method, Request};
 use super::agents::{
     FIRST_EFFECT, bad_cursor, is_held, name_of, place_of, question, read_member, write_member,
 };
-use super::pages::BYTES;
+use super::pages::{BYTES, Budget};
 use super::visitor::{Result, Visitor, read};
-
-/// The members of boundaries that one page looks at.
-const MEMBERS: usize = 500;
 
 /// Where a page ended: the last member of a boundary that is done.
 #[derive(Clone, Copy)]
@@ -43,11 +40,9 @@ pub(crate) fn stuck(
         },
     };
     let mut items = Vec::new();
-    let mut bytes = 0;
-    for _ in 0..MEMBERS {
-        if items.len() >= limit || bytes > BYTES {
-            break;
-        }
+    let mut budget = Budget::new();
+    while items.len() < limit && !budget.is_spent() {
+        budget.spend(0);
         let Some(member) = next_member(rows, at)? else {
             if at.boundary == root {
                 return Ok(view::Page { items, next: None });
@@ -65,7 +60,7 @@ pub(crate) fn stuck(
                 let head: Agent = read(rows, &Key::Agent(agent, Part::Head))?;
                 let place = place_of(rows, visitor.caller.home, agent)?.to_string();
                 for needs in needs {
-                    bytes += size(&needs);
+                    budget.spend(size(&needs));
                     items.push(Stuck {
                         place: place.clone(),
                         agent: head.name.0.clone(),

@@ -53,22 +53,23 @@ impl Work {
     /// The agent has a step to do. If one is under way, it is looked at again after that.
     pub(super) fn step(&mut self, agent: AgentRef) {
         self.steps.entry(agent).or_insert_with(|| {
-            self.ready.push_back(agent);
+            self.ready.push(agent);
             Stepping::Ready
         });
     }
 
-    /// The next step for a worker, from the agent that has waited longest.
+    /// The next step for a worker, of the agent whose turn it is.
     pub(crate) fn take_job(
         &mut self,
         rows: &dyn Rows,
         now: Time,
         mut seed: impl FnMut() -> Seed,
     ) -> io::Result<Option<Job>> {
-        while let Some(agent) = self.ready.pop_front() {
+        while let Some(agent) = self.ready.pop() {
             let run = match next_run(rows, agent, now, seed()) {
                 Ok(Next::Step(run)) => run,
                 Ok(Next::Outdated(turn, step)) => {
+                    self.ready.end(agent);
                     self.steps.insert(agent, Stepping::Reported);
                     self.records.push(Record::Stuck {
                         agent,
@@ -80,6 +81,7 @@ impl Work {
                 }
                 // Its events may be gone since, or the agent itself.
                 Ok(Next::Nothing) | Err(Error::Refused(_)) => {
+                    self.ready.end(agent);
                     self.steps.remove(&agent);
                     continue;
                 }
@@ -121,6 +123,7 @@ impl Work {
         if running.job != job {
             return Ok(());
         }
+        self.ready.end(agent);
         let given = running.given.clone();
         let (turn, step) = (running.turn, running.step);
         let stuck = |cause| Record::Stuck {
@@ -197,7 +200,7 @@ impl Work {
     pub(crate) fn tick(&mut self, tick: u64) {
         while let Some((_, agent)) = self.paused.pop_front_if(|(end, _)| *end <= tick) {
             self.steps.insert(agent, Stepping::Ready);
-            self.ready.push_back(agent);
+            self.ready.push(agent);
         }
     }
 
@@ -223,6 +226,7 @@ impl Work {
         };
         if !is_next(running) {
             self.actions.push(Action::Forget(running.job));
+            self.ready.end(agent);
             self.look_again(rows, agent)?;
         }
         Ok(())

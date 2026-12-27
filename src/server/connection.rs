@@ -13,6 +13,7 @@ use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::net::{AddressFamily, SocketType, sockopt};
 
 use super::keys::Keys;
+use super::live::Live;
 
 /// The longest message that is taken. The largest record, a program, is well below it.
 const MAX_FRAME: usize = 64 << 20;
@@ -24,6 +25,16 @@ const BUDGET: usize = 256 << 10;
 const READ: usize = 4 << 10;
 /// Whoever hasn't proved by then who it is never does.
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
+
+/// What a frame begins with that is for the server itself. No message of the node does.
+const LIVE: u8 = u8::MAX;
+
+/// What one machine says to another.
+#[derive(Debug, PartialEq)]
+pub(super) enum Word {
+    Node(Message),
+    Live(Live),
+}
 
 pub(super) struct Connection {
     stream: TcpStream,
@@ -110,7 +121,7 @@ impl Connection {
 
     /// The messages that are whole by now, or None if the other end said nothing. After an error the
     /// connection is of no use any more.
-    pub(super) fn receive(&mut self, keys: &Keys) -> io::Result<Option<Vec<Message>>> {
+    pub(super) fn receive(&mut self, keys: &Keys) -> io::Result<Option<Vec<Word>>> {
         let mut budget = BUDGET;
         while budget > 0 {
             let read = match self.session.read_tls(&mut self.stream) {
@@ -126,7 +137,7 @@ impl Connection {
             }
             budget = budget.saturating_sub(read);
         }
-        self.take_messages()
+        self.take_words()
     }
 
     fn decrypt(&mut self, keys: &Keys) -> io::Result<()> {
@@ -151,8 +162,8 @@ impl Connection {
         Ok(())
     }
 
-    fn take_messages(&mut self) -> io::Result<Option<Vec<Message>>> {
-        let mut messages = Vec::new();
+    fn take_words(&mut self) -> io::Result<Option<Vec<Word>>> {
+        let mut words = Vec::new();
         let mut rest = self.received.as_slice();
         while let Some((length, after)) = rest.split_first_chunk() {
             let length = usize::try_from(u32::from_le_bytes(*length)).unwrap_or(usize::MAX);
@@ -163,9 +174,7 @@ impl Connection {
                 break;
             };
             if !frame.is_empty() {
-                let message = Message::decode(frame);
-                let bad = |error| io::Error::new(ErrorKind::InvalidData, error);
-                messages.push(message.map_err(bad)?);
+                words.push(Word::decode(frame)?);
             }
             rest = after;
         }
@@ -174,7 +183,7 @@ impl Connection {
         if self.received.len() < BUDGET {
             self.received.shrink_to(BUDGET);
         }
-        Ok((used > 0).then_some(messages))
+        Ok((used > 0).then_some(words))
     }
 
     /// Says that this machine is there, unless it is about to say more.
@@ -184,10 +193,9 @@ impl Connection {
         }
     }
 
-    /// Puts a message behind the others. It is lost if too much waits already, or if no machine would
+    /// Puts a frame behind the others. It is lost if too much waits already, or if no machine would
     /// take it.
-    pub(super) fn send(&mut self, message: &Message) {
-        let frame = message.encode();
+    pub(super) fn send(&mut self, frame: &[u8]) {
         let is_full = !self.unsent.is_empty() && self.unsent.len() + frame.len() > MAX_UNSENT;
         if let Ok(length) = u32::try_from(frame.len())
             && frame.len() <= MAX_FRAME
@@ -225,6 +233,22 @@ impl Connection {
             }
         }
     }
+}
+
+impl Word {
+    fn decode(frame: &[u8]) -> io::Result<Self> {
+        if let Some((&LIVE, live)) = frame.split_first() {
+            let live = postcard::from_bytes(live).map(Self::Live);
+            return live.map_err(|error| io::Error::new(ErrorKind::InvalidData, error));
+        }
+        let message = Message::decode(frame).map(Self::Node);
+        message.map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+    }
+}
+
+/// The frame of what goes past the node.
+pub(super) fn frame(live: &Live) -> Vec<u8> {
+    postcard::to_extend(live, vec![LIVE]).expect("a Vec takes everything")
 }
 
 #[cfg(test)]

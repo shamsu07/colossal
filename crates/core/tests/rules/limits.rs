@@ -196,6 +196,31 @@ fn a_call_without_room_waits_until_there_is_some() {
     assert!(world.has_task(&Task::Send(ninth)));
 }
 
+/// There may not be room for as long as the others are out, so waiting must cost next to nothing, as it
+/// does for messages.
+#[test]
+fn a_call_that_waits_for_long_is_tried_once_a_minute() {
+    let mut world = one_agent(Limits::NONE);
+    let hour = Some(Time(world.time.0 + 3_600_000));
+    let calls = (0..9).map(|number| {
+        let mut call = call_with_room(&world, &number.to_string(), limits::ANSWER);
+        if let Effect::Call(call) = &mut call {
+            call.less.deadline = hour;
+        }
+        call
+    });
+    let calls = calls.collect();
+    world.opens(1, calls);
+    let mut tries = 0;
+    let end = world.time.after(Millis(3_000_000));
+    while let Some(time) = world.next_due().filter(|time| *time < end) {
+        world.time = time;
+        world.apply_unchecked(Record::Tick);
+        tries += 1;
+    }
+    assert!((50..65).contains(&tries), "{tries}");
+}
+
 #[test]
 fn a_call_waits_for_room_in_its_boundary() {
     let small = Limits {

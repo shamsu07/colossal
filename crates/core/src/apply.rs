@@ -26,7 +26,7 @@ mod wait;
 
 use crate::changes::Changes;
 use crate::error::Result;
-use crate::ids::{Caller, RequestId};
+use crate::ids::{BoundaryId, Caller, RequestId};
 use crate::record::{Entry, Record};
 use crate::rows::Rows;
 use crate::task::Task;
@@ -39,10 +39,9 @@ pub struct Applied {
     pub tasks: Vec<Task>,
     /// The requests that it settled, whose callers may be waiting for the [`reply`](crate::reply()).
     pub settled: Vec<(Caller, RequestId)>,
-    /// Agents and calls that stood still may go on, so the leader has to look at all [`tasks`] again.
-    ///
-    /// [`tasks`]: crate::tasks
-    pub look_again: bool,
+    /// The boundary that goes on. What stood still with it may go on too, so the leader has to look again
+    /// at what is [`waiting_inside`](crate::waiting_inside).
+    pub resumed: Option<BoundaryId>,
 }
 
 /// Applies a saved record.

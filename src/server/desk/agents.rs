@@ -9,10 +9,10 @@ use colossal_door::view::{self, AgentState, CallStage, Detail, On, TurnState};
 use colossal_door::{CallId, Code, Path, Problem};
 use colossal_worker::Tag;
 
-use super::pages::{BYTES, after, page};
+use super::pages::{BYTES, Budget, after, page};
 use super::visitor::{Named, Result, path_to, read};
 
-/// The waits that are shown of one agent.
+/// The most waits that are shown of one agent. They are fewer if it asks much.
 const WAITS: usize = 100;
 /// How much of a longer text is shown where it stands among others.
 const TEXT: usize = 1_000;
@@ -133,9 +133,13 @@ pub(crate) fn detail(rows: &dyn Rows, id: AgentRef, place: &Path, now: Time) -> 
     let head: Agent = read(rows, &Key::Agent(id, Part::Head))?;
     let keys = Key::Agent(id, Part::Wait(FIRST_EFFECT))..Key::Agent(id, Part::Tag(Name::default()));
     let mut waits = Vec::new();
+    let mut bytes = 0;
     for row in rows.scan(&keys.start..&keys.end).take(WAITS) {
+        if bytes > BYTES {
+            break;
+        }
         if let (Key::Agent(_, Part::Wait(effect)), Row::Wait(open)) = row? {
-            waits.push(wait(rows, id, effect, &open)?);
+            waits.push(wait(rows, (id, effect), &open, &mut bytes)?);
         }
     }
     let agent = agent(rows, &head, place, now)?;
@@ -149,17 +153,28 @@ pub(crate) const FIRST_EFFECT: EffectId = EffectId {
     place: 0,
 };
 
-fn wait(rows: &dyn Rows, agent: AgentRef, effect: EffectId, open: &Wait) -> Result<view::Wait> {
+/// Adds the bytes that it reads to `bytes`.
+fn wait(
+    rows: &dyn Rows,
+    (agent, effect): (AgentRef, EffectId),
+    open: &Wait,
+    bytes: &mut u64,
+) -> Result<view::Wait> {
     let on = match open.on {
         WaitOn::Message => On::Message,
         WaitOn::Timer => On::Timer,
-        WaitOn::Person => On::Answer {
-            question: name_of(agent, effect, 0),
-            text: cut(&question(rows, agent, effect)?),
-        },
+        WaitOn::Person => {
+            let text = question(rows, agent, effect)?;
+            *bytes += text.len() as u64;
+            On::Answer {
+                question: name_of(agent, effect, 0),
+                text: cut(&text),
+            }
+        }
         WaitOn::Call => {
             let call: Call = read(rows, &Key::Agent(agent, Part::Call(effect)))?;
             let request: ToolRequest = read(rows, &Key::Agent(agent, Part::Request(effect)))?;
+            *bytes += request.content.len() as u64;
             On::Call {
                 call: name_of(agent, effect, call.attempt),
                 tool: request.tool.0,
@@ -221,6 +236,9 @@ pub(crate) fn turns(rows: &dyn Rows, agent: AgentRef) -> Result<view::Page<view:
     let mut bytes = 0;
     let numbers = (1..=head.turn.0).rev().take(TURNS);
     for number in numbers {
+        if bytes > BYTES {
+            break;
+        }
         let turn = TurnNumber(number);
         let kept = |part| rows.get(&Key::Agent(agent, part));
         let state = match head.stage {
@@ -232,7 +250,7 @@ pub(crate) fn turns(rows: &dyn Rows, agent: AgentRef) -> Result<view::Page<view:
             Stage::Open(_) | Stage::Idle | Stage::Ended => match kept(Part::Failure(turn))? {
                 Some(Row::Failure(failure)) => Some(TurnState::Failed(failure.reason.into())),
                 Some(_) | None => match kept(Part::Reply(turn))? {
-                    Some(Row::Bytes(reply)) if bytes < BYTES => {
+                    Some(Row::Bytes(reply)) => {
                         bytes += reply.len() as u64;
                         let reply = view::said(&reply);
                         Some(TurnState::Done { reply })
@@ -336,13 +354,13 @@ pub(crate) fn items(
         return Err(Problem::new(Code::NoValue, message).into());
     }
     let mut items = Vec::new();
-    let mut bytes = 0;
+    let mut budget = Budget::new();
     for place in from..from.saturating_add(limit.into()).min(span.len()) {
-        if bytes > BYTES {
+        if budget.is_spent() {
             break;
         }
         for item in colossal_core::items(rows, agent, list, place..place + 1, SAVED)? {
-            bytes += item.len() as u64;
+            budget.spend(item.len() as u64);
             items.push(view::said(&item));
         }
     }

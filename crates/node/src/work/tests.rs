@@ -1,16 +1,21 @@
+use std::iter;
+
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
 use colossal_core::testing::scripts::{
-    HOME, Script, booker, build, groundwork, make, picky, thinker, to,
+    HOME, ROOM, Script, TOP, booker, build, groundwork, make, name, picky, thinker, to,
 };
 use colossal_core::testing::{self, State};
 use colossal_core::{
-    Agent, AgentChange, BoundaryChange, CallState, Caller, Command, Digest, Entry, Evidence, Key,
-    Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row, Seed, Stage, apply,
+    Agent, AgentChange, BoundaryChange, BoundaryId, CallState, Caller, Command, Digest, Entry,
+    Evidence, Key, Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row,
+    Seed, Stage, apply, find_agent,
 };
 
 use super::*;
 use crate::action::{Errand, Job, JobId, Ran};
 use crate::ids::NodeId;
+
+mod builds;
 
 const MACHINE: NodeId = NodeId(1);
 
@@ -120,6 +125,13 @@ impl Desk {
         job
     }
 
+    /// How many jobs others get before this agent does, if none ends.
+    fn place_in_line(&mut self, boundary: BoundaryId, agent: u64) -> usize {
+        let agent = find_agent(&self.rows, boundary, &name(agent)).unwrap();
+        let mut jobs = iter::from_fn(|| self.take_job());
+        jobs.position(|job| Some(job.id.agent) == agent).unwrap()
+    }
+
     fn ran(&mut self, job: JobId, ran: Ran) {
         self.work.ran(&self.rows, job, ran, self.tick).unwrap();
         self.check();
@@ -198,6 +210,33 @@ fn an_agent_has_one_job_at_a_time_whatever_arrives() {
     assert_eq!(next.run.next.turn.0, 2);
 }
 
+/// The workers take only a few jobs at a time, so whoever isn't among those has no share of them.
+#[test]
+fn a_customer_with_many_ready_agents_does_not_hold_up_another() {
+    let mut desk = Desk::new(picky);
+    for id in 0..50 {
+        desk.make(id, "a");
+    }
+    desk.ask(make(50, ROOM, "a"));
+    assert_eq!(desk.place_in_line(ROOM, 50), 1);
+}
+
+#[test]
+fn a_customer_gets_no_more_turns_for_boundaries_inside() {
+    let mut desk = Desk::new(picky);
+    for id in 0..20 {
+        let inner = BoundaryId::made_by(RecordNumber(desk.records + 1), 0);
+        desk.ask(Command::MakeBoundary {
+            parent: ROOM,
+            name: name(id),
+            limits: Limits::NONE,
+        });
+        desk.ask(make(id, inner, "a"));
+    }
+    desk.make(20, "a");
+    assert_eq!(desk.place_in_line(HOME, 20), 1);
+}
+
 #[test]
 fn a_job_whose_turn_a_person_ends_is_forgotten_and_what_it_did_ignored() {
     let mut desk = Desk::new(picky).with_agent("a");
@@ -242,64 +281,6 @@ fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
         desk.change(agent, AgentChange::Resume);
         assert!(desk.take_job().is_some());
     }
-}
-
-fn rebuilds(records: &[Record]) -> usize {
-    let is_rebuild = |record: &&Record| matches!(record, Record::Rebuild { .. });
-    records.iter().filter(is_rebuild).count()
-}
-
-#[test]
-fn another_engine_is_in_the_log_before_what_it_ran_and_once() {
-    let mut desk = Desk::new(picky).with_agent("a");
-    for id in 2..4 {
-        desk.make(id, "a");
-    }
-    desk.run_step();
-    // The next leader is of another release.
-    desk.depose();
-    desk.engine = 1;
-    let [first, second] = [desk.take_job().unwrap(), desk.take_job().unwrap()];
-    for job in [&first, &second] {
-        desk.ran(job.id, desk.step(job));
-    }
-    let records = desk.work.take_records();
-    assert!(matches!(records[0], Record::Rebuild { build: it, .. } if it == build(1)));
-    assert_eq!((records.len(), rebuilds(&records)), (3, 1));
-    for record in records {
-        desk.apply(record);
-    }
-    assert!(desk.work.builds.is_empty(), "the rows say it now");
-    desk.make(4, "a");
-    let job = desk.take_job().unwrap();
-    desk.ran(job.id, desk.step(&job));
-    assert_eq!(rebuilds(&desk.work.take_records()), 0);
-    // One of the release before it may lead again.
-    desk.depose();
-    desk.engine = 0;
-    let job = desk.take_job().unwrap();
-    desk.ran(job.id, desk.step(&job));
-    assert_eq!(rebuilds(&desk.work.take_records()), 1);
-}
-
-#[test]
-fn a_turn_that_another_engine_runs_otherwise_fails_and_holds_nobody_up() {
-    let mut desk = Desk::new(thinker).with_agent("a");
-    desk.run_step();
-    let attempt = desk.take_call().attempt;
-    desk.depose();
-    desk.engine = 1;
-    let evidence = ANSWERED;
-    desk.apply(Record::Settle { attempt, evidence });
-    let job = desk.take_job().unwrap();
-    let build = build(desk.engine);
-    desk.ran(job.id, Ran::Diverged { build });
-    desk.apply_proposed();
-    let (_, head) = desk.agent();
-    assert_eq!((head.held, head.turn), (None, job.run.next.turn));
-    assert!(!matches!(head.stage, Stage::Open(_)), "{head:?}");
-    desk.send("b");
-    assert!(desk.take_job().is_some());
 }
 
 #[test]
@@ -426,6 +407,25 @@ fn a_boundary_that_goes_on_has_its_steps_and_calls_again() {
     desk.ask(change(BoundaryChange::Resume));
     assert!(desk.take_job().is_some(), "of the second agent");
     assert!(matches!(desk.work.take_actions()[..], [Action::Claim(again)] if again == attempt));
+}
+
+/// Others may have thousands of calls that wait for a gateway or stand still, and anyone who has a
+/// boundary may pause it and let it go on as often as they like.
+#[test]
+fn a_boundary_that_goes_on_leaves_the_calls_of_others_alone() {
+    let mut desk = Desk::new(booker).with_agent("a");
+    desk.run_step();
+    assert!(matches!(desk.work.take_actions()[..], [Action::Claim(_)]));
+    let small = BoundaryId::made_by(RecordNumber(desk.records + 1), 0);
+    desk.ask(Command::MakeBoundary {
+        parent: TOP,
+        name: "small".into(),
+        limits: Limits::NONE,
+    });
+    let change = |change| Command::Boundary { id: small, change };
+    desk.ask(change(BoundaryChange::Pause));
+    desk.ask(change(BoundaryChange::Resume));
+    assert!(desk.work.take_actions().is_empty());
 }
 
 #[test]

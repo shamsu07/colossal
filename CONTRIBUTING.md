@@ -78,7 +78,7 @@ record the same confirmation from the contributor in the review.
 | `record` | The encoding of what a log entry or snapshot holds (events, steps and mail), and of frames between processes. |
 | `store` | Agents' state on disk, as far as the log has committed, and the snapshots that the log starts from. Knows nothing of the log. |
 | `gateway` | External calls, made in a gateway process per tenant that holds the tenant's credentials. |
-| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, `server::desk` the node's half of the door, which is a thread of its own, and `server::handle` the way in for other threads. |
+| `server` | A machine of the new kernel, which the programs don't run yet. `server` itself is the loop that tells a `colossal-node` what happened and does what it says, `server::links` the connections to the other machines, `server::live` what models say on its way to people at other machines, `server::crew` the threads that write to the disks, `server::engine` the engine, compiled once and kept, `server::workers` agents' steps on their way to a worker and back, `server::calls` agents' calls on their way to a gateway and back, `server::seal` the cluster's key, which seals tools' keys before they enter the log, `server::desk` the node's half of the door, which is a thread of its own, and `server::handle` the way in for other threads. |
 | `error` | `Error` and `Result`. |
 
 Files that aren't in the table say what they own in their first lines.
@@ -221,7 +221,7 @@ Write for a reader who knows Rust and has the design open.
 - `crates/node/tests/simulation` does the same with three whole machines of the new kernel, their
   disks, gateways and people. It takes the same variables.
 - `tests/server` runs servers of the new kernel as programs of their own, on real disks and sockets, and
-  kills and freezes them, their workers and their gateways under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
+  kills and freezes them, their workers, gateways and doors under load. `COLOSSAL_SECONDS=3600 cargo test --test server freeze`
   does so for an hour. What happens when is seeded, but how the programs take it is up to the machine. It is
   a program of its own too, which takes nothing but a part of a test's name.
 - For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
@@ -274,6 +274,7 @@ The build needs Node.js 24. [Its README](engine/README.md) says what each step m
 cd engine
 quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js
 (cd rig && cargo clippy --all-targets -- -D warnings && cargo test --release)
+(cd ../sdk && npm ci --ignore-scripts)
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
 cargo test --release --package colossal --lib server::engine -- --ignored
 cargo test --release --package colossal --test server javascript

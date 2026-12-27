@@ -22,6 +22,33 @@ use crate::tree;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HashKey(pub [u8; 32]);
 
+impl AgentId {
+    /// Whose agent it is, or 0 where that is nobody's.
+    pub fn prefix(self) -> Prefix {
+        let number = |low: u32| {
+            let bits = self.0 >> low & u128::from(u32::MAX);
+            u32::try_from(bits).expect("only 32 bits are left")
+        };
+        Prefix {
+            client: number(96),
+            customer: number(64),
+        }
+    }
+}
+
+impl Prefix {
+    /// The first and the last id that begin like this, whatever stands where it has no number.
+    pub(crate) fn ids(self) -> (AgentId, AgentId) {
+        let any = match self {
+            Self { client: 0, .. } => u128::MAX,
+            Self { customer: 0, .. } => u128::MAX >> 32,
+            Self { .. } => u128::MAX >> 64,
+        };
+        let first = u128::from(self.client) << 96 | u128::from(self.customer) << 64;
+        (AgentId(first), AgentId(first | any))
+    }
+}
+
 /// The low bits of an id in which a helper differs from its maker. Those above are the client, the
 /// customer and the family.
 const HELPER: u128 = (1 << 40) - 1;
@@ -37,9 +64,9 @@ impl HashKey {
 
     /// The id of the agent with this name in a boundary.
     pub(crate) fn agent(self, boundary: BoundaryId, prefix: Prefix, name: &Name) -> AgentId {
-        let first = u128::from(prefix.client) << 32 | u128::from(prefix.customer);
+        let (AgentId(first), _) = prefix.ids();
         let hash = self.hash(Place::Boundary(boundary), name);
-        AgentId(first << 64 | u128::from(hash))
+        AgentId(first | u128::from(hash))
     }
 
     /// The ids that a helper with this name may have, the best one first.

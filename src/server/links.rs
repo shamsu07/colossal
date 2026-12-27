@@ -11,8 +11,9 @@ use colossal_node::{Message, NodeId};
 use rustix::event::{PollFd, PollFlags};
 
 use super::Result;
-use super::connection::{Connection, dial, prepare};
+use super::connection::{Connection, Word, dial, frame, prepare};
 use super::keys::Keys;
+use super::live::Live;
 
 /// How long to wait before another try to reach a machine.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -47,11 +48,12 @@ pub(super) struct Links {
     troubles: BTreeMap<NodeId, String>,
 }
 
-/// Copies have a connection of their own, so that what else there is to say never waits behind them.
+/// Copies and what models say have a connection of their own, so that what else there is to say never
+/// waits behind them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Lane {
     Talk,
-    Copies,
+    Bulk,
 }
 
 struct Link {
@@ -117,18 +119,18 @@ impl Links {
     }
 
     /// What the other machines have said.
-    pub(super) fn receive(&mut self, now: Instant) -> Vec<(NodeId, Message)> {
+    pub(super) fn receive(&mut self, now: Instant) -> Vec<(NodeId, Word)> {
         if self.is_called {
             self.let_in();
         }
         let mut heard = Vec::new();
         self.from.retain_mut(|link| {
-            let Ok(messages) = link.receive(&self.keys, now) else {
+            let Ok(words) = link.receive(&self.keys, now) else {
                 return false;
             };
-            if let (Some(machine), Some(messages)) = (link.connection.machine(), messages) {
+            if let (Some(machine), Some(words)) = (link.connection.machine(), words) {
                 self.heard.insert(machine, now);
-                heard.extend(messages.into_iter().map(|message| (machine, message)));
+                heard.extend(words.into_iter().map(|word| (machine, word)));
             }
             true
         });
@@ -196,13 +198,18 @@ impl Links {
             return;
         }
         self.next_greeting = now + GREETING;
-        let others: Vec<_> = self.addresses.keys().copied().collect();
-        for other in others.into_iter().filter(|other| *other != id) {
+        for other in self.others(id) {
             self.begin((other, Lane::Talk));
             if let Some(link) = self.to.get_mut(&(other, Lane::Talk)) {
                 link.connection.greet();
             }
         }
+    }
+
+    /// All machines but this one, which has this id.
+    fn others(&self, id: NodeId) -> Vec<NodeId> {
+        let all = self.addresses.keys().copied();
+        all.filter(|other| *other != id).collect()
     }
 
     /// Where each machine is, and whether it has said something lately.
@@ -220,13 +227,33 @@ impl Links {
     /// Sends a message soon, or loses it.
     pub(super) fn tell(&mut self, to: NodeId, message: &Message) {
         let lane = if message.is_bulk() {
-            Lane::Copies
+            Lane::Bulk
         } else {
             Lane::Talk
         };
-        self.begin((to, lane));
-        if let Some(link) = self.to.get_mut(&(to, lane)) {
-            link.connection.send(message);
+        self.send((to, lane), &message.encode());
+    }
+
+    /// The same for what goes past the node.
+    pub(super) fn tell_live(&mut self, to: NodeId, live: &Live) {
+        let lane = match live {
+            Live::Follow(_) => Lane::Talk,
+            Live::Piece(_) => Lane::Bulk,
+        };
+        self.send((to, lane), &frame(live));
+    }
+
+    /// The same for all machines but this one, which has this id.
+    pub(super) fn tell_all(&mut self, id: NodeId, live: &Live) {
+        for other in self.others(id) {
+            self.tell_live(other, live);
+        }
+    }
+
+    fn send(&mut self, way: (NodeId, Lane), frame: &[u8]) {
+        self.begin(way);
+        if let Some(link) = self.to.get_mut(&way) {
+            link.connection.send(frame);
         }
     }
 
@@ -274,7 +301,7 @@ impl Link {
         self.connection.machine().is_none()
     }
 
-    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Option<Vec<Message>>> {
+    fn receive(&mut self, keys: &Keys, now: Instant) -> io::Result<Option<Vec<Word>>> {
         if self.connection.is_late(now) {
             return Err(ErrorKind::TimedOut.into());
         }
@@ -287,9 +314,9 @@ impl Link {
     /// Reads what there is on a connection that this machine began to `machine`, on which nobody else
     /// has anything to say.
     fn go_on(&mut self, keys: &Keys, now: Instant, machine: NodeId) -> io::Result<()> {
-        let messages = self.receive(keys, now)?;
+        let words = self.receive(keys, now)?;
         let is_right = self.connection.machine().is_none_or(|it| it == machine);
-        if is_right && messages.is_none() {
+        if is_right && words.is_none() {
             Ok(())
         } else {
             Err(ErrorKind::PermissionDenied.into())

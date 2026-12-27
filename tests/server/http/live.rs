@@ -1,17 +1,23 @@
 //! What people hear while an agent works.
 
 use std::collections::BTreeSet;
+use std::thread;
+use std::time::Duration;
 
+use colossal_door::RequestName;
 use serde_json::{Value, json};
 
 use super::providers::Call;
 use super::town::Town;
 use crate::Test;
 use crate::client::Client;
+use crate::machines::Machines;
+use crate::people::now;
 
 pub(crate) const TESTS: &[Test] = tests![
     someone_who_watches_hears_the_model_and_then_the_whole_reply,
     someone_who_watches_hears_that_a_call_is_made_again,
+    people_at_any_machine_hear_the_model,
     only_the_turn_that_took_the_message_in_is_heard,
     someone_who_watches_an_agent_hears_all_its_turns_and_changes,
     words_are_for_those_who_may_read,
@@ -80,6 +86,49 @@ fn someone_who_watches_hears_that_a_call_is_made_again() {
         json!({"call": "1.1.0", "tool": "claude"})
     );
     assert_eq!(expect(&mut client, "text")["text"], "one");
+}
+
+/// One machine makes the call, and here is someone at each.
+fn people_at_any_machine_hear_the_model() {
+    let town = Town::on(Machines::start(3));
+    town.furnish();
+    let id = format!("Idempotency-Key: {}", RequestName::new(now(), 1));
+    let body = json!({"text": "think", "program": "assistant"}).to_string();
+    let clients = (1..=3).map(|machine| {
+        let mut client = Client::new(town.machines.door(machine), &town.key);
+        client.send("POST", "/v1/agents/anna/messages", &[EVENTS, &id], &body);
+        client.head();
+        assert_eq!(expect(&mut client, "request")["state"], "waiting");
+        client
+    });
+    let clients: Vec<_> = clients.collect();
+    let mut call = town.providers.next_call();
+    let speaker = thread::spawn(move || {
+        for _ in 0..10 {
+            call.say("hm");
+            thread::sleep(Duration::from_millis(50));
+        }
+        // For longer than a machine believes that people at another one listen.
+        thread::sleep(Duration::from_secs(4));
+        call.say("last");
+        // The words and the reply don't come the same way.
+        thread::sleep(Duration::from_secs(2));
+        call.answer("done");
+    });
+    for (place, mut client) in clients.into_iter().enumerate() {
+        let mut words = String::new();
+        loop {
+            let (name, data) = client.event().unwrap();
+            match &*name {
+                "text" => words += data["text"].as_str().unwrap(),
+                // The first ones, before all machines knew that someone listens.
+                "missed" => assert_eq!(words, ""),
+                _ => break assert_eq!(data["reply"], "done"),
+            }
+        }
+        assert!(words.ends_with("last"), "machine {}: {words}", place + 1);
+    }
+    speaker.join().unwrap();
 }
 
 fn only_the_turn_that_took_the_message_in_is_heard() {

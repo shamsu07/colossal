@@ -3,6 +3,7 @@
 use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use colossal_gateway::testing::{Provider, Then, response};
 use serde_json::json;
@@ -54,11 +55,15 @@ impl Providers {
 
     /// The next call that comes.
     pub(crate) fn next_call(&self) -> Call {
-        let call = self.calls.recv_timeout(PATIENCE);
-        call.expect("a call goes out")
+        self.call_within(PATIENCE).expect("a call goes out")
+    }
+
+    pub(crate) fn call_within(&self, time: Duration) -> Option<Call> {
+        self.calls.recv_timeout(time).ok()
     }
 }
 
+/// Whoever called may be gone.
 impl Call {
     /// Says a part of the answer, as a model does.
     pub(crate) fn say(&mut self, text: &str) {
@@ -71,20 +76,20 @@ impl Call {
         if self.is_begun {
             // A comment, which people who listen don't hear.
             self.write(&format!(": reply {text}"));
-            self.stream.write_all(b"0\r\n\r\n").unwrap();
+            let _ = self.stream.write_all(b"0\r\n\r\n");
         } else {
             let answer = response(200, "", text);
-            self.stream.write_all(answer.as_bytes()).unwrap();
+            let _ = self.stream.write_all(answer.as_bytes());
         }
     }
 
     fn write(&mut self, part: &str) {
         if !self.is_begun {
             let head = b"HTTP/1.1 200 x\r\ntransfer-encoding: chunked\r\n\r\n";
-            self.stream.write_all(head).unwrap();
+            let _ = self.stream.write_all(head);
             self.is_begun = true;
         }
         let chunk = format!("{:x}\r\n{part}\r\n", part.len());
-        self.stream.write_all(chunk.as_bytes()).unwrap();
+        let _ = self.stream.write_all(chunk.as_bytes());
     }
 }

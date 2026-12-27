@@ -10,11 +10,13 @@ mod people;
 mod problems;
 mod providers;
 mod script;
+mod storm;
+mod support;
 mod tls;
 mod town;
 mod walls;
 
-pub(crate) const TESTS: [&[super::Test]; 9] = [
+pub(crate) const TESTS: [&[super::Test]; 11] = [
     agents::TESTS,
     calls::TESTS,
     docs::TESTS,
@@ -22,6 +24,8 @@ pub(crate) const TESTS: [&[super::Test]; 9] = [
     messages::TESTS,
     people::TESTS,
     problems::TESTS,
+    storm::TESTS,
+    support::TESTS,
     tls::TESTS,
     walls::TESTS,
 ];
