@@ -15,6 +15,7 @@ use crate::askers::{Askers, Who};
 use crate::chore::{Chore, Done, Kind};
 use crate::claimed::Claimed;
 use crate::copies::Coming;
+use crate::fitness::{Fitness, Fitnesses};
 use crate::ids::{Asker, NodeId};
 use crate::lead::{Lead, encode};
 use crate::log::{Log, Opened};
@@ -74,6 +75,7 @@ pub struct Node {
     copies: u64,
     askers: Askers,
     pub(crate) claimed: Claimed,
+    fitnesses: Fitnesses,
     coming: Coming,
     actions: Vec<Action>,
 }
@@ -138,6 +140,7 @@ impl Node {
             copies: 0,
             askers: Askers::new(random.next_u64()),
             claimed: Claimed::new(id),
+            fitnesses: Fitnesses::new(),
             coming: Coming::None,
             actions: Vec::new(),
             random,
@@ -233,14 +236,10 @@ impl Node {
         });
     }
 
-    /// Hands the lead to this machine, if it can follow soon. Until then nothing new is accepted.
-    pub fn hand_over(&mut self, to: NodeId) {
-        self.run(|node| {
-            if node.lead.is_some() && to != node.id && node.members.contains(&to) {
-                node.log.replica.hand_over(to.raft());
-            }
-            Ok(())
-        });
+    /// Says whether this machine can do a leader's work. If it can't, another one leads, as long as
+    /// there is one that can.
+    pub fn set_fitness(&mut self, fitness: Fitness) {
+        self.fitnesses.own = fitness;
     }
 
     /// Everything there is to do by now, but for batches and jobs. An error stops the node for

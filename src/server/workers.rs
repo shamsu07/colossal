@@ -84,6 +84,11 @@ impl Shift {
         self.steps.poll_fds()
     }
 
+    /// Whether the workers fail even at a program of ours.
+    pub(super) fn is_sick(&self) -> bool {
+        self.steps.is_sick()
+    }
+
     pub(super) fn due(&self) -> Instant {
         self.steps.due()
     }

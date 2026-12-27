@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use colossal_core::testing::{Dice, Provider, State};
 use colossal_core::{RecordNumber, Time, apply, next_wake};
-use colossal_node::NodeId;
+use colossal_node::{Fitness, NodeId};
 use colossal_store::decode_record;
 
 use crate::agents::{CALM, START};
@@ -96,6 +96,7 @@ impl Cluster {
         }
         self.mend();
         self.end();
+        self.check_leader();
         self.check_end();
         self.shared.truth.count(&mut self.shared.seen);
         self.shared.seen
@@ -151,6 +152,26 @@ impl Cluster {
         }
         let tasks: Vec<_> = colossal_core::tasks(&*self.shared.truth.state()).collect();
         panic!("after all this time there is still {tasks:?}");
+    }
+
+    /// The machine that says that it leads, if there is just one.
+    pub(crate) fn leader(&mut self) -> Option<NodeId> {
+        let machines = self.machines.iter_mut();
+        let mut leaders = machines.filter_map(|machine| {
+            let id = machine.id;
+            (machine.node()?.leader() == Some(id)).then_some(id)
+        });
+        leaders.next().filter(|_| leaders.next().is_none())
+    }
+
+    /// Whoever leads is well, once all had the time to say how they are.
+    fn check_leader(&mut self) {
+        for _ in 0..1_000 {
+            self.step();
+        }
+        let leader = self.leader().unwrap();
+        let leader = &self.machines[usize::from(leader.0) - 1];
+        assert_eq!(leader.fitness(), Fitness::Fit, "{:?} leads", leader.id);
     }
 
     /// Whether nothing happens until something is due.

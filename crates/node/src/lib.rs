@@ -40,6 +40,7 @@ mod copies;
 mod error;
 #[cfg(feature = "faults")]
 mod faults;
+mod fitness;
 mod ids;
 mod lead;
 mod log;
@@ -53,6 +54,7 @@ mod work;
 pub use action::{Action, Answer, Errand, Job, JobId, Ran};
 pub use chore::{Chore, Done};
 pub use error::{Error, Result};
+pub use fitness::Fitness;
 pub use ids::{Asker, NodeId};
 pub use message::{Message, Unreadable};
 pub use node::{Config, Node};

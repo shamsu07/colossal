@@ -23,6 +23,7 @@ mod calls;
 #[path = "../../crates/door/tests/door/client.rs"]
 mod client;
 mod faults;
+mod health;
 mod http;
 #[path = "../../src/server/testing.rs"]
 mod keys;
@@ -85,7 +86,10 @@ fn is_door() -> bool {
 fn run(name: Option<&str>) -> ExitCode {
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
     let tests = tests.chain(calls::TESTS).chain(secrets::TESTS);
-    let tests = tests.chain(releases::TESTS).chain(load::TESTS);
+    let tests = tests
+        .chain(releases::TESTS)
+        .chain(health::TESTS)
+        .chain(load::TESTS);
     let tests = tests.chain(http::TESTS.into_iter().flatten());
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
     let (now, later): (Vec<&Test>, Vec<_>) =

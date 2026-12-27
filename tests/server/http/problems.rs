@@ -250,7 +250,7 @@ fn faults(tour: &mut Tour) {
 
     // Nobody can say whether a program is good while no worker starts.
     let machines = &tour.town.machines;
-    machines.forbid_workers();
+    machines.forbid_workers(1);
     while machines.kill_child(1, Child::Worker) {}
     let busy = tour.meet(Code::Busy, ("PUT", "/v1/programs/late"), "a program");
     assert!(busy.header("retry-after").is_some());

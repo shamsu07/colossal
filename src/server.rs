@@ -14,7 +14,7 @@ use std::{fmt, io};
 
 use colossal_core::Time;
 use colossal_door::view;
-use colossal_node::{Action, Config, Node, NodeId};
+use colossal_node::{Action, Config, Fitness, Node, NodeId};
 use colossal_store::Memory;
 use rustix::event::{self, Timespec};
 use rustix::io::Errno;
@@ -121,6 +121,7 @@ pub struct Server {
     desk: Option<Desk>,
     elsewhere: Elsewhere,
     askers: Askers,
+    fitness: Fitness,
     next_tick: Instant,
     /// When the next batch may begin beside others.
     next_batch: Instant,
@@ -191,6 +192,7 @@ impl Server {
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
+            fitness: Fitness::Fit,
             next_tick: now + TICK,
             next_batch: now,
             is_batch_late: false,
@@ -323,6 +325,7 @@ impl Server {
         if now < self.next_tick {
             return;
         }
+        self.look_at_health();
         self.node.tick();
         self.journal.check();
         self.others.check();
@@ -338,6 +341,27 @@ impl Server {
         if self.next_tick <= now {
             // Those that were missed don't come all at once, which would look like a silent leader.
             self.next_tick = now + TICK;
+        }
+    }
+
+    /// Finds out whether this machine can do a leader's work.
+    fn look_at_health(&mut self) {
+        let fitness = if self.shift.is_sick() {
+            Fitness::Sick
+        } else {
+            Fitness::Fit
+        };
+        if fitness != self.fitness {
+            self.fitness = fitness;
+            self.node.set_fitness(fitness);
+            eprintln!(
+                "{}",
+                match fitness {
+                    Fitness::Fit => "this machine can lead again",
+                    Fitness::Sick =>
+                        "workers fail even at a program of ours, so another machine should lead",
+                }
+            );
         }
     }
 

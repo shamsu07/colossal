@@ -10,6 +10,7 @@ use crate::Result;
 use crate::action::Answer;
 use crate::askers::Who;
 use crate::copies::{Next, Sending};
+use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::message::{Message, Reply, Word};
 use crate::rows;
@@ -56,6 +57,7 @@ impl Node {
                     work.gone(gateway);
                 }
             }
+            Word::Unfit => self.fitnesses.hear(from, self.ticks),
             Word::Evidence { attempt, evidence } => {
                 return self.hear_evidence(from, attempt, evidence);
             }
@@ -124,16 +126,37 @@ impl Node {
                 node.answer(asker, Answer::AskAgain);
             }
             node.tick_sending();
+            node.leave_the_lead();
             if ticks.is_multiple_of(REPEAT) {
                 node.ask_for_gateways();
                 // What a leader has told itself is in its log, or goes with the lead. A message may
                 // get lost.
                 if node.lead.is_none() {
                     node.claimed.tell_again();
+                    node.tell_fitness();
                 }
             }
             Ok(())
         });
+    }
+
+    /// Hands the lead to a machine that is fitter, if it can follow soon.
+    fn leave_the_lead(&mut self) {
+        if self.lead.is_none() {
+            return;
+        }
+        let others = self.members.iter().copied().filter(|id| *id != self.id);
+        if let Some(to) = self.fitnesses.successor(others, self.ticks) {
+            self.log.replica.hand_over(to.raft());
+        }
+    }
+
+    fn tell_fitness(&mut self) {
+        if self.fitnesses.own != Fitness::Fit
+            && let Some(leader) = self.leader()
+        {
+            self.tell(leader, Word::Unfit);
+        }
     }
 
     fn work(&mut self) -> Option<&mut Work> {

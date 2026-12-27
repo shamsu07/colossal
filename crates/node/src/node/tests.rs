@@ -17,6 +17,7 @@ use crate::action::Errand;
 mod bounds;
 mod copies;
 mod evidence;
+mod fitness;
 
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
@@ -174,7 +175,7 @@ impl Machines {
     /// Gives the lead to this machine.
     fn hand_over(&mut self, to: u16) {
         let NodeId(leader) = self.node(1).leader().unwrap();
-        self.node(leader).hand_over(NodeId(to));
+        self.node(leader).log.replica.hand_over(NodeId(to).raft());
         for _ in 0..3 {
             for id in 1..=3 {
                 self.node(id).tick();
