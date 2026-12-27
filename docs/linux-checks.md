@@ -80,6 +80,17 @@ somebody has taken over, with the kernel's own limit of 65,530 mappings. Ubuntu 
 sudo sysctl vm.max_map_count=65530
 ```
 
+## The door
+
+`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. The code for Linux builds but
+**has not run on it yet**. This tries what a door may do and what it may not, each also without the lock, and
+then runs whole doors:
+
+```bash
+cargo test --release -p colossal-lock --test door
+cargo test --release -p colossal-door
+```
+
 ## The new gateway
 
 `crates/gateway` makes the calls of the new kernel. Its tests play the providers on the machine itself and never
