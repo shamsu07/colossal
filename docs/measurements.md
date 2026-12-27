@@ -367,8 +367,9 @@ cargo test --release cost -- --ignored --nocapture
 `colossal-core` and `colossal-store` together, on one thread, with neither a log nor a network: each
 record is encoded, read back and applied, and a second thread writes checkpoints. 100,000 agents in
 three nested boundaries, messages of 100 bytes, 1 GiB for changes and 1 GiB for redb's cache. The
-ranges are three runs of 25 December, before names, walls, tools and people were rules of the core. Since
-then an agent's rows have doubled, and the same test is slower.
+ranges are three runs of 25 December, before names, walls, tools and people were rules of the core. The
+same test is slower since. One run on 27 December, at a load average of 5, did 96,000 messages alone a second, 36,000
+with the step that each sets off, and 11,000 steps that take ten messages.
 
 | | Each second | Encode and read back | Read what the step is given | Apply | Checkpoints, on their own thread |
 |---|---:|---:|---:|---:|---:|
@@ -411,11 +412,11 @@ A million agents that sleep after their first step, with their requests forgotte
 
 | | |
 |---|---|
-| On disk, in a fresh copy | 285 bytes each |
+| On disk, in a fresh copy | 285 bytes each, as before: redb rounds its file up |
 | On disk, in the file that grew | 2,281 bytes each: redb doubles a file as it grows, and keeps the room of what is gone |
-| Sent for a copy | 224 bytes each, and 3.6 s for all of them on a busy Mac |
+| Sent for a copy | 170 bytes each, and 2.7 s for all of them. It was 224 before limits that are none took a byte each |
 | Time to open | 3–6 ms, and 6–13 ms after a crash |
-| Memory after opening | 1.1 MiB |
+| Memory after opening | 1.1–1.6 MiB |
 
 To run it:
 
