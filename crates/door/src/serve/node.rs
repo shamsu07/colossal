@@ -147,7 +147,8 @@ impl Node {
                 let answer = if held.is_some() {
                     answer
                 } else {
-                    Problem::busy().into()
+                    // What was asked for may be done, so nobody may hear that it isn't.
+                    Problem::ask_again().into()
                 };
                 // Whoever asked may just have left.
                 let _ = asker.answers.send(Box::new(Said { answer, held }));
@@ -258,4 +259,39 @@ pub(super) fn split(
 ) -> io::Result<(OwnedReadHalf, OwnedWriteHalf)> {
     node.set_nonblocking(true)?;
     Ok(UnixStream::from_std(node)?.into_split())
+}
+
+#[cfg(test)]
+mod tests {
+    use colossal_core::{Caller, Digest, Time};
+
+    use crate::answer::Json;
+    use crate::ask::{Change, How, What};
+    use crate::name::{Path, RequestName};
+
+    use super::*;
+
+    #[test]
+    fn a_change_whose_answer_has_no_room_may_have_been_made() {
+        let (node, _unsent) = Node::new(Room::new(1_000));
+        let ask = Ask {
+            signature: Signature {
+                caller: Caller::FIRST,
+                hash: Digest([1; 32]),
+            },
+            place: Path::default(),
+            what: What::Change {
+                id: RequestName::new(Time(5), 7),
+                change: Change::Look,
+                how: How::Make,
+            },
+        };
+        let mut asked = node.ask(ask, false).unwrap();
+        let done = Answer::Found(Json(b"{}".to_vec()));
+        node.hear(Order::Answer(asked.number, done), 1_001);
+        let Answer::Problem(problem) = asked.answers.try_recv().unwrap().answer else {
+            panic!("there was no room for it");
+        };
+        assert_eq!(problem.code, Code::AskAgain);
+    }
 }

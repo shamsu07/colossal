@@ -163,7 +163,8 @@ mod tests {
     #[test]
     fn a_frame_over_the_limit_is_refused_by_its_first_bytes() {
         let len = u32::try_from(Report::MOST + 1).unwrap().to_le_bytes();
-        assert!(read::<Report>(&mut &len[..]).is_err());
+        let error = read::<Report>(&mut &len[..]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

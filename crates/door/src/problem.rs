@@ -135,7 +135,10 @@ impl Problem {
     }
 
     pub fn busy() -> Self {
-        Self::new(Code::Busy, "too much is under way, so nothing was done")
+        Self::new(
+            Code::Busy,
+            "too much is under way, so nothing was done this time",
+        )
     }
 
     pub fn ask_again() -> Self {

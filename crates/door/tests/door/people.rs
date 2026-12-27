@@ -184,6 +184,11 @@ fn every_bad_key_hears_the_same() {
             heard.push(reply.body);
         }
     }
+    // Two keys are none, even if both are good.
+    let again = format!("Authorization: Bearer {}", town.key);
+    let twice = town.client().ask("GET", "/v1/me", &[&again], "");
+    assert_eq!(twice.status, 401);
+    heard.push(twice.body);
     heard.dedup();
     assert_eq!(heard.len(), 1, "{heard:?}");
 }

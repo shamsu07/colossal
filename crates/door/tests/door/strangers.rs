@@ -1,8 +1,10 @@
 //! People who mean harm, or whose programs are broken: what they send that is too long, cut off or no
 //! HTTP at all, and a door that says things that ours never would.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::process::Command;
 
 use colossal_core::limits::PROGRAM;
 use serde_json::json;
@@ -37,6 +39,23 @@ fn assert_unharmed(town: &Town, door: Option<u32>) {
     let turns = town.client().get("/v1/agents/anna/turns").expect(200);
     assert_eq!(turns["items"].as_array().unwrap().len(), 1, "{turns}");
     assert_eq!(town.desk.process(), door);
+}
+
+/// What the lock keeps a door from is tested with the lock.
+#[test]
+fn a_door_is_locked_down_when_it_answers() {
+    let town = town();
+    let door = town.desk.process().unwrap().to_string();
+    let is_locked = if cfg!(target_os = "linux") {
+        let status = fs::read_to_string(format!("/proc/{door}/status")).unwrap();
+        status.contains("Seccomp:\t2")
+    } else {
+        let ps = Command::new("ps")
+            .args(["eww", "-o", "command=", "-p", &door])
+            .output();
+        String::from_utf8_lossy(&ps.unwrap().stdout).contains("COLOSSAL_LOCKED=1")
+    };
+    assert!(is_locked);
 }
 
 #[test]

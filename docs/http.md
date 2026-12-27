@@ -70,8 +70,8 @@ What you may not see looks as if it weren't there.
 
 A change is made once, however often it is sent, if it has an id: a [UUID of version
 7](https://www.rfc-editor.org/rfc/rfc9562#name-uuid-version-7) in the header `Idempotency-Key`. If the
-connection breaks, or the answer is `ask_again`, send the same request with the same id. An id is good
-for an hour. A request without one gets a new one, and the answer says it, in the same header and as
+connection breaks, or the answer is `ask_again` or `broken`, the change may have been made or not. Send the
+same request with the same id then, and keep the id if you hear `busy` the next time. An id is good for an hour. A request without one gets a new one, and the answer says it, in the same header and as
 `id`.
 
 `record` is the place of the change in the cluster's log. `?dry-run` says what would come of a change,
@@ -893,8 +893,8 @@ silence.
 | 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `no_room` | A limit is reached. The sentence says where. |
 | 413 | `too_large` | The body, the message or the answer is too long. |
 | 429 | `too_many` | This key has too many requests under way. |
-| 500 | `broken` | A fault of ours. |
-| 503 | `busy` | Too much is under way. Nothing was done. |
+| 500 | `broken` | A fault of ours. Nobody can say whether something was done. |
+| 503 | `busy` | Too much is under way. Nothing was done this time. |
 | 503 | `ask_again` | Nobody can say now what became of it. Send it again under the same id. |
 
 With 429 and 503, the header `Retry-After` says in how many seconds to try again.
@@ -915,5 +915,5 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | A body in JSON | 2 MB | `too_large` |
 | A program | 16 MB | `too_large` |
 | A message, and an answer to a question | 1 MB | `too_large` |
-| Bodies and answers that are on their way on one machine | 256 MB | `busy` |
+| Bodies and answers that are on their way on one machine | 256 MB | `busy`, or `ask_again` if there is no room for the answer |
 | `?wait=` | 60 seconds | `bad_request` |

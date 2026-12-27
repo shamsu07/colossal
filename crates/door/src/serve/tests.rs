@@ -3,6 +3,7 @@
 //! So is the clock. It stands still, or else it would jump ahead while something is still on its way
 //! through the system. Once a test lets it run, it jumps to the next thing that waits for a time.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -55,9 +56,12 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
         spawn_local(node::listen(node.clone(), from_node));
         spawn_local(connection::Connections::new(connections).accept(listener, None, node));
         let (stop, is_stopped) = mpsc::channel();
+        let was_stuck = Arc::new(AtomicBool::new(false));
+        let is_stuck = was_stuck.clone();
         let thread = spawn_blocking(move || {
-            // If a test waits for what never comes, the clock ends that too.
-            let _ = is_stopped.recv_timeout(Duration::from_secs(20));
+            // If a test waits for what never comes, the clock ends that, and the test has failed.
+            let stopped = is_stopped.recv_timeout(Duration::from_secs(20));
+            is_stuck.store(stopped == Err(mpsc::RecvTimeoutError::Timeout), Relaxed);
         });
         let secret = Secret::draw().unwrap();
         let key = format!("{}{}", Key::start(Caller::FIRST), secret.reveal());
@@ -69,6 +73,7 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
         };
         let day = Duration::from_hours(24);
         timeout(day, test(door)).await.expect("it ends");
+        assert!(!was_stuck.load(Relaxed), "it waited for what never came");
     });
 }
 
