@@ -3,13 +3,15 @@
 //! So is the clock. It stands still, or else it would jump ahead while something is still on its way
 //! through the system. Once a test lets it run, it jumps to the next thing that waits for a time.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use rustls::ServerConfig;
+use rustls::server::ResolvesServerCertUsingSni;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixStream};
 use tokio::task::{JoinHandle, spawn_blocking, spawn_local};
-use tokio::time::{Instant, advance, sleep};
+use tokio::time::{Instant, advance, sleep, timeout};
 
 use colossal_core::Caller;
 
@@ -54,7 +56,8 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
         spawn_local(connection::Connections::new(connections).accept(listener, None, node));
         let (stop, is_stopped) = mpsc::channel();
         let thread = spawn_blocking(move || {
-            let _ = is_stopped.recv();
+            // If a test waits for what never comes, the clock ends that too.
+            let _ = is_stopped.recv_timeout(Duration::from_secs(20));
         });
         let secret = Secret::draw().unwrap();
         let key = format!("{}{}", Key::start(Caller::FIRST), secret.reveal());
@@ -64,7 +67,8 @@ fn with_door<F: Future<Output = ()>>(connections: usize, test: impl FnOnce(Door)
             key,
             clock: Some(Clock { stop, thread }),
         };
-        test(door).await;
+        let day = Duration::from_hours(24);
+        timeout(day, test(door)).await.expect("it ends");
     });
 }
 
@@ -150,6 +154,31 @@ fn a_connection_that_asks_for_nothing_ends() {
             assert_took(begin, limits::HEAD);
         });
     }
+}
+
+#[test]
+fn a_handshake_has_its_time() {
+    with_door(1, async |mut door| {
+        let certificates = Arc::new(ResolvesServerCertUsingSni::new());
+        let tls = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_cert_resolver(certificates);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (node, _unsent) = node::Node::new(room::Room::new(0));
+        let connections = connection::Connections::new(2);
+        spawn_local(connections.accept(listener, Some(Arc::new(tls)), node));
+        let mut slow = TcpStream::connect(address).await.unwrap();
+        slow.write_all(b"\x16\x03\x01").await.unwrap();
+        // The door has met both once it has ended the one that speaks no TLS.
+        let mut wrong = TcpStream::connect(address).await.unwrap();
+        wrong.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        rest(&mut wrong).await;
+        let begin = Instant::now();
+        door.let_time_run().await;
+        assert_eq!(rest(&mut slow).await, "");
+        assert_took(begin, limits::HANDSHAKE);
+    });
 }
 
 #[test]
