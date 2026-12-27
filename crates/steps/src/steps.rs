@@ -1,6 +1,7 @@
 //! Jobs on their way through a worker, from the run that the core gives to what its record says.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 use std::{io, mem};
 
@@ -156,7 +157,7 @@ impl Steps {
     pub fn start(&mut self, rows: &dyn Rows, run: &Run) -> io::Result<Option<Ticket>> {
         let agent = run.next.agent;
         let code = run.next.given.code;
-        let Some(Agent { boundary, .. }) = head(rows, agent)? else {
+        let Some(boundary) = head(rows, agent)?.map(|head| head.boundary) else {
             return Ok(None);
         };
         let Some((owner, version)) = find_version(rows, boundary, code)? else {
@@ -457,9 +458,9 @@ impl Job {
     }
 }
 
-fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Agent>> {
+fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
     let row = rows.get(&Key::Agent(agent, Part::Head))?;
-    row.map(Agent::try_from).transpose()
+    row.map(Arc::try_from).transpose()
 }
 
 /// State as it was when the turn began. The program itself knows what the turn wrote.

@@ -1,6 +1,7 @@
 //! What a node reads of the core's rows.
 
 use std::io;
+use std::sync::Arc;
 
 use colossal_core::{
     Agent, AgentRef, Attempt, Call, CallName, CallState, GatewayId, Key, Part, Row, Rows, Wait,
@@ -8,7 +9,7 @@ use colossal_core::{
 
 use crate::action::Errand;
 
-pub(crate) fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Agent>> {
+pub(crate) fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
     read(rows, agent, Part::Head)
 }
 

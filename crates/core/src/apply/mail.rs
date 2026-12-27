@@ -184,7 +184,7 @@ impl Changes<'_> {
             let sender = state::agent(self, from)?;
             let message = Message {
                 from: if sender.maker == Some(to) {
-                    Origin::Helper(from, sender.name)
+                    Origin::Helper(from, sender.name.clone())
                 } else {
                     Origin::Agent(from)
                 },

@@ -5,6 +5,7 @@
 //! when nothing counts in it any more.
 
 use std::io;
+use std::sync::Arc;
 
 use crate::boundary::{Boundary, Life};
 use crate::changes::{Changes, Rest};
@@ -77,7 +78,7 @@ impl Changes<'_> {
 
     /// Ends the members of a boundary from this one on, or deletes its own rows if it has none.
     pub(super) fn clear(&mut self, id: BoundaryId, first: Place) -> io::Result<()> {
-        let head: Option<Boundary> = read(self, &Key::Boundary(id, Section::Head))?;
+        let head: Option<Arc<Boundary>> = read(self, &Key::Boundary(id, Section::Head))?;
         let Some(head) = head else {
             return Ok(());
         };

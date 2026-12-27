@@ -4,6 +4,7 @@
 //! its maker or in a boundary that its maker made there.
 
 use std::io;
+use std::sync::Arc;
 
 use crate::agent::Agent;
 use crate::boundary::{Boundary, Life};
@@ -15,8 +16,8 @@ use crate::state;
 
 /// The row of a place itself.
 pub(crate) enum Head {
-    Boundary(Boundary),
-    Agent(Agent),
+    Boundary(Arc<Boundary>),
+    Agent(Arc<Agent>),
 }
 
 impl Head {
@@ -29,8 +30,8 @@ impl Head {
 
     pub(crate) fn budget_mut(&mut self) -> &mut Budget {
         match self {
-            Self::Boundary(boundary) => &mut boundary.budget,
-            Self::Agent(agent) => &mut agent.budget,
+            Self::Boundary(boundary) => &mut Arc::make_mut(boundary).budget,
+            Self::Agent(agent) => &mut Arc::make_mut(agent).budget,
         }
     }
 
@@ -92,7 +93,7 @@ pub(crate) fn levels(rows: &dyn Rows, place: Place) -> io::Result<Vec<(Place, He
 }
 
 /// A boundary that others say is there.
-pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Boundary> {
+pub(crate) fn boundary(rows: &dyn Rows, id: BoundaryId) -> io::Result<Arc<Boundary>> {
     read_known(rows, &Key::Boundary(id, Section::Head))
 }
 

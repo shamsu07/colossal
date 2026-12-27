@@ -8,7 +8,7 @@ use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
-use colossal_core::{Key, Row, Rows, Section, merge};
+use colossal_core::{Agent, Boundary, Key, Row, Rows, Section, merge};
 
 use crate::Result;
 use crate::database::{Found, View};
@@ -67,13 +67,13 @@ fn size(key: &Key, row: Option<&Row>) -> usize {
     PAIR + names + row.map_or(0, texts)
 }
 
-/// What a row holds apart from its fields of fixed size.
+/// What a row holds outside of itself.
 fn texts(row: &Row) -> usize {
     let bytes = match row {
         // It counts the room for its answer, which isn't there yet.
         Row::Wait(wait) => return wait.tag.0.len(),
-        Row::Agent(head) => return head.name.0.len(),
-        Row::Boundary(head) => return head.name.0.len(),
+        Row::Agent(head) => return size_of::<Agent>() + head.name.0.len(),
+        Row::Boundary(head) => return size_of::<Boundary>() + head.name.0.len(),
         other => other.bytes(),
     };
     usize::try_from(bytes).unwrap_or(usize::MAX)

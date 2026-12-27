@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -70,8 +71,9 @@ macro_rules! rows {
 
 rows! {
     Time(Time),
-    // Heads are much larger than the rest, and a row takes as much memory as the largest kind.
-    Boundary(Box<Boundary>),
+    // Heads are much larger than the rest, and read many times for each record. So they are shared
+    // instead of copied.
+    Boundary(Arc<Boundary>),
     HashKey(HashKey),
     /// One that has a name for its maker.
     Made(BoundaryId),
@@ -84,7 +86,7 @@ rows! {
     Look(Look),
     Receipt(Receipt),
     Birth(RecordNumber),
-    Agent(Box<Agent>),
+    Agent(Arc<Agent>),
     Call(Call),
     Request(ToolRequest),
     Wait(Wait),
@@ -106,7 +108,7 @@ rows! {
 
 impl From<Boundary> for Row {
     fn from(boundary: Boundary) -> Self {
-        Box::new(boundary).into()
+        Arc::new(boundary).into()
     }
 }
 
@@ -114,13 +116,13 @@ impl TryFrom<Row> for Boundary {
     type Error = io::Error;
 
     fn try_from(row: Row) -> io::Result<Self> {
-        Ok(*Box::try_from(row)?)
+        Arc::try_from(row).map(Arc::unwrap_or_clone)
     }
 }
 
 impl From<Agent> for Row {
     fn from(agent: Agent) -> Self {
-        Box::new(agent).into()
+        Arc::new(agent).into()
     }
 }
 
@@ -128,7 +130,7 @@ impl TryFrom<Row> for Agent {
     type Error = io::Error;
 
     fn try_from(row: Row) -> io::Result<Self> {
-        Ok(*Box::try_from(row)?)
+        Arc::try_from(row).map(Arc::unwrap_or_clone)
     }
 }
 

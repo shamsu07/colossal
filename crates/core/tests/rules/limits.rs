@@ -1,5 +1,7 @@
 //! What an agent may take, and what happens when there is no more.
 
+use std::sync::Arc;
+
 use colossal_core::{
     Attempt, Breach, Command, Effect, Key, Less, Limits, Millis, Money, NewCall, Outcome, Part,
     Place, Reason, Record, Refusal, Request, Row, Sending, StepResult, Task, Time, limits,
@@ -150,7 +152,7 @@ fn an_agent_has_only_so_much_state() {
     let Some(Row::Agent(head)) = head else {
         panic!("{agent} has no head");
     };
-    head.bytes = limits::STATE - 1_000;
+    Arc::make_mut(head).bytes = limits::STATE - 1_000;
     let step = world.step(1, done(vec![set("a", &"x".repeat(2_000))]));
     world.apply_unchecked(Record::Step(step));
     let reason = &world.failure(1, 1).unwrap().reason;

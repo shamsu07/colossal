@@ -1,7 +1,7 @@
 //! The answers to questions, each with the right that it takes.
 
 use colossal_core::{
-    Agent, Boundary, BoundaryId, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
+    Boundary, BoundaryId, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
 };
 use colossal_door::view::{self, RequestState};
 use colossal_door::{Answer, Code, Json, Page, Path, Problem, Question, RequestName};
@@ -172,7 +172,6 @@ pub(crate) fn look_at(
     let Some(colossal_core::Row::Agent(head)) = rows.get(&Key::Agent(agent, Part::Head))? else {
         return Ok(None);
     };
-    let head: Agent = *head;
     let may = colossal_core::may(
         rows,
         visitor.caller,
