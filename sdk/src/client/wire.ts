@@ -73,14 +73,15 @@ export class Wire {
       asked.signal?.throwIfAborted();
       const silence = new Silence(asked.signal);
       const turn = this.#turn;
+      const address = this.#addresses[turn % this.#addresses.length] ?? "";
       let error: ColossalError;
       let after = 0;
       try {
-        const response = await fetch(this.#address() + pathOf(asked), { ...request, signal: silence.signal });
+        const response = await fetch(address + pathOf(asked), { ...request, signal: silence.signal });
         silence.begin();
         const isAnswer = response.ok && response.headers.get("content-type")?.startsWith(accept);
         if (isAnswer) return await read(response, silence);
-        error = await this.#errorIn(response, asked.id);
+        error = await errorIn(response, address, asked.id);
         after = Number(response.headers.get("retry-after")) * 1_000 || 0;
       } catch (cause) {
         silence.end();
@@ -94,19 +95,6 @@ export class Wire {
       if (this.#turn === turn) this.#turn += 1;
       await pauses.next(error, after);
     }
-  }
-
-  async #errorIn(response: Response, id: string | undefined): Promise<ColossalError> {
-    const problem: Partial<Problem> | null = await response.json().catch(() => null);
-    if (problem?.error?.code) return new ColossalError(problem.error.code, problem.error.message, { id });
-    // Something stands before the cluster. If it can't reach that, it may soon.
-    const code = response.status >= 500 ? "unreachable" : "not_colossal";
-    const message = `no Colossal answers at ${this.#address()}, but something with status ${response.status}`;
-    return new ColossalError(code, message, { id });
-  }
-
-  #address(): string {
-    return this.#addresses[this.#turn % this.#addresses.length] ?? "";
   }
 
   #request({ method, body, id }: Asked, accept: string): RequestInit {
@@ -192,6 +180,15 @@ function sleep(time: number, signal: AbortSignal | undefined): Promise<void> {
 /** What a cluster says of an error. */
 export interface Problem {
   error: { code: ErrorCode; message: string };
+}
+
+async function errorIn(response: Response, address: string, id: string | undefined): Promise<ColossalError> {
+  const problem: Partial<Problem> | null = await response.json().catch(() => null);
+  if (problem?.error?.code) return new ColossalError(problem.error.code, problem.error.message, { id });
+  // Something stands before the cluster. If it can't reach that, it may soon.
+  const code = response.status >= 500 ? "unreachable" : "not_colossal";
+  const message = `no Colossal answers at ${address}, but something with status ${response.status}`;
+  return new ColossalError(code, message, { id });
 }
 
 /** The start of all addresses, which has nothing secret in it. */
