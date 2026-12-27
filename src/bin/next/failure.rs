@@ -1,0 +1,101 @@
+//! What ends a command early: what is wrong, in one sentence, and what to do about it.
+
+use std::fmt;
+
+pub(crate) type Result<T, E = Failure> = std::result::Result<T, E>;
+
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(crate) kind: Kind,
+    /// For programs. That of the cluster, if the cluster said no.
+    pub(crate) code: &'static str,
+    pub(crate) what: String,
+    pub(crate) next: String,
+}
+
+/// Tells failures apart for scripts, which see it as the program's exit code. These never change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Something on this computer isn't as it has to be.
+    Here,
+    /// The command can't be read.
+    Typing,
+    /// No machine could say. The same command may work later.
+    Away,
+    /// The key is missing or wrong, or doesn't allow this.
+    Denied,
+    /// There is no such thing.
+    Missing,
+    /// The cluster said no, and will say it again.
+    Refused,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Here,
+        Self::Typing,
+        Self::Away,
+        Self::Denied,
+        Self::Missing,
+        Self::Refused,
+    ];
+
+    pub(crate) fn exit_code(self) -> u8 {
+        match self {
+            Self::Here => 1,
+            Self::Typing => 2,
+            Self::Away => 3,
+            Self::Denied => 4,
+            Self::Missing => 5,
+            Self::Refused => 6,
+        }
+    }
+
+    pub(crate) fn meaning(self) -> &'static str {
+        match self {
+            Self::Here => "something on this computer isn't as it has to be",
+            Self::Typing => "the command can't be read",
+            Self::Away => "no machine could answer, so try again later",
+            Self::Denied => "the key is missing or wrong, or doesn't allow this",
+            Self::Missing => "there is no such thing",
+            Self::Refused => "the cluster said no",
+        }
+    }
+
+    /// For failures that no cluster has a word for.
+    fn code(self) -> &'static str {
+        match self {
+            Self::Here => "here",
+            Self::Typing => "typing",
+            Self::Away => "away",
+            Self::Denied => "denied",
+            Self::Missing => "missing",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+impl Failure {
+    pub(crate) fn new(kind: Kind, what: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            kind,
+            code: kind.code(),
+            what: what.into(),
+            next: next.into(),
+        }
+    }
+
+    pub(crate) fn here(what: impl Into<String>, next: impl Into<String>) -> Self {
+        Self::new(Kind::Here, what, next)
+    }
+
+    pub(crate) fn typing(what: impl Into<String>, next: impl Into<String>) -> Self {
+        Self::new(Kind::Typing, what, next)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}\n{}", self.what, self.next)
+    }
+}
