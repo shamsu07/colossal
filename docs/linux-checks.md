@@ -82,8 +82,8 @@ sudo sysctl vm.max_map_count=65530
 
 ## The door
 
-`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. The code for Linux builds but
-**has not run on it yet**. This tries what a door may do and what it may not, each also without the lock, and
+`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. **Neither has run on Linux yet.**
+The lock has been compiled for it, the door only on macOS. This tries what a door may do and what it may not, each also without the lock, and
 then runs whole doors:
 
 ```bash
