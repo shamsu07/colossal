@@ -3,9 +3,9 @@
 use std::mem;
 
 use colossal_core::testing::scripts::call;
-use colossal_core::{Attempt, Evidence, Input, Sending, StepResult};
+use colossal_core::{Attempt, Evidence, Input, Sending, StepResult, Task, Time, tasks};
 
-use super::{Machines, NOW};
+use super::{ANSWERED, DAY, Machines, NOW};
 use crate::action::Action;
 use crate::ids::NodeId;
 use crate::message::{Message, Word};
@@ -54,9 +54,24 @@ fn the_end_of_each_call_is_one_record() {
         machines.node(1).take_actions().unwrap();
     }
     machines.settle();
-    assert!(machines.node(1).claimed.evidence().next().is_none());
+    assert!(machines.node(1).claimed.unsaved().next().is_none());
     let records = machines.node(1).applied().0 - before.0;
     assert_eq!(records, u64::try_from(CALLS).unwrap());
+}
+
+#[test]
+fn the_first_word_on_a_call_counts() {
+    let mut machines = Machines::new(3);
+    let attempt = machines.begin().attempt;
+    machines.hand_over(2);
+    let node = machines.node(1);
+    node.settled(attempt, ANSWERED);
+    node.settled(attempt, Evidence::Lost);
+    let actions = node.take_actions().unwrap();
+    let [Action::Tell(_, Message(Word::Evidence { evidence, .. }))] = &actions[..] else {
+        panic!("not one word to the leader: {actions:?}");
+    };
+    assert_eq!(*evidence, ANSWERED);
 }
 
 #[test]
@@ -84,4 +99,39 @@ fn another_leader_hears_of_the_end_of_each_call_until_the_log_has_it() {
     };
     // The network loses all of it the first time.
     assert_eq!([told(), told()], [CALLS; 2]);
+}
+
+/// Whether the first machine's rows still have a call that is out or has to be stopped.
+fn is_open(machines: &mut Machines) -> bool {
+    tasks(machines.node(1).rows())
+        .any(|task| matches!(task.unwrap(), Task::Send(_) | Task::Stop(_)))
+}
+
+#[test]
+fn a_call_that_is_claimed_after_its_deadline_never_leaves_and_the_log_hears_so() {
+    let mut machines = Machines::new(1);
+    let attempt = machines.begin_claim();
+    let gateway = machines.node(1).name_gateway();
+    machines.node(1).claim(attempt, gateway);
+    machines.node(1).set_time(Time(NOW.0 + 7 * DAY));
+    machines.settle();
+    assert!(machines.wanted.is_empty(), "{:?}", machines.wanted);
+    assert!(!is_open(&mut machines));
+    let claimed = &mut machines.node(1).claimed;
+    assert_eq!(claimed.unsaved().next(), None);
+    claimed.ended(gateway);
+    assert!(claimed.is_gone(gateway));
+}
+
+#[test]
+fn a_machine_that_begins_to_lead_tells_the_log_what_the_last_leader_never_heard() {
+    let mut machines = Machines::new(3);
+    let errand = machines.begin();
+    machines.hand_over(2);
+    let node = machines.node(1);
+    node.settled(errand.attempt, ANSWERED);
+    // The network loses the message that says so.
+    node.take_actions().unwrap();
+    machines.hand_over(1);
+    assert!(!is_open(&mut machines));
 }

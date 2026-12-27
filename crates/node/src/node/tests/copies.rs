@@ -140,6 +140,5 @@ fn a_copy_tells_a_machine_that_its_call_is_stopped() {
     assert!(matches!(actions[..], [Action::Stop(it)] if it == attempt));
     let actions = knows_nothing.skipped(rows, NOW).unwrap();
     assert!(actions.is_empty(), "{actions:?}");
-    let evidence: Vec<_> = knows_nothing.evidence().collect();
-    assert_eq!(evidence, [(attempt, NEVER_LEFT)]);
+    assert_eq!(knows_nothing.take_untold(), [(attempt, NEVER_LEFT)]);
 }

@@ -162,7 +162,8 @@ impl Machines {
 
     /// Gives the lead to this machine.
     fn hand_over(&mut self, to: u16) {
-        self.node(1).hand_over(NodeId(to));
+        let NodeId(leader) = self.node(1).leader().unwrap();
+        self.node(leader).hand_over(NodeId(to));
         for _ in 0..3 {
             for id in 1..=3 {
                 self.node(id).tick();
@@ -277,7 +278,7 @@ fn only_the_machine_of_a_gateway_is_believed_what_became_of_its_call() {
     machines.node(1).settled(attempt, ANSWERED);
     machines.settle();
     assert!(!machines.has_call(2));
-    assert_eq!(machines.node(1).claimed.evidence().count(), 0);
+    assert_eq!(machines.node(1).claimed.unsaved().count(), 0);
 }
 
 #[test]
@@ -309,18 +310,6 @@ fn a_gateway_isnt_gone_while_the_log_lacks_what_it_said() {
     node.receive(NodeId(2), Message(Word::IsGone(gateway)));
     let actions = node.take_actions().unwrap();
     assert!(actions.is_empty(), "{actions:?}");
-}
-
-#[test]
-fn a_call_that_is_claimed_after_its_deadline_stays_here() {
-    let mut machines = Machines::new(1);
-    let attempt = machines.begin_claim();
-    let gateway = machines.node(1).name_gateway();
-    machines.node(1).claim(attempt, gateway);
-    machines.node(1).set_time(Time(NOW.0 + 7 * DAY));
-    machines.settle();
-    assert!(machines.wanted.is_empty(), "{:?}", machines.wanted);
-    assert!(!machines.has_call(1));
 }
 
 #[test]

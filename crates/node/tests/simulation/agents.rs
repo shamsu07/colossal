@@ -1,8 +1,8 @@
 //! The agents' code, and the workers that run it.
 
 use colossal_core::testing::scripts::{done, seen};
-use colossal_core::testing::{hash, stranger};
-use colossal_core::{Digest, Input, Micros, Run, StepResult, Time};
+use colossal_core::testing::{Dice, hash, stranger};
+use colossal_core::{Digest, Effect, Input, Micros, Run, StepResult, Time};
 use colossal_node::Ran;
 
 /// When the simulated world begins: 26 December 2026, 23:30 UTC, so that a day ends soon.
@@ -15,7 +15,24 @@ fn code(inputs: &[Input]) -> StepResult {
     if inputs[0].given.time >= Time(CALM) {
         return done(seen(&inputs[inputs.len() - 1]));
     }
-    stranger(inputs)
+    let mut result = stranger(inputs);
+    if let StepResult::Open(effects) = &mut result {
+        for effect in effects {
+            hurry(effect, inputs);
+        }
+    }
+    result
+}
+
+/// Gives some calls so little time that it is over before a gateway may send them, or soon after.
+fn hurry(effect: &mut Effect, inputs: &[Input]) {
+    let mut dice = Dice(hash(&(inputs, &*effect)));
+    if let Effect::Call(call) = effect
+        && dice.roll(4) == 0
+    {
+        let now = inputs[inputs.len() - 1].given.time;
+        call.less.deadline = Some(Time(now.0 + dice.roll(500)));
+    }
 }
 
 /// Runs the turn's past again, as a worker does that has never seen it, and then the next step.

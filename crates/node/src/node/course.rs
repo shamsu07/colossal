@@ -21,6 +21,7 @@ impl Node {
             let committed = self.log.replica.advance();
             self.state.committed(committed);
             self.apply()?;
+            self.tell_evidence();
             if !self.lead_on()? {
                 break;
             }
@@ -61,7 +62,7 @@ impl Node {
             {
                 lead.work = Some(Work::begin(lead.term, self.state.rows())?);
                 self.ask_for_gateways();
-                self.tell_all_evidence();
+                self.claimed.tell_again();
             }
         }
         Ok(())
