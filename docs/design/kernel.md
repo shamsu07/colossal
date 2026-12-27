@@ -202,7 +202,8 @@ A program's start has a limit of its own because two of the five strangers' agen
 by itself (m). All runs of a program in one worker share the pages of its start that they don't write to.
 
 **Room is set aside like money.** Before a call leaves, its longest allowed answer counts against the agent, its
-boundaries and the disk. Without room, the call waits. A tenth of the disk stays free for stopping, settling and repair.
+boundaries and the disk. Without room, the call waits, and it is tried again after as long as it has waited, a second
+at first and at most a minute. A tenth of the disk stays free for stopping, settling and repair.
 
 ### 3.2 How an agent is written
 

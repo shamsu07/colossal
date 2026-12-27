@@ -96,7 +96,10 @@ impl Changes<'_> {
             wanted: true,
             was_lost: false,
             agreed: None,
-            state: CallState::Paused { until: self.now },
+            state: CallState::Paused {
+                since: self.now,
+                until: self.now,
+            },
         };
         self.write(row(name), call)?;
         Ok(self.note_longest(name, bytes)?)
@@ -161,17 +164,23 @@ impl Changes<'_> {
             call.state = CallState::Asking;
             return self.store_call(name, call);
         }
+        let since = match call.state {
+            CallState::Paused { since, .. } => since,
+            CallState::Asking
+            | CallState::Ready { .. }
+            | CallState::Sent { .. }
+            | CallState::Claimed { .. }
+            | CallState::Unknown { .. } => self.now,
+        };
         let boundary = state::agent(self, name.agent)?.boundary;
         if !tree::is_running(self, boundary)? {
-            call.state = CallState::Paused {
-                until: self.now.after(limits::PAUSED),
-            };
+            let until = self.now.after(limits::PAUSED);
+            call.state = CallState::Paused { since, until };
             return self.store_call(name, call);
         }
         if !self.set_room_aside(name, call.terms.room)? {
-            call.state = CallState::Paused {
-                until: self.now.after(limits::NO_ROOM),
-            };
+            let until = self.next_try(since);
+            call.state = CallState::Paused { since, until };
             return self.store_call(name, call);
         }
         if let Some(short) = self.shortage(name.agent, call.terms.worst)? {
@@ -339,7 +348,10 @@ impl Changes<'_> {
         if !call.wanted {
             return self.remove_call(name);
         }
-        call.state = CallState::Paused { until: time };
+        call.state = CallState::Paused {
+            since: self.now,
+            until: time,
+        };
         self.store_call(name, call)?;
         if time <= self.now {
             self.retry(name)?;

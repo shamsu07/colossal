@@ -130,12 +130,12 @@ pub struct Call {
     pub state: CallState,
 }
 
-/// Where a call's last attempt is. `since` is when its money was set aside, which says whose day
-/// and month it counts in.
+/// Where a call's last attempt is. Once money is set aside, `since` is when that was, which says whose
+/// day and month it counts in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CallState {
-    /// Nothing is out and nothing set aside. It is tried at this time.
-    Paused { until: Time },
+    /// Nothing is out and nothing set aside. It has waited `since` then, and is tried when `until` has come.
+    Paused { since: Time, until: Time },
     /// Nothing is out and nothing set aside. A person has to agree first.
     Asking,
     /// A `once` call that no gateway may send yet.
@@ -167,7 +167,7 @@ impl Call {
             number: self.attempt,
         };
         match self.state {
-            CallState::Paused { until } => Some(Task::Wake(until, Due::Retry(name))),
+            CallState::Paused { until, .. } => Some(Task::Wake(until, Due::Retry(name))),
             CallState::Ready { .. } => Some(Task::Claim(attempt)),
             CallState::Sent { .. } | CallState::Claimed { .. } if self.wanted => {
                 Some(Task::Send(attempt))

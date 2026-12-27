@@ -164,14 +164,17 @@ impl Changes<'_> {
         Ok(())
     }
 
-    /// Tries again after as long as the first message has waited, within bounds. There may never be
-    /// room, and trying isn't free.
     fn deliver_later(&mut self, from: AgentRef, to: AgentRef, sent: Time) -> io::Result<()> {
-        let waited = Millis(self.now.0.saturating_sub(sent.0));
-        let time = self
-            .now
-            .after(waited.clamp(limits::NO_ROOM, limits::NO_ROOM_LONG));
+        let time = self.next_try(sent);
         self.write(Key::Task(Task::Wake(time, Due::Deliver(from, to))), ())
+    }
+
+    /// When to look for room again: after as long as was waited already, within bounds. There may never
+    /// be room, and trying isn't free.
+    pub(super) fn next_try(&self, since: Time) -> Time {
+        let waited = Millis(self.now.0.saturating_sub(since.0));
+        self.now
+            .after(waited.clamp(limits::NO_ROOM, limits::NO_ROOM_LONG))
     }
 
     /// Whether the message is off its sender's hands: it arrived, or it came back. That tells the same
