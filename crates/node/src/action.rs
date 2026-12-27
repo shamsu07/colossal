@@ -1,8 +1,8 @@
 //! What a node wants done, and the words in which it hears what came of it.
 
 use colossal_core::{
-    AgentRef, Attempt, Caller, Digest, GatewayId, Micros, RecordNumber, Refusal, RequestId, Run,
-    StepResult, Terms, Time, ToolRequest,
+    AgentRef, Attempt, Build, Caller, Digest, GatewayId, Micros, RecordNumber, Refusal, RequestId,
+    Run, StepResult, Terms, Time, ToolRequest,
 };
 
 use crate::chore::Chore;
@@ -69,11 +69,13 @@ pub enum Ran {
         ran: Micros,
         digest: Digest,
         result: StepResult,
+        /// What the program began with.
+        build: Build,
     },
     /// It ended its worker, and a second one when it ran alone.
     Crashed,
     /// Running the turn's past steps again gave something else.
-    Diverged,
+    Diverged { build: Build },
     /// No worker could take it, and it is not at fault. It comes again after a pause.
     NotRun,
 }

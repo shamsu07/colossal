@@ -8,8 +8,8 @@ use std::time::Instant;
 use std::{env, fs};
 
 use colossal_core::{
-    Agent, AgentChange, AgentRef, BoundaryId, Command, Digest, Key, Limits, Micros, Name, Part,
-    Record, Run, Seed, Step, Time,
+    Agent, AgentChange, AgentRef, BoundaryId, Build, Command, Digest, Key, Limits, Micros, Name,
+    Part, Record, Run, Seed, Step, Time,
 };
 use colossal_loader::Code;
 use colossal_node::Ran;
@@ -22,6 +22,9 @@ use tempfile::TempDir;
 
 /// What a program of these tests comes to that loaded nothing.
 const NOTHING: &str = r#"{"status":"done","effects":[]}"#;
+
+pub(crate) const ENGINE: &str = include_str!("engine.wat");
+const ADAPTER: &str = "an adapter";
 
 pub(crate) struct Site {
     pub(crate) world: World,
@@ -70,14 +73,14 @@ fn setup(compiled: &Compiled, blank: Start) -> Setup {
     }
 }
 
-fn open(folder: &Path, most_bytes: u64) -> Steps {
-    let engine = wat::parse_str(include_str!("engine.wat")).unwrap();
+fn open(folder: &Path, (engine, adapter): (&str, &str), most_bytes: u64) -> Steps {
+    let engine = wat::parse_str(engine).unwrap();
     let compiled = compile(&engine).unwrap();
     let blank = start(&compiled.blank);
     let workshop = Workshop {
         engine: hash(&engine),
         blank: blank.clone(),
-        adapter: "an adapter".to_owned(),
+        adapter: adapter.to_owned(),
         folder: folder.to_owned(),
         most_bytes,
     };
@@ -93,7 +96,7 @@ impl Site {
         let folder = tempfile::tempdir().unwrap();
         Self {
             world: World::new(1, Limits::NONE),
-            steps: open(folder.path(), most_bytes),
+            steps: open(folder.path(), (ENGINE, ADAPTER), most_bytes),
             folder,
             done: VecDeque::new(),
         }
@@ -101,23 +104,35 @@ impl Site {
 
     /// Another process, on the same disk.
     pub(crate) fn restart(&mut self) {
-        self.steps = open(self.folder.path(), u64::MAX);
+        self.upgrade(ENGINE, ADAPTER);
     }
 
-    pub(crate) fn prepare(&mut self, text: &str) -> Result<Digest, Fault> {
+    /// Another process, of another release.
+    pub(crate) fn upgrade(&mut self, engine: &str, adapter: &str) {
+        self.steps = open(self.folder.path(), (engine, adapter), u64::MAX);
+    }
+
+    /// An engine that sets something else in a turn's first step.
+    pub(crate) fn other_engine() -> String {
+        let other = ENGINE.replace(r#"\"value\":2"#, r#"\"value\":3"#);
+        assert_ne!(other, ENGINE);
+        other
+    }
+
+    pub(crate) fn prepare(&mut self, text: &str) -> Result<Build, Fault> {
         let ticket = self.steps.prepare(HOME, text.to_owned());
         loop {
             if let Some(prepared) = self.steps.take_prepared().pop() {
                 assert_eq!(prepared.ticket, ticket);
-                return prepared.start;
+                return prepared.build;
             }
             self.go_on();
         }
     }
 
     pub(crate) fn add(&mut self, text: &str) -> Name {
-        let start = self.prepare(text).unwrap();
-        self.world.add_program(start, text)
+        let build = self.prepare(text).unwrap();
+        self.world.add_program(build, text)
     }
 
     /// A new agent, and what it takes to run its first step.
@@ -202,6 +217,7 @@ impl Site {
             ran,
             digest,
             result,
+            ..
         } = ran
         else {
             panic!("{ran:?}");
@@ -218,6 +234,18 @@ impl Site {
             result,
         };
         self.world.save(Record::Step(step)).unwrap();
+    }
+
+    /// Saves that the version is made like this from now on.
+    pub(crate) fn rebuild(&mut self, run: &Run, build: Build) {
+        let agent = &self.world.state[&Key::Agent(run.next.agent, Part::Head)];
+        let agent = Agent::try_from(agent.clone()).unwrap();
+        let rebuild = Record::Rebuild {
+            boundary: agent.boundary,
+            code: run.next.given.code,
+            build,
+        };
+        self.world.save(rebuild).unwrap();
     }
 
     /// The files of the starts, with their names.

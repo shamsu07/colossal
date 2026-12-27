@@ -75,7 +75,7 @@ impl Partition {
     pub(crate) fn of_record(record: &Record) -> Self {
         let agent = match record {
             Record::Outside { command, .. } => return Self::of_command(command),
-            Record::Tick => return Self::SHARED,
+            Record::Tick | Record::Rebuild { .. } => return Self::SHARED,
             Record::Stuck { agent, .. } => agent.id,
             Record::Step(step) => step.agent.id,
             Record::Claim { attempt, .. } | Record::Settle { attempt, .. } => attempt.call.agent.id,

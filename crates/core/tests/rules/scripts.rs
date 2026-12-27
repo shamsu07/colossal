@@ -11,8 +11,8 @@ use colossal_core::testing::who_may;
 use crate::world::World;
 
 pub(crate) use colossal_core::testing::scripts::{
-    HOME, KEY, PROGRAM, PROVIDER, ROOM, Script, TOP, begin, booker, call, done, groundwork, id,
-    make, name, new_agent, picky, provider, put_program, racer, setup, talker, thinker, to,
+    HOME, KEY, PROGRAM, PROVIDER, ROOM, Script, TOP, begin, booker, build, call, done, groundwork,
+    id, make, name, new_agent, picky, provider, put_program, racer, setup, talker, thinker, to,
 };
 
 /// A world with boundaries, where the limits are those of `HOME`.

@@ -2,8 +2,8 @@
 //! command goes into the log, and the core checks again whether its giver may do it.
 
 use colossal_core::{
-    AgentChange, BoundaryChange, BoundaryId, Caller, Command, Decision, Digest, Evidence, Name,
-    NewAgent, Person, Place, Refusal, Request, Right, Rows, check_right,
+    AgentChange, BoundaryChange, BoundaryId, Build, Caller, Command, Decision, Digest, Evidence,
+    Name, NewAgent, Person, Place, Refusal, Request, Right, Rows, check_right,
 };
 use colossal_door::{
     About, CallChange, CallId, Change, Code, Door, Finding, NewKey, Part, Path, PersonChange,
@@ -274,7 +274,10 @@ fn program(boundary: BoundaryId, name: Name, change: ProgramChange) -> Command {
             boundary,
             name,
             // It is made of the text once that is known to be allowed.
-            start: Digest([0; 32]),
+            build: Build {
+                engine: Digest([0; 32]),
+                start: Digest([0; 32]),
+            },
             text,
         },
         ProgramChange::Use(code) => Command::UseVersion {

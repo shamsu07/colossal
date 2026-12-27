@@ -5,18 +5,20 @@ use std::time::Instant;
 use std::{io, mem};
 
 use colossal_core::{
-    Agent, AgentRef, BoundaryId, CodeVersion, Digest, Input, Key, Micros, Name, Part, Rows, Run,
+    Agent, AgentRef, BoundaryId, Build, CodeVersion, Input, Key, Micros, Name, Part, Rows, Run,
     StepNumber, StepResult, TurnNumber, find_version, items, limits, list_length, program_text,
     value,
 };
 use colossal_gateway::Prices;
 use colossal_node::Ran;
-use colossal_worker::{End, Limits, Pool, Setup, Start, Task, Turn};
+use colossal_worker::{End, Limits, Pool, Setup, Task, Turn};
 use rustix::event::PollFd;
 use serde::Deserialize;
 
 use crate::prices::listed;
-use crate::programs::{Chore, Did, Fault, Health, MakingId, News, Programs, Wanted, Workshop};
+use crate::programs::{
+    Chore, Did, Fault, Health, Made, MakingId, News, Programs, Wanted, Workshop,
+};
 use crate::record::Asking;
 use crate::text;
 
@@ -66,7 +68,7 @@ enum Stage {
     /// The start of its program isn't ready.
     Waiting(Turn),
     /// A worker runs it from this start.
-    Running(Start),
+    Running(Made),
     /// Nobody knows yet whether its start is at fault.
     Failed(Failure),
 }
@@ -104,8 +106,8 @@ pub struct Log {
 #[derive(Debug)]
 pub struct Prepared {
     pub ticket: Ticket,
-    /// What its start is like, for the record that adds it.
-    pub start: Result<Digest, Fault>,
+    /// For the record that adds it.
+    pub build: Result<Build, Fault>,
 }
 
 /// What the engine asks for, as `engine/README.md` describes it.
@@ -168,10 +170,15 @@ impl Steps {
             owner,
             stage: Stage::Waiting(text::turn(run)?),
         };
-        if let Some(start) = self.programs.ready(code) {
+        let wanted = Wanted {
+            code,
+            owner,
+            build: version.build,
+        };
+        if let Some(made) = self.programs.ready(wanted) {
             let ticket = self.ticket();
             self.jobs.insert(ticket, job);
-            self.run(ticket, start);
+            self.run(ticket, made);
             return Ok(Some(ticket));
         }
         let is_waiting = |job: &&Job| matches!(job.stage, Stage::Waiting(_));
@@ -180,11 +187,6 @@ impl Steps {
             return Ok(None);
         }
         let ticket = self.ticket();
-        let wanted = Wanted {
-            code,
-            owner,
-            start: version.start,
-        };
         self.programs.want(wanted, ticket, || {
             let text = program_text(rows, owner, code)?;
             let text = text.ok_or_else(|| text::damaged("a program without its text"))?;
@@ -289,9 +291,9 @@ impl Steps {
                 let task = self.pool.start(job);
                 self.tasks.insert(task, Doing::Start(id));
             }
-            Some(News::Ready(tickets, start)) => {
+            Some(News::Ready(tickets, made)) => {
                 for ticket in tickets {
-                    self.run(ticket, start.clone());
+                    self.run(ticket, made.clone());
                 }
             }
             Some(News::Lost(tickets, fault)) => {
@@ -303,16 +305,17 @@ impl Steps {
                     }
                 }
             }
-            Some(News::Prepared(ticket, start)) => self.prepared.push(Prepared { ticket, start }),
+            Some(News::Prepared(ticket, build)) => self.prepared.push(Prepared { ticket, build }),
             Some(News::Checked(ticket, health)) => self.checked(ticket, health),
         }
     }
 
-    fn run(&mut self, ticket: Ticket, start: Start) {
+    fn run(&mut self, ticket: Ticket, made: Made) {
         let Some(job) = self.jobs.get_mut(&ticket) else {
             return;
         };
-        let running = Stage::Running(start.clone());
+        let start = made.start.clone();
+        let running = Stage::Running(made);
         let Stage::Waiting(turn) = mem::replace(&mut job.stage, running) else {
             unreachable!("a job runs once");
         };
@@ -340,6 +343,9 @@ impl Steps {
         let Some(job) = self.jobs.remove(&ticket) else {
             return Ok(());
         };
+        let Stage::Running(Made { build, .. }) = job.stage else {
+            unreachable!("only a job that a worker has can end");
+        };
         let lines = ended.log;
         let (ran, trouble) = match ended.end {
             End::Ran(ran) => match self.result(rows, &job, ran.outcome)? {
@@ -350,6 +356,7 @@ impl Steps {
                         ran: Micros(ended.ran.0.saturating_sub(job.ran_before().0)),
                         digest: ran.digest,
                         result,
+                        build,
                     };
                     (step, None)
                 }
@@ -357,29 +364,23 @@ impl Steps {
             End::Diverged { step, outcomes } => {
                 let outcomes = outcomes.join("\n");
                 let trouble = format!("step {} came to something else: {outcomes}", step + 1);
-                let ran = Ran::Diverged;
-                self.suspect(
-                    ticket,
-                    job,
-                    Failure {
-                        ran,
-                        lines,
-                        trouble,
-                    },
-                );
+                let ran = Ran::Diverged { build };
+                let failure = Failure {
+                    ran,
+                    lines,
+                    trouble,
+                };
+                self.suspect(ticket, job, failure);
                 return Ok(());
             }
             End::Crashed(crash) => {
                 let (ran, trouble) = (Ran::Crashed, crash.to_string());
-                self.suspect(
-                    ticket,
-                    job,
-                    Failure {
-                        ran,
-                        lines,
-                        trouble,
-                    },
-                );
+                let failure = Failure {
+                    ran,
+                    lines,
+                    trouble,
+                };
+                self.suspect(ticket, job, failure);
                 return Ok(());
             }
             End::NotRun => (Ran::NotRun, Some(Fault::NoWorker.to_string())),
@@ -391,8 +392,8 @@ impl Steps {
 
     /// Has the start of a job that failed looked at before the program is blamed.
     fn suspect(&mut self, ticket: Ticket, mut job: Job, failure: Failure) {
-        if let Stage::Running(start) = mem::replace(&mut job.stage, Stage::Failed(failure)) {
-            self.programs.check(ticket, start);
+        if let Stage::Running(made) = mem::replace(&mut job.stage, Stage::Failed(failure)) {
+            self.programs.check(ticket, made.start);
             self.jobs.insert(ticket, job);
         }
     }

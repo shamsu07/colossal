@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use colossal_core::{BoundaryId, Command, Millis, Money, Price, Sending, Tool};
 use colossal_gateway::testing::{Provider, Then, response};
 
 use super::agents::{heard, name, put_program, send};
-use super::machines::Machines;
+use super::machines::{Machines, PATIENCE};
 use super::people::{People, ask_one};
 use super::wire::{Outcome, Wish};
 
@@ -168,6 +168,14 @@ pub(crate) fn slow_provider() -> Provider {
         let _ = stream.write_all(response(200, "", ANSWER).as_bytes());
         Then::Keep
     })
+}
+
+pub(crate) fn wait_until_heard(provider: &Provider, count: usize) {
+    let start = Instant::now();
+    while provider.heard().len() < count {
+        assert!(start.elapsed() < PATIENCE);
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// How many more requests a provider answers.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
-use colossal_core::{AgentRef, BoundaryId, Digest, Name, Rows};
+use colossal_core::{AgentRef, BoundaryId, Build, Digest, Name, Rows};
 use colossal_door::view;
 use colossal_gateway::Key;
 use colossal_node::{Answer, Asker, Node, Submission};
@@ -67,13 +67,13 @@ impl Handle {
         self.post.send(News::Follow(agents));
     }
 
-    /// Finds out whether a program for this boundary loads, and what its start is like, which
-    /// [`Command::PutProgram`](colossal_core::Command::PutProgram) has to say.
+    /// Finds out whether a program for this boundary loads, and what this machine's engine makes of
+    /// it, which [`Command::PutProgram`](colossal_core::Command::PutProgram) has to say.
     pub fn prepare(
         &self,
         owner: BoundaryId,
         text: String,
-        then: impl FnOnce(Result<Digest, Fault>) + Send + 'static,
+        then: impl FnOnce(Result<Build, Fault>) + Send + 'static,
     ) {
         let then = Box::new(then);
         self.post

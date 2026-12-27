@@ -78,6 +78,8 @@ pub enum FailedWhy {
     Ended,
     /// The version that it ran is gone.
     Outdated,
+    /// It came to something else on the engine of a new release.
+    OtherEngine,
 }
 
 /// A change that was accepted.
@@ -206,6 +208,10 @@ impl From<Reason> for Failed {
             Reason::Outdated => {
                 let reason = "the version of the program that the turn ran is gone";
                 (FailedWhy::Outdated, reason.to_owned())
+            }
+            Reason::OtherEngine => {
+                let reason = "the turn came to something else on the engine that runs it now";
+                (FailedWhy::OtherEngine, reason.to_owned())
             }
         };
         Self { why, reason }

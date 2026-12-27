@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use colossal_core::testing::Dice;
-use colossal_core::testing::scripts::{Script, TOP, begin, booker, done, groundwork_in, make, to};
+use colossal_core::testing::scripts::{
+    Script, TOP, begin, booker, build, done, groundwork_in, make, to,
+};
 use colossal_core::{
     AgentChange, Attempt, BoundaryId, Caller, Command, Digest, Key, Limits, Micros, Money,
     RecordNumber, Refusal, Request, RequestId, Row, Section, Task, tasks,
@@ -163,6 +165,7 @@ impl Machines {
             ran: Micros(1),
             digest: Digest([0; 32]),
             result: script(&[job.run.next]),
+            build: build(0),
         };
         self.node(1).ran(job.id, ran);
         self.settle();

@@ -71,7 +71,7 @@ impl Site {
         self.steps.prepare(HOME, text.clone());
         loop {
             if let Some(prepared) = self.steps.take_prepared().pop() {
-                return Ok(world.add_program(prepared.start?, &text));
+                return Ok(world.add_program(prepared.build?, &text));
             }
             self.go_on(&world.state)?;
         }

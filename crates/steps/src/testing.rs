@@ -7,10 +7,10 @@ use std::mem;
 
 use colossal_core::testing::{Dice, State, check};
 use colossal_core::{
-    AgentRef, Attempt, BoundaryId, Caller, Command, Digest, Entry, Error, Evidence, GatewayId,
-    HashKey, Key, Limits, Name, NewAgent, Next, Part, Record, RecordNumber, Refusal, Request,
-    RequestId, Run, Seed, Setup, Task, Time, Tool, ToolRequest, apply, find_agent, next_run,
-    next_wake,
+    AgentRef, Attempt, BoundaryId, Build, Caller, Command, Digest, Entry, Error, Evidence,
+    GatewayId, HashKey, Key, Limits, Name, NewAgent, Next, Part, Record, RecordNumber, Refusal,
+    Request, RequestId, Run, Seed, Setup, Task, Time, Tool, ToolRequest, apply, find_agent,
+    next_run, next_wake,
 };
 
 /// Where the agents live, inside of an outermost boundary.
@@ -77,13 +77,13 @@ impl World {
         self.command(put).unwrap();
     }
 
-    /// Adds a program of its own name. `start` is what its start has to be like.
-    pub fn add_program(&mut self, start: Digest, text: &str) -> Name {
+    /// Adds a program of its own name, which some engine made this of.
+    pub fn add_program(&mut self, build: Build, text: &str) -> Name {
         let name = Name(format!("program {}", self.records));
         let put = Command::PutProgram {
             boundary: HOME,
             name: name.clone(),
-            start,
+            build,
             text: text.into(),
         };
         self.command(put).unwrap();
