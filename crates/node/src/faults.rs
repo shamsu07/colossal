@@ -52,6 +52,7 @@ impl Chore {
             Kind::Rewrite(..)
             | Kind::Extend(_)
             | Kind::Checkpoint(..)
+            | Kind::Shrink(..)
             | Kind::Free(..)
             | Kind::Read(..)
             | Kind::Take(..) => Ok(()),

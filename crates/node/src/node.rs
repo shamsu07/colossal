@@ -6,7 +6,7 @@ use std::mem;
 use std::path::Path;
 
 use colossal_core::{Attempt, Evidence, GatewayId, Refusal, Rows, Seed, Time};
-use colossal_store::{Memory, Store};
+use colossal_store::{Memory, Store, Unused};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng as _, SeedableRng as _};
 
@@ -255,6 +255,17 @@ impl Node {
     pub fn take_batch(&mut self) -> Result<Option<Chore>> {
         self.may_go_on()?;
         Ok(self.log.take_batch().map(Chore))
+    }
+
+    /// Deletes so many bytes of the history that the log has left behind, or as much as there is, from
+    /// the oldest on.
+    pub fn shrink_history(&mut self, bytes: u64) {
+        self.state.shrink_archive(bytes);
+    }
+
+    /// The room that rows left in the state's file.
+    pub fn unused(&self) -> Unused {
+        self.state.store.unused()
     }
 
     /// Whether there is room on the disks for what new work leaves behind. Without it only what is

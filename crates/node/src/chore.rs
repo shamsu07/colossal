@@ -22,6 +22,8 @@ pub(crate) enum Kind {
     Extend(Next),
     /// Archives the log through a checkpoint, and writes it.
     Checkpoint(Checkpoint, Archive, Covered),
+    /// Deletes so many bytes of the archive, from its oldest entry on.
+    Shrink(Archive, u64),
     /// Frees memory, which can take longer than the node may stand still.
     Free(Written, Vec<Arc<Vec<Entry>>>),
     /// Reads the next piece of the copy with this number.
@@ -38,6 +40,7 @@ pub(crate) enum Outcome {
     Rewritten(u64, Box<Journal>),
     Extended(Next),
     Checkpointed(Written, Archive, Covered),
+    Shrunk(Archive),
     Freed,
     /// None if there are no more pieces.
     Read(u64, Option<(Box<Outgoing>, Vec<u8>)>),
@@ -72,6 +75,10 @@ impl Kind {
                 archive.append(&covered.entries)?;
                 Outcome::Checkpointed(checkpoint.write()?, archive, covered)
             }
+            Self::Shrink(mut archive, bytes) => {
+                archive.shrink(bytes)?;
+                Outcome::Shrunk(archive)
+            }
             Self::Free(written, entries) => {
                 drop((written, entries));
                 Outcome::Freed
@@ -90,6 +97,7 @@ impl Kind {
             Self::Rewrite(..) => "Rewrite",
             Self::Extend(_) => "Extend",
             Self::Checkpoint(..) => "Checkpoint",
+            Self::Shrink(..) => "Shrink",
             Self::Free(..) => "Free",
             Self::Read(..) => "Read",
             Self::Take(..) => "Take",

@@ -1,16 +1,41 @@
 //! Who leads when a machine can't do a leader's work.
 
+use std::fs;
+
 use super::*;
+use crate::state::CHECKPOINT_IF_FULL;
 
 impl Machines {
     /// Lets so much time pass for all machines that are there.
-    fn pass(&mut self, ticks: u32) {
+    fn pass(&mut self, ticks: u64) {
         for _ in 0..ticks {
             for (node, _) in self.nodes.values_mut() {
                 node.tick();
             }
             self.settle();
         }
+    }
+
+    /// Goes on with a machine that is alone, up to a checkpoint that isn't done yet.
+    fn next_checkpoint(&mut self) -> Chore {
+        let node = self.node(1);
+        for _ in 0..100 {
+            let mut chores = Vec::from_iter(node.take_batch().unwrap());
+            for action in node.take_actions().unwrap() {
+                if let Action::Do(chore) = action {
+                    chores.push(chore);
+                }
+            }
+            let place = chores.iter().position(|it| it.0.name() == "Checkpoint");
+            let checkpoint = place.map(|place| chores.remove(place));
+            for chore in chores {
+                node.did(chore.run());
+            }
+            if let Some(checkpoint) = checkpoint {
+                return checkpoint;
+            }
+        }
+        panic!("no checkpoint");
     }
 
     fn leader(&mut self) -> u16 {
@@ -92,4 +117,47 @@ fn nothing_new_begins_while_the_disks_have_no_room() {
         assert!(machines.node(1).take_job().unwrap().is_some());
         assert!(matches!(machines.ask(1, super::agent(3)), Answer::Done(_)));
     }
+}
+
+/// What was deleted leaves room only once a checkpoint has it.
+#[test]
+fn a_full_machine_takes_a_checkpoint_soon() {
+    let mut machines = Machines::new(2);
+    machines.ask(1, super::agent(3));
+    let mut go_on = |ticks, fitness| {
+        machines.node(2).set_fitness(fitness);
+        machines.pass(ticks);
+        let node = machines.node(2);
+        node.applied() == node.state.store.saved()
+    };
+    assert!(!go_on(CHECKPOINT_IF_FULL, Fitness::Fit));
+    assert!(go_on(1, Fitness::Full));
+}
+
+#[test]
+fn the_oldest_history_goes_when_its_room_is_needed() {
+    let mut machines = Machines::new(1);
+    machines.ask(1, super::agent(3));
+    let archive = machines.nodes[&NodeId(1)]
+        .1
+        .path()
+        .join("journal.archive/0");
+    let [old, new] = [1, 1_000].map(|first| archive.join(format!("{first:020}")));
+    fs::write(&new, []).unwrap();
+    machines.node(1).shrink_history(0);
+    machines.settle();
+    assert!(old.exists());
+
+    // It waits for the checkpoint that writes to it.
+    machines.submit(1, super::agent(4));
+    let checkpoint = machines.next_checkpoint();
+    machines.node(1).shrink_history(1);
+    machines.settle();
+    assert!(old.exists());
+    machines.node(1).did(checkpoint.run());
+    machines.settle();
+    assert_eq!((old.exists(), new.exists()), (false, true));
+    machines.ask(1, super::agent(5));
+    let node = machines.node(1);
+    assert_eq!(node.state.store.saved(), node.applied());
 }

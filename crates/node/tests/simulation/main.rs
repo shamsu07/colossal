@@ -23,7 +23,7 @@ use cluster::Cluster;
 const SEEDS: u64 = 24;
 
 /// Without these, the seeds would prove little.
-const EXPECTED: [&str; 22] = [
+const EXPECTED: [&str; 23] = [
     "answered",
     "failed",
     "lost",
@@ -46,6 +46,7 @@ const EXPECTED: [&str; 22] = [
     "failures",
     "Checkpoint",
     "Take",
+    "Shrink",
 ];
 
 /// `COLOSSAL_SEED=7` runs that seed alone, and `COLOSSAL_SEEDS=200` runs more of them.
