@@ -123,6 +123,14 @@ mod tests {
     }
 
     #[test]
+    fn bytes_that_unpack_to_more_than_the_limit_are_refused() {
+        let plain = vec![0; LENGTHS.end() + 1];
+        let bytes = compress(&plain, &[]).unwrap();
+        let original = Original::of(&plain, &[]).unwrap();
+        assert!(unsqueeze(&bytes, &[], original).is_err());
+    }
+
+    #[test]
     fn nothing_else_than_what_went_in_comes_out() {
         let Squeezed { original, bytes } = squeeze(&[0; 1_000], &[]).unwrap();
         for length in [0, 999, 1_001, u32::MAX] {
