@@ -73,7 +73,7 @@ pub struct Node {
     /// The last copy that was sent, in any lead.
     copies: u64,
     askers: Askers,
-    claimed: Claimed,
+    pub(crate) claimed: Claimed,
     coming: Coming,
     actions: Vec<Action>,
 }
@@ -215,9 +215,7 @@ impl Node {
     pub fn settled(&mut self, attempt: Attempt, evidence: Evidence) {
         self.run(|node| {
             if node.claimed.holds(attempt) {
-                if let Some(evidence) = node.claimed.settled(attempt, evidence) {
-                    node.tell_evidence(attempt, evidence);
-                }
+                node.claimed.settled(attempt, evidence);
             } else if let Some(work) = node.lead.as_mut().and_then(|lead| lead.work.as_mut()) {
                 work.settled(attempt, evidence);
             }

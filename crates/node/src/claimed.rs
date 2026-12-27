@@ -6,7 +6,7 @@
 //! that the gateway [is gone](Claimed::is_gone).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::{io, mem};
 
 use colossal_core::{Attempt, Evidence, GatewayId, Rows, Task, Time, tasks};
 
@@ -21,6 +21,8 @@ pub(crate) struct Claimed {
     /// Those that live, as far as this machine knows. A frozen one does.
     gateways: BTreeSet<GatewayId>,
     calls: BTreeMap<Attempt, Claim>,
+    /// The settled ones that the leader has to be told of.
+    untold: BTreeSet<Attempt>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,7 @@ impl Claimed {
             machine,
             gateways: BTreeSet::new(),
             calls: BTreeMap::new(),
+            untold: BTreeSet::new(),
         }
     }
 
@@ -110,15 +113,18 @@ impl Claimed {
             return Ok(None);
         };
         let errand = rows::errand(rows, attempt, Some(gateway))?;
+        self.take(attempt, gateway);
         // A machine that was cut off may learn of its own claim long after.
-        let is_late = errand.deadline <= now;
-        let state = if is_late {
-            State::Settled(NEVER_LEFT)
-        } else {
-            State::Out
-        };
+        if errand.deadline <= now {
+            self.settled(attempt, NEVER_LEFT);
+            return Ok(None);
+        }
+        Ok(Some(Action::Call(errand)))
+    }
+
+    fn take(&mut self, attempt: Attempt, gateway: GatewayId) {
+        let state = State::Out;
         self.calls.insert(attempt, Claim { gateway, state });
-        Ok((!is_late).then_some(Action::Call(errand)))
     }
 
     /// Takes in the rows of a copy. The records it covers were never applied here, so claims among
@@ -148,8 +154,8 @@ impl Claimed {
         if let Some(gateway) = rows::claimed_by(rows, attempt)?
             && self.lives(gateway)
         {
-            let state = State::Settled(NEVER_LEFT);
-            self.calls.insert(attempt, Claim { gateway, state });
+            self.take(attempt, gateway);
+            self.settled(attempt, NEVER_LEFT);
         }
         Ok(None)
     }
@@ -163,24 +169,39 @@ impl Claimed {
         claim.is_some_and(|claim| matches!(claim.state, State::Out))
     }
 
-    /// Keeps what became of one of these attempts until the log has it. Returns it if it is the first
-    /// word, which counts.
-    pub(crate) fn settled(&mut self, attempt: Attempt, evidence: Evidence) -> Option<Evidence> {
-        let claim = self.calls.get_mut(&attempt)?;
-        if let State::Settled(_) = claim.state {
-            return None;
+    /// Keeps what became of one of these attempts until the log has it. The first word counts.
+    pub(crate) fn settled(&mut self, attempt: Attempt, evidence: Evidence) {
+        if let Some(claim) = self.calls.get_mut(&attempt)
+            && matches!(claim.state, State::Out)
+        {
+            claim.state = State::Settled(evidence);
+            self.untold.insert(attempt);
         }
-        claim.state = State::Settled(evidence.clone());
-        Some(evidence)
     }
 
-    /// All that the log still lacks, to be said again.
-    pub(crate) fn evidence(&self) -> impl Iterator<Item = (Attempt, Evidence)> {
-        self.calls
-            .iter()
-            .filter_map(|(attempt, claim)| match &claim.state {
-                State::Settled(evidence) => Some((*attempt, evidence.clone())),
-                State::Out => None,
-            })
+    /// What the leader has to be told now. Take it only if there is one that can hear it.
+    pub(crate) fn take_untold(&mut self) -> Vec<(Attempt, Evidence)> {
+        let untold = mem::take(&mut self.untold).into_iter();
+        let evidence =
+            untold.filter_map(|attempt| Some((attempt, self.evidence(attempt)?.clone())));
+        evidence.collect()
+    }
+
+    /// Has the leader told again of everything that the log still lacks.
+    pub(crate) fn tell_again(&mut self) {
+        self.untold = self.unsaved().collect();
+    }
+
+    /// The settled ones that the log still lacks.
+    pub(crate) fn unsaved(&self) -> impl Iterator<Item = Attempt> {
+        let attempts = self.calls.keys().copied();
+        attempts.filter(|attempt| self.evidence(*attempt).is_some())
+    }
+
+    fn evidence(&self, attempt: Attempt) -> Option<&Evidence> {
+        match &self.calls.get(&attempt)?.state {
+            State::Settled(evidence) => Some(evidence),
+            State::Out => None,
+        }
     }
 }

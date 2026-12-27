@@ -172,6 +172,10 @@ impl Cluster {
     fn check_end(&mut self) {
         self.compare();
         self.shared.truth.check_end();
+        for machine in &mut self.machines {
+            let node = machine.node().unwrap();
+            assert_eq!(node.unsaved().next(), None, "the log never hears of it");
+        }
         for machine in &self.machines {
             let packed = self.check_history(machine);
             *self.shared.seen.entry("packed").or_default() += packed;
