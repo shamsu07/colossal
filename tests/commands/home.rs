@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -197,9 +198,21 @@ impl Home {
 
 impl Outcome {
     pub(crate) fn of(command: &mut Command) -> Self {
-        let output = command.output().unwrap();
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = command.process_group(0).spawn().unwrap();
+        let group = Pid::from_child(&child);
+        // One that never ends would hold up all tests.
+        let (is_over, wait) = channel::<()>();
+        let watch = thread::spawn(move || {
+            if wait.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout) {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+        });
+        let output = child.wait_with_output().unwrap();
+        drop(is_over);
+        watch.join().unwrap();
         Self {
-            code: output.status.code().unwrap(),
+            code: output.status.code().unwrap_or(-1),
             out: String::from_utf8(output.stdout).unwrap(),
             error: String::from_utf8(output.stderr).unwrap(),
         }
