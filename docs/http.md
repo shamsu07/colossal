@@ -146,10 +146,10 @@ event: request
 data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "waiting"}
 
 event: text
-data: {"call": "2.1.0", "tool": "claude", "text": "A quiet "}
+data: {"call": "2.1.0", "attempt": 1, "tool": "claude", "text": "A quiet "}
 
 event: text
-data: {"call": "2.1.0", "tool": "claude", "text": "week."}
+data: {"call": "2.1.0", "attempt": 1, "tool": "claude", "text": "week."}
 
 event: request
 data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply": "A quiet week."}
@@ -158,14 +158,16 @@ data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply
 | Event | Meaning |
 |---|---|
 | `request` | How the request stands. The second one ends the stream. |
-| `text` | What a model says, in parts. `call` tells calls apart: the turn, the step, and the place in the step. |
+| `text` | What a model says, in parts. `call` tells calls apart: the turn, the step, and the place in the step. `attempt` counts how often the call was sent. |
 | `raw` | The same from a tool that writes in none of the ways that we know: Anthropic's Messages, and OpenAI's Chat Completions and Responses. It is the text of the answer's body. |
 | `again` | This call is sent once more, so forget what came of it. |
 | `missed` | You were too slow, or came later, and something is missing. The reply at the end is whole. |
 | `error` | The stream can't go on. The data is that of an [error](#errors). |
 
 Every 15 seconds without an event comes a line with only a `:`. If the connection breaks, send the
-message again under the same id, and the stream goes on.
+message again under the same id, and the stream goes on. What a call says there with a higher `attempt` than
+you had begins from its start, so forget what came before. With the same one it goes on, and `missed` comes first
+if you were away for a part of it.
 
 ## Agents
 

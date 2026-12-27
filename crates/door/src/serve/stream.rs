@@ -38,6 +38,8 @@ pub(super) enum Subject {
 struct Heard<'a> {
     /// The turn, the step and the place in it, which are the same in all attempts.
     call: String,
+    /// So that someone whose connection broke sees whether the call has started over meanwhile.
+    attempt: u32,
     tool: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<&'a str>,
@@ -114,6 +116,7 @@ impl Calls {
             let effect = call.effect;
             view::json(&Heard {
                 call: format!("{}.{}.{}", effect.turn.0, effect.step.0, effect.place),
+                attempt: *number,
                 tool: &tool.0,
                 text,
             })
@@ -209,12 +212,13 @@ mod tests {
     fn a_reader_hears_that_a_call_is_sent_again() {
         let mut calls = Calls::default();
         let first = hear(&mut calls, &piece(0, 1, 0, b"on"));
-        let data = r#"{"call":"3.4.0","tool":"crm","text":"on"}"#;
+        let data = r#"{"call":"3.4.0","attempt":1,"tool":"crm","text":"on"}"#;
         assert_eq!(first, format!("event: raw\ndata: {data}\n\n"));
         let second = hear(&mut calls, &piece(0, 2, 0, b"one"));
-        let again = "event: again\ndata: {\"call\":\"3.4.0\",\"tool\":\"crm\"}\n\n";
+        let data = r#"{"call":"3.4.0","attempt":2,"tool":"crm"}"#;
+        let again = format!("event: again\ndata: {data}\n\n");
         assert!(
-            second.starts_with(again) && second.contains("\"one\""),
+            second.starts_with(&again) && second.contains("\"one\""),
             "{second}"
         );
         // Late word of the first attempt.
