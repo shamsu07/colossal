@@ -9,7 +9,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::{fs, io, process, thread};
 
 use colossal::server::{
-    Cluster, Door, Engine, Gateways, Handle, Identity, Probe, Server, Setup, Workers,
+    Cluster, Door, Engine, Gateways, Handle, Identity, Probe, Server, Setup, Space, Workers,
 };
 use colossal_core::{
     Agent, AgentRef, BoundaryId, CodeVersion, Key, Money, Name, Part, RecordNumber, Rows,
@@ -74,9 +74,10 @@ pub(crate) fn gateway(root: &Path) -> PathBuf {
     root.join("gateway")
 }
 
-/// How many hundredths of its disk this machine has to spare, if it has to.
-pub(crate) fn spare(root: &Path, machine: u16) -> PathBuf {
-    root.join(format!("{machine}.spare"))
+/// What this machine may use of the disk, if that matters: how many bytes, and how many hundredths
+/// of them stay free.
+pub(crate) fn space(root: &Path, machine: u16) -> PathBuf {
+    root.join(format!("{machine}.space"))
 }
 
 /// This program, for playing the workers of this machine.
@@ -103,6 +104,19 @@ fn read_addresses(file: &Path) -> BTreeMap<NodeId, SocketAddr> {
     let lines = fs::read_to_string(file).unwrap();
     let addresses = lines.lines().map(|line| line.parse().unwrap());
     (1..).map(NodeId).zip(addresses).collect()
+}
+
+fn read_space(root: &Path, machine: u16) -> Space {
+    let Ok(text) = fs::read_to_string(space(root, machine)) else {
+        // However full the disk is that the tests run on.
+        let (most, spare) = (None, 0);
+        return Space { most, spare };
+    };
+    let (most, spare) = text.split_once(' ').unwrap();
+    Space {
+        most: Some(most.parse().unwrap()),
+        spare: spare.parse().unwrap(),
+    }
 }
 
 fn read_identity(root: &Path, machine: u16) -> Option<Identity> {
@@ -132,8 +146,7 @@ fn setup(root: &Path, machine: u16) -> Setup {
         },
         // So little that a machine soon lacks what the others have trimmed.
         log: 1 << 20,
-        // However full the disk is that the tests run on.
-        spare: fs::read(spare(root, machine)).map_or(0, |bytes| bytes[0]),
+        space: read_space(root, machine),
         workers: Workers {
             program: worker(root, machine),
             engine: Engine {

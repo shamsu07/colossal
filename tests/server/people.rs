@@ -201,6 +201,11 @@ impl People {
         }
     }
 
+    /// Asks no more for what wasn't accepted.
+    pub(crate) fn give_up(&mut self) {
+        self.open.clear();
+    }
+
     /// How many requests have no answer yet.
     pub(crate) fn open_count(&self) -> usize {
         self.open.len()
