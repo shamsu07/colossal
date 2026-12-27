@@ -242,6 +242,16 @@ impl Node {
         self.fitnesses.own = fitness;
     }
 
+    /// How this machine is, or another. Only the leader hears that from the others, and one that is
+    /// away seems fit to it.
+    pub fn fitness(&self, id: NodeId) -> Option<Fitness> {
+        if id == self.id {
+            return Some(self.fitnesses.own);
+        }
+        self.lead.as_ref()?;
+        self.fitnesses.of(id, self.ticks)
+    }
+
     /// Everything there is to do by now, but for batches and jobs. An error stops the node for
     /// good. It has to be opened again.
     pub fn take_actions(&mut self) -> Result<Vec<Action>> {

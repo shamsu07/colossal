@@ -3,6 +3,7 @@
 mod agents;
 mod calls;
 mod client;
+mod cluster;
 mod cost;
 mod docs;
 mod live;
@@ -17,9 +18,10 @@ mod tls;
 mod town;
 mod walls;
 
-pub(crate) const TESTS: [&[super::Test]; 12] = [
+pub(crate) const TESTS: [&[super::Test]; 13] = [
     agents::TESTS,
     calls::TESTS,
+    cluster::TESTS,
     cost::TESTS,
     docs::TESTS,
     live::TESTS,

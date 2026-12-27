@@ -57,6 +57,30 @@ fn a_leader_stays_while_nobody_else_is_fit() {
 }
 
 #[test]
+fn a_leader_knows_how_all_machines_are_and_the_others_only_themselves() {
+    let mut machines = Machines::new(3);
+    let [fit, sick, full] = [Fitness::Fit, Fitness::Sick, Fitness::Full].map(Some);
+    let known = |machines: &mut Machines, id| {
+        let node = machines.node(id);
+        [1, 2, 3].map(|other| node.fitness(NodeId(other)))
+    };
+    machines.node(2).set_fitness(Fitness::Sick);
+    machines.node(3).set_fitness(Fitness::Full);
+    machines.pass(30);
+    assert_eq!(known(&mut machines, 1), [fit, sick, full]);
+    assert_eq!(known(&mut machines, 2), [None, sick, None]);
+    machines.node(2).set_fitness(Fitness::Fit);
+    machines.pass(60);
+    assert_eq!(known(&mut machines, 1), [fit, fit, full]);
+
+    // A new leader hasn't heard from the others yet, and says so.
+    machines.hand_over(2);
+    assert_eq!(known(&mut machines, 2), [None, fit, None]);
+    machines.pass(30);
+    assert_eq!(known(&mut machines, 2), [fit, fit, full]);
+}
+
+#[test]
 fn a_leader_that_is_sick_tries_one_machine_after_the_other() {
     for away in [2, 3] {
         let mut machines = Machines::new(3);

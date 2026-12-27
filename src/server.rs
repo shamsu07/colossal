@@ -13,13 +13,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
 use colossal_core::Time;
-use colossal_door::view;
 use colossal_node::{Action, Config, Fitness, Node, NodeId};
 use colossal_store::Memory;
 use rustix::event::{self, Timespec};
 use rustix::io::Errno;
 
 mod calls;
+mod cluster;
 mod connection;
 mod crew;
 mod desk;
@@ -289,7 +289,9 @@ impl Server {
                 News::Program(NewProgram { owner, text, then }) => {
                     self.shift.prepare(owner, text, then);
                 }
-                News::Cluster(then) => then(self.cluster()),
+                News::Cluster(then) => {
+                    then(cluster::view(self.id, &self.node, self.links.as_ref()));
+                }
                 News::Follow(agents) => {
                     if let Some(links) = &mut self.links {
                         links.tell_all(self.id, &Live::Follow(agents));
@@ -420,34 +422,6 @@ impl Server {
     }
 
     /// The machines, as this one sees them.
-    fn cluster(&self) -> view::Cluster {
-        let leader = self.node.leader();
-        let machine = |id, address, is_there| view::Machine {
-            machine: u64::from(id),
-            address,
-            role: if Some(NodeId(id)) == leader {
-                view::Role::Leads
-            } else if is_there {
-                view::Role::Follows
-            } else {
-                view::Role::Away
-            },
-            here: NodeId(id) == self.id,
-        };
-        let machines = match &self.links {
-            None => vec![machine(self.id.0, None, true)],
-            Some(links) => {
-                let machines = links.machines(Instant::now());
-                let machines = machines.map(|(id, address, is_there)| {
-                    let is_there = is_there || id == self.id;
-                    machine(id.0, Some(address.to_string()), is_there)
-                });
-                machines.collect()
-            }
-        };
-        view::Cluster { machines }
-    }
-
     /// Gives the workers what they have room for.
     fn begin_steps(&mut self) -> Result<()> {
         self.shift.begin(&mut self.node)?;
