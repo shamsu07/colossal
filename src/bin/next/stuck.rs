@@ -1,0 +1,252 @@
+//! What goes on only when a person does something: `colossal stuck` shows it, and `answer`, `agree`,
+//! `refuse` and `settle` do it.
+
+use colossal_core::Held;
+use colossal_door::view::{Done, Needs, Page, Stuck};
+use colossal_door::{Dollars, Hash, form};
+use ureq::http::Method;
+
+use crate::agents::{dollars, more, most};
+use crate::arguments::Arguments;
+use crate::ask;
+use crate::client::{Address, Change, Client};
+use crate::failure::{Failure, Kind, Result, UNCHANGED};
+use crate::screen::Screen;
+use crate::send::said;
+use crate::time::away;
+
+pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let client = Client::open(arguments)?;
+    let address = Address::new(["stuck"]).inside(arguments.get("--in"));
+    let stuck: Page<Stuck> = client.list(&address, most(arguments)?)?;
+    screen.show(&stuck, |Page { items, next }| {
+        if items.is_empty() {
+            return "Nothing waits for a person.".to_owned();
+        }
+        let items: Vec<_> = items.iter().map(describe).collect();
+        items.join("\n\n") + more(next.as_deref())
+    });
+    Ok(())
+}
+
+/// With the command that helps.
+fn describe(stuck: &Stuck) -> String {
+    let who = who(stuck);
+    match &stuck.needs {
+        Needs::Resume { held } => {
+            let place = match &*stuck.place {
+                "" => String::new(),
+                place => format!(" --in {place}"),
+            };
+            let agent = &stuck.agent;
+            format!(
+                "{who} {}.\n  colossal resume {agent}{place}",
+                why_held(*held)
+            )
+        }
+        Needs::Answer {
+            question,
+            text,
+            until,
+        } => {
+            let (text, until) = (indent(&text.to_text()), away(*until));
+            format!("{who} asks, and gives up {until}:\n{text}\n  colossal answer {question} TEXT")
+        }
+        Needs::Decide { call, .. } => {
+            let request = request(stuck);
+            format!("{request}\n  colossal agree {call}\n  colossal refuse {call}")
+        }
+        Needs::Settle {
+            call,
+            tool,
+            address,
+            most,
+            since,
+        } => {
+            let (since, most) = (away(*since), dollars(*most));
+            format!(
+                "{who} called {tool} {since}, and nobody knows whether it happened. It cost {most} at \
+                 most:\n    {address}\n  colossal settle {call} --happened no\n  colossal settle \
+                 {call} --happened yes --cost DOLLARS --answer TEXT"
+            )
+        }
+    }
+}
+
+fn who(stuck: &Stuck) -> String {
+    match &*stuck.place {
+        "" => stuck.agent.clone(),
+        place => format!("{} in {place}", stuck.agent),
+    }
+}
+
+fn why_held(held: Held) -> &'static str {
+    match held {
+        Held::ByPerson => "is held by a person",
+        Held::FailedTurns => "is held, since several turns in a row failed",
+        Held::Crashed => "is held, since a step ended its worker twice",
+        Held::Diverged => "is held, since its turn asked for something else when it ran again",
+    }
+}
+
+/// All of a call that someone has to agree to.
+fn request(stuck: &Stuck) -> String {
+    let Needs::Decide {
+        tool,
+        method,
+        address,
+        headers,
+        body,
+        most,
+        until,
+        ..
+    } = &stuck.needs
+    else {
+        return String::new();
+    };
+    let (who, most, until) = (who(stuck), dollars(*most), away(*until));
+    let method = method.as_deref().unwrap_or("(no method)");
+    let mut lines = vec![format!("{method} {address}")];
+    lines.extend(
+        headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}")),
+    );
+    lines.push(body.clone());
+    let lines = indent(&lines.join("\n"));
+    format!("{who} wants to call {tool} for {most} at most, and gives up {until}:\n{lines}")
+}
+
+fn indent(text: &str) -> String {
+    let lines: Vec<_> = text.lines().map(|line| format!("    {line}")).collect();
+    lines.join("\n")
+}
+
+pub(crate) fn answer(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let text = said(arguments.value("TEXT"))?;
+    let address = Address::new(["questions", arguments.value("QUESTION")]);
+    let reply = form::Reply { text };
+    act(
+        arguments,
+        screen,
+        &Change::with(Method::POST, address, &reply),
+        "It has your answer.",
+    )
+}
+
+pub(crate) fn agree(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let call = arguments.value("CALL");
+    let request = match arguments.get("--request") {
+        // Whoever knows the hash has seen it.
+        Some(hash) => {
+            let wrong =
+                |error| Failure::typing(format!("--request: {error}"), "`stuck --json` has it.");
+            Hash::try_from(hash.to_owned()).map_err(wrong)?
+        }
+        None if !ask::is_someone_there() => {
+            let next =
+                "Add `--request HASH`, with what `colossal stuck --json` says for this call.";
+            return Err(Failure::typing("nobody is there to look at the call", next));
+        }
+        None => {
+            let (seen, hash) = find(arguments, call)?;
+            ask::confirm(arguments, &format!("{seen}\nMay it go out?"))?;
+            hash
+        }
+    };
+    let address = Address::new(["calls", call, "agree"]);
+    let seconds = 3_600;
+    let yes = form::Yes { request, seconds };
+    act(
+        arguments,
+        screen,
+        &Change::with(Method::POST, address, &yes),
+        "It may go out within an hour.",
+    )
+}
+
+pub(crate) fn refuse(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let call = arguments.value("CALL");
+    let (_, request) = find(arguments, call)?;
+    let address = Address::new(["calls", call, "refuse"]);
+    let no = Change::with(Method::POST, address, &form::No { request });
+    act(
+        arguments,
+        screen,
+        &no,
+        "It won't go out, and the agent hears that a person said no.",
+    )
+}
+
+/// The request of a call that waits for someone to agree, and its hash.
+fn find(arguments: &Arguments, call: &str) -> Result<(String, Hash)> {
+    let client = Client::open(arguments)?;
+    let stuck: Page<Stuck> = client.list(&Address::new(["stuck"]), usize::MAX)?;
+    let found = stuck.items.iter().find_map(|stuck| match &stuck.needs {
+        Needs::Decide {
+            call: id,
+            request: hash,
+            ..
+        } if id == call => Some((request(stuck), *hash)),
+        Needs::Decide { .. }
+        | Needs::Resume { .. }
+        | Needs::Answer { .. }
+        | Needs::Settle { .. } => None,
+    });
+    found.ok_or_else(|| {
+        let what = format!("no call {call} waits for someone to agree");
+        Failure::new(Kind::Missing, what, "`colossal stuck` shows those that do.")
+    })
+}
+
+pub(crate) fn settle(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let cost = arguments
+        .get("--cost")
+        .map(str::parse::<Dollars>)
+        .transpose();
+    let cost = cost.map_err(|error| Failure::typing(format!("--cost: {error}"), UNCHANGED))?;
+    let answer = arguments.get("--answer").map(str::to_owned);
+    let (happened, cost) = match (arguments.get("--happened"), cost) {
+        (Some("no"), cost) => (false, cost.unwrap_or_default()),
+        (Some("yes"), Some(cost)) => (true, cost),
+        (Some("yes"), None) => {
+            let next = "Look it up at the provider, and add `--cost DOLLARS`.";
+            return Err(Failure::typing(
+                "if it happened, it may have cost something",
+                next,
+            ));
+        }
+        _ => {
+            let next = "Look it up at the provider, and add `--happened yes` or `--happened no`.";
+            return Err(Failure::typing(
+                "someone has to say whether it happened",
+                next,
+            ));
+        }
+    };
+    let address = Address::new(["calls", arguments.value("CALL")]);
+    let finding = form::Finding {
+        happened,
+        answer,
+        cost,
+    };
+    let change = Change::with(Method::POST, address, &finding);
+    act(
+        arguments,
+        screen,
+        &change,
+        "It is settled, and the agent goes on.",
+    )
+}
+
+/// Makes a change that needs nothing but to be made.
+pub(crate) fn act(
+    arguments: &Arguments,
+    screen: Screen,
+    change: &Change,
+    words: &str,
+) -> Result<()> {
+    let done: Done = Client::open(arguments)?.make(change)?;
+    screen.show(&done, |_| words.to_owned());
+    Ok(())
+}

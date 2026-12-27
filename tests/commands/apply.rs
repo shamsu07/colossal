@@ -1,0 +1,144 @@
+//! Files that say what a boundary is to have.
+
+use std::fs;
+
+use crate::home::{Home, Outcome, change, words};
+use crate::terminal::Terminal;
+
+const SHOP: &str = r#"
+[limits]
+month = "500"
+
+[keys]
+crm = "CRM_KEY"
+
+[tools.crm]
+address = "https://crm.example/v1/"
+key = { name = "crm", header = "x-api-key" }
+price = { each = "0.01" }
+
+[people]
+web = ["write"]
+
+[boundaries.support]
+limits = { day = "50" }
+hand = ["crm"]
+programs = { assistant = "assistant.js" }
+"#;
+
+fn shop() -> Home {
+    let mut home = Home::new();
+    home.init("shop");
+    home.serve("shop");
+    fs::write(
+        home.path("assistant.js"),
+        r#"{"status":"done","result":"hi","effects":[]}"#,
+    )
+    .unwrap();
+    fs::write(home.path("shop.toml"), SHOP).unwrap();
+    home
+}
+
+fn with_key(home: &Home, line: &str) -> Outcome {
+    let mut command = home.colossal(&words(line));
+    Outcome::of(command.env("CRM_KEY", "the-key-of-the-crm"))
+}
+
+#[test]
+fn a_file_that_is_applied_again_changes_only_what_is_new() {
+    let home = shop();
+    let applied = with_key(&home, "apply shop.toml --yes --json").json();
+    let key = applied["keys"]["web"].as_str().unwrap();
+    assert!(key.starts_with("colossal_0_"), "{applied}");
+    assert_eq!(
+        home.run("send anna hello --in support --program assistant")
+            .good(),
+        "hi\n"
+    );
+
+    // Nobody can see whether a program is the same.
+    let again = home.run("apply shop.toml --dry-run --json").json();
+    let changes = again["changes"].as_array().unwrap();
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|it| it["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        changes,
+        ["a new version of the program assistant, from assistant.js"]
+    );
+
+    // What the file leaves out stays, and so does a limit.
+    let left = "[limits]\nday = \"20\"\n\n[tools.crm]\naddress = \"https://crm.example/v2/\"\nprice = { each = \"0.01\" }\n";
+    fs::write(home.path("shop.toml"), left).unwrap();
+    let plan = home.run("apply shop.toml --dry-run").good();
+    for part in [
+        "limits: $20.00 a day, $500.00 a month (before: $500.00 a month)",
+        r#"the tool crm: address from "https://crm.example/v1/" to "https://crm.example/v2/""#,
+        "so they stay as they are: person first, person web, boundary support.",
+    ] {
+        assert!(plan.contains(part), "{plan}");
+    }
+    home.run("apply shop.toml --yes").good();
+    let plan = home.run("apply shop.toml").good();
+    assert!(
+        plan.starts_with("Everything is as the file says."),
+        "{plan}"
+    );
+    assert_eq!(home.run("send anna hello --in support").good(), "hi\n");
+}
+
+#[test]
+fn nothing_is_changed_before_everything_is_there() {
+    let home = shop();
+    let failure = home.run("apply shop.toml").bad(2);
+    assert!(failure.contains("--yes"), "{failure}");
+    let failure = home.run("apply shop.toml --yes").bad(1);
+    assert!(failure.contains("CRM_KEY isn't set"), "{failure}");
+    for (old, new, why) in [
+        ("[people]", "[peeple]", "unknown field `peeple`"),
+        ("\"write\"", "\"writing\"", "unknown variant `writing`"),
+        ("\"50\"", "\"fifty\"", "money is written in dollars"),
+        ("assistant.js", "nothing.js", "nothing.js can't be read"),
+    ] {
+        change(&home.path("shop.toml"), old, new);
+        let failure = with_key(&home, "apply shop.toml --yes").bad(1);
+        assert!(failure.contains(why), "{failure}");
+        change(&home.path("shop.toml"), new, old);
+    }
+    let plan = home.run("apply shop.toml --dry-run --json").json();
+    assert_eq!(plan["changes"].as_array().unwrap().len(), 8, "{plan}");
+}
+
+#[test]
+fn a_file_that_fails_in_the_middle_is_applied_again() {
+    let home = shop();
+    change(&home.path("shop.toml"), "\"crm\"]", "\"crm\", \"other\"]");
+    let failure = with_key(&home, "apply shop.toml --yes").bad(5);
+    assert!(failure.contains("may use the tool other"), "{failure}");
+    assert!(failure.contains("7 of 9 changes are made"), "{failure}");
+    change(&home.path("shop.toml"), "\"crm\", \"other\"]", "\"crm\"]");
+    // The key is there by now.
+    let applied = home.run("apply shop.toml --yes").good();
+    assert!(
+        applied.contains("Everything is as the file says."),
+        "{applied}"
+    );
+}
+
+#[test]
+fn a_key_is_typed_where_nobody_sees_it() {
+    let home = shop();
+    let mut terminal = Terminal::new(&home, "apply shop.toml");
+    terminal.read_until("[y/N] ");
+    terminal.type_line("y");
+    terminal.read_until("stays hidden: ");
+    terminal.type_line("a-secret-of-mine");
+    let (code, text) = terminal.end();
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("a-secret"), "{text}");
+    assert!(
+        text.contains("The key of web, which is shown only now"),
+        "{text}"
+    );
+}

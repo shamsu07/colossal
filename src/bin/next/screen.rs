@@ -64,6 +64,17 @@ impl Screen {
         }
     }
 
+    /// Puts words on a terminal as they come, and says whether anyone could see them. What a script
+    /// reads is only the result.
+    pub(crate) fn say(self, words: &str) -> bool {
+        let is_seen = self.form == Form::Text && io::stdout().is_terminal();
+        if is_seen {
+            print!("{}", plain(words));
+            let _ = io::stdout().flush();
+        }
+        is_seen
+    }
+
     pub(crate) fn fail(self, failure: &Failure) {
         let text = match self.form {
             Form::Text => format!("error: {}", plain(&failure.to_string())),

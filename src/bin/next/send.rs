@@ -1,0 +1,187 @@
+//! `colossal send AGENT TEXT` writes to an agent and shows its reply. While it waits, it shows what
+//! models say to the agent, too.
+//!
+//! The message has an id, so whoever sends it again under the same one hears the same reply, and the
+//! agent gets it once.
+
+use std::io::{self, Read as _};
+use std::time::{Duration, Instant};
+use std::{process, thread};
+
+use colossal_door::form::Message;
+use colossal_door::view::{Done, FailedWhy, Request, RequestState, Said};
+use signal_hook::consts::SIGINT;
+use signal_hook::iterator::Signals;
+use ureq::http::Method;
+
+use crate::arguments::Arguments;
+use crate::ask;
+use crate::client::{Address, Change, Client, Event};
+use crate::failure::{Failure, Kind, Result};
+use crate::screen::Screen;
+use crate::voice::Voice;
+
+/// If a connection ends at once, the next one may, too.
+const PAUSE: Duration = Duration::from_millis(100);
+
+pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
+    let client = Client::open(arguments)?;
+    let agent = arguments.value("AGENT");
+    let message = Message {
+        text: said(arguments.value("TEXT"))?,
+        program: arguments.get("--program").map(str::to_owned),
+        limits: None,
+    };
+    let address = Address::new(["agents", agent, "messages"]).inside(arguments.get("--in"));
+    let mut change = Change::with(Method::POST, address, &message);
+    if let Some(id) = arguments.get("--id") {
+        let wrong = |error| Failure::typing(format!("--id: {error}"), "Take one that `send` said.");
+        change.id = id.parse().map_err(wrong)?;
+    }
+    let until = match arguments.get("--wait") {
+        None => None,
+        Some(seconds) => {
+            let wrong =
+                |_| Failure::typing("--wait takes a number of seconds", "0 waits for nothing.");
+            Some(Instant::now() + Duration::from_secs(seconds.parse().map_err(wrong)?))
+        }
+    };
+    let sent = Sent { agent, change };
+    if arguments.get("--wait") == Some("0") {
+        let done: Done = client
+            .make(&sent.change)
+            .map_err(|failure| sent.doubt(failure))?;
+        screen.show(&done, |_| format!("{agent} has it. {}", sent.later()));
+        return Ok(());
+    }
+    if ask::is_someone_there() {
+        sent.say_goodbye(screen);
+    }
+    let mut voice = Voice::new(screen);
+    let request = sent.hear(&client, until, &mut voice);
+    let heard = voice.end();
+    let request = request?;
+    let reply = sent.reply(&request)?.to_text();
+    if heard.is_none_or(|heard| heard.trim() != reply.trim()) {
+        screen.show(&request, |_| reply);
+    }
+    Ok(())
+}
+
+/// A message on its way.
+struct Sent<'a> {
+    agent: &'a str,
+    change: Change,
+}
+
+impl Sent<'_> {
+    /// Waits until nothing more can become of it.
+    fn hear(&self, client: &Client, until: Option<Instant>, voice: &mut Voice) -> Result<Request> {
+        loop {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Err(self.waiting());
+            }
+            let events = client.hear(&self.change, left);
+            let mut events = events.map_err(|failure| self.doubt(failure))?;
+            // If the connection breaks, the next one goes on from there.
+            while let Ok(Some(event)) = events.next() {
+                match event {
+                    Event::Request(request) if request.state == RequestState::Waiting => {}
+                    Event::Request(request) => return Ok(request),
+                    Event::Words(words) => voice.hear(&words),
+                    Event::Missed => voice.miss(),
+                    Event::Error(failure) => return Err(self.doubt(failure)),
+                }
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+
+    fn reply<'a>(&self, request: &'a Request) -> Result<&'a Said> {
+        let agent = self.agent;
+        let what = match &request.state {
+            RequestState::Answered { reply } => return Ok(reply),
+            RequestState::Failed(failed) => {
+                let what = format!("the turn of {agent} failed: {}", failed.reason);
+                let next =
+                    format!("What it kept is as before. `colossal why {agent}` may say more.");
+                let code = match failed.why {
+                    FailedWhy::Threw => "threw",
+                    FailedWhy::Broke => "broke",
+                    FailedWhy::Ended => "ended",
+                    FailedWhy::Outdated => "outdated",
+                    FailedWhy::OtherEngine => "other_engine",
+                };
+                return Err(Failure {
+                    code,
+                    ..Failure::new(Kind::Failed, what, next)
+                });
+            }
+            RequestState::PutAside => "a person ended its turn, or the agent",
+            RequestState::Deleted => "the agent was deleted",
+            RequestState::Done | RequestState::Waiting => return Err(self.waiting()),
+        };
+        let what = format!("{agent} won't answer: {what}");
+        Err(Failure::new(
+            Kind::Failed,
+            what,
+            "Send it again if it still matters.",
+        ))
+    }
+
+    fn waiting(&self) -> Failure {
+        let what = format!("{} hasn't answered yet", self.agent);
+        Failure::new(Kind::Waiting, what, self.later())
+    }
+
+    fn later(&self) -> String {
+        let id = self.change.id;
+        format!("The same command with `--id {id}` hears the reply, and sends nothing twice.")
+    }
+
+    /// If no machine could say, the message may be there.
+    fn doubt(&self, failure: Failure) -> Failure {
+        match failure.kind {
+            Kind::Away => Failure {
+                next: format!("It may have the message all the same. {}", self.later()),
+                ..failure
+            },
+            Kind::Here
+            | Kind::Typing
+            | Kind::Denied
+            | Kind::Missing
+            | Kind::Refused
+            | Kind::Failed
+            | Kind::Waiting => failure,
+        }
+    }
+
+    /// Whoever stops waiting with Ctrl-C hears how to come back.
+    fn say_goodbye(&self, screen: Screen) {
+        let waiting = self.waiting();
+        let Ok(mut signals) = Signals::new([SIGINT]) else {
+            return;
+        };
+        thread::spawn(move || {
+            if signals.forever().next().is_some() {
+                eprintln!();
+                screen.fail(&waiting);
+                process::exit(waiting.kind.exit_code().into());
+            }
+        });
+    }
+}
+
+/// What someone typed, or what comes in if they typed `-`.
+pub(crate) fn said(word: &str) -> Result<Said> {
+    if word != "-" {
+        return Ok(Said::text(word));
+    }
+    let mut text = String::new();
+    io::stdin().read_to_string(&mut text).map_err(|error| {
+        let what = format!("what comes in can't be read: {error}");
+        Failure::here(what, "It has to be text in UTF-8.")
+    })?;
+    Ok(Said::text(text.trim_end_matches('\n')))
+}

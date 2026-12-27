@@ -3,19 +3,18 @@
 use colossal_door::view::{Cluster, Health, Machine, Role};
 
 use crate::arguments::Arguments;
-use crate::client::Client;
+use crate::client::{Address, Client};
 use crate::failure::Result;
 use crate::screen::{Cell, Colour, Screen};
 
-const PATH: &str = "/v1/cluster";
-
 pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
+    let address = Address::new(["cluster"]);
     // Only the one that leads knows how the others are.
     let leads = |machine: &Machine| machine.here && machine.role == Role::Leads;
-    let mut all = client.get_from_all::<Cluster>(PATH).into_iter();
+    let mut all = client.get_from_all::<Cluster>(&address).into_iter();
     let cluster = all.find(|cluster| cluster.machines.iter().any(leads));
-    let cluster = cluster.map_or_else(|| client.get(PATH), Ok)?;
+    let cluster = cluster.map_or_else(|| client.get(&address), Ok)?;
     screen.show(&cluster, |cluster| describe(cluster, screen));
     Ok(())
 }

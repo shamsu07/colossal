@@ -14,6 +14,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::ports::Ports;
+use crate::providers::Providers;
+use crate::script;
 
 /// Its programs are what their steps come to.
 const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
@@ -100,9 +102,52 @@ impl Home {
         command
     }
 
+    /// Runs a line as a shell takes it, but for quotes, which it knows only around a whole word.
     pub(crate) fn run(&self, line: &str) -> Outcome {
-        let words: Vec<_> = line.split_whitespace().collect();
-        Outcome::of(&mut self.colossal(&words))
+        Outcome::of(&mut self.colossal(&words(line)))
+    }
+
+    /// One machine that runs, with an agent's program and its tools.
+    pub(crate) fn with_shop(providers: &Providers) -> Self {
+        let mut home = Self::new();
+        home.init("shop");
+        home.open_network("shop");
+        home.serve("shop");
+        home.furnish(providers);
+        home
+    }
+
+    /// The providers of tests are on this computer.
+    pub(crate) fn open_network(&self, directory: &str) {
+        let settings = self.path(directory).join("colossal.toml");
+        change(&settings, "# network = ", "network = ");
+    }
+
+    pub(crate) fn furnish(&self, providers: &Providers) {
+        self.write_shop(providers);
+        self.run("apply shop.toml --yes").good();
+    }
+
+    /// A file to apply, and the program that it names.
+    pub(crate) fn write_shop(&self, providers: &Providers) {
+        fs::write(self.path("assistant.js"), script::program(providers)).unwrap();
+        let (model, bookings) = (providers.model(), providers.bookings());
+        let shop = format!(
+            "[programs]\nassistant = \"assistant.js\"\n\n\
+             [tools.claude]\naddress = \"{model}\"\nsending = \"repeat\"\nprice = {{ each = \"0.0125\" }}\n\n\
+             [tools.bookings]\naddress = \"{bookings}\"\nprice = {{ each = \"0.0125\" }}\n"
+        );
+        fs::write(self.path("shop.toml"), shop).unwrap();
+    }
+
+    /// The id of what waits for a person, from the command that `stuck` proposes.
+    pub(crate) fn proposed(&self, command: &str) -> String {
+        let text = self.run_until("stuck", &format!("colossal {command} "));
+        let lines = text.lines().map(str::trim);
+        let command = format!("colossal {command} ");
+        let mut lines = lines.filter_map(|line| line.strip_prefix(&command));
+        let words = lines.next().unwrap();
+        words.split_whitespace().next().unwrap().to_owned()
     }
 
     /// The port of a machine's door.
@@ -239,6 +284,17 @@ impl Drop for Home {
             }
         }
     }
+}
+
+pub(crate) fn words(line: &str) -> Vec<&str> {
+    let parts = line.split('"').enumerate();
+    let words = parts.flat_map(|(index, part)| {
+        let is_quoted = index % 2 == 1;
+        let whole = is_quoted.then_some(part);
+        let split = (!is_quoted).then(|| part.split_whitespace());
+        whole.into_iter().chain(split.into_iter().flatten())
+    });
+    words.collect()
 }
 
 /// Replaces all of these words in a file.

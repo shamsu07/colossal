@@ -8,16 +8,26 @@ use std::env;
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+mod agents;
+mod apply;
 mod arguments;
+mod ask;
+mod choose;
 mod client;
 mod clusters;
+mod control;
 mod doctor;
 mod failure;
 mod init;
+mod programs;
 mod screen;
+mod send;
 mod serve;
 mod settings;
 mod status;
+mod stuck;
+mod time;
+mod voice;
 
 use arguments::{Arguments, unreadable};
 use failure::{Kind, Result};
@@ -69,12 +79,140 @@ const COMMANDS: &[Command] = &[
         run: doctor::run,
     },
     Command {
+        name: "use",
+        reach: Reach::Here,
+        usage: "[NAME] [--url URL,...] [--ca FILE] [--yes]",
+        about: "choose the cluster that commands talk to, or get to know another one",
+        example: "colossal use shop",
+        run: choose::run,
+    },
+    Command {
         name: "status",
         reach: Reach::Cluster,
         usage: "",
         about: "show the machines of a cluster",
         example: "colossal status",
         run: status::run,
+    },
+    Command {
+        name: "apply",
+        reach: Reach::Cluster,
+        usage: "FILE [--dry-run] [--yes] [--in PLACE]",
+        about: "make limits, tools, programs, people and boundaries what a file says",
+        example: "colossal apply shop.toml --yes",
+        run: apply::run,
+    },
+    Command {
+        name: "deploy",
+        reach: Reach::Cluster,
+        usage: "FILE [--name PROGRAM] [--in PLACE]",
+        about: "put a program, or a new version of it",
+        example: "colossal deploy assistant.js",
+        run: programs::deploy,
+    },
+    Command {
+        name: "rollback",
+        reach: Reach::Cluster,
+        usage: "PROGRAM [--to VERSION] [--in PLACE]",
+        about: "go back to the version before",
+        example: "colossal rollback assistant",
+        run: programs::rollback,
+    },
+    Command {
+        name: "send",
+        reach: Reach::Cluster,
+        usage: "AGENT TEXT [--program PROGRAM] [--wait SECONDS] [--id ID] [--in PLACE]",
+        about: "write to an agent, and wait for its reply",
+        example: "colossal send anna \"Where is order 1077?\" --program assistant",
+        run: send::run,
+    },
+    Command {
+        name: "agents",
+        reach: Reach::Cluster,
+        usage: "[--most NUMBER] [--in PLACE]",
+        about: "list agents",
+        example: "colossal agents",
+        run: agents::list,
+    },
+    Command {
+        name: "agent",
+        reach: Reach::Cluster,
+        usage: "AGENT [--in PLACE]",
+        about: "show an agent and its last turns",
+        example: "colossal agent anna",
+        run: agents::one,
+    },
+    Command {
+        name: "why",
+        reach: Reach::Cluster,
+        usage: "AGENT [--in PLACE]",
+        about: "say why an agent does nothing, or what it does",
+        example: "colossal why anna",
+        run: agents::why,
+    },
+    Command {
+        name: "stuck",
+        reach: Reach::Cluster,
+        usage: "[--most NUMBER] [--in PLACE]",
+        about: "show what goes on only when a person does something",
+        example: "colossal stuck",
+        run: stuck::list,
+    },
+    Command {
+        name: "answer",
+        reach: Reach::Cluster,
+        usage: "QUESTION TEXT",
+        about: "answer a question of an agent",
+        example: "colossal answer 8d1f0c5e2b7a4963-205-1-1-0-0 \"Two.\"",
+        run: stuck::answer,
+    },
+    Command {
+        name: "agree",
+        reach: Reach::Cluster,
+        usage: "CALL [--request HASH]",
+        about: "let a call go out, after you have seen it",
+        example: "colossal agree 37c9a04e6d15b28f-202-5-1-0-1",
+        run: stuck::agree,
+    },
+    Command {
+        name: "refuse",
+        reach: Reach::Cluster,
+        usage: "CALL",
+        about: "keep a call from going out",
+        example: "colossal refuse 37c9a04e6d15b28f-202-5-1-0-1",
+        run: stuck::refuse,
+    },
+    Command {
+        name: "settle",
+        reach: Reach::Cluster,
+        usage: "CALL --happened yes|no [--cost DOLLARS] [--answer TEXT]",
+        about: "say what became of a call of which nobody knows whether it happened",
+        example: "colossal settle 37c9a04e6d15b28f-202-5-1-0-1 --happened no",
+        run: stuck::settle,
+    },
+    Command {
+        name: "hold",
+        reach: Reach::Cluster,
+        usage: "AGENT [--in PLACE]",
+        about: "keep an agent from taking steps",
+        example: "colossal hold anna",
+        run: control::hold,
+    },
+    Command {
+        name: "resume",
+        reach: Reach::Cluster,
+        usage: "AGENT [--in PLACE]",
+        about: "let an agent that is held go on",
+        example: "colossal resume anna",
+        run: control::resume,
+    },
+    Command {
+        name: "end",
+        reach: Reach::Cluster,
+        usage: "AGENT [--yes] [--in PLACE]",
+        about: "end an agent and all that it keeps",
+        example: "colossal end anna --yes",
+        run: control::end,
     },
 ];
 
