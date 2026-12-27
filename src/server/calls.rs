@@ -179,6 +179,12 @@ impl Calls {
         }
     }
 
+    /// Whether no gateway has a call.
+    pub(super) fn is_idle(&self) -> bool {
+        let is_out = |sent: &Sent| matches!(sent, Sent::Out(..));
+        !self.sent.values().any(is_out)
+    }
+
     /// Finds a gateway for a `once` call, when it is its turn.
     pub(super) fn claim(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<()> {
         self.claims.remove(attempt);

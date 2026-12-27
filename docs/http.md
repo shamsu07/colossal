@@ -857,6 +857,7 @@ doesn't have. `health` is one of these:
 | `well` | It can lead. |
 | `workers_fail` | Even a small program of ours fails there, so another machine leads if it can. |
 | `disk_full` | Its disk is nearly full. Another machine leads if it can, and while at least half of the disks or that of the one that leads are full, nothing new begins. |
+| `leaving` | It was asked to end, as at an upgrade. Another machine leads if it can, and nothing new begins there. |
 
 A machine knows this of itself, and only the one that `leads` hears it from the others. So ask that one, and there
 `health` is missing only for a machine that is `away`, and for all others in the first seconds of its lead. Any other

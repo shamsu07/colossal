@@ -16,7 +16,7 @@ use colossal::server::Probe;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
-use super::wire::{self, Order, Report};
+use super::wire::{self, Order, Report, Wish};
 use super::{keys, machine};
 
 /// Its programs are what their steps come to.
@@ -272,6 +272,27 @@ impl Machines {
         running.process.wait().unwrap();
         // macOS doesn't end the workers with it. Usually there are none left.
         let _ = kill_process_group(Pid::from_child(&running.process), Signal::KILL);
+    }
+
+    /// Asks a machine to leave.
+    pub(crate) fn dismiss(&mut self, id: u16) {
+        let number = self.next_question();
+        let wish = Wish::Leave;
+        self.tell(id, &Order { number, wish });
+    }
+
+    /// Waits until a machine has ended that was [asked to](Self::dismiss).
+    pub(crate) fn see_off(&mut self, id: u16) {
+        let mut running = self.running.remove(&id).unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = running.process.try_wait().unwrap() {
+                break status;
+            }
+            assert!(start.elapsed() < PATIENCE, "machine {id} doesn't leave");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(status.success(), "machine {id}: {status}");
     }
 
     /// Ends a child of this machine, if it has any.

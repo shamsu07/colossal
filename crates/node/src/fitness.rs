@@ -15,6 +15,8 @@ pub enum Fitness {
     Sick,
     /// Its disk has no room for new work, however its workers are.
     Full,
+    /// It is about to end.
+    Leaving,
 }
 
 /// How many ticks a machine's word that it isn't fit counts. It says so more often than that.

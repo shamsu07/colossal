@@ -235,6 +235,7 @@ fn fulfil(handle: &Handle, wish: Wish, reporter: Reporter) {
             let read = |agent| read_list(rows, agent, &list).unwrap();
             Outcome::Lists(agents.iter().map(read).collect())
         }),
+        Wish::Leave => handle.leave(),
         Wish::Seal { name, key } => {
             let sealed = handle.seal(BoundaryId::OUTERMOST, &name, key).unwrap();
             reporter.say(Outcome::Sealed(sealed));

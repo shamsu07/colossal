@@ -52,6 +52,11 @@ impl Claimed {
         self.gateways.insert(gateway);
     }
 
+    /// Whether the log has the end of every call.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
     pub(crate) fn lives(&self, gateway: GatewayId) -> bool {
         self.gateways.contains(&gateway)
     }
