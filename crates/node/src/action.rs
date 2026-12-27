@@ -76,6 +76,8 @@ pub enum Ran {
     Crashed,
     /// Running the turn's past steps again gave something else.
     Diverged { build: Build },
+    /// Its program doesn't load on this machine's engine.
+    NotLoaded,
     /// No worker could take it, and it is not at fault. It comes again after a pause.
     NotRun,
 }

@@ -120,6 +120,8 @@ pub enum StuckCause {
     /// The version that the open turn runs is gone. The turn ends, and what the step was for begins
     /// the next one.
     Outdated,
+    /// The program ended two workers while it loaded.
+    NotLoaded,
 }
 
 /// A request to one of the agent's tools. If it can't go out, the reason is its outcome.

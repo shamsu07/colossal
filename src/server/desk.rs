@@ -4,7 +4,7 @@
 //! It is a thread of its own, which asks the server through a [`Handle`] and never makes it wait. What
 //! runs in the server's loop reads little of the rows at a time.
 
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use colossal_door::{
 };
 use colossal_node::Submission;
 
-use super::Result;
 use super::handle::Handle;
+use super::{Error, Result};
 
 mod agents;
 mod changes;
@@ -131,14 +131,14 @@ impl Post {
 }
 
 /// The door of an earlier start may still have the address for a moment.
-fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+fn listen(address: SocketAddr) -> Result<TcpListener> {
     let end = Instant::now() + OLD_DOOR;
     loop {
         match TcpListener::bind(address) {
             Err(error) if error.kind() == ErrorKind::AddrInUse && Instant::now() < end => {
                 thread::sleep(Duration::from_millis(10));
             }
-            done => return done,
+            done => return done.map_err(|source| Error::Listen { address, source }),
         }
     }
 }

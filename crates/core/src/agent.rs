@@ -124,6 +124,8 @@ pub enum Held {
     Crashed,
     /// The open turn asked for something else when it ran again.
     Diverged,
+    /// Its program doesn't load, as may happen on the engine of another release.
+    NotLoaded,
 }
 
 impl Agent {

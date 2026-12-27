@@ -54,6 +54,10 @@ fn state(detail: &Detail) -> &'static str {
                 "It is held, since its turn asked for something else when it ran again. Someone has \
                  to resume it."
             }
+            Some(Held::NotLoaded) => {
+                "It is held, since its program doesn't load on this release of Colossal. Someone has to \
+                 give it another program, end its turn if one is open, and resume it."
+            }
             None => "It is held.",
         },
     }

@@ -24,7 +24,7 @@ use tempfile::TempDir;
 const NOTHING: &str = r#"{"status":"done","effects":[]}"#;
 
 pub(crate) const ENGINE: &str = include_str!("engine.wat");
-const ADAPTER: &str = "an adapter";
+pub(crate) const ADAPTER: &str = "an adapter";
 
 pub(crate) struct Site {
     pub(crate) world: World,
