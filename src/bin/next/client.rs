@@ -4,6 +4,7 @@
 //! A change has an id, which is the same however often and wherever it is sent. So it is made once.
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use colossal_door::RequestName;
 use colossal_door::view::Page;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use ureq::http::{Method, Request, Response};
+use ureq::http::{Method, Request, Response, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::{Agent, Body, BodyReader, Error};
 
@@ -104,6 +105,7 @@ impl Client {
     }
 
     pub(crate) fn new(cluster: Cluster) -> Result<Self> {
+        cluster.urls.iter().try_for_each(|url| check(url))?;
         let tls = TlsConfig::builder();
         let tls = match &cluster.ca {
             None => tls,
@@ -123,6 +125,13 @@ impl Client {
             .user_agent(concat!("colossal/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(CONNECT))
             .timeout_per_read(Some(SILENCE));
+        let stays_here = cluster.urls.iter().any(|url| !url.starts_with("https:"));
+        // A proxy would be another computer, and read what goes in the open.
+        let config = if stays_here {
+            config.proxy(None)
+        } else {
+            config
+        };
         Ok(Self {
             agent: config.build().new_agent(),
             cluster,
@@ -252,6 +261,24 @@ impl Client {
     }
 }
 
+/// The key goes along with every request, and nobody on its way may read it.
+fn check(url: &str) -> Result<()> {
+    let is_here = |host: &str| {
+        let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+        host == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    };
+    let known = url.parse::<Uri>().ok().filter(|url| url.host().is_some());
+    let what = match known.as_ref().map(|url| (url.scheme_str(), url.host())) {
+        Some((Some("https"), _)) => return Ok(()),
+        Some((Some("http"), Some(host))) if is_here(host) => return Ok(()),
+        Some((Some("http"), _)) => format!("anyone on the way to {url} could read your key"),
+        _ => format!("{url} is no address of a cluster"),
+    };
+    let next = "It has to begin with `https://`, also on your own network: every door that isn't only for \
+                its own computer has a certificate.";
+    Err(Failure::here(what, next))
+}
+
 /// How to hear what becomes of a change.
 #[derive(Clone, Copy)]
 struct Listen {
@@ -289,5 +316,28 @@ fn trouble(error: &Error) -> String {
             "nothing runs there".into()
         }
         error => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_goes_in_the_open_only_within_a_computer() {
+        for (url, is_good) in [
+            ("https://colossal.example", true),
+            ("https://10.0.0.1:7400", true),
+            ("http://127.0.0.1:7400", true),
+            ("http://localhost:7400", true),
+            ("http://[::1]:7400", true),
+            ("http://10.0.0.1:7400", false),
+            ("http://127.0.0.1.example:7400", false),
+            ("http://localhost@10.0.0.1:7400", false),
+            ("10.0.0.1:7400", false),
+            ("", false),
+        ] {
+            assert_eq!(check(url).is_ok(), is_good, "{url}");
+        }
     }
 }

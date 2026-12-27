@@ -68,12 +68,16 @@ fn a_command_takes_its_cluster_from_around_it() {
     let url = format!("http://127.0.0.1:{}", home.door(1));
     let with = |url: &str, key: &str| {
         let mut status = home.colossal(&["status"]);
+        // Nothing listens there, and it is not to be asked.
+        status.env("HTTP_PROXY", "http://127.0.0.1:1");
         Outcome::of(status.env("COLOSSAL_URL", url).env("COLOSSAL_KEY", key))
     };
     let failure = with(&url, key.as_str().unwrap()).bad(4);
     assert!(failure.contains("there is no key"), "{failure}");
     let failure = with(&url, "").bad(1);
     assert!(failure.contains("COLOSSAL_KEY isn't"), "{failure}");
+    let failure = with("http://10.0.0.1:7400", "a key").bad(1);
+    assert!(failure.contains("could read your key"), "{failure}");
     // The first machine is gone.
     let port = home.door(2);
     let failure = with(&format!("http://127.0.0.1:{port}"), "a key").bad(3);
