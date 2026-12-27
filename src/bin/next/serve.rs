@@ -43,7 +43,8 @@ const AGAIN: Duration = Duration::from_millis(200);
 pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
     machine.check_secrets()?;
-    let _lock = lock(&machine)?;
+    // The server holds it from its start on. This is so that nobody blames its ports before.
+    drop(lock(&machine)?);
     let first = first_person(&machine)?;
     wait_for_ports(&machine)?;
     raise_limits();
@@ -287,6 +288,9 @@ fn explain(error: &Error) -> Failure {
             "the disk is full",
             "Make room and start again. Nothing is lost.",
         );
+    }
+    if matches!(error, Error::InUse { .. }) {
+        return Failure::here(error.to_string(), "`colossal status` shows how it is.");
     }
     if matches!(error, Error::Key { .. }) {
         let next = "`colossal init` made it. Copy the machine's directory again.";

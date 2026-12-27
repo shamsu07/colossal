@@ -137,7 +137,7 @@ fn read_identity(root: &Path, machine: u16) -> Option<Identity> {
     })
 }
 
-fn setup(root: &Path, machine: u16) -> Setup {
+pub(crate) fn setup(root: &Path, machine: u16) -> Setup {
     let machines = read_addresses(&addresses(root));
     let cluster = if machines.len() == 1 {
         Cluster::Alone

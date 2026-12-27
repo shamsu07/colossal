@@ -2,12 +2,13 @@
 
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
+use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use colossal::server::{Error, Server};
 use rustix::process::test_kill_process;
 
-use super::Test;
 use super::agents::{COUNTS, PROGRAM, Told, heard, put_program, tell};
 use super::machines::{Child, Machines, PATIENCE};
 use super::people::People;
@@ -15,12 +16,14 @@ use super::provider::{
     AGAIN, ANSWER, ONCE, asked, begin, ends, let_through, patient_provider, program, put_all,
     wait_until_heard,
 };
+use super::{Test, machine};
 
 pub(crate) const TESTS: &[Test] = tests![
     machines_that_leave_one_by_one_lose_no_call,
     a_machine_that_is_alone_waits_for_its_calls_and_begins_none,
     a_machine_leaves_in_the_end_whatever_is_under_way,
     an_idle_worker_ends_with_a_machine_that_is_killed,
+    a_directory_has_one_server,
 ];
 
 /// How long a provider lets a machine wait that is to leave.
@@ -111,4 +114,23 @@ fn an_idle_worker_ends_with_a_machine_that_is_killed() {
     }
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+fn a_directory_has_one_server() {
+    let mut machines = Machines::start(1);
+    let mut people = People::new(&mut machines, 1);
+    let setup = machine::setup(machines.root(), 1);
+    let directory = setup.directory.clone();
+    let (said, says) = channel();
+    thread::spawn(move || said.send(Server::open(setup).err()));
+    let refused = says.recv_timeout(PATIENCE).unwrap().unwrap();
+    assert!(
+        matches!(&refused, Error::InUse { directory: it } if *it == directory),
+        "{refused}"
+    );
+    people.make_boundaries(&mut machines, 1);
+    people.wait(&mut machines);
+    // Whoever comes after one that was killed needn't wait for it.
+    machines.kill(1);
+    machines.begin(1);
 }

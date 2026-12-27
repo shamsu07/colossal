@@ -13,6 +13,10 @@ pub enum Error {
     #[error("{}: {why}", file.display())]
     Key { file: PathBuf, why: String },
 
+    /// Two servers would destroy each other's data.
+    #[error("another server runs with {}", directory.display())]
+    InUse { directory: PathBuf },
+
     #[error("the system: {0}")]
     Io(#[from] io::Error),
 }

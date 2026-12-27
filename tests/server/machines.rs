@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -220,6 +220,11 @@ impl Machines {
 
     fn log(&self, id: u16) -> PathBuf {
         self.root.path().join(format!("{id}.log"))
+    }
+
+    /// Where everything of these machines is.
+    pub(crate) fn root(&self) -> &Path {
+        self.root.path()
     }
 
     /// Ends a machine's program at once, wherever it is, and its children.
