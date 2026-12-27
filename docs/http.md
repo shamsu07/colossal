@@ -165,9 +165,8 @@ data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply
 | `error` | The stream can't go on. The data is that of an [error](#errors). |
 
 Every 15 seconds without an event comes a line with only a `:`. If the connection breaks, send the
-message again under the same id, and the stream goes on. What a call says there with a higher `attempt` than
-you had begins from its start, so forget what came before. With the same one it goes on, and `missed` comes first
-if you were away for a part of it.
+message again under the same id, and the stream goes on. If a call has a higher `attempt` there than you had,
+forget what came of it before. `missed` comes first if the stream begins in the middle of what a call says.
 
 ## Agents
 

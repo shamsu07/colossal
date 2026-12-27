@@ -123,3 +123,9 @@ test("the agent by hand takes one short turn for each answer, and none is lost",
     { type: "text", text: "and hurry" },
   ]);
 });
+
+test("the writer says why its model gave no answer", async () => {
+  const world = await example("writer");
+  world.answer = () => ({ code: "noMoney", error: "it could cost more than is left today" });
+  assert.match((await world.message("hi")).reason ?? "", /more than is left today/);
+});
