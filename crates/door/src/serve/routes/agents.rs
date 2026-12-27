@@ -27,7 +27,7 @@ pub(super) fn message(form: &mut Form) -> Result<Change> {
     };
     Ok(Change::Message {
         agent: form.name(),
-        text: message.text,
+        text: message.text.into(),
         otherwise_make,
     })
 }
@@ -37,7 +37,7 @@ pub(super) fn make(form: &mut Form) -> Result<Change> {
     let new: form::NewAgent = form.json()?;
     Ok(Change::MakeAgent {
         agent: new.name.as_str().into(),
-        text: new.text,
+        text: new.text.into(),
         setup: Setup {
             program: new.program.as_str().into(),
             limits: new.limits.into(),
@@ -135,10 +135,14 @@ pub(super) fn limits(form: &mut Form) -> Result<Change> {
     ))
 }
 
+pub(super) fn asked(form: &mut Form) -> Result<Question> {
+    Ok(Question::Asked(form.id(Code::NoCall)?))
+}
+
 pub(super) fn answer(form: &mut Form) -> Result<Change> {
     let form::Reply { text } = form.json()?;
     let question = form.id(Code::NoCall)?;
-    Ok(Change::Call(question, CallChange::Answer(text)))
+    Ok(Change::Call(question, CallChange::Answer(text.into())))
 }
 
 pub(super) fn agree(form: &mut Form) -> Result<Change> {

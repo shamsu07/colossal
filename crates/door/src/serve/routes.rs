@@ -109,6 +109,7 @@ pub(super) const ROUTES: &[(Method, &str, Route)] = &[
     (DELETE, "/v1/people/*", Plain(b::remove_person)),
 
     (GET, "/v1/stuck", Get(b::stuck)),
+    (GET, "/v1/questions/*", Get(a::asked)),
     (POST, "/v1/questions/*", Json(a::answer)),
     (POST, "/v1/calls/*/agree", Json(a::agree)),
     (POST, "/v1/calls/*/refuse", Json(a::refuse)),

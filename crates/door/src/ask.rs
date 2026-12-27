@@ -90,6 +90,8 @@ pub enum Question {
     People(Page),
     /// Whatever goes on only when a person does something, at all depths.
     Stuck(Page),
+    /// All that an agent asks a person under this name.
+    Asked(CallId),
 
     Cluster,
     Metrics,
@@ -107,6 +109,7 @@ pub struct Page {
 pub enum Change {
     Message {
         agent: Name,
+        /// In JSON.
         text: String,
         /// Such an agent is made if there is none.
         otherwise_make: Option<Setup>,
@@ -179,7 +182,7 @@ pub struct ToolSecret(pub String);
 /// What a person says about something that an agent asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallChange {
-    /// To a question.
+    /// To a question, in JSON.
     Answer(String),
     /// Whether a call may go out. The hash is that of the request that the person saw.
     Decide(Digest, Verdict),
@@ -228,7 +231,12 @@ impl Question {
     pub fn has_place(&self) -> bool {
         !matches!(
             self,
-            Self::Me | Self::Request(_) | Self::Reply(_) | Self::Cluster | Self::Metrics
+            Self::Me
+                | Self::Request(_)
+                | Self::Reply(_)
+                | Self::Asked(_)
+                | Self::Cluster
+                | Self::Metrics
         )
     }
 }

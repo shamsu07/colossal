@@ -5,7 +5,7 @@ use std::ops::Range;
 use colossal_core::testing::scripts::{HOME, ROOM, done};
 use colossal_core::{
     AgentId, AgentRef, Attempt, CallName, Command, Effect, EffectId, Key, Limits, RecordNumber,
-    Row, Rows, StepNumber, TurnNumber, Within,
+    Row, Rows, StepNumber, StepResult, Time, TurnNumber, Within,
 };
 use colossal_door::{Code, Page, Path, Question};
 
@@ -100,12 +100,16 @@ impl Rows for Slow<'_> {
 }
 
 fn ask(world: &World, rows: &dyn Rows, place: &str, question: Question) -> serde_json::Value {
+    serde_json::from_slice(&shown(world, rows, place, question)).unwrap()
+}
+
+fn shown(world: &World, rows: &dyn Rows, place: &str, question: Question) -> Vec<u8> {
     let place: Path = place.parse().unwrap();
     let answer = questions::answer(rows, &world.visitor(), &place, question);
-    let Ok(Reaction::Answer(Answer::Found(json))) = answer else {
+    let Ok(Reaction::Answer(Answer::Found(Json(json)))) = answer else {
         panic!("there is an answer");
     };
-    serde_json::from_slice(&json.0).unwrap()
+    json
 }
 
 /// The names of the agents on each page, until there is no next one.
@@ -154,7 +158,7 @@ fn a_page_of_long_items_ends_early() {
     let agent = world.agent(1, HOME);
     let item = Effect::Append {
         list: "list".into(),
-        item: vec![b'1'; MB / 10],
+        item: format!("{:?}", "x".repeat(MB / 10)).into_bytes(),
     };
     world.step(agent, done(vec![item; 70]));
     let list = Question::Items {
@@ -164,7 +168,7 @@ fn a_page_of_long_items_ends_early() {
         limit: 100,
     };
     let shown = ask(&world, world.rows(), "home", list);
-    assert_eq!(shown["items"].as_array().unwrap().len(), 11);
+    assert_eq!(shown["items"].as_array().unwrap().len(), 10);
 }
 
 #[test]
@@ -174,7 +178,55 @@ fn an_agent_that_asks_much_is_shown_in_part() {
     let agent = world.agent(1, HOME);
     world.step(agent, asks(70, MB / 10));
     let shown = ask(&world, world.rows(), "home", Question::Agent("1".into()));
-    assert_eq!(shown["waits"].as_array().unwrap().len(), 11);
+    assert_eq!(shown["waits"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn a_long_question_is_cut_among_others_and_whole_by_its_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let agent = world.agent(1, HOME);
+    let text = |world: &World, question| {
+        String::from_utf8(shown(world, world.rows(), "home", question)).unwrap()
+    };
+    let ask = |tag: &str, question: &str| Effect::Ask {
+        tag: tag.into(),
+        deadline: Time(NOW.0 + 60_000),
+        question: question.into(),
+        room: 1_000,
+    };
+    let short = format!(r#"{{"b":"{}","a":1}}"#, "ü".repeat(2_000));
+    let long = format!(r#"{{"b":"{}","a":1}}"#, "ü".repeat(2_100));
+    let step = StepResult::Open(vec![ask("short", &short), ask("long", &long)]);
+    world.step(agent, step);
+    let agent = text(&world, Question::Agent("1".into()));
+    assert!(agent.contains(&format!(r#""text":{short}}}"#)), "{agent}");
+    let agent: serde_json::Value = serde_json::from_str(&agent).unwrap();
+    let start: String = long.chars().take(1_000).collect();
+    assert_eq!(agent["waits"][1]["text"], format!("{start}…"));
+    assert_eq!(agent["waits"][1]["cut"], true);
+
+    let name = agent["waits"][1]["question"].as_str().unwrap();
+    let whole = text(&world, Question::Asked(name.parse().unwrap()));
+    assert!(whole.contains(&format!(r#""text":{long},"#)), "{whole}");
+}
+
+#[test]
+fn what_an_agent_keeps_that_is_no_json_is_shown_as_a_string() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let agent = world.agent(1, HOME);
+    let set = Effect::Set {
+        name: "it".into(),
+        value: b"no JSON \xff".to_vec(),
+    };
+    world.step(agent, done(vec![set]));
+    let value = Question::Value {
+        agent: "1".into(),
+        value: "it".into(),
+    };
+    let shown = ask(&world, world.rows(), "home", value);
+    assert_eq!(shown["value"], "no JSON \u{fffd}");
 }
 
 #[test]

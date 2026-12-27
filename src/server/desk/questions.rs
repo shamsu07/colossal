@@ -3,8 +3,8 @@
 use colossal_core::{
     Agent, Boundary, BoundaryId, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
 };
-use colossal_door::view::{self, RequestState};
-use colossal_door::{Answer, Code, Json, Page, Path, Problem, Question, RequestName};
+use colossal_door::view::{self, RequestState, Said};
+use colossal_door::{Answer, CallId, Code, Json, Page, Path, Problem, Question, RequestName};
 
 use super::visitor::{Named, Result, Visitor, find_agent, read};
 use super::{Reaction, agents, places, stuck, why};
@@ -64,6 +64,7 @@ pub(crate) fn answer(
         Question::Doors => Json::of(&places::doors(rows, visitor.caller.home, inside.place)?),
         Question::People(page) => Json::of(&places::people(rows, own()?, split(&page))?),
         Question::Stuck(page) => Json::of(&stuck::stuck(rows, visitor, own()?, split(&page))?),
+        Question::Asked(CallId(attempt)) => Json::of(&stuck::asked(rows, visitor, attempt.call)?),
 
         Question::Cluster => {
             check_outermost(visitor)?;
@@ -127,7 +128,7 @@ pub(crate) fn state_of(
         colossal_core::Reply::Done => RequestState::Done,
         colossal_core::Reply::Waiting => RequestState::Waiting,
         colossal_core::Reply::Answered(text) => RequestState::Answered {
-            reply: view::said(&text),
+            reply: Said::of(&text),
         },
         colossal_core::Reply::Failed(reason) => RequestState::Failed(reason.into()),
         colossal_core::Reply::PutAside => RequestState::PutAside,
