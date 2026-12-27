@@ -17,6 +17,8 @@ pub(super) enum News {
     Asked(Question),
     Program(NewProgram),
     Cluster(Counter),
+    /// This machine is to end.
+    Leave,
     /// People at this machine follow these agents.
     Follow(Vec<AgentRef>),
 }

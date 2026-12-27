@@ -584,9 +584,10 @@ otherwise throw away what others use.
 - **One interface**, HTTP with JSON, for the command line, for Cloud and for everyone else. Every change carries an
   id, so it can be sent twice, and can be tried without effect. `colossal apply FILE` never deletes what the file
   leaves out.
-- **Upgrade** one machine at a time: hand over the lead, stop, start, catch up; 5 to 30 s each (e). A new release
-  first works by the old rules. A record switches the new ones on after every machine has run it for a healthy day,
-  and until then you can go back. After a security fix nothing goes back by itself.
+- **Upgrade** one machine at a time: hand over the lead, stop, start, catch up; 5 to 30 s each (e). A machine that is
+  asked to stop begins nothing new, and waits up to 20 s for the calls that it has. A new release first works
+  by the old rules. A record switches the new ones on after every machine has run it for a healthy day, and until then
+  you can go back. After a security fix nothing goes back by itself.
 - **A program's new version** starts with each agent's next turn. The old one is kept for 14 days, for open turns and
   to go back to. A turn that is open for longer ends at its next event, which begins the next turn.
 - **Watch** seven numbers: partitions that answer within 10 s, message to step (99th percentile under 10 ms), time to

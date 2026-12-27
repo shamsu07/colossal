@@ -189,14 +189,15 @@ We follow the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the
 
 ## TypeScript conventions
 
-The library for agents and its bundler are in [`sdk`](sdk/README.md). The rules above hold there too, and these:
+The library for agents, its bundler and the client for apps are in [`sdk`](sdk/README.md). The rules above hold there too, and these:
 
 - Biome formats and lints with its defaults, two spaces and 120 columns. `tsc` checks types with `strict`.
 - ES modules only, and no `any` where `unknown` does. The library itself uses no packages.
 - What an author sees has one line of documentation, and a type that a wrong use breaks.
   `test/types.ts` has the uses that must not compile.
 - Tests run with `node --test`. Those of the library run it in the engine, in `test/world.ts`, which throws the
-  program away at every wait.
+  program away at every wait. Those of the client have a made-up `fetch`, and in `test/cluster` three real
+  machines, which `tests/server` starts and kills.
 
 ## Comments and docs
 

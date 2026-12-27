@@ -300,9 +300,20 @@ impl Node {
         self.state.store.unused()
     }
 
-    /// Whether there is room on the disks for what new work leaves behind. Without it only what is
-    /// under way goes on, and whatever ends something.
+    /// Whether calls and steps may begin. If not, only what is under way goes on, and whatever ends
+    /// something.
     pub fn may_begin(&self) -> bool {
+        self.fitnesses.own != Fitness::Leaving && self.have_room()
+    }
+
+    /// Whether nothing is lost if this machine ends now: no other machine waits for it to hand the
+    /// lead over, and the log has all that its gateways and people did.
+    pub fn may_end(&self) -> bool {
+        let is_idle = |lead: &Lead| self.members.len() == 1 && lead.is_idle();
+        self.claimed.is_empty() && self.lead.as_ref().is_none_or(is_idle)
+    }
+
+    fn have_room(&self) -> bool {
         self.fitnesses.have_room(self.members.len(), self.ticks)
     }
 
@@ -412,10 +423,12 @@ impl Node {
     /// Lets a submission in if this machine leads and has room for it.
     fn take_submission(&mut self, who: Who, submission: Submission) -> Result<()> {
         let has_room = self.state.has_room();
-        let may_begin = self.may_begin();
+        let have_room = self.have_room();
         let reply = match &mut self.lead {
             None => Reply::AskAgain,
-            Some(_) if submission.is_new_work() && !may_begin => Reply::Full,
+            // Whoever leads next takes it.
+            Some(_) if self.fitnesses.own == Fitness::Leaving => Reply::AskAgain,
+            Some(_) if submission.is_new_work() && !have_room => Reply::Full,
             Some(lead) if submission.is_new_work() && (lead.is_busy() || !has_room) => Reply::Busy,
             Some(lead) => {
                 let record = encode(self.state.rows(), &submission.into_record(), self.now)?;

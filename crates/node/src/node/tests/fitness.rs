@@ -185,3 +185,40 @@ fn the_oldest_history_goes_when_its_room_is_needed() {
     let node = machines.node(1);
     assert_eq!(node.state.store.saved(), node.applied());
 }
+
+#[test]
+fn a_machine_may_end_once_another_leads_and_the_log_has_its_calls() {
+    for count in [1, 3] {
+        let mut machines = Machines::new(count);
+        let attempt = machines.begin().attempt;
+        assert!(matches!(machines.ask(1, super::agent(2)), Answer::Done(_)));
+        machines.node(1).set_fitness(Fitness::Leaving);
+        assert!(machines.node(1).take_job().unwrap().is_none());
+        assert_eq!(machines.ask(1, super::agent(3)), Answer::AskAgain);
+        machines.pass(60);
+        assert_eq!(machines.leader() == 1, count == 1);
+        assert!(!machines.node(1).may_end(), "its call is out");
+        machines.node(1).settled(attempt, ANSWERED);
+        assert!(!machines.node(1).may_end(), "the log doesn't have it");
+        machines.pass(20);
+        assert!(machines.node(1).may_end());
+    }
+}
+
+#[test]
+fn a_machine_that_is_alone_ends_only_once_its_records_are_saved() {
+    let mut machines = Machines::new(1);
+    assert!(machines.node(1).may_end());
+    machines.submit(1, super::agent(3));
+    assert!(!machines.node(1).may_end());
+    machines.settle();
+    assert!(machines.node(1).may_end());
+}
+
+#[test]
+fn a_leader_that_others_need_may_not_end() {
+    let mut machines = Machines::new(3);
+    machines.pass(20);
+    assert!(!machines.node(1).may_end());
+    assert!(machines.node(2).may_end());
+}

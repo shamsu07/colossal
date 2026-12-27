@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
 use colossal_core::Time;
-use colossal_node::{Action, Config, Fitness, Node, NodeId};
+use colossal_node::{Action, Config, Node, NodeId};
 use colossal_store::Memory;
 use rustix::event::{self, Timespec};
 use rustix::io::Errno;
@@ -26,6 +26,7 @@ mod desk;
 mod engine;
 mod error;
 mod handle;
+mod health;
 mod inbox;
 mod keys;
 mod links;
@@ -50,6 +51,7 @@ use connection::Word;
 use crew::{Chore, Crew, Done, Duty};
 use desk::Desk;
 use handle::{Askers, NewProgram};
+use health::Health;
 use inbox::{Inbox, News, Post};
 use links::Links;
 use live::{Elsewhere, Live};
@@ -125,8 +127,7 @@ pub struct Server {
     desk: Option<Desk>,
     elsewhere: Elsewhere,
     askers: Askers,
-    room: Room,
-    fitness: Fitness,
+    health: Health,
     next_tick: Instant,
     /// When the next batch may begin beside others.
     next_batch: Instant,
@@ -164,13 +165,13 @@ impl Server {
                 (members, Some(Links::open(id, machines, &keys)?))
             }
         };
-        let room = Room::new(directory.clone(), space);
+        let health = Health::new(Room::new(directory.clone(), space));
         let config = Config {
             id,
             members,
             memory,
             log,
-            history: Some(room.for_history()?),
+            history: Some(health.room.for_history()?),
             seed: random()?,
         };
         let (inbox, post) = Inbox::new()?;
@@ -197,8 +198,7 @@ impl Server {
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
-            room,
-            fitness: Fitness::Fit,
+            health,
             next_tick: now + TICK,
             next_batch: now,
             is_batch_late: false,
@@ -212,9 +212,10 @@ impl Server {
         }
     }
 
-    /// Runs until something fails. The server then has to be opened again.
+    /// Runs until it has [left](Handle::leave), or until something fails. The server then has to be
+    /// opened again.
     pub fn run(mut self) -> Result<()> {
-        loop {
+        while !self.may_end() {
             self.wait()?;
             self.node.set_time(now());
             self.hear()?;
@@ -227,6 +228,12 @@ impl Server {
             // Everything else is on its way by now.
             self.askers.read(self.node.rows());
         }
+        Ok(())
+    }
+
+    fn may_end(&self) -> bool {
+        let is_idle = || self.node.may_end() && self.calls.is_idle();
+        self.health.may_end(is_idle)
     }
 
     /// Waits until something happens or is due.
@@ -276,7 +283,7 @@ impl Server {
                         Done::Node(done) => self.node.did(done),
                         Done::Steps(did) => self.shift.did(did),
                         Done::Measured(disk) => {
-                            let surplus = self.room.measured(disk?, Instant::now());
+                            let surplus = self.health.room.measured(disk?, Instant::now());
                             self.node.shrink_history(surplus);
                         }
                     }
@@ -290,6 +297,7 @@ impl Server {
                 News::Program(NewProgram { owner, text, then }) => {
                     self.shift.prepare(owner, text, then);
                 }
+                News::Leave => self.health.leave(),
                 News::Cluster(then) => {
                     then(cluster::view(self.id, &self.node, self.links.as_ref()));
                 }
@@ -337,8 +345,8 @@ impl Server {
         if now < self.next_tick {
             return;
         }
-        self.look_at_health();
-        if let Some(measure) = self.room.measure(self.node.unused(), now) {
+        self.health.look(&self.shift, &mut self.node);
+        if let Some(measure) = self.health.room.measure(self.node.unused(), now) {
             self.others.give(Chore::Measure(measure));
         }
         self.node.tick();
@@ -356,30 +364,6 @@ impl Server {
         if self.next_tick <= now {
             // Those that were missed don't come all at once, which would look like a silent leader.
             self.next_tick = now + TICK;
-        }
-    }
-
-    /// Finds out whether this machine can do a leader's work.
-    fn look_at_health(&mut self) {
-        let fitness = if self.room.is_full() {
-            Fitness::Full
-        } else if self.shift.is_sick() {
-            Fitness::Sick
-        } else {
-            Fitness::Fit
-        };
-        if fitness != self.fitness {
-            self.fitness = fitness;
-            self.node.set_fitness(fitness);
-            eprintln!(
-                "{}",
-                match fitness {
-                    Fitness::Fit => "this machine can lead again",
-                    Fitness::Full => "the disk is nearly full, so another machine should lead",
-                    Fitness::Sick =>
-                        "workers fail even at a program of ours, so another machine should lead",
-                }
-            );
         }
     }
 

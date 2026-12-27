@@ -65,20 +65,24 @@ fn measure(directory: &Path, most: Option<u64>) -> io::Result<(u64, u64)> {
     })
 }
 
-/// How many bytes of the disk the files in this directory take up.
-fn taken(directory: &Path) -> io::Result<u64> {
-    let mut taken = 0;
-    for file in directory.read_dir()? {
-        let file = file?;
+/// How many bytes of the disk a file takes up, or all in a directory.
+fn taken(path: &Path) -> io::Result<u64> {
+    let look = || {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_dir() {
+            return Ok(meta.blocks() * 512);
+        }
+        let mut sum = 0;
+        for file in path.read_dir()? {
+            sum += taken(&file?.path())?;
+        }
+        Ok(sum)
+    };
+    look().or_else(|error: io::Error| match error.kind() {
         // It may be deleted at any moment.
-        taken += match file.metadata() {
-            Ok(meta) if meta.is_dir() => self::taken(&file.path())?,
-            Ok(meta) => meta.blocks() * 512,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(error),
-        };
-    }
-    Ok(taken)
+        io::ErrorKind::NotFound => Ok(0),
+        _ => Err(error),
+    })
 }
 
 pub(super) struct Room {
@@ -200,6 +204,8 @@ mod tests {
         assert_eq!(total, 1_000_000);
         assert!((650_000..=700_000).contains(&free), "{free}");
         assert_eq!(measure(directory.path(), Some(1)).unwrap(), (1, 0));
+        fs::remove_dir_all(&inside).unwrap();
+        assert_eq!(taken(&inside).unwrap(), 0, "it went just now");
         let (total, free) = measure(directory.path(), None).unwrap();
         assert!((1 << 20..=total).contains(&free), "{free} of {total}");
     }

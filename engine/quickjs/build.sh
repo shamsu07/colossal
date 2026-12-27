@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 out=../target
-mkdir -p "$out/sources"
+mkdir -p "$out/sources" "$out/licenses"
 
 fetch() { # url, sha256: prints the path
     file="$out/sources/${1##*/}"
@@ -37,6 +37,12 @@ fi
 rm -rf "$out/quickjs"
 unzip -q "$quickjs_archive" -d "$out/quickjs"
 patch -s -d "$out/quickjs" -p1 < async-context.patch
+
+# Its source has the notices of all its authors, in the comments before their parts.
+awk '/^\/\*/ { notice = ""; is_notice = 0; is_comment = 1 }
+    is_comment { notice = notice $0 "\n"; if (/Copyright/) is_notice = 1 }
+    /\*\// { if (is_notice && !seen[notice]++) print notice; is_comment = is_notice = 0 }' \
+    "$out/quickjs/quickjs-amalgam.c" > "$out/licenses/quickjs-ng.txt"
 
 # The memory comes from outside, so that a saved start is nothing but memory.
 "$out/wasi-sdk/bin/clang" --target=wasm32-wasip1 -mexec-model=reactor -O2 -DNDEBUG -D_GNU_SOURCE \

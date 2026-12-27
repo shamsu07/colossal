@@ -1,6 +1,7 @@
 // What must not compile. `tsc` checks this file, and nothing runs it: each line below a mark has to be an error.
 import { generateText, type LanguageModel } from "ai";
 import { agent, mcp, reasonOf, type Tools } from "colossal";
+import { connect } from "colossal/client";
 
 declare const model: LanguageModel;
 
@@ -54,3 +55,43 @@ agent(
     if (event.kind === "answered") return;
   },
 );
+
+const orders = agent(async (message: { order: number }, { state }) => {
+  if (message.order < 0) return null;
+  return { sent: new Date(message.order), items: state.list<string>("items").all() };
+});
+const silent = agent((_: string) => {});
+
+const colossal = connect({ address: "https://colossal.example", key: "" });
+// @ts-expect-error: the key and the address have names, so that nobody mixes them up
+connect("https://colossal.example", "");
+// @ts-expect-error: a string is no agent's type
+colossal.agent<string>("anna");
+
+const anna = colossal.agent<typeof orders>("anna", { program: "orders" });
+// @ts-expect-error: the agent wants an order
+await anna.send("17");
+// @ts-expect-error: the order is a number
+anna.stream({ order: "17" });
+const reply = await anna.ask({ order: 17 });
+// @ts-expect-error: the agent may return null
+reply.items;
+// @ts-expect-error: a date is a string when it arrives
+reply?.sent.getTime();
+const items: string[] | undefined = reply?.items;
+for await (const part of anna.stream({ order: 17 })) {
+  // @ts-expect-error: only some parts have a text
+  part.text;
+  if (part.kind === "reply") part.reply satisfies typeof reply;
+}
+
+const nothing: null = await colossal.agent<typeof silent>("ben").ask("hi");
+// @ts-expect-error: nobody knows what comes back without the agent's type
+(await colossal.agent("carl").ask(items ?? nothing)).items;
+// @ts-expect-error: a value may be missing
+(await anna.value<string>("color")).length;
+for await (const need of colossal.stuck()) {
+  // @ts-expect-error: only a call has a request to agree to
+  await colossal.agree(need);
+  if (need.needs === "decide") await colossal.agree(need);
+}

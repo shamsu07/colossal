@@ -39,6 +39,8 @@ pub enum Health {
     WorkersFail,
     /// It is nearly full, so nothing new begins there.
     DiskFull,
+    /// It was asked to end.
+    Leaving,
 }
 
 /// The seven numbers of `kernel.md`, 3.12. Those that nobody has measured yet are left out.
