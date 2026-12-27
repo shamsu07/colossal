@@ -94,7 +94,7 @@ pub(crate) struct Followers {
 }
 
 impl Subject {
-    fn agent(&self) -> Option<AgentRef> {
+    pub(crate) fn agent(&self) -> Option<AgentRef> {
         match self {
             Self::Reply(_) => None,
             Self::Live(_, agent) | Self::Agent(agent, _) => Some(*agent),
@@ -176,6 +176,15 @@ impl Followers {
         {
             *last = digest;
         }
+    }
+
+    pub(crate) fn has_agents(&self) -> bool {
+        !self.by_agent.is_empty()
+    }
+
+    /// The agents that somebody follows.
+    pub(crate) fn agents(&self) -> Vec<AgentRef> {
+        self.by_agent.keys().copied().collect()
     }
 
     pub(crate) fn next_due(&self) -> Option<Instant> {

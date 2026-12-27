@@ -3,7 +3,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{BoundaryId, Caller, Command, Digest, Name, Refusal, Right, Rows};
+use colossal_core::{AgentRef, BoundaryId, Caller, Command, Digest, Name, Refusal, Right, Rows};
 use colossal_door::{
     Answer, Ask, Code, Follow, Heard, How, Json, Live, Path, Problem, Question, RequestName,
     Signature, What, view,
@@ -12,7 +12,7 @@ use colossal_node::Submission;
 use colossal_steps::Fault;
 
 use super::super::handle::Handle;
-use super::super::now;
+use super::super::{live, now};
 use super::changes::{self, Then};
 use super::doorway::{Doorway, Setup};
 use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject};
@@ -27,6 +27,8 @@ pub(crate) struct Keeper {
     doorway: Doorway,
     followers: Followers,
     readers: Readers,
+    /// When other machines hear again whom people here follow.
+    next_word: Instant,
 }
 
 impl Keeper {
@@ -37,12 +39,14 @@ impl Keeper {
             handle,
             followers: Followers::default(),
             readers: Readers::default(),
+            next_word: Instant::now(),
         }
     }
 
     pub(crate) fn run(&mut self, inbox: &Receiver<News>) {
         loop {
-            let due = [self.followers.next_due(), self.doorway.due()];
+            let next_word = self.followers.has_agents().then_some(self.next_word);
+            let due = [self.followers.next_due(), self.doorway.due(), next_word];
             let due = due.into_iter().flatten().min();
             let news = match due {
                 Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -65,10 +69,20 @@ impl Keeper {
         }
         let due = self.followers.take_due(now);
         self.look(due);
+        if now >= self.next_word {
+            self.next_word = now + live::AGAIN;
+            self.follow(self.followers.agents());
+        }
         while let Some(read) = self.readers.next() {
             let post = self.post.clone();
             self.handle
                 .read(move |rows| post.send(News::Found(read(rows))));
+        }
+    }
+
+    fn follow(&self, agents: Vec<AgentRef>) {
+        if !agents.is_empty() {
+            self.handle.follow(agents);
         }
     }
 
@@ -211,6 +225,8 @@ impl Keeper {
                     return self.end_door();
                 }
                 if self.doorway.follows(id) {
+                    // Its call may be on its way already.
+                    self.follow(follower.subject.agent().into_iter().collect());
                     self.followers.add(id, follower, Instant::now());
                 }
             }

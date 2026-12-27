@@ -29,6 +29,7 @@ mod handle;
 mod inbox;
 mod keys;
 mod links;
+mod live;
 mod seal;
 #[cfg(test)]
 mod testing;
@@ -43,11 +44,13 @@ pub use handle::Handle;
 pub use workers::Workers;
 
 use calls::{Calls, wait_for_the_last_ones};
+use connection::Word;
 use crew::{Chore, Crew, Done, Duty};
 use desk::Desk;
 use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
 use links::Links;
+use live::{Elsewhere, Live};
 use seal::Seal;
 use workers::Shift;
 
@@ -116,6 +119,7 @@ pub struct Server {
     post: Post,
     seal: Arc<Seal>,
     desk: Option<Desk>,
+    elsewhere: Elsewhere,
     askers: Askers,
     next_tick: Instant,
     /// When the next batch may begin beside others.
@@ -185,6 +189,7 @@ impl Server {
             post,
             seal,
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
+            elsewhere: Elsewhere::default(),
             askers: Askers::default(),
             next_tick: now + TICK,
             next_batch: now,
@@ -274,20 +279,43 @@ impl Server {
                     self.shift.prepare(owner, text, then);
                 }
                 News::Cluster(then) => then(self.cluster()),
+                News::Follow(agents) => {
+                    if let Some(links) = &mut self.links {
+                        links.tell_all(self.id, &Live::Follow(agents));
+                    }
+                }
             }
         }
-        if let Some(links) = &mut self.links {
-            for (from, message) in links.receive(Instant::now()) {
-                self.node.receive(from, message);
-            }
-        }
-        let desk = self.desk.as_ref();
+        self.hear_others();
         self.calls.hear(&mut self.node, |piece| {
-            if let Some(desk) = desk {
+            if let Some(links) = &mut self.links {
+                for machine in self.elsewhere.of(piece.attempt.call.agent) {
+                    links.tell_live(machine, &Live::Piece(piece.clone()));
+                }
+            }
+            if let Some(desk) = &self.desk {
                 desk.piece(piece);
             }
         });
         Ok(self.shift.hear(&mut self.node)?)
+    }
+
+    fn hear_others(&mut self) {
+        let Some(links) = &mut self.links else {
+            return;
+        };
+        let now = Instant::now();
+        for (from, word) in links.receive(now) {
+            match word {
+                Word::Node(message) => self.node.receive(from, message),
+                Word::Live(Live::Follow(agents)) => self.elsewhere.follow(from, agents, now),
+                Word::Live(Live::Piece(piece)) => {
+                    if let Some(desk) = &self.desk {
+                        desk.piece(piece);
+                    }
+                }
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -304,6 +332,7 @@ impl Server {
         }
         if let Some(links) = &mut self.links {
             links.greet(self.id, now);
+            self.elsewhere.forget_old(now);
         }
         self.next_tick += TICK;
         if self.next_tick <= now {

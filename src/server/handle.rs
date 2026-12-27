@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
-use colossal_core::{BoundaryId, Digest, Name, Rows};
+use colossal_core::{AgentRef, BoundaryId, Digest, Name, Rows};
 use colossal_door::view;
 use colossal_gateway::Key;
 use colossal_node::{Answer, Asker, Node, Submission};
@@ -60,6 +60,11 @@ impl Handle {
     /// Finds out how the machines are, as far as this one knows.
     pub(super) fn cluster(&self, then: impl FnOnce(view::Cluster) + Send + 'static) {
         self.post.send(News::Cluster(Box::new(then)));
+    }
+
+    /// Lets other machines know that people here follow these agents.
+    pub(super) fn follow(&self, agents: Vec<AgentRef>) {
+        self.post.send(News::Follow(agents));
     }
 
     /// Finds out whether a program for this boundary loads, and what its start is like, which

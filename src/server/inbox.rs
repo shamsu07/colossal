@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use colossal_core::AgentRef;
 use rustix::event::{PollFd, PollFlags};
 
 use super::crew::{Done, Hand};
@@ -16,6 +17,8 @@ pub(super) enum News {
     Asked(Question),
     Program(NewProgram),
     Cluster(Counter),
+    /// People at this machine follow these agents.
+    Follow(Vec<AgentRef>),
 }
 
 pub(super) struct Inbox {

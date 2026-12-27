@@ -369,9 +369,9 @@ says nothing.
 - A `once` call takes one more record, "this gateway is sending it now", before it leaves. As long as that gateway
   lives, it may still bring the answer, even to a new leader. A look-up that finds nothing counts only when that
   gateway is surely gone, since a frozen one can still send.
-- **Streaming.** Pieces go from the gateway through the node to the door, 2 µs each (m), and are not saved. A slow
-  reader misses pieces and then gets the whole answer. If a call is sent again, the reader is told that it starts
-  over.
+- **Streaming.** Pieces go from the gateway through the node to the door, 2 µs each (m), and are not saved. The
+  machine that makes the call sends them to those whose people listen. A slow reader misses pieces and then gets the
+  whole answer. If a call is sent again, the reader is told that it starts over.
 - **One keeper for each key.** The machine that leads its owner's log paces all calls under it. When the provider says
   "too many" (429), they all wait as long as it asked for. We send a `repeat` or `keyed` call again after a 429, 503 or
   529, or if no whole answer came, each time with new money and after a longer pause, until the deadline: 10 s to
