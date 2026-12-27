@@ -180,23 +180,19 @@ pub(crate) fn refuse(arguments: &Arguments, screen: Screen) -> Result<()> {
 
 /// The request of a call that waits for someone to agree, and its hash.
 fn find(arguments: &Arguments, call: &str) -> Result<(String, Hash)> {
-    let client = Client::open(arguments)?;
-    let stuck: Page<Stuck> = client.list(&Address::new(["stuck"]), usize::MAX)?;
-    let found = stuck.items.iter().find_map(|stuck| match &stuck.needs {
-        Needs::Decide {
-            call: id,
-            request: hash,
-            ..
-        } if id == call => Some((request(stuck), *hash)),
-        Needs::Decide { .. }
-        | Needs::Resume { .. }
-        | Needs::Answer { .. }
-        | Needs::Settle { .. } => None,
-    });
-    found.ok_or_else(|| {
-        let what = format!("no call {call} waits for someone to agree");
-        Failure::new(Kind::Missing, what, "`colossal stuck` shows those that do.")
-    })
+    let stuck: Stuck = Client::open(arguments)?.get(&Address::new(["calls", call]))?;
+    match &stuck.needs {
+        Needs::Decide { request: hash, .. } => Ok((request(&stuck), *hash)),
+        Needs::Settle { .. } | Needs::Resume { .. } | Needs::Answer { .. } => {
+            let next =
+                format!("Nobody knows whether it happened. `colossal settle {call}` is for that.");
+            Err(Failure::new(
+                Kind::Refused,
+                "this call went out already",
+                next,
+            ))
+        }
+    }
 }
 
 pub(crate) fn settle(arguments: &Arguments, screen: Screen) -> Result<()> {

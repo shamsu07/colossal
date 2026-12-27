@@ -68,6 +68,18 @@ fn a_person_sees_the_exact_request_before_it_goes_out() {
         "most": "0.0125", "until": until, "request": hash,
     });
     assert_eq!(item, right);
+    let by_name = format!("/v1/calls/{call}");
+    assert_eq!(client.get(&by_name).expect(200), right);
+    // This one is still to be made.
+    let next = call.strip_suffix("-1").unwrap().to_owned() + "-2";
+    let next = client.get(&format!("/v1/calls/{next}"));
+    assert_eq!(next.code(), "no_call");
+    client
+        .post("/v1/boundaries", r#"{"name": "room"}"#)
+        .expect(200);
+    let stranger = town.person("room", "eve", &["read"]);
+    let mut stranger = Client::new(town.address, &stranger);
+    assert_eq!(stranger.get(&by_name).code(), "no_call");
     let why = client.get("/v1/agents/anna/why").expect(200);
     assert_eq!(why["waits"][0]["stage"], "asking", "{why}");
     assert_eq!(why["spent"]["set_aside"], "0.00", "{why}");
@@ -78,6 +90,7 @@ fn a_person_sees_the_exact_request_before_it_goes_out() {
     let this = json!({"request": hash, "seconds": 60}).to_string();
     client.post(&agree, &this).expect(200);
     let answer = town.providers.next_call();
+    assert_eq!(client.get(&by_name).code(), "no_call");
     // One yes is for one call.
     assert_eq!(client.post(&agree, &this).code(), "wrong_state");
     answer.answer("booked");
@@ -116,6 +129,7 @@ fn a_lost_call_is_settled_by_what_a_person_found_out() {
         let path = format!("/v1/calls/{}", item["call"].as_str().unwrap());
         let wrong = json!({"happened": false, "answer": "x", "cost": "0"}).to_string();
         assert_eq!(client.post(&path, &wrong).code(), "bad_request");
+        assert_eq!(client.get(&path).expect(200), item);
         client.post(&path, &finding.to_string()).expect(200);
         wait_until(|| reply(&mut client) == right);
         let agent = client.get("/v1/agents/anna").expect(200);

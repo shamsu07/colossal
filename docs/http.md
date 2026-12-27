@@ -830,6 +830,19 @@ GET /v1/stuck
 }
 ```
 
+One call is also there by its name, as long as it needs a person:
+
+```http
+GET /v1/calls/37c9a04e6d15b28f-202-5-1-0-1
+
+200
+{
+  "agent": "anna", "needs": "settle", "tool": "bookings", "address": "https://bookings.example/v1/book",
+  "most": "0.0125", "since": 1782567000004,
+  "call": "37c9a04e6d15b28f-202-5-1-0-1"
+}
+```
+
 ```http
 POST /v1/calls/37c9a04e6d15b28f-202-5-1-0-1
 {"happened": true, "answer": "{\"table\": 4}", "cost": "0.0125"}
