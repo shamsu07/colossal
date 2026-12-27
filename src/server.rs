@@ -30,6 +30,7 @@ mod inbox;
 mod keys;
 mod links;
 mod live;
+mod room;
 mod seal;
 #[cfg(test)]
 mod testing;
@@ -51,6 +52,7 @@ use handle::{Askers, NewProgram};
 use inbox::{Inbox, News, Post};
 use links::Links;
 use live::{Elsewhere, Live};
+use room::Room;
 use seal::Seal;
 use workers::Shift;
 
@@ -81,6 +83,9 @@ pub struct Setup {
     pub memory: Memory,
     /// A checkpoint is taken when the log has grown by so many bytes.
     pub log: usize,
+    /// So many hundredths of the disk stay free for settling, stopping and repair. Nothing new
+    /// begins while most machines have less than that.
+    pub spare: u8,
     pub workers: Workers,
     pub gateways: Gateways,
     /// None if people and programs only come in through other machines.
@@ -121,6 +126,7 @@ pub struct Server {
     desk: Option<Desk>,
     elsewhere: Elsewhere,
     askers: Askers,
+    room: Room,
     fitness: Fitness,
     next_tick: Instant,
     /// When the next batch may begin beside others.
@@ -146,6 +152,7 @@ impl Server {
             seal,
             memory,
             log,
+            spare,
             workers,
             gateways,
             door,
@@ -165,7 +172,7 @@ impl Server {
             members,
             memory,
             log,
-            history: None,
+            history: Some(room::for_history(&directory)?),
             seed,
         };
         let (inbox, post) = Inbox::new()?;
@@ -192,6 +199,7 @@ impl Server {
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
+            room: Room::new(directory, spare),
             fitness: Fitness::Fit,
             next_tick: now + TICK,
             next_batch: now,
@@ -269,6 +277,7 @@ impl Server {
                     match done {
                         Done::Node(done) => self.node.did(done),
                         Done::Steps(did) => self.shift.did(did),
+                        Done::Measured(disk) => self.room.measured(disk?, Instant::now()),
                     }
                     match hand.duty {
                         Duty::Journal => self.journal.is_back(hand),
@@ -326,6 +335,9 @@ impl Server {
             return;
         }
         self.look_at_health();
+        if let Some(measure) = self.room.measure(now) {
+            self.others.give(Chore::Measure(measure));
+        }
         self.node.tick();
         self.journal.check();
         self.others.check();
@@ -346,7 +358,9 @@ impl Server {
 
     /// Finds out whether this machine can do a leader's work.
     fn look_at_health(&mut self) {
-        let fitness = if self.shift.is_sick() {
+        let fitness = if self.room.is_full() {
+            Fitness::Full
+        } else if self.shift.is_sick() {
             Fitness::Sick
         } else {
             Fitness::Fit
@@ -358,6 +372,7 @@ impl Server {
                 "{}",
                 match fitness {
                     Fitness::Fit => "this machine can lead again",
+                    Fitness::Full => "the disk is nearly full, so another machine should lead",
                     Fitness::Sick =>
                         "workers fail even at a program of ours, so another machine should lead",
                 }

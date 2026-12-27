@@ -90,6 +90,8 @@ pub enum Answer {
     Current,
     /// There is too much under way for new work. Nothing was done.
     Busy,
+    /// The disks have no room for new work. Nothing was done.
+    Full,
     /// Nobody can say what became of it, since the lead was lost or never found. Ask again. A
     /// request that did count is recognised by its id.
     AskAgain,

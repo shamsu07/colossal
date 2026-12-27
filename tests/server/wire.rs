@@ -56,6 +56,8 @@ pub(crate) enum Outcome {
     Sealed(Vec<u8>),
     /// Busy, or without a leader. The wish may have come true all the same.
     AskAgain,
+    /// There is no room on the disks.
+    Full,
     Boundaries(Vec<Option<u64>>),
     Hash(Option<[u8; 32]>),
     Prepared(Build),

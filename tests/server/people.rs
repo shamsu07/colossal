@@ -32,6 +32,8 @@ pub(crate) struct People {
     random: ChaCha20Rng,
     /// The longest time in which nothing was accepted, although nothing happened to the machines.
     pub(crate) longest_wait: Duration,
+    /// How often they heard that the disks are full.
+    pub(crate) turned_away: u32,
     /// When something was accepted or happened to a machine last.
     last_event: Instant,
 }
@@ -52,6 +54,7 @@ impl People {
             boundaries: 0,
             random: ChaCha20Rng::seed_from_u64(seed),
             longest_wait: Duration::ZERO,
+            turned_away: 0,
             last_event: Instant::now(),
         };
         people.ask(machines, begin());
@@ -168,7 +171,8 @@ impl People {
                 );
                 Some(number)
             }
-            Outcome::AskAgain => {
+            Outcome::AskAgain | Outcome::Full => {
+                self.turned_away += u32::from(outcome == Outcome::Full);
                 // Not at once, or they would do nothing else until there is a leader.
                 if let Some(open) = self.open.get_mut(&number) {
                     open.again = Instant::now() + Duration::from_millis(100);

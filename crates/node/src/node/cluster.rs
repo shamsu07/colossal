@@ -57,7 +57,7 @@ impl Node {
                     work.gone(gateway);
                 }
             }
-            Word::Unfit => self.fitnesses.hear(from, self.ticks),
+            Word::Fitness(fitness) => self.fitnesses.hear(from, fitness, self.ticks),
             Word::Evidence { attempt, evidence } => {
                 return self.hear_evidence(from, attempt, evidence);
             }
@@ -152,10 +152,11 @@ impl Node {
     }
 
     fn tell_fitness(&mut self) {
-        if self.fitnesses.own != Fitness::Fit
+        let fitness = self.fitnesses.own;
+        if fitness != Fitness::Fit
             && let Some(leader) = self.leader()
         {
-            self.tell(leader, Word::Unfit);
+            self.tell(leader, Word::Fitness(fitness));
         }
     }
 

@@ -3,14 +3,18 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ids::NodeId;
 
 /// Whether a machine can do a leader's work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fitness {
     Fit,
     /// Its workers fail even at a program of ours.
     Sick,
+    /// Its disk has no room for new work, however its workers are.
+    Full,
 }
 
 /// How many ticks a machine's word that it isn't fit counts. It says so more often than that.
@@ -21,8 +25,8 @@ const TRY: u64 = 20;
 /// What is known of all machines' fitness. Whoever says nothing is fit.
 pub(crate) struct Fitnesses {
     pub(crate) own: Fitness,
-    /// Until which tick another machine isn't fit.
-    unfit: BTreeMap<NodeId, u64>,
+    /// The others that aren't fit, and until which tick that counts.
+    others: BTreeMap<NodeId, (Fitness, u64)>,
     /// When to try next to hand the lead over.
     next: u64,
     tries: usize,
@@ -32,15 +36,24 @@ impl Fitnesses {
     pub(crate) fn new() -> Self {
         Self {
             own: Fitness::Fit,
-            unfit: BTreeMap::new(),
+            others: BTreeMap::new(),
             next: 0,
             tries: 0,
         }
     }
 
-    /// Another machine says that it isn't fit.
-    pub(crate) fn hear(&mut self, from: NodeId, tick: u64) {
-        self.unfit.insert(from, tick + COUNTS);
+    /// Another machine says how it is.
+    pub(crate) fn hear(&mut self, from: NodeId, fitness: Fitness, tick: u64) {
+        self.others.insert(from, (fitness, tick + COUNTS));
+    }
+
+    /// Whether so many machines have room for what new work leaves behind. This one has to, and so
+    /// do enough others for a majority, since the rest may stop.
+    pub(crate) fn have_room(&self, machines: usize, tick: u64) -> bool {
+        let is_full =
+            |(fitness, until): &&(Fitness, u64)| *fitness == Fitness::Full && *until > tick;
+        let full = self.others.values().filter(is_full).count();
+        self.own != Fitness::Full && full * 2 < machines
     }
 
     /// This machine leads from now on, and knows by this tick who isn't fit.
@@ -54,11 +67,15 @@ impl Fitnesses {
         others: impl Iterator<Item = NodeId>,
         tick: u64,
     ) -> Option<NodeId> {
-        self.unfit.retain(|_, until| *until > tick);
+        self.others.retain(|_, (_, until)| *until > tick);
         if self.own == Fitness::Fit || tick < self.next {
             return None;
         }
-        let fit: Vec<_> = others.filter(|id| !self.unfit.contains_key(id)).collect();
+        let is_fit = |id: &NodeId| {
+            let known = self.others.get(id);
+            known.is_none_or(|(fitness, _)| *fitness == Fitness::Fit)
+        };
+        let fit: Vec<_> = others.filter(is_fit).collect();
         // One of them may be away, so each gets its turn.
         let turn = self.tries.checked_rem(fit.len())?;
         self.tries += 1;

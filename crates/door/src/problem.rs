@@ -100,6 +100,7 @@ codes! {
     Busy = "busy", 503;
     /// Nobody can say what became of it.
     AskAgain = "ask_again", 503;
+    Full = "full", 507;
 }
 
 /// What someone asked about, in their own words.
@@ -142,6 +143,11 @@ impl Problem {
             Code::Busy,
             "too much is under way, so nothing was done this time",
         )
+    }
+
+    pub fn full() -> Self {
+        let message = "the disks of this cluster are nearly full, so nothing new begins";
+        Self::new(Code::Full, message)
     }
 
     pub fn ask_again() -> Self {

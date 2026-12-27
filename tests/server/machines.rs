@@ -158,6 +158,14 @@ impl Machines {
         fs::remove_file(machine::gateway(self.root.path())).unwrap();
     }
 
+    /// Starts this machine again, on a disk that seems to be full or not.
+    pub(crate) fn begin_again(&mut self, id: u16, is_full: bool) {
+        let spare = if is_full { 100 } else { 0 };
+        fs::write(machine::spare(self.root.path(), id), [spare]).unwrap();
+        self.kill(id);
+        self.begin(id);
+    }
+
     /// Where people and programs find this machine.
     pub(crate) fn door(&self, id: u16) -> SocketAddr {
         let port = self.ports.first_door() + id - 1;
