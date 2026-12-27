@@ -128,9 +128,10 @@ place.
   gone. The reply at the end is always whole.
 - **Words come only from a model that is asked for a stream,** as with `streamText` in [writer.ts](examples/writer.ts).
 
-All that goes wrong is a `ColossalError`. Its `code` is one of [those of the cluster](../docs/http.md#errors),
+What goes wrong is a `ColossalError`. Its `code` is one of [those of the cluster](../docs/http.md#errors),
 or `failed`, `put_aside` or `deleted` if nobody replies, and `unreachable` or `not_colossal` if no cluster answers.
 If `canRetry` is true, try again later with the `id` of the error. Otherwise something else has to change first.
+Only your own `signal` throws its own reason, and a key, an address or a message that can't be one a `TypeError`.
 
 ## Bundling
 
