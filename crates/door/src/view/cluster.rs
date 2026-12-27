@@ -14,6 +14,9 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     pub role: Role,
+    /// None if the machine that answered doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
     /// Whether this is the machine that answered.
     pub here: bool,
 }
@@ -25,6 +28,17 @@ pub enum Role {
     Follows,
     /// The others haven't heard of it for a while.
     Away,
+}
+
+/// Whether a machine can do a leader's work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    Well,
+    /// Even a program of ours fails there.
+    WorkersFail,
+    /// It is nearly full, so nothing new begins there.
+    DiskFull,
 }
 
 /// The seven numbers of `kernel.md`, 3.12. Those that nobody has measured yet are left out.

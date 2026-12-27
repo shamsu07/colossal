@@ -367,8 +367,9 @@ cargo test --release cost -- --ignored --nocapture
 `colossal-core` and `colossal-store` together, on one thread, with neither a log nor a network: each
 record is encoded, read back and applied, and a second thread writes checkpoints. 100,000 agents in
 three nested boundaries, messages of 100 bytes, 1 GiB for changes and 1 GiB for redb's cache. The
-ranges are three runs of 25 December, before names, walls, tools and people were rules of the core. Since
-then an agent's rows have doubled, and the same test is slower.
+ranges are three runs of 25 December, before names, walls, tools and people were rules of the core. The
+same test is slower since. One run on 27 December, at a load average of 5, did 96,000 messages alone a second, 36,000
+with the step that each sets off, and 11,000 steps that take ten messages.
 
 | | Each second | Encode and read back | Read what the step is given | Apply | Checkpoints, on their own thread |
 |---|---:|---:|---:|---:|---:|
@@ -387,15 +388,35 @@ step that each sets off, and 12,000 steps that take ten messages.
   the cache, a million messages took 20 checkpoints and 12–18 µs of the second thread each, and the
   first thread waited for it: 53,000–76,000 a second, while the Mac was building other things.
 
+- **Rows in memory are small, and the largest are shared.** Rows are moved and compared all the time, and each takes
+  as much room as the largest kind. Since the heads of agents and boundaries and the doors in keys are kept apart, a
+  key with its row takes 304 bytes instead of 656. A message with its step reads 60 rows, 43 of them the heads of one
+  agent and the three boundaries around it, so a head that is read is shared instead of copied. Reading each head only
+  once for a record brought nothing, since the store keeps close at hand what was just read.
+
+  | Making 100,000 agents, and 300,000 messages with a step each | Instructions |
+  |---|---:|
+  | Heads and doors inside of rows and keys | 288 billion |
+  | Kept apart | 247 billion |
+  | And shared | 200 billion |
+
+  Instructions hardly depend on how busy the Mac is. The most memory that is taken does, since it goes by when the
+  checkpoints come: the same program took 0.8 to 1.6 GB. (The middle of three runs each on 27 December.)
+
+- **Deleting a boundary keeps nobody waiting for long.** With 10,000 sleeping agents in it, all of them on disk, the
+  longest of its ticks takes about 1 ms, and about the same with 40,000. Before the store kept where nothing is left,
+  the last tick took 2 ms and 8 ms. (Five runs each on 27 December, load average 8 to 10, without those that something
+  else interrupted.)
+
 A million agents that sleep after their first step, with their requests forgotten:
 
 | | |
 |---|---|
-| On disk, in a fresh copy | 285 bytes each |
+| On disk, in a fresh copy | 285 bytes each, as before: redb rounds its file up |
 | On disk, in the file that grew | 2,281 bytes each: redb doubles a file as it grows, and keeps the room of what is gone |
-| Sent for a copy | 224 bytes each, and 3.6 s for all of them on a busy Mac |
+| Sent for a copy | 170 bytes each, and 2.7 s for all of them. It was 224 before limits that are none took a byte each |
 | Time to open | 3–6 ms, and 6–13 ms after a crash |
-| Memory after opening | 1.1 MiB |
+| Memory after opening | 1.1–1.6 MiB |
 
 **What is free in redb's file.** redb 5.0.1 by itself on the Mac, with 240 to 1,040 MB of rows that were put, replaced
 and deleted at random, or for a quarter of the agents at once:
@@ -486,6 +507,11 @@ each. The ranges are three runs on 15 cores, where the load average was 6 to 9.
 
 - **From a committed message to its job, a leader takes about 10 µs.** Taking the record in means applying
   it, answering whoever sent it, noting what it sets off and passing on Raft's messages.
+- **A boundary that goes on keeps nobody waiting.** The leader then looks for what stood still in it, among all that
+  waits in the agents of the same customer. With 100,000 of those, that took 49 to 82 ms in one go, however small the
+  boundary. Now it looks at 200 in each round of its loop, which takes 0.11 to 0.17 ms. (Three runs each on 27 December,
+  load average 8 to 10.)
+
 - **Turns between customers cost next to nothing.** With 100,000 agents that wait for a job, choosing the next
   one and putting it back in line takes 0.08 µs if they are of one customer, and 0.33–0.37 µs if they are of 10,000. The
   test above takes 0.8% more instructions than with one line for all. (27 December, load average 6 to 13.)
@@ -603,6 +629,55 @@ The system's own buffers for a connection aren't in it. All of this is from the 
 cargo test --release -p colossal-door --test door cost_of_a_small_message -- --ignored --nocapture
 cargo test --release -p colossal-door --test door cost_of_waiting_without_tls -- --ignored --nocapture
 cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
+```
+
+### From a message to its reply
+
+Servers of the new kernel as programs of their own, all on one Mac, with doors, workers and disks. Each client talks
+over plain HTTP to an agent of its own, which repeats the message, and sends the next one once it has the reply.
+Others worked on the Mac meanwhile, with a load average of 3 to 15. The made-up engine shows the kernel alone and
+ran three times, JavaScript twice.
+
+| Machines | Clients | Made-up engine, p50 | p99 | Replies a second | JavaScript, p50 | p99 | Replies a second |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 8 ms | 20–28 ms | 108–116 | 8–9 ms | 19–20 ms | 97–117 |
+| 1 | 4 | 24–32 ms | 42–79 ms | 116–158 | 24–31 ms | 44–48 ms | 128–152 |
+| 1 | 16 | 25–38 ms | 42–57 ms | 421–603 | 35–39 ms | 47–58 ms | 412–459 |
+| 1 | 64 | 36–40 ms | 42–55 ms | 1,593–1,805 | 37–38 ms | 42–48 ms | 1,664–1,766 |
+| 3 | 1 | 15–21 ms | 24–59 ms | 44–64 | 14–15 ms | 21–38 ms | 61–70 |
+| 3 | 4 | 29–53 ms | 52–92 ms | 75–132 | 28–41 ms | 47–86 ms | 95–137 |
+| 3 | 16 | 29–68 ms | 57–113 ms | 229–531 | 33–39 ms | 62–73 ms | 401–462 |
+| 3 | 64 | 30–63 ms | 64–112 ms | 1,009–1,989 | 40–53 ms | 76–86 ms | 1,185–1,502 |
+
+- **Most of it is the disk.** The message has to be on it before the turn begins, and the turn before the reply goes
+  out. One sync took 3 to 4 ms on this Mac, and 9 to 12 ms if four programs asked for one at once. All machines
+  share that disk here, so three of them say nothing about three computers.
+- With four clients a reply takes longer than with one, since several writes are on their way at once.
+- The engine makes no difference that shows beside the disk.
+
+```sh
+cargo test --release --test server how_long_replies_over_http
+cargo test --release --test server how_long_replies_from_our_engine
+```
+
+### What people read
+
+A machine reads for people in the loop that also does everything else, so it reads for at most 2 ms at a time, and
+then goes on. These are single reads among 50,000 agents, right after the store was opened and again, with a load
+average of 4.
+
+| Read | At first | Again |
+|---|---:|---:|
+| An agent | 230 µs | 2 µs |
+| A page of 100 agents | 471 µs | 151 µs |
+| A page of what is stuck, where all agents sleep | 541 µs | 344 µs |
+| The same where all ask someone | 462 µs | 339 µs |
+| Why an agent waits | 100 µs | 5 µs |
+| An agent that asks questions of 7 MB, of which 1 MB is shown | 515 µs | 180 µs |
+| 900 items of 1 KB from a list | 2.1 ms | 1.5 ms |
+
+```sh
+cargo test --release --lib server::desk::cost -- --ignored --nocapture
 ```
 
 ## Faults and recovery

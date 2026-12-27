@@ -90,7 +90,7 @@ pub(crate) fn list(
             // The doors come after the members.
             let door = Section::Door(
                 Place::Boundary(colossal_core::BoundaryId::OUTERMOST),
-                colossal_core::Door::Among,
+                Box::new(colossal_core::Door::Among),
             );
             let keys = Key::Boundary(id, first)..Key::Boundary(id, door);
             let cursor = |key: &Key| match key {

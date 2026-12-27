@@ -8,7 +8,7 @@ use crate::ids::{
     AgentId, AgentRef, BoundaryId, Caller, CodeVersion, EffectId, Name, Place, RecordNumber,
     RequestId, StepNumber, TurnNumber,
 };
-use crate::rows::Row;
+use crate::rows::{ROW, Row};
 use crate::task::Task;
 use crate::walls::Door;
 
@@ -48,7 +48,7 @@ pub enum Section {
     /// An agent or boundary that has this one as the nearest around it.
     Member(Place),
     /// A door that is open for this one, which is directly inside.
-    Door(Place, Door),
+    Door(Place, Box<Door>),
     /// A key for the boundary's tools, sealed by those who run the kernel.
     ToolKey(Name),
 }
@@ -81,7 +81,7 @@ pub enum Part {
     /// What the agent calls a boundary that it made.
     Boundary(Name),
     /// A door that is open for this one, which is directly inside.
-    Door(Place, Door),
+    Door(Place, Box<Door>),
     /// Of the open turn, and of turns put aside.
     Step(TurnNumber, StepNumber),
     Failure(TurnNumber),
@@ -128,6 +128,8 @@ impl Key {
     /// How many bytes it counts there with this content.
     pub fn bytes(&self, row: &Row) -> u64 {
         let name = match self {
+            // Its row is empty like others that count nothing.
+            Self::Boundary(_, Section::Door(..)) | Self::Agent(_, Part::Door(..)) => return ROW,
             Self::Clock
             | Self::HashKey
             | Self::Request(..)
@@ -140,8 +142,7 @@ impl Key {
                 | Section::Text(_)
                 | Section::Person(_)
                 | Section::Look(_)
-                | Section::Member(_)
-                | Section::Door(..),
+                | Section::Member(_),
             ) => 0,
             Self::Boundary(
                 _,

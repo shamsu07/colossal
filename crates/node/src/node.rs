@@ -62,6 +62,8 @@ pub struct Node {
     id: NodeId,
     members: BTreeSet<NodeId>,
     now: Time,
+    /// Whether the time was told since the leader last did a part of what takes long.
+    is_new_round: bool,
     ticks: u64,
     random: ChaCha20Rng,
     health: Health,
@@ -131,6 +133,7 @@ impl Node {
             id,
             members,
             now: Time(0),
+            is_new_round: true,
             ticks: 0,
             health: Health::Runs,
             log,
@@ -147,12 +150,15 @@ impl Node {
         })
     }
 
-    /// The time now. It may jump, but what a deadline or a pause means depends on it.
+    /// The time now. It may jump, but what a deadline or a pause means depends on it. Say it before
+    /// each round of [`take_actions`](Self::take_actions): in each, a leader does only a part of what
+    /// would keep everyone waiting.
     pub fn set_time(&mut self, now: Time) {
         self.now = now;
+        self.is_new_round = true;
     }
 
-    /// When to call [`take_actions`](Self::take_actions) even if nothing happens until then.
+    /// When to begin the next round even if nothing happens until then.
     pub fn next_wake(&self) -> Option<Time> {
         self.lead.as_ref()?.work.as_ref()?.next_wake()
     }
@@ -240,6 +246,16 @@ impl Node {
     /// there is one that can.
     pub fn set_fitness(&mut self, fitness: Fitness) {
         self.fitnesses.own = fitness;
+    }
+
+    /// How this machine is, or another. Only the leader hears that from the others, and one that is
+    /// away seems fit to it.
+    pub fn fitness(&self, id: NodeId) -> Option<Fitness> {
+        if id == self.id {
+            return Some(self.fitnesses.own);
+        }
+        self.lead.as_ref()?;
+        self.fitnesses.of(id, self.ticks)
     }
 
     /// Everything there is to do by now, but for batches and jobs. An error stops the node for

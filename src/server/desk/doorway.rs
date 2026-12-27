@@ -329,11 +329,10 @@ mod tests {
         let door = door(&folder, &format!("{ready}\n{leave}"));
         let (doorway, inbox) = doorway(door);
         let next = |wait| inbox.recv_timeout(wait).ok();
-        let mut waiting = 0;
-        while next(Duration::from_millis(500)).is_some() {
-            waiting += 1;
+        for _ in 0..UNHEARD {
+            assert!(next(Duration::from_secs(20)).is_some());
         }
-        assert_eq!(waiting, UNHEARD);
+        assert!(next(Duration::from_millis(500)).is_none());
         assert!(!doorway.hears(2) && doorway.hears(1));
         assert!(next(Duration::from_secs(20)).is_some());
         assert!(next(Duration::from_millis(500)).is_none());

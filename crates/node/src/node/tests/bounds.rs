@@ -1,9 +1,11 @@
 //! What a machine doesn't take, so that its memory and its messages stay within bounds.
 
-use colossal_core::testing::scripts::to;
-use colossal_core::{Command, Refusal};
+use std::iter;
 
-use super::{HOME, Machines, noise};
+use colossal_core::testing::scripts::{groundwork_in, to};
+use colossal_core::{BoundaryChange, Command, Limits, Refusal, Time};
+
+use super::{HOME, Machines, NOW, ROOM, agent, noise};
 use crate::action::{Action, Answer};
 use crate::ids::NodeId;
 
@@ -58,4 +60,34 @@ fn a_machine_whose_disk_is_stuck_takes_only_so_much_and_the_rest_later() {
     }
     let applied = machines.node(1).applied();
     assert_eq!(machines.node(2).applied(), applied);
+}
+
+/// Whoever drives the node asks for actions until there are none, and hears nothing new meanwhile.
+#[test]
+fn a_leader_looks_for_what_goes_on_a_part_in_each_round() {
+    let mut machines = Machines::new(1);
+    for command in groundwork_in(Limits::NONE, HOME, ROOM) {
+        machines.ask(1, command);
+    }
+    for id in 0..250 {
+        machines.ask(1, agent(id));
+    }
+    let change = |change| Command::Boundary { id: HOME, change };
+    machines.ask(1, change(BoundaryChange::Pause));
+    for _ in 0..3 {
+        assert_eq!(machines.node(1).take_job().unwrap(), None);
+    }
+    machines.ask(1, change(BoundaryChange::Resume));
+
+    let node = machines.node(1);
+    let mut begun = Vec::new();
+    while node.next_wake() == Some(Time(0)) {
+        node.set_time(NOW);
+        for _ in 0..3 {
+            node.take_actions().unwrap();
+        }
+        let jobs = iter::from_fn(|| node.take_job().unwrap());
+        begun.push(jobs.count());
+    }
+    assert_eq!(begun, [200, 50]);
 }

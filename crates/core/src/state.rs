@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::iter;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::agent::{Agent, Left, Span, Stage};
 use crate::boundary::Boundary;
@@ -23,16 +24,16 @@ use crate::limits;
 use crate::rows::{Row, Rows, read, read_known, walk_agent};
 
 /// An agent that others say is there. It may have ended.
-pub(crate) fn agent(rows: &dyn Rows, agent: AgentRef) -> io::Result<Agent> {
+pub(crate) fn agent(rows: &dyn Rows, agent: AgentRef) -> io::Result<Arc<Agent>> {
     read_known(rows, &Key::Agent(agent, Part::Head))
 }
 
-pub(crate) fn find_living(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Agent>> {
-    let head: Option<Agent> = read(rows, &Key::Agent(agent, Part::Head))?;
+pub(crate) fn find_living(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
+    let head: Option<Arc<Agent>> = read(rows, &Key::Agent(agent, Part::Head))?;
     Ok(head.filter(|head| head.stage != Stage::Ended))
 }
 
-pub(crate) fn living(rows: &dyn Rows, agent: AgentRef) -> Result<Agent> {
+pub(crate) fn living(rows: &dyn Rows, agent: AgentRef) -> Result<Arc<Agent>> {
     Ok(find_living(rows, agent)?.ok_or(Refusal::NoAgent)?)
 }
 
@@ -40,11 +41,11 @@ pub(crate) fn living(rows: &dyn Rows, agent: AgentRef) -> Result<Agent> {
 pub(crate) fn boundaries(
     rows: &dyn Rows,
     boundary: BoundaryId,
-) -> io::Result<Vec<(BoundaryId, Boundary)>> {
+) -> io::Result<Vec<(BoundaryId, Arc<Boundary>)>> {
     let mut boundaries = Vec::new();
     let mut next = Some(boundary);
     while let Some(id) = next {
-        let boundary: Boundary = read_known(rows, &Key::Boundary(id, Section::Head))?;
+        let boundary: Arc<Boundary> = read_known(rows, &Key::Boundary(id, Section::Head))?;
         next = boundary.parent;
         boundaries.push((id, boundary));
     }

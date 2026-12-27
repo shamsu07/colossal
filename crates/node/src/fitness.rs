@@ -27,6 +27,8 @@ pub(crate) struct Fitnesses {
     pub(crate) own: Fitness,
     /// The others that aren't fit, and until which tick that counts.
     others: BTreeMap<NodeId, (Fitness, u64)>,
+    /// From which tick on whoever isn't fit has said so, if this machine leads.
+    known: u64,
     /// When to try next to hand the lead over.
     next: u64,
     tries: usize,
@@ -37,6 +39,7 @@ impl Fitnesses {
         Self {
             own: Fitness::Fit,
             others: BTreeMap::new(),
+            known: 0,
             next: 0,
             tries: 0,
         }
@@ -58,7 +61,15 @@ impl Fitnesses {
 
     /// This machine leads from now on, and knows by this tick who isn't fit.
     pub(crate) fn begin_lead(&mut self, known: u64) {
+        self.known = known;
         self.next = known;
+    }
+
+    /// How another machine is, if this one leads and knows by now.
+    pub(crate) fn of(&self, other: NodeId, tick: u64) -> Option<Fitness> {
+        let said = self.others.get(&other).filter(|(_, until)| *until > tick);
+        let fitness = said.map_or(Fitness::Fit, |(fitness, _)| *fitness);
+        (tick >= self.known).then_some(fitness)
     }
 
     /// Who should lead in the place of this machine, if it is time to try that.

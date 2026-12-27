@@ -11,6 +11,7 @@ use colossal_core::{
 use colossal_store::{OwnerCount, decode_record, encode_record, is_record};
 
 use crate::by_hand::{attempt, one_agent};
+use crate::reads::Watched;
 use crate::scripts::call;
 use crate::world::World;
 
@@ -98,6 +99,16 @@ fn a_long_job_adds_only_what_is_new_to_the_log() {
         lengths[1..].iter().all(|length| *length < 400),
         "{lengths:?}"
     );
+}
+
+/// They may have been given megabytes.
+#[test]
+fn packing_a_step_reads_those_before_it_once() {
+    let (world, last, _) = talk(3);
+    let watched = Watched::new(&world);
+    let stamp = (OwnerCount(1), world.time);
+    encode_record(&watched, stamp, &last, &mut Vec::new()).unwrap();
+    assert_eq!(watched.steps_read(), 1);
 }
 
 #[test]

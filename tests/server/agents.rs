@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, iter, thread};
 
+use colossal::server::Probe;
 use colossal_core::{BoundaryId, Command, Digest, Limits, Name, Setup};
 
 use super::agreement::STILL;
@@ -238,7 +239,7 @@ pub(crate) fn javascript() -> (Vec<u8>, String) {
 
 pub(crate) fn with_javascript(count: u16) -> Machines {
     let (module, adapter) = javascript();
-    Machines::with_engine(count, &module, &adapter)
+    Machines::with_engine(count, (&module, &adapter), &Probe::new())
 }
 
 fn agents_in_javascript_hear_every_message_once() {
