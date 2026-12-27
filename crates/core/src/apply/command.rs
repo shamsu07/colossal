@@ -125,8 +125,14 @@ impl Changes<'_> {
             }
             BoundaryChange::Delete => Ok(self.delete_boundary(id, self.now)?),
             BoundaryChange::Lock { door, lock } => {
-                let turned = self.turn_lock(Place::Boundary(id), door, lock)?;
-                turned.map_err(|NotInside| Refusal::NotInside.into())
+                let at = Place::Boundary(id);
+                let before = self.usage(at)?;
+                let turned = self.turn_lock(at, door, lock)?;
+                turned.map_err(|NotInside| Refusal::NotInside)?;
+                match self.overgrown(at, &before)? {
+                    Some(level) => Err(Refusal::NoRoom(level).into()),
+                    None => Ok(()),
+                }
             }
             BoundaryChange::Hand(tool) => Ok(self.hand(id, &tool)??),
             BoundaryChange::TakeBack(tool) => Ok(self.take_back(id, &tool)??),

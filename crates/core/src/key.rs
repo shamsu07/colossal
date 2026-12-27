@@ -8,7 +8,7 @@ use crate::ids::{
     AgentId, AgentRef, BoundaryId, Caller, CodeVersion, EffectId, Name, Place, RecordNumber,
     RequestId, StepNumber, TurnNumber,
 };
-use crate::rows::Row;
+use crate::rows::{ROW, Row};
 use crate::task::Task;
 use crate::walls::Door;
 
@@ -128,6 +128,8 @@ impl Key {
     /// How many bytes it counts there with this content.
     pub fn bytes(&self, row: &Row) -> u64 {
         let name = match self {
+            // Its row is empty like others that count nothing.
+            Self::Boundary(_, Section::Door(..)) | Self::Agent(_, Part::Door(..)) => return ROW,
             Self::Clock
             | Self::HashKey
             | Self::Request(..)
@@ -140,8 +142,7 @@ impl Key {
                 | Section::Text(_)
                 | Section::Person(_)
                 | Section::Look(_)
-                | Section::Member(_)
-                | Section::Door(..),
+                | Section::Member(_),
             ) => 0,
             Self::Boundary(
                 _,
