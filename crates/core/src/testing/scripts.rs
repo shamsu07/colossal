@@ -141,6 +141,7 @@ pub fn provider() -> Tool {
         },
         room: limits::ANSWER,
         patience: Millis(60 * MINUTE),
+        ask_first: false,
     }
 }
 

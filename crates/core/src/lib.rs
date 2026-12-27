@@ -21,13 +21,15 @@
 //! 6. The bytes of an agent are those of its rows, with the room set aside for answers. Those of a
 //!    boundary are its own rows', its agents' and those of the boundaries inside. Both are within
 //!    their limits, unless a limit was lowered.
-//! 7. The tasks follow from the other rows: ready agents, calls with something to do, and deadlines.
+//! 7. The tasks follow from the other rows: agents with something to do, calls likewise, and
+//!    deadlines.
 //! 8. A request from outside waits for as long as its message is in an inbox or an open turn, and is
 //!    settled once.
 //! 9. Every living agent's program is there, and so is its current version. Any other version goes
 //!    after a while, and a turn that is open on it can't go on. What runs in a private boundary is a
 //!    program from inside it.
-//! 10. A call goes out only through a tool that its agent has at that moment, and within its terms.
+//! 10. A call goes out only through a tool that its agent has at that moment, and within its terms. If
+//!     the tool asks first, someone agreed to this very request, and not too long ago.
 //! 11. Boundaries and agents are a tree, at most 16 deep. What an agent makes is inside it, and
 //!     nothing goes before what is inside. No step is taken and no call goes out in a boundary that
 //!     is paused or being deleted.
@@ -39,7 +41,9 @@
 //! 14. Whoever is outside does only what they have a right to, where they are at home or inside that,
 //!     and never behind a private wall. Someone with every right is always at home in the outermost
 //!     boundary and in each private one.
-//! 15. As long as the same step of an open turn comes next, the turn's longest request, its saved
+//! 15. A step is taken only at the time that every level with a limit on steps a second gave it, one
+//!     level after the other from the inside. A level gives each step a time of its own.
+//! 16. As long as the same step of an open turn comes next, the turn's longest request, its saved
 //!     steps and the first of its events stay as they are, and new events come after those. So the
 //!     record of that step can be packed against these rows, and unpacked when it is applied.
 
@@ -57,6 +61,7 @@ mod ids;
 mod key;
 pub mod limits;
 mod names;
+mod pace;
 mod people;
 mod program;
 mod receipt;
@@ -75,12 +80,14 @@ mod walls;
 pub use address::{Address, BadAddress, RequestAddress};
 pub use agent::{
     Agent, Deed, Failure, Given, Held, Inbox, Left, Longest, OpenTurn, Reason, SavedStep, Span,
-    Stage, Waiting,
+    Stage, Waiting, When,
 };
 pub use apply::{Applied, apply};
 pub use boundary::{Boundary, Life, Prefix, Privacy};
 pub use budget::{Budget, Limits, Period, Short, Tally};
-pub use call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, Wait, WaitOn};
+pub use call::{
+    Call, CallState, Decision, Evidence, Sending, Terms, ToolRequest, Verdict, Wait, WaitOn,
+};
 pub use command::{AgentChange, BoundaryChange, Command, Request};
 pub use error::{Breach, Error, Refusal, Result};
 pub use event::{

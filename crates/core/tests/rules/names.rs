@@ -218,9 +218,13 @@ fn a_maker_writes_to_a_helper_by_the_name_that_it_gave() {
 fn nobody_else_writes_to_a_helper_by_its_name() {
     let mut world = one_agent(Limits::NONE).with_agent(3, "hello");
     world.finishes(1, vec![helper(2)]);
-    let to = Recipient::Helper(name(2));
-    world.finishes(3, vec![send(to.clone(), "hi")]);
-    assert_eq!(world.input(3).events, [Event::Returned { to }]);
+    // Nor does anyone reach those that people named.
+    for (from, to) in [(3, 2), (3, 1), (1, 3)] {
+        let to = Recipient::Helper(name(to));
+        let mut world = world.clone().with_message(from, "write");
+        world.finishes(from, vec![send(to.clone(), "hi")]);
+        assert_eq!(world.input(from).events, [Event::Returned { to }]);
+    }
 }
 
 #[test]

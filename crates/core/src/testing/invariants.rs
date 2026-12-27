@@ -5,7 +5,7 @@ use std::slice;
 
 use crate::{
     Agent, AgentRef, Budget, Call, Due, Event, Key, Money, Name, Origin, Outcome, Part, Period,
-    Place, Row, Section, Sender, Share, Span, Stage, Task, Wait, WaitOn, limits,
+    Place, Row, Section, Sender, Share, Span, Stage, Task, Wait, WaitOn, When, limits,
 };
 
 use super::State;
@@ -356,9 +356,11 @@ fn check_lists(head: &Agent, rows: &AgentRows<'_>) {
 }
 
 fn expect_tasks(agent: AgentRef, head: &Agent, rows: &AgentRows<'_>, tasks: &mut BTreeSet<Task>) {
-    if head.is_ready() {
-        tasks.insert(Task::Step(agent));
-    }
+    assert_eq!(head.next.is_some(), head.has_work(), "a time for a step");
+    tasks.extend(head.next.map(|next| match next {
+        When::Now => Task::Step(agent),
+        When::Later { time, .. } => Task::Wake(time, Due::Step(agent)),
+    }));
     for (part, wait) in waits(rows) {
         let Part::Wait(effect) = part else { continue };
         tasks.insert(Task::Wake(wait.deadline, Due::Deadline(agent, *effect)));

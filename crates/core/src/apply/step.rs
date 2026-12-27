@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::agent::{Deed, OpenTurn, Reason, SavedStep, Stage};
+use crate::agent::{Deed, OpenTurn, Reason, SavedStep, Stage, When};
 use crate::call::Wait;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
@@ -55,6 +55,10 @@ impl Changes<'_> {
             return Err(Refusal::WrongEvents.into());
         }
         events.truncate(given);
+        if let Some(When::Later { .. }) = head.next {
+            return Err(Refusal::NotYet.into());
+        }
+        self.use_time(agent)?;
 
         let turn = step.turn;
         let untouched = self.clone();

@@ -58,6 +58,7 @@ impl Partition {
             Task::Wake(_, due) => match due {
                 Due::Forget(..) | Due::DropVersion(..) | Due::Clear(..) => return Self::SHARED,
                 Due::Deadline(agent, _)
+                | Due::Step(agent)
                 | Due::Deliver(agent, _)
                 | Due::Trim(agent, _)
                 | Due::Discard(agent, _)
@@ -101,6 +102,7 @@ impl Partition {
             | Command::Message { .. } => return Self::SHARED,
             Command::Agent { agent, .. } => agent.id,
             Command::Answer { question, .. } => question.agent.id,
+            Command::Decide(decision) => decision.call.agent.id,
             Command::Settle { attempt, .. } => attempt.call.agent.id,
         };
         Self::of(agent)

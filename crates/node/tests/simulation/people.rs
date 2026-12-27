@@ -1,6 +1,7 @@
 //! People outside, who ask any machine for things and ask again until they hear what came of it.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use colossal_core::testing::scripts::{
     PROGRAM, PROVIDER, TOP, groundwork_in, name, provider, put_program,
@@ -10,9 +11,9 @@ use colossal_core::testing::{
 };
 use colossal_core::{
     AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, CallState, Caller,
-    CodeVersion, Command, Digest, Door, Key, Life, Limits, Lock, Money, Name, NewAgent, Part,
-    Person, Place, Record, RecordNumber, Request, RequestId, Right, Row, Section, Sending, Stage,
-    Time, Tool, WaitOn, offered_tool,
+    CodeVersion, Command, Decision, Digest, Door, Key, Life, Limits, Lock, Millis, Money, Name,
+    NewAgent, Part, Person, Place, Record, RecordNumber, Request, RequestId, Right, Row, Section,
+    Sending, Stage, Time, Tool, Verdict, WaitOn, offered_tool,
 };
 use colossal_node::{Answer, Asker, Node, NodeId, Submission};
 
@@ -25,6 +26,7 @@ const TIGHT: Limits = Limits {
     all: Money(2_000),
     agents: 8,
     bytes: 20_000,
+    steps: NonZeroU64::new(20).unwrap(),
 };
 
 #[derive(Default)]
@@ -243,6 +245,7 @@ impl People {
                 name,
                 tool: Tool {
                     sending: dice.pick(&[Sending::Repeat, Sending::Repeat, Sending::Once]),
+                    ask_first: dice.roll(3) == 0,
                     ..provider()
                 },
             },
@@ -394,7 +397,7 @@ fn meddle(truth: &Truth, program: Name, dice: &mut Dice) -> Option<Command> {
 pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Wish> {
     let state = truth.state();
     let chores = state.iter().filter_map(|(key, row)| match (key, row) {
-        (Key::Agent(agent, part), row) => chore(*agent, part, row, provider),
+        (Key::Agent(agent, part), row) => chore(&state, (*agent, part), row, provider),
         (Key::Boundary(id, Section::Head), Row::Boundary(boundary))
             if boundary.life == Life::Paused =>
         {
@@ -414,7 +417,12 @@ pub(crate) fn chores(truth: &Truth, provider: &Provider) -> Vec<Wish> {
         .collect()
 }
 
-fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option<Command> {
+fn chore(
+    state: &State,
+    (agent, part): (AgentRef, &Part),
+    row: &Row,
+    provider: &Provider,
+) -> Option<Command> {
     match (part, row) {
         (Part::Head, Row::Agent(head)) if head.held.is_some() => {
             let change = AgentChange::Resume;
@@ -438,6 +446,23 @@ fn chore(agent: AgentRef, part: &Part, row: &Row, provider: &Provider) -> Option
             };
             let evidence = provider.look_up(attempt);
             Some(Command::Settle { attempt, evidence })
+        }
+        (Part::Call(effect), Row::Call(call)) if call.state == CallState::Asking => {
+            let effect = *effect;
+            let Some(Row::Request(request)) = state.get(&Key::Agent(agent, Part::Request(effect)))
+            else {
+                panic!("a call without a request");
+            };
+            let lasts = Millis(60_000);
+            Some(Command::Decide(Decision {
+                call: CallName { agent, effect },
+                digest: request.digest(call.terms.worst),
+                // Now and then someone says no.
+                verdict: match effect.turn.0 % 4 {
+                    0 => Verdict::No,
+                    _ => Verdict::Yes { lasts },
+                },
+            }))
         }
         _ => None,
     }

@@ -19,6 +19,14 @@ const MAX_UNDER_WAY: usize = 32 << 20;
 /// Who owns a partition can't change yet.
 const OWNER: OwnerCount = OwnerCount(1);
 
+/// The bytes of a record for the log. An agent's last step has to be applied to these rows before its
+/// next one is encoded.
+pub(crate) fn encode(rows: &dyn Rows, record: &Record, now: Time) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    encode_record(rows, (OWNER, now), record, &mut bytes)?;
+    Ok(bytes)
+}
+
 pub(crate) struct Lead {
     pub(crate) term: u64,
     /// None until the first entry of the term is applied.
@@ -61,19 +69,10 @@ impl Lead {
         self.bytes >= MAX_UNDER_WAY
     }
 
-    /// An agent's last step has to be applied to these rows before its next one is proposed.
-    pub(crate) fn propose(
-        &mut self,
-        rows: &dyn Rows,
-        record: &Record,
-        now: Time,
-        who: Option<Who>,
-    ) -> Result<()> {
-        let mut bytes = Vec::new();
-        encode_record(rows, (OWNER, now), record, &mut bytes)?;
-        self.bytes += bytes.len();
-        self.queue.push((bytes, who));
-        Ok(())
+    /// Takes a record as [`encode`] makes it.
+    pub(crate) fn propose(&mut self, record: Vec<u8>, who: Option<Who>) {
+        self.bytes += record.len();
+        self.queue.push((record, who));
     }
 
     /// Puts everything that waits into the log. False if there was nothing, or if the lead is about

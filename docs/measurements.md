@@ -428,6 +428,34 @@ each. With larger answers from the tools the longest requests had 50 to 85 KB an
 - **zstd against the old request beat our own copy ranges.** Ranges with zstd or LZ4 behind them took 13–35% more
   bytes and as long to unpack. zstd's level 3 saved another 5% for twice the time.
 
+### The rules alone
+
+`colossal-core` on rows in memory, as the median of 2,000 to 20,000 times. An agent has 20 values of 1 KB, and a turn
+of two steps with a model call between them.
+
+| | |
+|---|---:|
+| Make an agent with a message | 9–11 µs |
+| Read what a step is given | 2.3–2.5 µs |
+| Apply its first step, with 20 values and a call | 23–25 µs |
+| Apply an answer | 7.2–7.6 µs |
+| Apply its last step, which makes the values permanent | 33–35 µs |
+| Apply a step that sets one value, 3 deep and 16 deep | 7.9 and 16.2 µs |
+
+In a tree that is 16 deep:
+
+| | |
+|---|---:|
+| May an agent write to another, at the end of another branch | 6.5 µs |
+| May a person at the top do something at the bottom | 1.0 µs |
+| Which tool covers an address, if it was handed down from the top | 3.3 µs |
+
+To run it:
+
+```sh
+cargo test --release -p colossal-core --test rules cost -- --ignored --nocapture --test-threads 1
+```
+
 ### Three nodes in one process
 
 `colossal-node` three times on one thread, which does the work of all three, carries their encoded

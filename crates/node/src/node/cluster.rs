@@ -83,7 +83,12 @@ impl Node {
         let has_state = !is_snapshot || is_whole(message.get_snapshot().get_metadata().index);
         // What isn't a record here would stop every machine that applies it.
         let is_record = |entry: &eraftpb::Entry| entry.data.is_empty() || is_record(&entry.data);
-        if message.from == from.raft() && has_state && message.entries.iter().all(is_record) {
+        let bytes = message.entries.iter().map(|entry| entry.data.len()).sum();
+        if message.from == from.raft()
+            && has_state
+            && message.entries.iter().all(is_record)
+            && self.log.make_room(bytes)
+        {
             self.log.replica.receive(message)?;
             if is_snapshot {
                 // Now the log knows that it starts there, so no piece takes the copy's place.

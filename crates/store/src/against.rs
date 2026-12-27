@@ -2,7 +2,7 @@
 //! that applies the record find the same.
 //!
 //! The core promises that these rows stay until the step is applied or its turn has ended
-//! (`colossal_core`, rule 15). If the turn has ended, the core refuses the step whatever it asked
+//! (`colossal_core`, rule 16). If the turn has ended, the core refuses the step whatever it asked
 //! for, so nobody needs the rows. A machine that finds others has another state than the leader had,
 //! and stops: the record's [`Original`](crate::squeeze::Original) doesn't fit them.
 

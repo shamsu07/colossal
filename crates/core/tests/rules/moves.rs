@@ -2,8 +2,8 @@
 
 use colossal_core::testing::{Deed, crowded};
 use colossal_core::{
-    AgentRef, Attempt, BoundaryId, CallName, CallState, Key, Life, Part, Row, Section, Sending,
-    Stage, Task, WaitOn, tasks,
+    AgentRef, Attempt, BoundaryId, CallName, CallState, Key, Life, Millis, Part, Row, Section,
+    Sending, Stage, Task, Verdict, WaitOn, tasks,
 };
 
 use crate::world::World;
@@ -23,6 +23,8 @@ pub(crate) enum Move {
     LookUp(Attempt),
     /// A person answers a question.
     Answer(CallName),
+    /// A person says whether a call may go out.
+    Decide(CallName, Verdict),
     /// Time goes on to the next thing that is due.
     Tick,
     Resume(AgentRef),
@@ -93,14 +95,15 @@ impl World {
         for (key, row) in &self.state {
             match (key, row) {
                 (Key::Agent(agent, Part::Call(effect)), Row::Call(call)) => {
+                    let (agent, effect) = (*agent, *effect);
+                    let name = CallName { agent, effect };
                     if matches!(call.state, CallState::Unknown { .. }) {
-                        moves.push(Move::LookUp(Attempt {
-                            call: CallName {
-                                agent: *agent,
-                                effect: *effect,
-                            },
-                            number: call.attempt,
-                        }));
+                        let number = call.attempt;
+                        moves.push(Move::LookUp(Attempt { call: name, number }));
+                    }
+                    if call.state == CallState::Asking {
+                        let lasts = Millis(600_000);
+                        moves.push(Move::Decide(name, Verdict::Yes { lasts }));
                     }
                 }
                 (Key::Agent(agent, Part::Wait(effect)), Row::Wait(wait)) => {
@@ -142,6 +145,12 @@ impl World {
                 if self.frozen.contains_key(attempt) {
                     faults.push(submit(Deed::Answers));
                 }
+            }
+        }
+        for (name, call) in self.open_calls() {
+            if call.state == CallState::Asking {
+                let short = Verdict::Yes { lasts: Millis(1) };
+                faults.extend([Verdict::No, short].map(|it| Move::Decide(name, it)));
             }
         }
         let running = self.running.keys();

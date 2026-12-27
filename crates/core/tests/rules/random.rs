@@ -1,5 +1,7 @@
 //! Long runs in larger worlds, with faults at random.
 
+use std::num::NonZeroU64;
+
 use colossal_core::testing::{Dice, NAMES, about, any_setup, levels, people, stranger};
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Caller, CodeVersion, Command, Door, HashKey, Key,
@@ -19,6 +21,7 @@ const TIGHT: Limits = Limits {
     all: Money(2_000),
     agents: 8,
     bytes: 10_000,
+    steps: NonZeroU64::new(50).unwrap(),
 };
 
 /// Runs the world with this seed for a while, then without faults to its end.
@@ -151,7 +154,7 @@ fn about_tools(boundary: BoundaryId, dice: &mut Dice) -> Command {
     }
 }
 
-fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Command {
+pub(crate) fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Command {
     let id = boundary;
     let people = world.people();
     let change = |change| Command::Boundary { id, change };
@@ -182,7 +185,7 @@ fn about_people(world: &mut World, boundary: BoundaryId, dice: &mut Dice) -> Com
     }
 }
 
-fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+pub(crate) fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let tool = Name::from(dice.pick(&[PROVIDER, "other"]));
     match dice.roll(15) {
         0 | 1 => BoundaryChange::Pause,
@@ -199,7 +202,7 @@ fn any_change(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryC
 }
 
 /// Mostly a door for what is directly in the boundary.
-fn any_lock(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
+pub(crate) fn any_lock(world: &World, boundary: BoundaryId, dice: &mut Dice) -> BoundaryChange {
     let members = world.state.keys().filter_map(|key| match key {
         Key::Boundary(id, Section::Member(member)) if *id == boundary => Some(*member),
         _ => None,
@@ -235,6 +238,7 @@ fn any_tool(dice: &mut Dice) -> Tool {
             let name = "prices".into();
             Price::List { name, worst }
         },
+        ask_first: dice.roll(4) == 0,
         ..provider()
     }
 }
@@ -257,7 +261,7 @@ impl World {
     }
 
     /// All but the outermost.
-    fn boundaries(&self) -> Vec<BoundaryId> {
+    pub(crate) fn boundaries(&self) -> Vec<BoundaryId> {
         let boundaries = self.state.keys().filter_map(|key| match key {
             Key::Boundary(id, Section::Head) if *id != TOP => Some(*id),
             _ => None,

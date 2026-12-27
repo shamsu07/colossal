@@ -32,6 +32,7 @@ impl Submission {
             | Command::RemovePerson { .. }
             | Command::Agent { .. }
             | Command::Answer { .. }
+            | Command::Decide(_)
             | Command::Settle { .. } => false,
         }
     }

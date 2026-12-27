@@ -3,10 +3,15 @@
 //! ```text
 //!            +------------- Failed, or Lost with money left ------------+
 //!            v                                                          |
-//!         Paused --repeat, keyed--> Sent -------------------------------+--> gone
-//!            |
-//!            +-----once--> Ready --Claim--> Claimed --Lost--> Unknown -----> gone
+//!   +---> Paused --repeat, keyed--> Sent -------------------------------+--> gone
+//!   |        |
+//!  yes       +-----once--> Ready --Claim--> Claimed --Lost--> Unknown -----> gone
+//!   |        v               |
+//!   +---- Asking <-----------+
 //! ```
+//!
+//! A tool may want a person's yes to each request. It is looked at right before each sending, like the
+//! tool itself, and a call without one, or with one that is too old, asks.
 //!
 //! A call goes when an attempt is answered or can't be repeated. If its wait ended first, it goes as
 //! soon as nothing is out. What a lost attempt may have cost counts as spent, since nobody can tell
@@ -15,7 +20,9 @@
 use std::io;
 
 use crate::agent::{Agent, Deed, Longest, Stage};
-use crate::call::{Call, CallState, Evidence, Sending, Terms, ToolRequest, WaitOn};
+use crate::call::{
+    Call, CallState, Decision, Evidence, Sending, Terms, ToolRequest, Verdict, WaitOn,
+};
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Outcome, length};
@@ -25,8 +32,8 @@ use crate::limits;
 use crate::record::NewCall;
 use crate::rows::{Rows, read, read_known, walk_agent};
 use crate::state;
-use crate::tool::NoCall;
-use crate::toolbox::find_tool;
+use crate::tool::{NoCall, Tool};
+use crate::toolbox::{Found, find_tool};
 use crate::tree;
 
 use super::step::Halt;
@@ -41,18 +48,26 @@ impl Changes<'_> {
         };
         let terms = found.and_then(|found| {
             let (terms, deadline) = found.tool.terms(&new.less, self.now)?;
-            Ok((found.name, terms, deadline))
+            Ok((found, terms, deadline))
         });
         match terms {
-            Ok((tool, terms, deadline)) => {
+            Ok((
+                Found {
+                    name: tool_name,
+                    tool,
+                    ..
+                },
+                terms,
+                deadline,
+            )) => {
                 let deed = self.wait_for(name, new.tag, deadline, (WaitOn::Call, 0))?;
                 let request = ToolRequest {
-                    tool,
+                    tool: tool_name,
                     address: new.address,
                     content: new.content,
                 };
                 self.store_new(name, request, terms)?;
-                self.attempt(name)?;
+                self.attempt(name, &tool)?;
                 Ok(deed)
             }
             Err(reason) => {
@@ -80,6 +95,7 @@ impl Changes<'_> {
             attempt: 0,
             wanted: true,
             was_lost: false,
+            agreed: None,
             state: CallState::Paused { until: self.now },
         };
         self.write(row(name), call)?;
@@ -124,23 +140,27 @@ impl Changes<'_> {
     /// Makes the next attempt, if the agent still has the tool.
     pub(super) fn retry(&mut self, name: CallName) -> io::Result<()> {
         match self.check_tool(name)? {
-            Ok(()) => self.attempt(name),
+            Ok(tool) => self.attempt(name, &tool),
             Err(reason) => self.end_call(name, Outcome::Refused(reason)),
         }
     }
 
-    /// Whether the call may go out as things are now.
-    fn check_tool(&self, name: CallName) -> io::Result<Result<(), NoCall>> {
+    /// The tool of the call as it is now, if the call may still go out through it.
+    fn check_tool(&self, name: CallName) -> io::Result<Result<Tool, NoCall>> {
         let call: Call = read_known(self, &row(name))?;
         let request: ToolRequest = read_known(self, &request_row(name))?;
         let found = find_tool(self, name.agent, &request.address, Some(&request.tool))?;
-        Ok(found.and_then(|found| found.tool.check(call.terms)))
+        Ok(found.and_then(|found| found.tool.check(call.terms).map(|()| found.tool)))
     }
 
-    /// Sets room and money aside for the next attempt. Without room or in a boundary that is stopped the
-    /// call waits, without money it ends.
-    fn attempt(&mut self, name: CallName) -> io::Result<()> {
+    /// Sets room and money aside for the next attempt. Without room, without a person's yes or in a
+    /// boundary that is stopped the call waits, without money it ends.
+    fn attempt(&mut self, name: CallName, tool: &Tool) -> io::Result<()> {
         let mut call: Call = read_known(self, &row(name))?;
+        if call.must_ask(tool, self.now) {
+            call.state = CallState::Asking;
+            return self.store_call(name, call);
+        }
         let boundary = state::agent(self, name.agent)?.boundary;
         if !tree::is_running(self, boundary)? {
             call.state = CallState::Paused {
@@ -176,21 +196,51 @@ impl Changes<'_> {
         if !tree::is_running(self, boundary)? {
             return Err(Refusal::Stopped.into());
         }
-        if let Err(reason) = self.check_tool(attempt.call)? {
-            self.pay(attempt.call, &call, Money::ZERO)?;
-            return Ok(self.end_call(attempt.call, Outcome::Refused(reason))?);
+        match self.check_tool(attempt.call)? {
+            Err(reason) => {
+                self.pay(attempt.call, &call, Money::ZERO)?;
+                return Ok(self.end_call(attempt.call, Outcome::Refused(reason))?);
+            }
+            Ok(tool) if call.must_ask(&tool, self.now) => {
+                self.pay(attempt.call, &call, Money::ZERO)?;
+                // No gateway had it, so there was no attempt.
+                call.attempt -= 1;
+                call.state = CallState::Asking;
+            }
+            Ok(_) => call.state = CallState::Claimed { since, gateway },
         }
-        call.state = CallState::Claimed { since, gateway };
         Ok(self.store_call(attempt.call, call)?)
     }
 
+    /// A person says whether a call may go out.
+    pub(super) fn decide(&mut self, decision: Decision) -> Result<()> {
+        let name = decision.call;
+        let call: Option<Call> = read(self, &row(name))?;
+        let mut call = call.ok_or(Refusal::NoWait)?;
+        if call.state != CallState::Asking {
+            return Err(Refusal::WrongState.into());
+        }
+        let request: ToolRequest = read_known(self, &request_row(name))?;
+        if request.digest(call.terms.worst) != decision.digest {
+            return Err(Refusal::OtherRequest.into());
+        }
+        match decision.verdict {
+            Verdict::Yes { lasts } => {
+                call.agreed = Some(self.now.after(lasts));
+                self.store_call(name, call)?;
+                Ok(self.retry(name)?)
+            }
+            Verdict::No => Ok(self.end_call(name, Outcome::Refused(NoCall::SaidNo))?),
+        }
+    }
+
     pub(super) fn settle(&mut self, attempt: Attempt, evidence: Evidence) -> Result<()> {
-        use CallState::{Claimed, Paused, Ready, Sent, Unknown};
+        use CallState::{Asking, Claimed, Paused, Ready, Sent, Unknown};
 
         let name = attempt.call;
         let mut call = self.last_attempt(attempt)?;
         match (call.state, evidence) {
-            (Paused { .. } | Ready { .. }, _)
+            (Paused { .. } | Asking | Ready { .. }, _)
             | (Sent { .. } | Claimed { .. }, Evidence::NotDone { .. })
             | (Unknown { .. }, Evidence::Lost) => return Err(Refusal::WrongState.into()),
 
@@ -236,7 +286,7 @@ impl Changes<'_> {
         let mut call: Call = read_known(self, &row(name))?;
         call.wanted = false;
         match call.state {
-            CallState::Paused { .. } => self.remove_call(name),
+            CallState::Paused { .. } | CallState::Asking => self.remove_call(name),
             CallState::Ready { .. } => {
                 self.pay(name, &call, Money::ZERO)?;
                 self.remove_call(name)

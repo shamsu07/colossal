@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::action::Errand;
 
+mod bounds;
 mod copies;
 
 // What the groundwork makes. The first entry of the log is the leader's own.
@@ -25,6 +26,13 @@ const ANSWERED: Evidence = Evidence::Answered {
     answer: Vec::new(),
     cost: Money(1),
 };
+
+/// Text that takes up as much in the log as it is long, unlike zeros.
+fn noise(bytes: usize) -> Vec<u8> {
+    let mut dice = Dice(1);
+    let words = (0..bytes.div_ceil(8)).flat_map(|_| dice.roll(u64::MAX).to_le_bytes());
+    words.take(bytes).collect()
+}
 
 /// Machines on a perfect network, with whatever they want from their caller.
 struct Machines {
@@ -346,10 +354,7 @@ fn a_leader_that_is_too_busy_turns_new_work_away_and_nothing_else() {
     let mut machines = Machines::new(1);
     let errand = machines.begin();
     let agent = errand.attempt.call.agent;
-    // Zeros would take up next to nothing in the log.
-    let mut dice = Dice(1);
-    let noise = (0..1 << 20).map(|_| u8::try_from(dice.roll(256)).unwrap());
-    let large = to(HOME, 1, noise.collect());
+    let large = to(HOME, 1, noise(1 << 20));
     for _ in 0..32 {
         machines.submit(1, large.clone());
     }

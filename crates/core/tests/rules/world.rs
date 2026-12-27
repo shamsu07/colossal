@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::hash::Hash;
 
 use colossal_core::testing::{
-    Deed, History, Provider, check, check_named_state, check_right_of, hash, is_allowed, levels,
+    Deed, History, Provider, check, check_arrivals, check_named_state, check_right_of, hash,
+    is_allowed, levels,
 };
 use colossal_core::{
     Agent, AgentChange, AgentRef, Attempt, BoundaryChange, BoundaryId, Budget, Call, CallName,
@@ -35,6 +36,8 @@ pub(crate) struct World {
     last: Option<Record>,
     /// The requests that the last record settled.
     pub(crate) settled: Vec<(Caller, RequestId)>,
+    /// Until when people agreed to calls, and to what.
+    pub(crate) agreed: BTreeMap<CallName, (Digest, Time)>,
     /// Whether the last record told the leader to look through all tasks.
     pub(crate) look_again: bool,
     history: History,
@@ -63,6 +66,7 @@ impl World {
             frozen: BTreeMap::new(),
             last: None,
             settled: Vec::new(),
+            agreed: BTreeMap::new(),
             look_again: false,
             history: History::default(),
         }
@@ -105,8 +109,10 @@ impl World {
             Err(Error::Rows(error)) => panic!("{record:?}: {error}"),
         };
         self.records += 1;
+        self.note_verdict(&record);
         check(&self.state);
         check_named_state(&before, &self.state, &record);
+        check_arrivals(&before, &self.state, &record);
         self.history.note(&before, &self.state);
         self.check_ledger();
         for task in applied.tasks {
@@ -146,15 +152,7 @@ impl World {
 
     pub(crate) fn make(&mut self, it: Move) {
         match it {
-            Move::Run(agent) => match self.run(agent) {
-                Next::Nothing => {}
-                Next::Step(step) => {
-                    self.running.insert(agent, step);
-                }
-                Next::Outdated(turn, step) => {
-                    self.offer_stuck(agent, (turn, step), StuckCause::Outdated);
-                }
-            },
+            Move::Run(agent) => self.begin(agent),
             Move::Save(agent) => {
                 let step = self.running.remove(&agent).unwrap();
                 self.offer(Record::Step(step));
@@ -174,28 +172,29 @@ impl World {
                     self.offer(Record::Settle { attempt, evidence });
                 }
             }
-            Move::Recover(attempt) => {
-                let evidence = Evidence::Lost;
-                self.offer(Record::Settle { attempt, evidence });
-            }
+            Move::Recover(attempt) => self.offer(Record::Settle {
+                attempt,
+                evidence: Evidence::Lost,
+            }),
             Move::LookUp(attempt) => {
                 let evidence = self.provider.look_up(attempt);
                 self.offer(Record::Settle { attempt, evidence });
             }
-            Move::Answer(question) => {
-                let text = b"yes".to_vec();
-                self.offer(self.commanded(Command::Answer { question, text }));
-            }
+            Move::Answer(question) => self.offer_command(Command::Answer {
+                question,
+                text: b"yes".to_vec(),
+            }),
+            Move::Decide(call, verdict) => self.offer_decision(call, verdict),
             Move::Tick => {
                 self.time = self.time.max(self.next_due().unwrap_or(self.time));
                 self.offer(Record::Tick);
             }
             Move::Resume(agent) => self.offer_change(agent, AgentChange::Resume),
             Move::Lift(agent) => self.offer_change(agent, AgentChange::Limit(Limits::NONE)),
-            Move::Unpause(id) => {
-                let change = BoundaryChange::Resume;
-                self.offer(self.commanded(Command::Boundary { id, change }));
-            }
+            Move::Unpause(id) => self.offer_command(Command::Boundary {
+                id,
+                change: BoundaryChange::Resume,
+            }),
             Move::Crash
             | Move::Freeze
             | Move::Repeat
@@ -204,6 +203,18 @@ impl World {
             | Move::EndTurn(_)
             | Move::End(_)
             | Move::Hold(_) => self.harm(it),
+        }
+    }
+
+    fn begin(&mut self, agent: AgentRef) {
+        match self.run(agent) {
+            Next::Nothing => {}
+            Next::Step(step) => {
+                self.running.insert(agent, step);
+            }
+            Next::Outdated(turn, step) => {
+                self.offer_stuck(agent, (turn, step), StuckCause::Outdated);
+            }
         }
     }
 
@@ -261,7 +272,11 @@ impl World {
     }
 
     fn offer_change(&mut self, agent: AgentRef, change: AgentChange) {
-        self.offer(self.commanded(Command::Agent { agent, change }));
+        self.offer_command(Command::Agent { agent, change });
+    }
+
+    fn offer_command(&mut self, command: Command) {
+        self.offer(self.commanded(command));
     }
 
     fn new_leader(&mut self) {
@@ -363,11 +378,8 @@ impl World {
 
     /// What leaves goes through a tool that its agent has.
     fn check_door(&self, attempt: Attempt) {
-        let CallName { agent, effect } = attempt.call;
-        let request = self.state.get(&Key::Agent(agent, Part::Request(effect)));
-        let Some(Row::Request(request)) = request else {
-            panic!("a call without a request: {request:?}");
-        };
+        let request = self.request(attempt.call);
+        let agent = attempt.call.agent;
         let found = find_tool(&self.state, agent, &request.address, Some(&request.tool));
         let tool = found.unwrap().expect("10: the agent has the tool").tool;
         let terms = self.call(attempt.call).unwrap().terms;
@@ -375,6 +387,9 @@ impl World {
         assert!(terms.sending <= allowed.sending, "10: too often");
         assert!(terms.worst <= allowed.worst, "10: too much money");
         assert!(terms.room <= allowed.room, "10: too long an answer");
+        if tool.ask_first {
+            self.check_yes(attempt.call);
+        }
     }
 
     /// The provider never charged more than the kernel counts, at any level.

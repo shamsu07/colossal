@@ -39,6 +39,8 @@ pub enum Due {
     Deadline(AgentRef, EffectId),
     /// The next attempt of a paused call.
     Retry(CallName),
+    /// The next step of an agent, which has waited long enough at one level.
+    Step(AgentRef),
     /// Another try for the messages from the first to the second, which had no room.
     Deliver(AgentRef, AgentRef),
     /// The items that were cut off the front of a list.

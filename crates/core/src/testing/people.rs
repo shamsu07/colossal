@@ -95,6 +95,7 @@ pub fn is_allowed(state: &State, caller: Caller, command: &Command, now: Time) -
             let is_less = person(*other).is_none_or(|(_, person)| has_all_of(person));
             reaches(Right::Rule, inside(&other.home)) && is_less
         }
+        Command::Decide(decision) => reaches(Right::Operate, of(decision.call.agent)),
         Command::Settle { attempt, .. } => reaches(Right::Operate, of(attempt.call.agent)),
         Command::Agent { agent, change } => match change {
             AgentChange::Hold | AgentChange::Resume | AgentChange::EndTurn(_) => {
