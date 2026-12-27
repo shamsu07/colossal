@@ -14,7 +14,7 @@ export interface Asked {
 }
 
 /** How long a machine takes at most to say that there is no reply yet, in seconds. */
-export const WAIT = 30;
+export const WAIT = 20;
 /** After so long without a word, a machine or the way to it is gone. In a stream it says something every 15 seconds. */
 const SILENCE = (WAIT + 10) * 1_000;
 /** For how long the client tries again before it says what is wrong. */

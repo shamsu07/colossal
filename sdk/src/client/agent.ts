@@ -209,6 +209,8 @@ class Heard<Reply> {
   /** Whether the reply is there. */
   isOver = false;
   readonly #id: string;
+  /** Whether this connection began in the middle of what is said, or lost some of it. */
+  #hasGap = false;
   /** The last attempt of each call. */
   readonly #attempts = new Map<string, number>();
 
@@ -220,7 +222,10 @@ class Heard<Reply> {
     switch (name) {
       case "request": {
         const state = data as State<Reply>;
-        if (state.state === "waiting") return;
+        if (state.state === "waiting") {
+          this.#hasGap = false;
+          return;
+        }
         const reply = replyIn(state, this.#id);
         this.isOver = true;
         yield { kind: "reply", reply };
@@ -235,10 +240,14 @@ class Heard<Reply> {
         if (attempt < last) return;
         this.#attempts.set(call, attempt);
         if (attempt > last || name === "again") yield { kind: "again", call, tool };
-        if (name !== "again") yield { kind: name, call, tool, text };
+        if (name === "again") return;
+        // It was said before the client knew of the new attempt, but it is about that one.
+        if (attempt > last && this.#hasGap) yield { kind: "missed" };
+        yield { kind: name, call, tool, text };
         return;
       }
       case "missed":
+        this.#hasGap = true;
         yield { kind: "missed" };
         return;
       case "error": {

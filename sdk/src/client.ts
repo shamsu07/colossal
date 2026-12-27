@@ -16,7 +16,7 @@ export type { AgentDetail, AgentView, Decision, Dollars, Held, Need, Question, W
  * goes to the next one when a machine is gone.
  *
  * Whoever has the key can do all that its owner may, so keep it on your server and out of a browser. A key for
- * an app needs the rights `read` and `write`, and `operate` to agree to calls and to hold agents.
+ * an app needs the rights `read` and `write`, `operate` to agree to calls and to hold agents, and `build` to end them.
  */
 export function connect({ address, key }: { address: string | string[]; key: string }): Colossal {
   return new Colossal(new Wire([address].flat(), key));

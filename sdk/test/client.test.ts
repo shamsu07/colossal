@@ -142,12 +142,12 @@ test("a reply that takes hours comes, and is just what the agent returned", asyn
     const late: Answer = ({ at }) => (at < started + 200 * MINUTE ? waiting() : answered(reply)());
     const started = Date.now();
     answer(waiting, async (one, signal) => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 30_000));
+      await new Promise<void>((resolve) => setTimeout(resolve, 20_000));
       return late({ ...one, at: Date.now() }, signal);
     });
     assert.deepEqual(await over(anna.ask("think")), reply);
     const [first, ...others] = sent;
-    assert.equal(first?.url.search, "?wait=30");
+    assert.equal(first?.url.search, "?wait=20");
     for (const { method, url } of others)
       assert.deepEqual([method, url.pathname], ["GET", `/v1/requests/${first?.id}`]);
   }
@@ -266,6 +266,13 @@ test("a stream that breaks goes on under the same id, and says what is missing o
   const second = [missed, again, text("o"), text("ne"), text("it", "1.1.1")];
   assert.deepEqual(heard, [...first, ...second, missed, reply("one")]);
   assert.equal(new Set(sent.map(({ id }) => id)).size, 1);
+});
+
+test("a stream that comes back in the middle of another attempt says that its start is missing", async () => {
+  answer(events(begins + says(1, "on")), events(begins + event("missed", {}) + says(2, "e") + ends("one")));
+  const heard = await over(all(anna.stream("count")));
+  // Whoever forgets the first attempt at `again` has to hear only then that "e" isn't all of the second.
+  assert.deepEqual(heard, [text("on"), missed, missed, again, missed, text("e"), reply("one")]);
 });
 
 test("a stream says once that a call is made again", async () => {
