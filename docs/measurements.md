@@ -595,6 +595,54 @@ cargo test --release -p colossal-door --test door cost_of_waiting_without_tls --
 cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
 ```
 
+### From a message to its reply
+
+Servers of the new kernel as programs of their own, all on one Mac, with doors, workers and disks. Each client talks
+over plain HTTP to an agent of its own, which repeats the message, and sends the next one once it has the reply.
+Two other people's work ran meanwhile, with a load average of 15 to 21. The made-up engine shows the kernel alone and
+ran twice. JavaScript ran once.
+
+| Machines | Clients | Made-up engine, p50 | p99 | Replies a second | JavaScript, p50 | p99 | Replies a second |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 6.1–7.9 ms | 18–19 ms | 117–124 | 7.0 ms | 32 ms | 103 |
+| 1 | 4 | 24–28 ms | 31–37 ms | 139–164 | 29 ms | 39 ms | 136 |
+| 1 | 16 | 25–30 ms | 35–41 ms | 521–626 | 32 ms | 43 ms | 491 |
+| 1 | 64 | 27–34 ms | 41–43 ms | 1,843–2,331 | 37 ms | 54 ms | 1,701 |
+| 3 | 1 | 13–15 ms | 22–27 ms | 68–75 | 16 ms | 41 ms | 60 |
+| 3 | 4 | 31–40 ms | 54–130 ms | 81–124 | 34 ms | 94 ms | 102 |
+| 3 | 16 | 33–37 ms | 56–97 ms | 398–424 | 39 ms | 85 ms | 389 |
+| 3 | 64 | 35–47 ms | 53–75 ms | 1,338–1,813 | 51 ms | 92 ms | 1,238 |
+
+- **Nearly all of it is the disk.** The message has to be on it before the turn begins, and the turn before the reply
+  goes out. One sync took 3 ms on this Mac meanwhile, and 9 ms if four programs asked for one at once. All machines
+  share that disk here, so three of them say nothing about three computers.
+- With four clients a reply takes longer than with one, since several writes are on their way at once.
+
+```sh
+cargo test --release --test server how_long_replies_over_http
+cargo test --release --test server how_long_replies_from_javascript
+```
+
+### What people read
+
+A machine reads for people in the loop that also does everything else, so it reads for at most 2 ms at a time, and
+then goes on. These are single reads among 50,000 agents, right after the store was opened and again, with a load
+average of 21.
+
+| Read | At first | Again |
+|---|---:|---:|
+| An agent | 308 µs | 2 µs |
+| A page of 100 agents | 307 µs | 177 µs |
+| A page of what is stuck, where all agents sleep | 705 µs | 412 µs |
+| The same where all ask someone | 549 µs | 411 µs |
+| Why an agent waits | 135 µs | 5 µs |
+| An agent that asks questions of 7 MB, of which 1 MB is shown | 592 µs | 166 µs |
+| 900 items of 1 KB from a list | 2.3 ms | 1.7 ms |
+
+```sh
+cargo test --release --lib server::desk::cost -- --ignored --nocapture
+```
+
 ## Faults and recovery
 
 | Check | How to run it |
