@@ -277,6 +277,24 @@ fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
     }
 }
 
+/// It says so itself, and what runs in a worker may have broken out.
+#[test]
+fn a_worker_that_took_events_it_never_got_has_crashed() {
+    for wrong in [0, 2] {
+        let mut desk = Desk::new(picky).with_agent("a");
+        let job = desk.take_job().unwrap();
+        desk.send("came later");
+        let mut ran = desk.step(&job);
+        if let Ran::Step { events, .. } = &mut ran {
+            *events = wrong;
+        }
+        desk.ran(job.id, ran);
+        desk.apply_proposed();
+        let (_, head) = desk.agent();
+        assert!(head.held.is_some(), "{wrong}");
+    }
+}
+
 #[test]
 fn a_job_that_was_not_run_comes_again_after_a_pause() {
     let mut desk = Desk::new(picky).with_agent("a");
