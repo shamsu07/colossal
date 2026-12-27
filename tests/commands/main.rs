@@ -8,6 +8,7 @@
 mod apply;
 mod help;
 mod home;
+mod leave;
 mod mistakes;
 #[path = "../server/ports.rs"]
 mod ports;

@@ -220,6 +220,23 @@ impl Home {
         self.path(&format!("{}.log", directory.replace('/', "-")))
     }
 
+    /// Sends a signal to a machine and all that it started, as Ctrl-C at a terminal does.
+    pub(crate) fn signal(&self, directory: &str, signal: Signal) {
+        let group = Pid::from_child(&self.machines[directory]);
+        kill_process_group(group, signal).unwrap();
+    }
+
+    /// Waits until a machine has ended by itself. Returns its exit code, if it wasn't killed.
+    pub(crate) fn see_off(&mut self, directory: &str) -> Option<i32> {
+        let mut machine = self.machines.remove(directory).unwrap();
+        let end = Instant::now() + PATIENCE;
+        while machine.try_wait().unwrap().is_none() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self::end(&mut machine);
+        machine.wait().unwrap().code()
+    }
+
     pub(crate) fn kill(&mut self, directory: &str) {
         end(&mut self.machines.remove(directory).unwrap());
     }

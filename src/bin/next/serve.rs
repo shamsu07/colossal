@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpListener, ToSocketAddrs as _};
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{fs, thread};
+use std::{fs, process, thread};
 
 use colossal::server::{
     Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Workers,
@@ -17,9 +17,11 @@ use colossal_core::{Caller, Command, HashKey, Limits, Refusal, Request, RequestI
 use colossal_door::Hash;
 use colossal_node::{Answer, NodeId, Submission};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::arguments::Arguments;
-use crate::failure::{Failure, Result};
+use crate::failure::{Failure, Kind, Result};
 use crate::screen::{self, Screen, bytes};
 use crate::settings::{self, Bytes, Machine, Network, Settings};
 
@@ -50,6 +52,7 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let setup = setup(&machine)?;
     screen::print(&describe(&machine, &setup)?);
     let server = Server::open(setup).map_err(|error| explain(&error))?;
+    leave_when_asked(server.handle())?;
     let handle = server.handle();
     let is_alone = machine.settings.machines.is_empty();
     let ready = format!(
@@ -60,7 +63,31 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
         begin(&handle, first, is_alone);
         screen::print(&ready);
     });
-    server.run().map_err(|error| explain(&error))
+    server.run().map_err(|error| explain(&error))?;
+    eprintln!("It has left.");
+    Ok(())
+}
+
+/// Has the machine leave at the first Ctrl-C, or whenever the system asks, and ends it at the second.
+fn leave_when_asked(handle: Handle) -> Result<()> {
+    let mut signals = Signals::new([SIGTERM, SIGINT]).map_err(|error| {
+        let what = format!("this computer won't say when the machine has to end: {error}");
+        Failure::here(what, "Start it again.")
+    })?;
+    thread::spawn(move || {
+        let mut signals = signals.forever();
+        if signals.next().is_some() {
+            screen::print(
+                "Leaving. It begins nothing new, and waits for its calls for up to 20 seconds. Asked \
+                 again, it ends at once.",
+            );
+            handle.leave();
+        }
+        if signals.next().is_some() {
+            process::exit(Kind::Here.exit_code().into());
+        }
+    });
+    Ok(())
 }
 
 /// Two servers with one directory would destroy each other's data.
