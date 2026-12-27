@@ -14,7 +14,7 @@ use std::{io, mem};
 
 use colossal_core::{
     AgentChange, AgentRef, Applied, Attempt, Command, GatewayId, Record, Rows, Task, Time,
-    next_wake, tasks,
+    next_wake, tasks, waiting_inside,
 };
 
 use crate::action::Action;
@@ -22,19 +22,21 @@ use crate::action::Action;
 mod calls;
 #[cfg(any(test, feature = "faults"))]
 mod invariants;
+mod queue;
 mod steps;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use calls::NEVER_LEFT;
+use queue::Queue;
 use steps::Stepping;
 
 pub(crate) struct Work {
     term: u64,
     /// The agents with a step to do or under way. All others sleep.
     steps: BTreeMap<AgentRef, Stepping>,
-    /// Those of them that are [`Stepping::Ready`], in the order in which they became so.
-    ready: VecDeque<AgentRef>,
+    /// Those of them that are [`Stepping::Ready`], and how many jobs of whom are out.
+    ready: Queue,
     /// Those that are [`Stepping::Paused`], and the tick that ends it.
     paused: VecDeque<(u64, AgentRef)>,
     jobs: u64,
@@ -121,7 +123,7 @@ impl Work {
         let mut work = Self {
             term,
             steps: BTreeMap::new(),
-            ready: VecDeque::new(),
+            ready: Queue::default(),
             paused: VecDeque::new(),
             jobs: 0,
             out: BTreeSet::new(),
@@ -159,30 +161,17 @@ impl Work {
             News::Tick => self.wake = Wake::first(rows)?,
             News::Other => {}
         }
-        for task in &applied.tasks {
+        let again = match applied.resumed {
+            Some(boundary) => waiting_inside(rows, boundary)?,
+            None => Vec::new(),
+        };
+        for task in applied.tasks.iter().chain(&again) {
             match *task {
                 Task::Step(agent) => self.step(agent),
                 Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
                 Task::Send(attempt) => self.send(rows, attempt)?,
                 Task::Stop(attempt) => self.stop(rows, attempt)?,
                 Task::Wake(time, _) => self.wake = self.wake.or_at(time),
-            }
-        }
-        if applied.look_again {
-            self.look_at_all(rows)?;
-        }
-        Ok(())
-    }
-
-    /// Agents and calls that stood still may go on.
-    fn look_at_all(&mut self, rows: &dyn Rows) -> io::Result<()> {
-        for task in tasks(rows) {
-            match task? {
-                Task::Step(agent) => self.step(agent),
-                Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
-                // What was on its way stayed so.
-                Task::Send(_) | Task::Stop(_) => {}
-                Task::Wake(..) => break,
             }
         }
         Ok(())

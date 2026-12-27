@@ -476,11 +476,15 @@ each. The ranges are three runs on 15 cores, where the load average was 6 to 9.
 
 - **From a committed message to its job, a leader takes about 10 µs.** Taking the record in means applying
   it, answering whoever sent it, noting what it sets off and passing on Raft's messages.
+- **Turns between customers cost next to nothing.** With 100,000 agents that wait for a job, choosing the next
+  one and putting it back in line takes 0.08 µs if they are of one customer, and 0.33–0.37 µs if they are of 10,000. The
+  test above takes 0.8% more instructions than with one line for all. (27 December, load average 6 to 13.)
 - **This is a ceiling for the kernel's own work, not a rate of a cluster.** Disks, a network and workers
   come on top, and three machines share out what one thread did here.
 
 ```sh
 cargo test --release -p colossal-node --test cost -- --ignored --nocapture
+cargo test --release -p colossal-node --lib cost_of_turns -- --ignored --nocapture
 ```
 
 ## Cost of a worker

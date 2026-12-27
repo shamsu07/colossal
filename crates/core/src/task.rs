@@ -11,6 +11,8 @@ use crate::ids::{
 };
 use crate::key::Key;
 use crate::rows::{Rows, walk};
+use crate::state;
+use crate::tree;
 
 /// In the order in which [`tasks`] returns them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,6 +66,48 @@ pub enum Due {
 /// Everything there is to do, those with a time last and in their order.
 pub fn tasks(rows: &dyn Rows) -> impl Iterator<Item = io::Result<Task>> {
     tasks_from(rows, FIRST)
+}
+
+/// The steps and the `once` calls that wait inside a boundary. Ids that begin alike are side by side, so
+/// only those of its client or customer are looked through.
+pub fn waiting_inside(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Vec<Task>> {
+    let (first, last) = tree::boundary(rows, boundary)?.prefix.ids();
+    // No agent has the last birth.
+    let ends = [(first, 0), (last, u64::MAX)].map(|(id, birth)| AgentRef {
+        id,
+        birth: RecordNumber(birth),
+    });
+    let [first, last] = ends.map(|agent| Key::Task(Task::Step(agent)));
+    let steps = walk(rows, &first..&last, |key| {
+        if let Key::Task(Task::Step(agent)) = key {
+            Some((agent, Task::Step(agent)))
+        } else {
+            None
+        }
+    });
+    let [first, last] = ends.map(|agent| {
+        let call = CallName {
+            agent,
+            effect: EffectId::FIRST,
+        };
+        Key::Task(Task::Claim(Attempt { call, number: 0 }))
+    });
+    let claims = walk(rows, &first..&last, |key| {
+        if let Key::Task(Task::Claim(attempt)) = key {
+            Some((attempt.call.agent, Task::Claim(attempt)))
+        } else {
+            None
+        }
+    });
+    let mut waiting = Vec::new();
+    for row in steps.chain(claims) {
+        let ((agent, task), ()) = row?;
+        let around = state::boundaries(rows, state::agent(rows, agent)?.boundary)?;
+        if around.iter().any(|(id, _)| *id == boundary) {
+            waiting.push(task);
+        }
+    }
+    Ok(waiting)
 }
 
 /// When the next [`Tick`](crate::Record::Tick) has something to do.

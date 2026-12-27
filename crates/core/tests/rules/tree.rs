@@ -1,9 +1,11 @@
 //! The tree of boundaries and agents: what is inside what, and how it stops and goes.
 
+use std::slice;
+
 use colossal_core::{
     AgentChange, Attempt, BoundaryChange, BoundaryId, Breach, CallState, Command, Due, Effect,
     Evidence, GatewayId, Key, Life, Limits, Millis, Money, Next, Reason, Record, RecordNumber,
-    Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply,
+    Refusal, Reply, Section, Sending, StepResult, Task, Within, limits, reply, waiting_inside,
 };
 
 use crate::by_hand::{again, answered, attempt, failed, one_agent, set, without_clock};
@@ -178,7 +180,7 @@ fn nothing_moves_in_a_boundary_that_is_paused() {
     stopped
         .change_boundary(TOP, BoundaryChange::Resume)
         .unwrap();
-    assert!(stopped.look_again);
+    assert_eq!(stopped.resumed, Some(TOP));
     assert!(matches!(stopped.run(stopped.agent(1)), Next::Step(_)));
 
     // A call that is on its way comes back, and its next attempt waits.
@@ -199,6 +201,38 @@ fn nothing_moves_in_a_boundary_that_is_paused() {
     world.change_boundary(HOME, BoundaryChange::Resume).unwrap();
     world.passes(limits::PAUSED);
     assert!(world.has_task(&Task::Send(again(first))));
+}
+
+/// Clients and customers are made inside `TOP` and `HOME`, and anything deeper shares their numbers.
+#[test]
+fn a_leader_finds_what_waits_inside_a_boundary() {
+    let mut world = one_agent(Limits::NONE);
+    let once = world.step(
+        1,
+        StepResult::Open(vec![call("a", Sending::Once, world.time)]),
+    );
+    world.apply_unchecked(Record::Step(once));
+    let deep = world.make_boundary(ROOM);
+    let (customer, client) = (world.make_boundary(HOME), world.make_boundary(TOP));
+    for (id, boundary) in [(2, ROOM), (3, deep), (4, customer), (5, client), (6, TOP)] {
+        world.command(make(id, boundary, "a")).unwrap();
+    }
+
+    let claim = Task::Claim(attempt(&world, 1, 1, 1, 0));
+    let waits = |id, agents: &[u64], claims: &[Task]| {
+        let mut inside = waiting_inside(&world.state, id).unwrap();
+        let steps = agents.iter().map(|agent| Task::Step(world.agent(*agent)));
+        let mut right: Vec<_> = steps.chain(claims.iter().cloned()).collect();
+        inside.sort();
+        right.sort();
+        assert_eq!(inside, right);
+    };
+    waits(TOP, &[2, 3, 4, 5, 6], slice::from_ref(&claim));
+    waits(HOME, &[2, 3, 4], &[claim]);
+    waits(ROOM, &[2, 3], &[]);
+    waits(deep, &[3], &[]);
+    waits(customer, &[4], &[]);
+    waits(client, &[5], &[]);
 }
 
 #[test]

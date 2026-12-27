@@ -31,7 +31,12 @@ impl Work {
         let count = |is: fn(&Stepping) -> bool| self.steps.values().filter(|it| is(it)).count();
         let ready = count(|it| matches!(it, Stepping::Ready));
         let paused = count(|it| matches!(it, Stepping::Paused));
-        assert_eq!(ready, self.ready.len(), "1: ready agents");
+        let running = count(|it| matches!(it, Stepping::Running(_)));
+        assert_eq!(
+            (ready, running),
+            self.ready.count(),
+            "1: ready agents, and jobs"
+        );
         assert_eq!(paused, self.paused.len(), "1: paused agents");
         for attempt in &self.out {
             let key = Key::Agent(attempt.call.agent, Part::Call(attempt.call.effect));

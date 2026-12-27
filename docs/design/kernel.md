@@ -202,7 +202,8 @@ A program's start has a limit of its own because two of the five strangers' agen
 by itself (m). All runs of a program in one worker share the pages of its start that they don't write to.
 
 **Room is set aside like money.** Before a call leaves, its longest allowed answer counts against the agent, its
-boundaries and the disk. Without room, the call waits. A tenth of the disk stays free for stopping, settling and repair.
+boundaries and the disk. Without room, the call waits, and it is tried again after as long as it has waited, a second
+at first and at most a minute. A tenth of the disk stays free for stopping, settling and repair.
 
 ### 3.2 How an agent is written
 
@@ -404,7 +405,9 @@ an agent cost with all its helpers, and one agent can't empty the pot of the oth
   its next step after everyone who asked before. A second's steps may come at once. Open calls are counted in the
   leader's memory. With several logs, a boundary's home lends parts of all this to the others (3.10).
 - A cluster that is too busy refuses new background work first, and never answers, timers, accepted messages or a
-  person's "stop". Customers take turns, so one with 30% of all steps slows only itself down.
+  person's "stop". Customers take turns, so one with 30% of all steps slows only itself down. The next step is for
+  the client with the fewest under way, and for the one of its customers with the fewest. Among equals it is for
+  whoever has waited longest. More boundaries inside bring nobody more turns.
 
 ### 3.7 Walls, people and keys
 
