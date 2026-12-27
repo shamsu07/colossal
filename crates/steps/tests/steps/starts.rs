@@ -4,11 +4,11 @@ use std::fs::{self, File};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::time::Instant;
 
-use colossal_core::{Digest, Micros, Run};
+use colossal_core::{Build, Digest, Micros, Run};
 use colossal_node::Ran;
 use colossal_steps::Fault;
 
-use crate::site::Site;
+use crate::site::{ENGINE, Site};
 use crate::{MARK, Test};
 
 /// A program's start in these tests takes this much.
@@ -34,6 +34,18 @@ pub(crate) const TESTS: &[Test] = &[
     (
         "a_program_that_begins_otherwise_than_it_did_is_not_run",
         a_program_that_begins_otherwise_than_it_did_is_not_run,
+    ),
+    (
+        "another_engine_makes_its_own_start_and_says_which",
+        another_engine_makes_its_own_start_and_says_which,
+    ),
+    (
+        "a_start_at_hand_is_used_only_while_the_row_says_the_same",
+        a_start_at_hand_is_used_only_while_the_row_says_the_same,
+    ),
+    (
+        "a_turn_that_another_engine_runs_otherwise_has_diverged",
+        a_turn_that_another_engine_runs_otherwise_has_diverged,
     ),
     (
         "a_job_that_waits_for_its_start_holds_up_no_other",
@@ -129,12 +141,67 @@ fn a_program_is_not_blamed_for_a_start_that_was_damaged() {
 
 fn a_program_that_begins_otherwise_than_it_did_is_not_run() {
     let mut site = Site::new();
-    let program = site.world.add_program(Digest([9; 32]), MARK);
+    let engine = site.prepare("another program").unwrap().engine;
+    let start = Digest([9; 32]);
+    let program = site.world.add_program(Build { engine, start }, MARK);
     let (_, run) = site.agent(1, &program);
     let done = site.run(&run);
     assert_eq!(done.ran, Ran::NotRun);
     assert_eq!(done.log.trouble, Some(Fault::OtherStart.to_string()));
-    assert!(site.files().is_empty());
+    assert_eq!(site.files().len(), 1);
+}
+
+fn build_of(ran: &Ran) -> Build {
+    match ran {
+        Ran::Step { build, .. } | Ran::Diverged { build } => *build,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn another_engine_makes_its_own_start_and_says_which() {
+    let mut site = Site::new();
+    let old = site.prepare(MARK).unwrap();
+    let program = site.add(MARK);
+    let (_, run) = site.agent(1, &program);
+    assert_eq!(build_of(&site.run(&run).ran), old);
+    // The end of this one stays in the memory behind the program.
+    let adapter = "another adapter".repeat(20);
+    for (engine, adapter) in [(ENGINE, &*adapter), (&Site::other_engine(), "an adapter")] {
+        site.upgrade(engine, adapter);
+        let new = build_of(&site.run(&run).ran);
+        assert_ne!(new.engine, old.engine);
+        assert_ne!(new.start, old.start);
+        site.rebuild(&run, new);
+        assert_eq!(build_of(&site.run(&run).ran), new);
+    }
+    // A machine of the release before them still runs the program, with what it made itself.
+    site.restart();
+    assert_eq!(build_of(&site.run(&run).ran), old);
+    assert_eq!(site.files().len(), 3);
+}
+
+fn a_start_at_hand_is_used_only_while_the_row_says_the_same() {
+    let mut site = Site::new();
+    let program = site.add(MARK);
+    let (_, run) = site.agent(1, &program);
+    let Build { engine, .. } = build_of(&site.run(&run).ran);
+    let start = Digest([9; 32]);
+    site.rebuild(&run, Build { engine, start });
+    let done = site.run(&run);
+    assert_eq!(done.ran, Ran::NotRun);
+    assert_eq!(done.log.trouble, Some(Fault::OtherStart.to_string()));
+}
+
+fn a_turn_that_another_engine_runs_otherwise_has_diverged() {
+    let mut site = Site::new();
+    let program = site.add(&format!("&{MARK}"));
+    let (_, first) = site.agent(1, &program);
+    let second = site.second_step(&first, Micros(0));
+    let old = build_of(&site.run(&second).ran);
+    site.upgrade(&Site::other_engine(), "an adapter");
+    let done = site.run(&second);
+    assert!(matches!(done.ran, Ran::Diverged { .. }), "{done:?}");
+    assert_ne!(build_of(&done.ran), old);
 }
 
 fn a_job_that_waits_for_its_start_holds_up_no_other() {

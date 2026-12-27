@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use colossal_core::testing::scripts::{done, groundwork_in, make, to};
+use colossal_core::testing::scripts::{build, done, groundwork_in, make, to};
 use colossal_core::{
     BoundaryId, Caller, Command, Digest, Effect, Limits, Micros, RecordNumber, Request, RequestId,
     Time,
@@ -150,6 +150,7 @@ impl Cluster {
                     name: "last".into(),
                     value: vec![b'v'; 100],
                 }]),
+                build: build(0),
             };
             self.leader().ran(job.id, ran);
         }

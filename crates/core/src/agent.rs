@@ -73,6 +73,8 @@ pub enum Stage {
 pub struct OpenTurn {
     /// The version it began with, and stays on.
     pub code: CodeVersion,
+    /// How often that had been made anew when the last step was accepted.
+    pub rebuilt: u32,
     /// The last step accepted.
     pub step: StepNumber,
     /// How many events wait for the next step.
@@ -275,6 +277,8 @@ pub enum Reason {
     Ended,
     /// The version that it ran is gone.
     Outdated,
+    /// On the engine that runs it now, it came to something else than on the one before.
+    OtherEngine,
 }
 
 /// A list's items are numbered as they are added and keep their numbers.

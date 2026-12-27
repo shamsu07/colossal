@@ -9,7 +9,7 @@ use crate::event::{Body, Outgoing, Queued, Recipient};
 use crate::ids::{AgentRef, CallName, StepNumber, TurnNumber};
 use crate::key::{Key, Part};
 use crate::limits;
-use crate::program::is_outdated;
+use crate::program::{is_outdated, times_rebuilt};
 use crate::receipt::Fate;
 use crate::record::StuckCause;
 use crate::rows::Rows;
@@ -93,7 +93,9 @@ impl Changes<'_> {
         self.update_agent(agent, |agent| agent.turn = turn)?;
         let fate = match reason {
             Reason::Ended => Fate::PutAside,
-            Reason::Threw(_) | Reason::Broke(_) | Reason::Outdated => Fate::Failed(agent, turn),
+            Reason::Threw(_) | Reason::Broke(_) | Reason::Outdated | Reason::OtherEngine => {
+                Fate::Failed(agent, turn)
+            }
         };
         self.settle_requests(&requests, fate)?;
         let events = events.into_iter().map(|(_, it)| it.event).collect();
@@ -153,7 +155,13 @@ impl Changes<'_> {
         }
         let held = match cause {
             StuckCause::Crashed => Held::Crashed,
-            StuckCause::Diverged => Held::Diverged,
+            StuckCause::Diverged => {
+                let rebuilt = times_rebuilt(self, &head)?;
+                if matches!(head.stage, Stage::Open(turn) if turn.rebuilt != rebuilt) {
+                    return Ok(self.put_aside(agent, step.0, Vec::new(), Reason::OtherEngine)?);
+                }
+                Held::Diverged
+            }
             StuckCause::Outdated => {
                 if !is_outdated(self, &head)? {
                     return Err(Refusal::Stale.into());

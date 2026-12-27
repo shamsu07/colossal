@@ -8,9 +8,11 @@ use crate::call::Evidence;
 use crate::command::{Command, Request};
 use crate::event::{Recipient, length};
 use crate::ids::{
-    AgentRef, Attempt, Digest, GatewayId, Micros, Name, RecordNumber, StepNumber, Time, TurnNumber,
+    AgentRef, Attempt, BoundaryId, CodeVersion, Digest, GatewayId, Micros, Name, RecordNumber,
+    StepNumber, Time, TurnNumber,
 };
 use crate::limits;
+use crate::program::Build;
 use crate::tool::Less;
 use crate::walls::Lock;
 
@@ -51,6 +53,13 @@ pub enum Record {
     },
     /// Does what is due. If more is due than one record may do, the rest stays due.
     Tick,
+    /// The leader's engine has made this version of a program anew. The steps that come after this
+    /// began with that.
+    Rebuild {
+        boundary: BoundaryId,
+        code: CodeVersion,
+        build: Build,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -105,7 +114,8 @@ pub enum StepResult {
 pub enum StuckCause {
     /// It ended its worker, and a second one when it ran alone.
     Crashed,
-    /// Running the open turn again before it gave something else.
+    /// Running the open turn again before it gave something else. If another engine has run it since,
+    /// the turn ends, and what the step was for begins the next one.
     Diverged,
     /// The version that the open turn runs is gone. The turn ends, and what the step was for begins
     /// the next one.

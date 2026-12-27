@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
+use colossal_core::testing::Dice;
 use colossal_core::{BoundaryId, Command, Money, Price, Tool, ToolKey};
 use colossal_gateway::testing::{Provider, Then, response};
 
@@ -17,7 +18,7 @@ use super::people::People;
 use super::provider::{
     AGAIN, ANSWER, FAILED, ONCE, OTHER, REFUSED, TIMED_OUT, UNKNOWN, address, agent_of, asked,
     begin, ends, in_javascript, let_through, money, patient_provider, program, put_all, put_tool,
-    slow_provider, tool, writes_down,
+    slow_provider, tool, wait_until_heard, writes_down,
 };
 use super::{Needs, Test};
 
@@ -157,14 +158,6 @@ fn strict_provider(pause: u64) -> (Provider, Arc<Mutex<BTreeMap<u64, Instant>>>)
     (provider, times)
 }
 
-fn wait_until_heard(provider: &Provider, count: usize) {
-    let start = Instant::now();
-    while provider.heard().len() < count {
-        assert!(start.elapsed() < PATIENCE);
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Waits until the provider has heard so many requests, and long enough for more of them, if they
 /// could leave.
 fn wait_for_all(provider: &Provider, count: usize) {
@@ -242,20 +235,22 @@ fn calls_go_out_without_a_pause() {
     let mut machines = Machines::start(1);
     let mut people = People::new(&mut machines, 1);
     put_all(&mut machines, &mut people, &provider, |it| program(it, ""));
-    let start = Instant::now();
     let mut agents = Vec::new();
+    let mut dice = Dice(1);
+    let first = Instant::now();
+    let mut quarters = [0; 4];
     for _ in 0..100 {
+        thread::sleep(Duration::from_millis(dice.roll(100)));
         begin(&mut machines, &mut people, &mut agents, ONCE);
         while provider.heard().len() < agents.len() {
             people.go_on(&mut machines, Duration::from_millis(1));
         }
+        let quarter = first.elapsed().as_millis() % 100 / 25;
+        quarters[usize::try_from(quarter).unwrap()] += 1;
     }
-    // To wait for a tick with each call would take 10 seconds, and all the rest comes on top.
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        start.elapsed()
-    );
+    // Calls that waited for a tick, which comes every 100 ms, would all leave right after one. How
+    // long each takes says less, since that depends on what else the computer does.
+    assert!(quarters.iter().all(|calls| *calls >= 5), "{quarters:?}");
 }
 
 fn calls_that_can_never_go_out_are_refused() {

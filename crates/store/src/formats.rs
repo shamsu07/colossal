@@ -221,6 +221,7 @@ fn open_turn(step: &Step) -> State {
         step: StepNumber(2),
         events: 1,
         ran: Micros(0),
+        rebuilt: 0,
         saved: 0,
         written: 0,
         requests: 0,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use colossal_core::testing::scripts::{
-    PROGRAM, PROVIDER, TOP, groundwork_in, name, provider, put_program,
+    PROGRAM, PROVIDER, TOP, build, groundwork_in, name, provider, put_program,
 };
 use colossal_core::testing::{
     Dice, NAMES, Provider, State, about, any_setup, crowded, levels, people,
@@ -228,7 +228,7 @@ impl People {
             14 => Command::PutProgram {
                 boundary: dice.pick(&[TOP, boundary]),
                 name: program,
-                start: Digest([0; 32]),
+                build: build(0),
                 text,
             },
             15 => Command::RemoveProgram {

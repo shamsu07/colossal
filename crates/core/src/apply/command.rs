@@ -46,9 +46,9 @@ impl Changes<'_> {
             Command::PutProgram {
                 boundary,
                 name,
-                start,
+                build,
                 text,
-            } => self.put_program(&ProgramRef { boundary, name }, start, text)?,
+            } => self.put_program(&ProgramRef { boundary, name }, build, text)?,
             Command::UseVersion {
                 boundary,
                 name,

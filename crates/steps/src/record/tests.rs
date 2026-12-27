@@ -49,7 +49,8 @@ impl Office {
         let models = "https://api.anthropic.com/";
         world.put_tool(HOME, "claude", tool(models, by_list(PRICE_LIST)));
         world.put_tool(HOME, "spare", tool(models, by_list("another")));
-        let program = world.add_program(colossal_core::Digest([0; 32]), "a program");
+        let build = colossal_core::testing::scripts::build(0);
+        let program = world.add_program(build, "a program");
         let agent = world.make_agent("boss", &program, "1");
         let prices = listed();
         Self {

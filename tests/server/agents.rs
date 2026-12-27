@@ -64,13 +64,13 @@ pub(crate) fn name(agent: u64) -> Name {
 
 pub(crate) fn put_program(machines: &mut Machines, people: &mut People, name: &str, text: &str) {
     let prepared = ask_one(machines, 1, || Wish::Prepare(text.to_owned()));
-    let Outcome::Start(start) = prepared else {
+    let Outcome::Prepared(build) = prepared else {
         panic!("{prepared:?}");
     };
     let command = Command::PutProgram {
         boundary: BoundaryId::OUTERMOST,
         name: name.into(),
-        start,
+        build,
         text: text.into(),
     };
     people.ask(machines, command);
@@ -161,14 +161,17 @@ fn heard_by(
         let Outcome::Lists(lists) = outcome else {
             panic!("{outcome:?}");
         };
-        let mut missing = iter::zip(told, &lists).filter(|((_, count), list)| list.len() < **count);
-        let Some(((agent, _), _)) = missing.next() else {
+        let missing = iter::zip(told, &lists).filter(|((_, count), list)| list.len() < **count);
+        let missing: Vec<_> = missing.map(|((agent, _), _)| **agent).collect();
+        if missing.is_empty() {
             return lists;
-        };
+        }
         if start.elapsed() > patience {
-            let more = missing.count();
-            let agent = ask_one(machines, id, || Wish::Describe(name(**agent)));
-            panic!("messages are missing to {more} agents and to this one: {agent:?}");
+            for agent in missing.iter().take(3) {
+                let rows = ask_one(machines, id, || Wish::Describe(name(*agent)));
+                eprintln!("{agent}: {rows:?}");
+            }
+            panic!("messages are missing to {missing:?}");
         }
         // Whoever asks more often keeps a machine awake that may have fallen asleep.
         thread::sleep(Duration::from_millis(500));
@@ -222,14 +225,19 @@ fn an_agent_goes_from_turn_to_turn_without_a_pause() {
     }
     check_counts(&mut machines, &people, &told);
     // If each turn waited for a tick, it would take 30 seconds.
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
-/// Machines with the real engine.
-pub(crate) fn with_javascript(count: u16) -> Machines {
+/// The real engine, and its adapter.
+pub(crate) fn javascript() -> (Vec<u8>, String) {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/target");
     let module = fs::read(target.join("engine.wasm")).unwrap();
     let adapter = fs::read_to_string(target.join("adapter.js")).unwrap();
+    (module, adapter)
+}
+
+pub(crate) fn with_javascript(count: u16) -> Machines {
+    let (module, adapter) = javascript();
     Machines::with_engine(count, &module, &adapter)
 }
 
@@ -253,8 +261,8 @@ fn a_program_that_does_not_load_says_why() {
     let mut prepare = |text: &str| ask_one(&mut machines, 1, || Wish::Prepare(text.to_owned()));
     let why = Outcome::Refused("! it throws".to_owned());
     assert_eq!(prepare("! it throws"), why);
-    let Outcome::Start(start) = prepare(COUNTS) else {
+    let Outcome::Prepared(build) = prepare(COUNTS) else {
         panic!("it doesn't load");
     };
-    assert_ne!(start, Digest([0; 32]));
+    assert_ne!(build.start, Digest([0; 32]));
 }

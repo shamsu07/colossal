@@ -1,6 +1,6 @@
 //! The agents' code, and the workers that run it.
 
-use colossal_core::testing::scripts::{done, seen};
+use colossal_core::testing::scripts::{build, done, seen};
 use colossal_core::testing::{Dice, hash, stranger};
 use colossal_core::{Digest, Effect, Input, Micros, NewCall, Run, StepResult, Time};
 use colossal_node::Ran;
@@ -44,25 +44,34 @@ fn hurry(call: &mut NewCall, inputs: &[Input]) {
 }
 
 /// Runs the turn's past again, as a worker does that has never seen it, and then the next step.
-pub(crate) fn run(run: &Run) -> Ran {
+pub(crate) fn run(run: &Run, engine: u8) -> Ran {
+    let build = build(engine);
     let mut inputs = Vec::new();
     for (input, saved) in &run.past {
         inputs.push(input.clone());
-        let again = digest(&inputs, &code(&inputs));
-        assert_eq!(again, *saved, "the turn runs differently");
+        let again = digest(&inputs, &code(&inputs), engine);
+        assert_eq!(again.0[..8], saved.0[..8], "the turn runs differently");
+        if again != *saved {
+            return Ran::Diverged { build };
+        }
     }
     inputs.push(run.next.clone());
     let result = code(&inputs);
     Ran::Step {
         events: u32::try_from(run.next.events.len()).unwrap(),
         ran: Micros(1_000),
-        digest: digest(&inputs, &result),
+        digest: digest(&inputs, &result, engine),
         result,
+        build,
     }
 }
 
-fn digest(inputs: &[Input], result: &StepResult) -> Digest {
+/// Some turns come to something else on another engine.
+fn digest(inputs: &[Input], result: &StepResult, engine: u8) -> Digest {
     let mut digest = [0; 32];
     digest[..8].copy_from_slice(&hash(&(inputs, result)).to_be_bytes());
+    if hash(&inputs[0]).is_multiple_of(4) {
+        digest[8] = engine;
+    }
     Digest(digest)
 }

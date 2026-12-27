@@ -182,7 +182,7 @@ impl Node {
     pub fn ran(&mut self, job: JobId, ran: Ran) {
         self.run(|node| {
             if let Some(work) = node.lead.as_mut().and_then(|lead| lead.work.as_mut()) {
-                work.ran(job, ran, node.ticks);
+                work.ran(node.state.rows(), job, ran, node.ticks)?;
             }
             Ok(())
         });

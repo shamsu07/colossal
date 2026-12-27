@@ -73,6 +73,11 @@ impl Changes<'_> {
             Record::Claim { attempt, gateway } => self.claim(attempt, gateway),
             Record::Settle { attempt, evidence } => self.settle(attempt, evidence),
             Record::Tick => Ok(self.tick()?),
+            Record::Rebuild {
+                boundary,
+                code,
+                build,
+            } => self.rebuild(boundary, code, build),
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use colossal_core::{BoundaryId, Command, Digest, Name};
+use colossal_core::{BoundaryId, Build, Command, Digest, Name};
 use sha2::{Digest as _, Sha256};
 
 use super::faults::{Faults, setting};
@@ -106,7 +106,10 @@ fn program(size: usize, first: u8) -> (Command, [u8; 32]) {
     let command = Command::PutProgram {
         boundary: BoundaryId::OUTERMOST,
         name: Name(format!("program {first}")),
-        start: Digest([0; 32]),
+        build: Build {
+            engine: Digest([0; 32]),
+            start: Digest([0; 32]),
+        },
         text,
     };
     (command, hash)

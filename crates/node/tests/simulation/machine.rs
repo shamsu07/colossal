@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use colossal_core::testing::Dice;
+use colossal_core::testing::scripts::build;
 use colossal_core::{Attempt, Evidence, GatewayId, Record, Reply, Time, reply};
 use colossal_node::{Action, Chore, Config, Error, Job, Message, Node, NodeId, Ran};
 use colossal_store::Memory;
@@ -25,6 +26,8 @@ pub(crate) struct Machine {
     directory: TempDir,
     disk: SimulatedDisk,
     pub(crate) life: Life,
+    /// The engine of its release, which may be another one after a restart.
+    engine: u8,
     /// How far its clock is ahead, in milliseconds.
     pub(crate) ahead: u64,
     /// How long its disk may take for one thing, in milliseconds.
@@ -75,6 +78,7 @@ impl Machine {
             directory: TempDir::new().unwrap(),
             disk: SimulatedDisk::default(),
             life: Life::Down(0),
+            engine: 0,
             ahead: dice.roll(500),
             latency: 10,
             chores: Vec::new(),
@@ -104,6 +108,9 @@ impl Machine {
     pub(crate) fn start(&mut self, shared: &mut Shared) {
         for bytes in self.config.seed.chunks_mut(8) {
             bytes.copy_from_slice(&shared.dice.roll(u64::MAX).to_be_bytes());
+        }
+        if !shared.is_calm && shared.dice.roll(3) == 0 {
+            self.engine = shared.dice.pick(&[0, 1]);
         }
         let config = self.config.clone();
         let node = Node::open_simulated(self.directory.path(), &self.disk, config);
@@ -210,11 +217,13 @@ impl Machine {
         }
         for (_, job) in self.jobs.extract_if(.., |(at, _)| *at <= shared.now) {
             let ran = match shared.dice.roll(200) {
-                _ if shared.is_calm => agents::run(&job.run),
+                _ if shared.is_calm => agents::run(&job.run, self.engine),
                 0 => Ran::Crashed,
-                1 => Ran::Diverged,
+                1 => Ran::Diverged {
+                    build: build(self.engine),
+                },
                 2..8 => Ran::NotRun,
-                _ => agents::run(&job.run),
+                _ => agents::run(&job.run, self.engine),
             };
             node.ran(job.id, ran);
         }

@@ -6,10 +6,10 @@ use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::length;
-use crate::ids::{AgentRef, BoundaryId, CodeVersion, Digest, Name, Place};
+use crate::ids::{AgentRef, BoundaryId, CodeVersion, Name, Place};
 use crate::key::{Key, Section};
 use crate::limits;
-use crate::program::{Program, ProgramRef, Version, find_program, offered_program};
+use crate::program::{Build, Program, ProgramRef, Version, find_program, offered_program};
 use crate::rows::{ROW, Rows, read, read_known};
 use crate::state;
 use crate::task::{Due, Task};
@@ -19,7 +19,7 @@ impl Changes<'_> {
     pub(super) fn put_program(
         &mut self,
         program: &ProgramRef,
-        start: Digest,
+        build: Build,
         text: Vec<u8>,
     ) -> Result<()> {
         let boundary = program.boundary;
@@ -37,7 +37,8 @@ impl Changes<'_> {
         let code = CodeVersion(self.number.0);
         let version = Version {
             program: program.name.clone(),
-            start,
+            build,
+            rebuilt: 0,
             goes: None,
         };
         self.write(Key::Boundary(boundary, Section::Version(code)), version)?;
@@ -49,6 +50,24 @@ impl Changes<'_> {
         let agents = before.map_or(0, |before| before.agents);
         let current = code;
         Ok(self.write(program.key(), Program { current, agents })?)
+    }
+
+    /// Another engine has made this version anew.
+    pub(super) fn rebuild(
+        &mut self,
+        boundary: BoundaryId,
+        code: CodeVersion,
+        build: Build,
+    ) -> Result<()> {
+        let key = Key::Boundary(boundary, Section::Version(code));
+        let version: Version = read(self, &key)?.ok_or(Refusal::NoVersion)?;
+        if version.build == build {
+            return Ok(());
+        }
+        Ok(self.update(key, |version: &mut Version| {
+            version.build = build;
+            version.rebuilt = version.rebuilt.wrapping_add(1);
+        })?)
     }
 
     /// Goes back to an earlier version, or forth again.
@@ -120,9 +139,9 @@ impl Changes<'_> {
             return Err(Refusal::NoVersion.into());
         }
         let version = Key::Boundary(from.boundary, Section::Version(code));
-        let start = read_known::<Version>(self, &version)?.start;
+        let build = read_known::<Version>(self, &version)?.build;
         let text = read_known(self, &Key::Boundary(from.boundary, Section::Text(code)))?;
-        self.put_program(&ProgramRef { boundary, name }, start, text)
+        self.put_program(&ProgramRef { boundary, name }, build, text)
     }
 
     /// Gives an agent another program from its next turn on.
