@@ -48,7 +48,7 @@ impl Asking<'_> {
             Status::Failed(reason) => return Ok(failed(reason)),
             Status::Open => self.effects(outcome.asked).map(StepResult::Open),
             Status::Done(reply) => self.effects(outcome.asked).map(|effects| {
-                let reply = reply.unwrap_or_default().into_bytes();
+                let reply = reply.into_bytes();
                 StepResult::Done { effects, reply }
             }),
         };

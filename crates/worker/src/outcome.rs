@@ -25,8 +25,8 @@ pub struct Outcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Open,
-    /// With what the code returned, as JSON.
-    Done(Option<String>),
+    /// With what the code returned, as JSON. Nothing is `null`.
+    Done(String),
     /// The code threw this error.
     Failed(String),
 }
@@ -213,7 +213,10 @@ impl Outcome {
         let written: Written<'_> = serde_json::from_str(text)?;
         let status = match written.status {
             WrittenStatus::Open => Status::Open,
-            WrittenStatus::Done => Status::Done(written.result.map(|json| json.get().to_owned())),
+            WrittenStatus::Done => {
+                let result = written.result.map_or("null", RawValue::get);
+                Status::Done(result.to_owned())
+            }
             WrittenStatus::Failed => Status::Failed(written.reason),
         };
         let mut asked = Vec::new();

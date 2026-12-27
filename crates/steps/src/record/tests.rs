@@ -340,8 +340,7 @@ fn the_end_of_a_turn_is_told_as_it_is() {
         effects: vec![Effect::Delete { name: "v".into() }],
         reply: reply.into(),
     };
-    assert_eq!(result(Status::Done(Some("[1]".to_owned()))), done("[1]"));
-    assert_eq!(result(Status::Done(None)), done(""));
+    assert_eq!(result(Status::Done("[1]".to_owned())), done("[1]"));
     let StepResult::Failed(reason) = result(Status::Failed("\u{e9}".repeat(2_000))) else {
         panic!("not failed");
     };
