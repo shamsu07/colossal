@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
 
@@ -61,10 +60,6 @@ struct Running {
     is_frozen: bool,
 }
 
-/// Whoever opens a socket or starts a machine has this. On a Mac a program that starts at that moment
-/// would get the socket too, and keep its port.
-static STARTS: Mutex<()> = Mutex::new(());
-
 /// Ports that no other test takes as long as this is there, even while the machines are down.
 struct Ports {
     first: u16,
@@ -84,8 +79,9 @@ impl Ports {
         fs::create_dir_all(&locks).unwrap();
         for first in (20_000..32_000).step_by(usize::from(Self::COUNT)) {
             let lock = File::create(locks.join(first.to_string())).unwrap();
-            let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
-            let _starts = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+            // To listen there would show it too, but on a Mac a program that starts at that moment gets
+            // the socket as well, and keeps the port.
+            let is_free = |port| TcpStream::connect(("127.0.0.1", port)).is_err();
             // Something that is no test may listen there too.
             if lock.try_lock().is_ok() && (first..first + Self::COUNT).all(is_free) {
                 return Self { first, _lock: lock };
@@ -213,10 +209,7 @@ impl Machines {
                     .open(self.log(id))
                     .unwrap(),
             );
-        let mut process = {
-            let _starts = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
-            command.spawn().unwrap()
-        };
+        let mut process = command.spawn().unwrap();
 
         let start = Instant::now();
         let orders = loop {
