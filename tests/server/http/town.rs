@@ -15,6 +15,7 @@ use crate::people::People;
 
 pub(crate) struct Town {
     pub(crate) machines: Machines,
+    pub(crate) people: People,
     pub(crate) providers: Providers,
     /// Where the first machine's door is.
     pub(crate) address: SocketAddr,
@@ -29,8 +30,9 @@ impl Town {
 
     /// The first person is there, and nobody else yet.
     pub(crate) fn on(mut machines: Machines) -> Self {
-        People::new(&mut machines, 1);
+        let people = People::new(&mut machines, 1);
         Self {
+            people,
             address: machines.door(1),
             machines,
             providers: Providers::new(),
