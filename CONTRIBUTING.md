@@ -54,7 +54,8 @@ record the same confirmation from the contributor in the review.
 | `colossal-steps`, in `crates/steps` | Running agents' steps in the new kernel: what the engine reads of a run, the starts of programs and the files that keep them, and the core's record of what a program asked for. |
 | `colossal-gateway`, in `crates/gateway` | Calls to models and tools in the new kernel, which `src` doesn't use yet: the bytes of a request and an answer, what a call costs, the program of a gateway, for one owner of keys, and the pool that hands gateways their calls. |
 | `colossal-node`, in `crates/node` | One machine's part of a cluster, without threads, sockets or a clock: `log` and `state` take a record from its proposal to the rows, `work` is all that a leader has under way, `claimed` the `once` calls of this machine's gateways, `askers` who waits for an answer, and `copies` the state for a machine that lags behind. |
-| `colossal-lock`, in `crates/lock` | Locking a worker or gateway process down. |
+| `colossal-door`, in `crates/door` | The way in for people and programs of the new kernel, which `src` doesn't use yet: what can be asked and what comes back, and the program of a door, which speaks HTTP with everyone out there and decides nothing. |
+| `colossal-lock`, in `crates/lock` | Locking a worker, gateway or door process down. |
 
 | Module | Owns |
 |---|---|
@@ -88,10 +89,10 @@ Files that aren't in the table say what they own in their first lines.
 `child`, `record` and `colossal-lock`; `child` uses `record`; `record` uses `agent` and `partition`;
 `partition` and `store` use `agent`. `server` uses none of these, and the crates `colossal-core`,
 `colossal-loader`, `colossal-node`, `colossal-steps`, `colossal-store` and `colossal-worker`. A lower module never reaches up, and a crate in `crates` never
-uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker` and
-`colossal-gateway` use `colossal-core`. `colossal-node` also uses `colossal-store` and `colossal-log`,
-`colossal-worker` and `colossal-gateway` also use `colossal-lock`, and `colossal-worker` also uses
-`colossal-loader`. `colossal-steps` uses `colossal-core`, `colossal-node`, `colossal-worker` and
+uses `colossal`. Of those crates `colossal-store`, `colossal-node`, `colossal-worker`,
+`colossal-gateway` and `colossal-door` use `colossal-core`. `colossal-node` also uses `colossal-store`
+and `colossal-log`, `colossal-worker`, `colossal-gateway` and `colossal-door` also use `colossal-lock`,
+and `colossal-worker` also uses `colossal-loader`. `colossal-steps` uses `colossal-core`, `colossal-node`, `colossal-worker` and
 `colossal-gateway`. `agent` doesn't know that the log exists. If a change needs an arrow pointing up,
 discuss the design first.
 
@@ -129,10 +130,11 @@ We use:
 We avoid, until a real need shows up:
 
 - Traits with one implementation, builders for small structs, and generics "for flexibility".
-- Global state, `Arc<Mutex<_>>`, threads and async. There are two exceptions: a
+- Global state, `Arc<Mutex<_>>`, threads and async. There are three exceptions: a
   gateway process makes each call on a thread of its own, since `ureq` blocks and a call mostly
-  waits, and a node syncs its journal on a few writer threads and its checkpoints on another, so
-  that its loop and other commits go on meanwhile.
+  waits, a node syncs its journal on a few writer threads and its checkpoints on another, so
+  that its loop and other commits go on meanwhile, and a door serves everyone with async on one
+  thread, since thousands of people wait at once.
 - Macros where a function works.
 - `unsafe` in the host's crates, where it is forbidden. The one exception is `crates/loader`, with a call that
   maps compiled code and one that maps a program's memory. Guests use it only at the FFI boundary.
@@ -251,7 +253,8 @@ The [release workflow](.github/workflows/release.yml) runs it.
 ## Workflow
 
 Building needs the toolchain that `rust-toolchain.toml` pins, a C/C++ toolchain and `protoc`.
-The authentication tests use the `openssl` command to generate disposable certificates.
+The authentication tests use the `openssl` command to generate disposable certificates, and the tests of
+`crates/door` also use `curl` with HTTP/2.
 Run these checks before pushing.
 
 ```sh

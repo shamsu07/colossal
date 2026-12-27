@@ -531,6 +531,37 @@ so Linux should need less.
 cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
 ```
 
+## Cost of the door
+
+The new kernel's door (`crates/door`) in front of a node that answers at once, over plain HTTP on one machine, with
+a load average of 9 to 10. "Nothing" is a program that answers each request with fixed bytes, so it shows what the
+system and the client take. Each client sends its next small message once the last one is accepted. The ranges
+are three runs of 80,000 messages.
+
+| Clients | Nothing, p50 | A door, p50 | A door, p99 | Messages a second |
+|---:|---:|---:|---:|---:|
+| 1 | 11–12 µs | 28–29 µs | 73–87 µs | 26,700–33,400 |
+| 8 | 32–66 µs | 77–119 µs | 116–387 µs | 61,500–101,400 |
+| 64 | 448–501 µs | 592–715 µs | 1.1–1.3 ms | 85,600–102,300 |
+
+- **The door takes about 17 µs of a message** when it has nothing else to do. It would stop us at 300 µs.
+- With 64 clients the requests wait for each other, since a door has one thread.
+
+With 10,000 connections, each of which waits for a reply, the door needs for one of them:
+
+| | Memory | All 10,000 are open after |
+|---|---:|---:|
+| Plain | 39 KB | 0.3–0.5 s |
+| TLS 1.3 | 46 KB | 2.2–2.8 s |
+
+The system's own buffers for a connection aren't in it. All of this is from the Mac, and none of it from Linux yet.
+
+```sh
+cargo test --release -p colossal-door --test door cost_of_a_small_message -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_without_tls -- --ignored --nocapture
+cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
+```
+
 ## Faults and recovery
 
 | Check | How to run it |

@@ -75,7 +75,7 @@ fn head(rows: &dyn Rows, place: Place) -> io::Result<Head> {
 }
 
 /// What is directly around `place`, or None for the outermost boundary.
-pub(crate) fn around(rows: &dyn Rows, place: Place) -> io::Result<Option<Place>> {
+pub fn around(rows: &dyn Rows, place: Place) -> io::Result<Option<Place>> {
     head(rows, place)?.around(rows)
 }
 

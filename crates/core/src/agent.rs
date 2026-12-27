@@ -104,6 +104,7 @@ pub enum When {
 
 /// Why an agent takes no steps until someone resumes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Held {
     ByPerson,
     FailedTurns,
