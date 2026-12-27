@@ -14,6 +14,7 @@ mod calls;
 mod faults;
 #[path = "../../src/server/testing.rs"]
 mod keys;
+mod load;
 mod machine;
 mod machines;
 mod people;
@@ -29,6 +30,8 @@ enum Needs {
     /// The engine in `engine/target`, which takes more tools to build. Such a test runs only if it
     /// is asked for by name.
     Engine,
+    /// A computer that does nothing else, since it measures. It runs only by name too.
+    Quiet,
 }
 
 fn main() -> ExitCode {
@@ -53,12 +56,12 @@ fn main() -> ExitCode {
 /// Runs tests beside each other, since they wait most of the time.
 fn run(name: Option<&str>) -> ExitCode {
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
-    let tests = tests.chain(calls::TESTS);
+    let tests = tests.chain(calls::TESTS).chain(load::TESTS);
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
     let (now, later): (Vec<&Test>, Vec<_>) =
         tests.partition(|(_, needs, _)| *needs == Needs::Nothing || name.is_some());
     for (test, ..) in &later {
-        println!("test {test} ... ignored, needs the engine to be built");
+        println!("test {test} ... ignored, runs only by name");
     }
     let running = now.iter().map(|(test, _, run)| (test, thread::spawn(run)));
     let running: Vec<_> = running.collect();

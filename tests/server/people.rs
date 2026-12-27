@@ -122,6 +122,17 @@ impl People {
                 break;
             }
         }
+        self.ask_again(machines);
+    }
+
+    /// Hears what one machine says next. Returns the number of a request that was accepted.
+    pub(crate) fn hear_next(&mut self, machines: &mut Machines) -> Option<u64> {
+        let next = machines.hear(AGAIN);
+        self.ask_again(machines);
+        self.hear(next?.1)
+    }
+
+    fn ask_again(&mut self, machines: &mut Machines) {
         let now = Instant::now();
         let late: Vec<_> = self
             .open
@@ -137,7 +148,8 @@ impl People {
         }
     }
 
-    fn hear(&mut self, Report { number, outcome }: Report) {
+    /// Returns the number of a request that was accepted.
+    fn hear(&mut self, Report { number, outcome }: Report) -> Option<u64> {
         match outcome {
             Outcome::Accepted(record) => {
                 let now = Instant::now();
@@ -150,12 +162,14 @@ impl People {
                     earlier.is_none_or(|earlier| earlier == record),
                     "request {number} was accepted in {earlier:?} and {record}"
                 );
+                Some(number)
             }
             Outcome::AskAgain => {
                 // Not at once, or they would do nothing else until there is a leader.
                 if let Some(open) = self.open.get_mut(&number) {
                     open.again = Instant::now() + Duration::from_millis(100);
                 }
+                None
             }
             Outcome::Refused(why) => panic!("request {number} was refused: {why}"),
             Outcome::Boundaries(_)

@@ -43,19 +43,20 @@ pub(crate) const TESTS: &[Test] = &[
 ];
 
 /// Writes down that it heard something. The engine that is made up can't say what.
-const COUNTS: &str = r#"{"status":"done","effects":[{"append":{"name":"heard","items":[0]}}]}"#;
+pub(crate) const COUNTS: &str =
+    r#"{"status":"done","effects":[{"append":{"name":"heard","items":[0]}}]}"#;
 /// Writes down what it heard, once it has waited in the middle of its turn.
-const WRITES: &str = r#"
+pub(crate) const WRITES: &str = r#"
 process.getBuiltinModule("colossal").agent(async (message, { state }) => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   state.list("heard").append(message);
 });
 "#;
 /// The name of the program that the agents here run.
-const PROGRAM: &str = "program";
+pub(crate) const PROGRAM: &str = "program";
 
 /// How many messages the agents were sent, by their number.
-type Told = BTreeMap<u64, usize>;
+pub(crate) type Told = BTreeMap<u64, usize>;
 
 pub(crate) fn name(agent: u64) -> Name {
     Name(format!("agent {agent}"))
@@ -76,13 +77,14 @@ pub(crate) fn put_program(machines: &mut Machines, people: &mut People, name: &s
     people.wait(machines);
 }
 
-/// Sends a message to an agent, which is made with this program if it isn't there.
+/// Sends a message to an agent, which is made with this program if it isn't there. Returns the number
+/// of the request.
 pub(crate) fn send(
     machines: &mut Machines,
     people: &mut People,
     (agent, program): (u64, &str),
     text: &str,
-) {
+) -> u64 {
     let command = Command::Message {
         boundary: BoundaryId::OUTERMOST,
         name: name(agent),
@@ -92,14 +94,21 @@ pub(crate) fn send(
             limits: Limits::NONE,
         }),
     };
-    people.ask(machines, command);
+    people.ask(machines, command)
 }
 
-/// Sends the agent its next message, which is the count of those before it.
-fn tell(machines: &mut Machines, people: &mut People, told: &mut Told, agent: u64) {
+/// Sends the agent its next message, which is the count of those before it. Returns the number of the
+/// request.
+pub(crate) fn tell(
+    machines: &mut Machines,
+    people: &mut People,
+    told: &mut Told,
+    agent: u64,
+) -> u64 {
     let told = told.entry(agent).or_default();
-    send(machines, people, (agent, PROGRAM), &told.to_string());
+    let request = send(machines, people, (agent, PROGRAM), &told.to_string());
     *told += 1;
+    request
 }
 
 /// Sends messages while machines and workers die. Returns what the agents were told.
