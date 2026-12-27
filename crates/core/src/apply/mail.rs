@@ -149,13 +149,17 @@ impl Changes<'_> {
             let Some((number, mail)) = self.outgoing(from, to, 1)?.pop() else {
                 return Ok(());
             };
-            if self.effort >= limits::BYTES_AT_ONCE || !self.hand_over(from, to, mail)? {
+            if self.effort >= limits::BYTES_AT_ONCE {
                 break;
+            }
+            let sent = mail.sent;
+            if !self.hand_over(from, to, mail)? {
+                return self.deliver_later(from, to, sent);
             }
             self.delete(&Key::Agent(from, Part::Outgoing(to, number)))?;
         }
-        if let Some((_, mail)) = self.outgoing(from, to, 1)?.pop() {
-            self.deliver_later(from, to, mail.sent)?;
+        if !self.outgoing(from, to, 1)?.is_empty() {
+            self.deliver_later(from, to, self.now)?;
         }
         Ok(())
     }

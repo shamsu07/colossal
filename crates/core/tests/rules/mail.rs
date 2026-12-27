@@ -170,6 +170,34 @@ fn a_message_that_waits_for_long_is_tried_once_a_minute() {
     assert_eq!(world.input(2).events.len(), 2);
 }
 
+/// A go ends after so many messages for the sake of the others, and not since there is no room.
+#[test]
+fn messages_that_waited_for_long_all_arrive_once_there_is_room() {
+    let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
+    let second = world.agent(2);
+    let full = Limits {
+        bytes: world.by_id(2).budget.bytes,
+        ..Limits::NONE
+    };
+    world.change(second, AgentChange::Limit(full)).unwrap();
+    let send = |number: u32| Effect::Send {
+        to: Recipient::Agent(second.id),
+        text: number.to_string().into_bytes(),
+    };
+    world.finishes(1, (0..1_000).map(send).collect());
+    for _ in 0..10 {
+        world.passes(limits::NO_ROOM_LONG);
+    }
+    let lift = AgentChange::Limit(Limits::NONE);
+    world.change(second, lift).unwrap();
+    world.passes(limits::NO_ROOM_LONG);
+    for _ in 0..10 {
+        world.passes(limits::NO_ROOM);
+    }
+    let waiting = world.count(|part| matches!(part, Part::Outgoing(..)));
+    assert_eq!(waiting, 0);
+}
+
 #[test]
 fn a_message_that_waits_for_an_agent_that_ends_comes_back() {
     let mut world = one_agent(Limits::NONE).with_agent(2, "hello");
