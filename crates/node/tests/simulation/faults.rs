@@ -47,7 +47,8 @@ impl Cluster {
             7 => self.machines[machine].kill_any_gateway(dice),
             8 => self.machines[machine].freeze_gateways(until, dice),
             9 => {
-                let fitness = dice.pick(&[Fitness::Fit, Fitness::Sick, Fitness::Full]);
+                let fitness =
+                    dice.pick(&[Fitness::Fit, Fitness::Sick, Fitness::Full, Fitness::Leaving]);
                 if fitness != Fitness::Fit && self.leader() == Some(self.machines[machine].id) {
                     self.shared.note("unfit leaders");
                 }

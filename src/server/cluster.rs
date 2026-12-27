@@ -42,5 +42,6 @@ fn health(fitness: Fitness) -> Health {
         Fitness::Fit => Health::Well,
         Fitness::Sick => Health::WorkersFail,
         Fitness::Full => Health::DiskFull,
+        Fitness::Leaving => Health::Leaving,
     }
 }

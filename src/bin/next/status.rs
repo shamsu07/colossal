@@ -37,6 +37,7 @@ fn row(machine: &Machine) -> [Cell; 4] {
         Some(Health::Well) => Cell::new("well", Colour::Green),
         Some(Health::WorkersFail) => Cell::new("workers fail", Colour::Red),
         Some(Health::DiskFull) => Cell::new("disk nearly full", Colour::Yellow),
+        Some(Health::Leaving) => Cell::new("about to end", Colour::Yellow),
     };
     let address = machine.address.as_deref().unwrap_or("alone");
     [
