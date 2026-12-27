@@ -173,12 +173,14 @@ impl Cluster {
         self.compare();
         self.shared.truth.check_end();
         for machine in &self.machines {
-            self.check_history(machine);
+            let packed = self.check_history(machine);
+            *self.shared.seen.entry("packed").or_default() += packed;
         }
     }
 
-    /// What a machine has on disk of the log is what was applied.
-    fn check_history(&self, machine: &Machine) {
+    /// What a machine has on disk of the log is what was applied. Returns how many of the records
+    /// can't be read without the rows.
+    fn check_history(&self, machine: &Machine) -> u64 {
         let mut found = BTreeMap::new();
         let path = machine.directory().join("journal");
         let history = colossal_log::history(&path, 0, 0, |entry| {
@@ -192,11 +194,14 @@ impl Cluster {
         found.retain(|number, _| number.0 <= history.committed);
         let truth = &self.shared.truth;
         let mut state = State::new();
+        let mut packed = 0;
         for number in truth.numbers().filter(|it| it.0 <= history.committed) {
             let (entry, _) = truth.entry(number);
             if let Some(bytes) = found.remove(&number) {
                 let (stamp, record) = decode_record(&state, &mut &*bytes).unwrap();
                 assert_eq!((entry.time, &entry.record), (stamp.time, &record));
+                let (_, alone) = decode_record(&State::new(), &mut &*bytes).unwrap();
+                packed += u64::from(alone != record);
             } else {
                 assert!(history.gap.is_some(), "a machine's history has holes");
             }
@@ -207,5 +212,6 @@ impl Cluster {
             found.is_empty(),
             "a machine has records that nobody applied"
         );
+        packed
     }
 }
