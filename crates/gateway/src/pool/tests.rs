@@ -1,5 +1,6 @@
 use std::fs::{self, Permissions};
 use std::io::{ErrorKind, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::thread;
@@ -246,7 +247,7 @@ fn a_gateway_ends_if_it_is_never_ready_or_has_nothing_to_do() {
     gateway.pump(now + START / 2, idle, &mut news);
     assert!(matches!(gateway.stage, Stage::Starting { .. }));
     gateway.pump(now + START, idle, &mut news);
-    assert_eq!(gateway.stage, Stage::Ending);
+    assert!(gateway.is_ending());
 
     let mut played = Played::ready();
     let attempt = played.send(1);
@@ -259,7 +260,24 @@ fn a_gateway_ends_if_it_is_never_ready_or_has_nothing_to_do() {
     gateway.pump(done, idle, &mut news);
     assert_eq!(gateway.stage, Stage::Ready);
     gateway.pump(done + idle, idle, &mut news);
-    assert_eq!(gateway.stage, Stage::Ending);
+    assert!(gateway.is_ending());
+}
+
+#[test]
+fn whoever_comes_only_when_the_pool_says_hears_of_the_end() {
+    let mut played = Played::ready();
+    let attempt = played.send(1);
+    played.gateway.shutdown(Shutdown::Both).unwrap();
+    let start = Instant::now();
+    let mut news = played.pool.pump();
+    while !news.contains(&News::Ended(NAME)) {
+        assert!(start.elapsed() < LONG);
+        if played.pool.due().is_some_and(|due| due <= Instant::now()) {
+            news.extend(played.pool.pump());
+        }
+    }
+    let lost = News::Settled(attempt, Evidence::Lost);
+    assert_eq!(news, [lost, News::Ended(NAME)]);
 }
 
 #[test]

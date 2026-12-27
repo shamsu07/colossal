@@ -88,8 +88,10 @@ enum Stage {
         since: Instant,
     },
     Ready,
-    /// Killed, or ended by itself. The system hasn't cleaned it up yet.
-    Ending,
+    /// Killed, or ended by itself. The system hasn't cleaned it up yet, and may have by then.
+    Ending {
+        look: Instant,
+    },
 }
 
 /// What to hold a gateway to for a call that it makes.
@@ -122,7 +124,7 @@ impl Pool {
         let now = Instant::now();
         let mut gateways = self.gateways.iter_mut();
         if let Some(gateway) =
-            gateways.find(|gateway| gateway.owner == owner && gateway.stage != Stage::Ending)
+            gateways.find(|gateway| gateway.owner == owner && !gateway.is_ending())
         {
             gateway.used = now;
             return Ok(gateway.id);
@@ -138,7 +140,7 @@ impl Pool {
     pub fn has_room(&self, owner: BoundaryId) -> bool {
         let mut gateways = self.gateways.iter();
         gateways
-            .find(|gateway| gateway.owner == owner && gateway.stage != Stage::Ending)
+            .find(|gateway| gateway.owner == owner && !gateway.is_ending())
             .is_none_or(Gateway::has_room)
     }
 
@@ -169,22 +171,21 @@ impl Pool {
 
     pub fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
         let gateways = self.gateways.iter();
-        let living = gateways.filter(|gateway| gateway.stage != Stage::Ending);
+        let living = gateways.filter(|gateway| !gateway.is_ending());
         living.map(|gateway| gateway.process.poll_fd())
     }
 
     /// When to call [`Self::pump`] even if no gateway has said anything. None if there is no need.
     pub fn due(&self) -> Option<Instant> {
-        let now = Instant::now();
         if !self.news.is_empty() {
-            return Some(now);
+            return Some(Instant::now());
         }
         let gateways = self.gateways.iter();
         let dues = gateways.filter_map(|gateway| match gateway.stage {
             Stage::Starting { since } => Some(since + START),
             Stage::Ready if gateway.is_idle() => Some(gateway.used + self.setup.idle),
             Stage::Ready => None,
-            Stage::Ending => Some(now + LOOK),
+            Stage::Ending { look } => Some(look),
         });
         dues.min()
     }
@@ -197,9 +198,14 @@ impl Pool {
         }
         let news = &mut self.news;
         self.gateways.retain_mut(|gateway| {
-            let is_gone = gateway.stage == Stage::Ending && gateway.process.has_ended();
+            if !gateway.is_ending() {
+                return true;
+            }
+            let is_gone = gateway.process.has_ended();
             if is_gone {
                 gateway.settle_all(news);
+            } else {
+                gateway.stage = Stage::Ending { look: now + LOOK };
             }
             !is_gone
         });
@@ -220,12 +226,16 @@ impl Gateway {
         }
     }
 
+    fn is_ending(&self) -> bool {
+        matches!(self.stage, Stage::Ending { .. })
+    }
+
     fn is_idle(&self) -> bool {
         self.out.is_empty() && self.waiting.is_empty()
     }
 
     fn pump(&mut self, now: Instant, idle: Duration, news: &mut Vec<News>) {
-        if self.stage == Stage::Ending {
+        if self.is_ending() {
             return;
         }
         let connection = self.process.exchange();
@@ -233,11 +243,11 @@ impl Gateway {
         let is_late = match self.stage {
             Stage::Starting { since } => now >= since + START,
             Stage::Ready => self.is_idle() && now >= self.used + idle,
-            Stage::Ending => false,
+            Stage::Ending { .. } => false,
         };
         if connection == Connection::Closed || heard.is_err() || is_late {
             self.process.kill();
-            self.stage = Stage::Ending;
+            self.stage = Stage::Ending { look: now };
         }
         self.dispatch();
     }
