@@ -74,7 +74,7 @@ fn a_request_goes_only_to_a_server_that_proves_its_name() {
     let trust = TlsConfig::builder().root_certs(trust).build();
     let make = |trust: &TlsConfig, name: &str| {
         let names = names(&[&["127.0.0.1"], &["127.0.0.1"]]);
-        let caller = Caller::new(names, trust.clone());
+        let caller = Caller::new(names, trust.clone(), ANSWERS);
         let call = call_to(&format!("https://{name}:{}", address.port()), 3);
         [1, 2].map(|_| caller.make(&call, &Stop::default(), |_| ()).0)
     };

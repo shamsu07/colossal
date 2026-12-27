@@ -23,6 +23,8 @@ const NAME: GatewayId = GatewayId(9);
 fn pool(idle: Duration) -> Pool {
     let mut pool = Pool::new(Setup {
         program: env!("CARGO_BIN_EXE_gateway").into(),
+        answers: 64 << 20,
+        lock: tempfile::tempfile().unwrap(),
         idle,
     });
     assert_eq!(pool.gateway(OWNER, || NAME).unwrap(), NAME);

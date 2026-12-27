@@ -122,6 +122,17 @@ impl People {
                 break;
             }
         }
+        self.ask_again(machines);
+    }
+
+    /// Hears what one machine says next. Returns the number of a request that was accepted.
+    pub(crate) fn hear_next(&mut self, machines: &mut Machines) -> Option<u64> {
+        let next = machines.hear(AGAIN);
+        self.ask_again(machines);
+        self.hear(next?.1)
+    }
+
+    fn ask_again(&mut self, machines: &mut Machines) {
         let now = Instant::now();
         let late: Vec<_> = self
             .open
@@ -137,7 +148,8 @@ impl People {
         }
     }
 
-    fn hear(&mut self, Report { number, outcome }: Report) {
+    /// Returns the number of a request that was accepted.
+    fn hear(&mut self, Report { number, outcome }: Report) -> Option<u64> {
         match outcome {
             Outcome::Accepted(record) => {
                 let now = Instant::now();
@@ -150,15 +162,22 @@ impl People {
                     earlier.is_none_or(|earlier| earlier == record),
                     "request {number} was accepted in {earlier:?} and {record}"
                 );
+                Some(number)
             }
             Outcome::AskAgain => {
                 // Not at once, or they would do nothing else until there is a leader.
                 if let Some(open) = self.open.get_mut(&number) {
                     open.again = Instant::now() + Duration::from_millis(100);
                 }
+                None
             }
             Outcome::Refused(why) => panic!("request {number} was refused: {why}"),
-            Outcome::Boundaries(_) | Outcome::Hash(_) | Outcome::Start(_) | Outcome::Lists(_) => {
+            Outcome::Boundaries(_)
+            | Outcome::Hash(_)
+            | Outcome::Start(_)
+            | Outcome::Lists(_)
+            | Outcome::Money(_)
+            | Outcome::Description(_) => {
                 panic!("nobody asked for {outcome:?}")
             }
         }
@@ -183,12 +202,22 @@ impl People {
         self.accepted[&request]
     }
 
+    /// How long a machine may take to know everything. One that was away may need a copy of the state
+    /// first, which takes a debug build a tenth of a millisecond for each request.
+    pub(crate) fn patience(&self) -> Duration {
+        PATIENCE + Duration::from_millis(self.last)
+    }
+
     /// Checks that each machine has every boundary, made by the record that they were told.
     pub(crate) fn check_boundaries(&mut self, machines: &mut Machines) {
         let made: Vec<_> = self.accepted.iter().skip(1).collect();
         let made: Vec<_> = made.into_iter().map(|(name, it)| (*name, *it)).collect();
         assert_eq!(u64::try_from(made.len()).unwrap(), self.boundaries);
+        let patience = self.patience();
         for id in machines.all() {
+            let start = Instant::now();
+            ask_within(machines, id, patience, || Wish::FindBoundaries(Vec::new()));
+            println!("machine {id} is there after {:?}", start.elapsed());
             for made in made.chunks(1_000) {
                 let names = made.iter().map(|(name, _)| Name(name.to_string()));
                 let wish = || Wish::FindBoundaries(names.clone().collect());
@@ -202,23 +231,38 @@ impl People {
 
 /// Asks this machine until it knows.
 pub(crate) fn ask_one(machines: &mut Machines, id: u16, wish: impl Fn() -> Wish) -> Outcome {
+    ask_within(machines, id, PATIENCE, wish)
+}
+
+pub(crate) fn ask_within(
+    machines: &mut Machines,
+    id: u16,
+    patience: Duration,
+    wish: impl Fn() -> Wish,
+) -> Outcome {
     let start = Instant::now();
-    while start.elapsed() < PATIENCE {
+    let (mut refusals, mut silences) = (0, 0);
+    while start.elapsed() < patience {
         let number = machines.next_question();
         let order = Order {
             number,
             wish: wish(),
         };
         machines.tell(id, &order);
-        while let Some((_, report)) = machines.hear(AGAIN) {
+        loop {
+            let Some((_, report)) = machines.hear(AGAIN) else {
+                silences += 1;
+                break;
+            };
             // The others are to questions that were asked again before the answer came.
             if report.number == number {
                 if report.outcome != Outcome::AskAgain {
                     return report.outcome;
                 }
+                refusals += 1;
                 break;
             }
         }
     }
-    panic!("machine {id} doesn't answer {:?}", wish());
+    panic!("machine {id} said to ask again {refusals} times and nothing {silences} times");
 }

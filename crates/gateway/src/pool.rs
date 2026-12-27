@@ -8,13 +8,15 @@
 //!   [`Pool::pump`].
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use std::{fmt, io, mem};
 
-use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId, Millis, Money};
+use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId, Money};
 use rustix::event::PollFd;
 
+use crate::answer::LONGEST_PAUSE;
 use crate::call::{Call, Piece, never_left};
 use crate::wire::{Order, Report};
 
@@ -32,16 +34,20 @@ const MOST_BYTES: usize = 64 << 20;
 const START: Duration = Duration::from_secs(10);
 /// How soon to look again whether the system has cleaned up a process.
 const LOOK: Duration = Duration::from_millis(5);
-/// No provider may ask to be left alone for longer.
-const LONGEST_PAUSE: Millis = Millis(3_600_000);
 /// What a gateway says instead of an answer that is too long takes no more.
 const WORD: u64 = 16;
 
 /// What a pool works with.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Setup {
     /// The `gateway` program.
     pub program: PathBuf,
+    /// What the calls of one gateway may hold together of answers that are longer than 256 KiB, in
+    /// bytes. When that is used up, calls wait for each other.
+    pub answers: u64,
+    /// Every gateway has this file open until the system has cleaned it up. So whoever gets a lock on
+    /// it that the node had knows that all of them are gone.
+    pub lock: File,
     /// A gateway without calls ends after this.
     pub idle: Duration,
 }
@@ -82,8 +88,10 @@ enum Stage {
         since: Instant,
     },
     Ready,
-    /// Killed, or ended by itself. The system hasn't cleaned it up yet.
-    Ending,
+    /// Killed, or ended by itself. The system hasn't cleaned it up yet, and may have by then.
+    Ending {
+        look: Instant,
+    },
 }
 
 /// What to hold a gateway to for a call that it makes.
@@ -116,15 +124,24 @@ impl Pool {
         let now = Instant::now();
         let mut gateways = self.gateways.iter_mut();
         if let Some(gateway) =
-            gateways.find(|gateway| gateway.owner == owner && gateway.stage != Stage::Ending)
+            gateways.find(|gateway| gateway.owner == owner && !gateway.is_ending())
         {
             gateway.used = now;
             return Ok(gateway.id);
         }
-        let process = Process::start(&self.setup.program)?;
+        let process = Process::start(&self.setup)?;
         let id = name();
         self.gateways.push(Gateway::new(id, owner, process, now));
         Ok(id)
+    }
+
+    /// Whether this owner's gateway would begin another call at once. What is sent all the same is
+    /// kept here, with its request, so better keep it where that is.
+    pub fn has_room(&self, owner: BoundaryId) -> bool {
+        let mut gateways = self.gateways.iter();
+        gateways
+            .find(|gateway| gateway.owner == owner && !gateway.is_ending())
+            .is_none_or(Gateway::has_room)
     }
 
     /// Has the call made by this gateway and no other. If it is gone, the call surely never leaves.
@@ -154,22 +171,21 @@ impl Pool {
 
     pub fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
         let gateways = self.gateways.iter();
-        let living = gateways.filter(|gateway| gateway.stage != Stage::Ending);
+        let living = gateways.filter(|gateway| !gateway.is_ending());
         living.map(|gateway| gateway.process.poll_fd())
     }
 
     /// When to call [`Self::pump`] even if no gateway has said anything. None if there is no need.
     pub fn due(&self) -> Option<Instant> {
-        let now = Instant::now();
         if !self.news.is_empty() {
-            return Some(now);
+            return Some(Instant::now());
         }
         let gateways = self.gateways.iter();
         let dues = gateways.filter_map(|gateway| match gateway.stage {
             Stage::Starting { since } => Some(since + START),
             Stage::Ready if gateway.is_idle() => Some(gateway.used + self.setup.idle),
             Stage::Ready => None,
-            Stage::Ending => Some(now + LOOK),
+            Stage::Ending { look } => Some(look),
         });
         dues.min()
     }
@@ -182,9 +198,14 @@ impl Pool {
         }
         let news = &mut self.news;
         self.gateways.retain_mut(|gateway| {
-            let is_gone = gateway.stage == Stage::Ending && gateway.process.has_ended();
+            if !gateway.is_ending() {
+                return true;
+            }
+            let is_gone = gateway.process.has_ended();
             if is_gone {
                 gateway.settle_all(news);
+            } else {
+                gateway.stage = Stage::Ending { look: now + LOOK };
             }
             !is_gone
         });
@@ -205,12 +226,16 @@ impl Gateway {
         }
     }
 
+    fn is_ending(&self) -> bool {
+        matches!(self.stage, Stage::Ending { .. })
+    }
+
     fn is_idle(&self) -> bool {
         self.out.is_empty() && self.waiting.is_empty()
     }
 
     fn pump(&mut self, now: Instant, idle: Duration, news: &mut Vec<News>) {
-        if self.stage == Stage::Ending {
+        if self.is_ending() {
             return;
         }
         let connection = self.process.exchange();
@@ -218,11 +243,11 @@ impl Gateway {
         let is_late = match self.stage {
             Stage::Starting { since } => now >= since + START,
             Stage::Ready => self.is_idle() && now >= self.used + idle,
-            Stage::Ending => false,
+            Stage::Ending { .. } => false,
         };
         if connection == Connection::Closed || heard.is_err() || is_late {
             self.process.kill();
-            self.stage = Stage::Ending;
+            self.stage = Stage::Ending { look: now };
         }
         self.dispatch();
     }
@@ -278,6 +303,12 @@ impl Gateway {
     fn has_place(&self, bytes: usize) -> bool {
         let held = self.out.values().map(|out| out.bytes).sum::<usize>();
         self.out.is_empty() || self.out.len() < MOST_OUT && held + bytes <= MOST_BYTES
+    }
+
+    fn has_room(&self) -> bool {
+        let waiting = self.waiting.iter().map(|call| call.request.len());
+        let held = self.out.values().map(|out| out.bytes).chain(waiting);
+        self.out.len() + self.waiting.len() < MOST_OUT && held.sum::<usize>() < MOST_BYTES
     }
 
     /// Nobody knows how far the calls came that it was given. The others never left.

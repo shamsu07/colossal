@@ -1,9 +1,9 @@
-//! What goes wrong with machines and their workers, at random.
+//! What goes wrong with machines, their workers and their gateways, at random.
 
 use std::time::{Duration, Instant};
 use std::{env, fmt};
 
-use super::machines::Machines;
+use super::machines::{Child, Machines};
 use super::people::People;
 
 /// A variable for a run that is longer or other than usual.
@@ -18,16 +18,20 @@ pub(crate) struct Faults {
     repairs: [Option<Instant>; 3],
     machines: u64,
     workers: u64,
+    gateways: u64,
 }
 
 impl fmt::Display for Faults {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
-            machines, workers, ..
+            machines,
+            workers,
+            gateways,
+            ..
         } = self;
         write!(
             formatter,
-            "{machines} faults of machines, {workers} workers killed"
+            "{machines} faults of machines, {workers} workers and {gateways} gateways killed"
         )
     }
 }
@@ -42,6 +46,7 @@ impl Faults {
             repairs: [None; 3],
             machines: 0,
             workers: 0,
+            gateways: 0,
         }
     }
 
@@ -65,9 +70,14 @@ impl Faults {
     fn harm(&mut self, machines: &mut Machines, people: &mut People, now: Instant) {
         // At most one worker at a time, since a step that loses two is taken for the culprit.
         if let Some(id) = people.choose(&machines.awake())
-            && machines.kill_worker(id)
+            && machines.kill_child(id, Child::Worker)
         {
             self.workers += 1;
+        }
+        if let Some(id) = people.choose(&machines.awake())
+            && machines.kill_child(id, Child::Gateway)
+        {
+            self.gateways += 1;
         }
         let Some(id) = people.choose(&machines.awake()) else {
             return;

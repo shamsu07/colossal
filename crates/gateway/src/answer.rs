@@ -1,8 +1,18 @@
 //! What came back, and the bytes that the core keeps of it.
 
+use colossal_core::Millis;
 use serde::{Deserialize, Serialize};
 
 use crate::bytes::{Unreadable, decode, encode};
+
+/// These ask to try again later: too many requests, no service, overloaded.
+///
+/// To a `once` call they are answers like any other. They don't prove that nothing was done: Envoy
+/// and Heroku's router, among others, say 503 also when the server behind them broke off or took
+/// too long. And as nobody tries such a call again, its code needs to know what the provider said.
+pub(crate) const TURNED_AWAY: [u16; 3] = [429, 503, 529];
+/// No provider may ask to be left alone for longer.
+pub(crate) const LONGEST_PAUSE: Millis = Millis(3_600_000);
 
 /// What the code that made a call is told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +45,8 @@ pub enum Refusal {
     Body,
     #[error("the address belongs to a network that the tool may not reach")]
     Network,
+    #[error("the tool goes with a key, and its owner hasn't put it there")]
+    NoKey,
 }
 
 impl Answer {
@@ -45,6 +57,22 @@ impl Answer {
     pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
         decode(bytes)
     }
+
+    /// How long the provider wants no more calls, if it turned this one away.
+    pub fn pause(&self) -> Millis {
+        match self {
+            Self::Response(response) if TURNED_AWAY.contains(&response.status) => {
+                retry_after(response.header("retry-after")).min(LONGEST_PAUSE)
+            }
+            Self::Response(_) | Self::TooLong | Self::Refused(_) => Millis(0),
+        }
+    }
+}
+
+/// What this header says. It may name a day as well, which nobody does who means a pause.
+pub(crate) fn retry_after(value: Option<&str>) -> Millis {
+    let seconds = value.and_then(|value| value.parse::<u64>().ok());
+    Millis(seconds.unwrap_or(0).saturating_mul(1_000))
 }
 
 impl Response {
@@ -76,5 +104,26 @@ mod tests {
             assert_eq!(Answer::decode(&answer.encode()), Ok(answer));
         }
         assert_eq!(Answer::decode(&[]), Err(Unreadable));
+    }
+
+    #[test]
+    fn only_a_provider_that_turns_a_call_away_wants_a_pause() {
+        let pause = |status, after: &str| {
+            let headers = vec![("retry-after".to_owned(), after.to_owned())];
+            let body = Vec::new();
+            let response = Response {
+                status,
+                headers,
+                body,
+            };
+            Answer::Response(response).pause()
+        };
+        for status in TURNED_AWAY {
+            assert_eq!(pause(status, "7"), Millis(7_000));
+            assert_eq!(pause(status, "Sat, 26 Dec 2026 07:28:00 GMT"), Millis(0));
+            assert_eq!(pause(status, "99999999999999999"), LONGEST_PAUSE);
+        }
+        assert_eq!(pause(200, "7"), Millis(0));
+        assert_eq!(Answer::TooLong.pause(), Millis(0));
     }
 }
