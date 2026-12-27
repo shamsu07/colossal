@@ -163,8 +163,9 @@ impl Askers {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
-    use std::thread;
+    use std::{fs, thread};
 
+    use super::super::inbox::Inbox;
     use super::*;
 
     #[test]
@@ -186,5 +187,20 @@ mod tests {
             askers.read(&rows);
         }
         assert_eq!(read.try_iter().last(), Some(9));
+    }
+
+    #[test]
+    fn a_digest_can_be_made_only_with_the_key_of_the_cluster() {
+        let digest = |key: [u8; 32]| {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(file.path(), key).unwrap();
+            let handle = Handle {
+                post: Inbox::new().unwrap().1,
+                seal: Arc::new(Seal::read(file.path()).unwrap()),
+            };
+            handle.digest(b"a request")
+        };
+        assert_eq!(digest([1; 32]), digest([1; 32]));
+        assert_ne!(digest([1; 32]), digest([2; 32]));
     }
 }
