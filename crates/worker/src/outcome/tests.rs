@@ -11,7 +11,7 @@ fn an_outcome_says_how_the_turn_stands() {
     assert_eq!(status(r#"{"status":"open","effects":[]}"#), Status::Open);
     assert_eq!(
         status(r#"{"status":"done","result":{"a": 1},"effects":[],"shown":{"left":{}}}"#),
-        Status::Done(Some(r#"{"a": 1}"#.to_owned()))
+        Status::Done(r#"{"a": 1}"#.to_owned())
     );
     assert_eq!(
         status(r#"{"status":"failed","reason":"no","effects":[]}"#),
@@ -153,7 +153,7 @@ fn events_behind_the_end_of_a_turn_are_not_part_of_the_step() {
     let ran = Ran::parse(&[open.clone(), done.clone(), done.clone()]).unwrap();
     assert_eq!(ran.events, 2);
     assert_eq!(ran.digest, digest(&[open, done]));
-    assert_eq!(ran.outcome.status, Status::Done(None));
+    assert_eq!(ran.outcome.status, Status::Done("null".to_owned()));
     assert_eq!(ran.outcome.asked.len(), 2);
 }
 

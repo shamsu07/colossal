@@ -4,16 +4,16 @@
 //! where the next one goes on, and may be empty.
 
 use colossal_core::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, CallState, EffectId, Key, Part, Place, Right, Row,
-    Rows, Section, ToolRequest, Wait, WaitOn, may,
+    Agent, AgentRef, Boundary, BoundaryId, Call, CallName, CallState, EffectId, Key, Part, Place,
+    Right, Row, Rows, Section, ToolRequest, Wait, WaitOn, may,
 };
-use colossal_door::Hash;
-use colossal_door::view::{self, Needs, Stuck};
+use colossal_door::view::{self, Needs, Said, Stuck};
+use colossal_door::{Code, Hash, Problem};
 
 use colossal_gateway::{Method, Request};
 
 use super::agents::{
-    FIRST_EFFECT, bad_cursor, is_held, name_of, place_of, question, read_member, write_member,
+    FIRST_EFFECT, bad_cursor, is_held, name_of, place_of, read_member, write_member,
 };
 use super::pages::{BYTES, Budget};
 use super::visitor::{Result, Visitor, read};
@@ -250,22 +250,55 @@ fn questions(rows: &dyn Rows, agent: AgentRef, needs: &mut Vec<Needs>) -> Result
             && wait.on == WaitOn::Person
             && bytes <= BYTES
         {
-            let text = question(rows, agent, effect)?;
-            bytes += text.len() as u64;
-            needs.push(Needs::Answer {
-                question: name_of(agent, effect, 0),
-                text,
-                until: wait.deadline.0,
-            });
+            let asked = question(rows, (agent, effect), &wait)?;
+            bytes += size(&asked);
+            needs.push(asked);
         }
     }
     Ok(())
 }
 
+fn question(rows: &dyn Rows, (agent, effect): (AgentRef, EffectId), wait: &Wait) -> Result<Needs> {
+    let text: Vec<u8> = read(rows, &Key::Agent(agent, Part::Question(effect)))?;
+    Ok(Needs::Answer {
+        question: name_of(agent, effect, 0),
+        text: Said::of(&text),
+        until: wait.deadline.0,
+    })
+}
+
+/// One question by its name. Whoever may not see the agent hears that there is none.
+pub(crate) fn asked(rows: &dyn Rows, visitor: &Visitor, call: CallName) -> Result<Stuck> {
+    visitor.check(Right::Read)?;
+    let missing = || Problem::new(Code::NoCall, "there is no such question, or it is answered");
+    let CallName { agent, effect } = call;
+    let Some(Row::Agent(head)) = rows.get(&Key::Agent(agent, Part::Head))? else {
+        return Err(missing().into());
+    };
+    let may = may(
+        rows,
+        visitor.caller,
+        Right::Read,
+        head.boundary,
+        visitor.now,
+    )?;
+    if may.is_err() {
+        return Err(missing().into());
+    }
+    match rows.get(&Key::Agent(agent, Part::Wait(effect)))? {
+        Some(Row::Wait(wait)) if wait.on == WaitOn::Person => Ok(Stuck {
+            place: place_of(rows, visitor.caller.home, agent)?.to_string(),
+            agent: head.name.0.clone(),
+            needs: question(rows, (agent, effect), &wait)?,
+        }),
+        Some(_) | None => Err(missing().into()),
+    }
+}
+
 fn size(needs: &Needs) -> u64 {
     match needs {
         Needs::Resume { .. } => 0,
-        Needs::Answer { text, .. } => text.len() as u64,
+        Needs::Answer { text, .. } => text.as_json().len() as u64,
         Needs::Decide {
             address,
             headers,

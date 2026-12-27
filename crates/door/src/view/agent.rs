@@ -3,7 +3,7 @@
 use colossal_core::Held;
 use serde::{Deserialize, Serialize};
 
-use super::{Failed, Spent};
+use super::{Failed, Said, Spent};
 use crate::units::Limits;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +77,11 @@ pub enum On {
     /// A person's answer.
     Answer {
         question: String,
-        text: String,
+        #[serde(deserialize_with = "Said::from_parts")]
+        text: Said,
+        /// Whether `text` is only the start of a long one, as a string.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
     },
     /// The agent's next message.
     Message,
@@ -138,7 +142,8 @@ pub enum TurnState {
     },
     Failed(Failed),
     Done {
-        reply: String,
+        #[serde(deserialize_with = "Said::from_parts")]
+        reply: Said,
     },
 }
 
@@ -152,7 +157,7 @@ pub struct AgentValue {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Value {
     pub name: String,
-    pub value: String,
+    pub value: Said,
 }
 
 pub type Values = super::Page<AgentValue>;

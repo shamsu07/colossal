@@ -5,7 +5,7 @@ use colossal_core::{
     RecordNumber, Row, Rows, Section, Span, Stage, StepNumber, Time, ToolRequest, TurnNumber, Wait,
     WaitOn, is_running, value,
 };
-use colossal_door::view::{self, AgentState, CallStage, Detail, On, TurnState};
+use colossal_door::view::{self, AgentState, CallStage, Detail, On, Said, TurnState};
 use colossal_door::{CallId, Code, Path, Problem};
 use colossal_worker::Tag;
 
@@ -16,6 +16,8 @@ use super::visitor::{Named, Result, path_to, read};
 const WAITS: usize = 100;
 /// How much of a longer text is shown where it stands among others.
 const TEXT: usize = 1_000;
+/// The bytes of a question that is shown whole there.
+const QUESTION: usize = 4 << 10;
 /// The last turns that are looked for.
 const TURNS: usize = 20;
 
@@ -164,11 +166,14 @@ fn wait(
         WaitOn::Message => On::Message,
         WaitOn::Timer => On::Timer,
         WaitOn::Person => {
-            let text = question(rows, agent, effect)?;
-            *bytes += text.len() as u64;
+            let json: Vec<u8> = read(rows, &Key::Agent(agent, Part::Question(effect)))?;
+            *bytes += json.len() as u64;
+            let whole = Said::of(&json);
+            let start = (json.len() > QUESTION).then(|| Said::text(&cut(&whole.to_text())));
             On::Answer {
                 question: name_of(agent, effect, 0),
-                text: cut(&text),
+                cut: start.is_some(),
+                text: start.unwrap_or(whole),
             }
         }
         WaitOn::Call => {
@@ -215,11 +220,6 @@ pub(crate) fn name_of(agent: AgentRef, effect: EffectId, number: u32) -> String 
     CallId(colossal_core::Attempt { call, number }).to_string()
 }
 
-pub(crate) fn question(rows: &dyn Rows, agent: AgentRef, effect: EffectId) -> Result<String> {
-    let text: Vec<u8> = read(rows, &Key::Agent(agent, Part::Question(effect)))?;
-    Ok(view::said(&text))
-}
-
 fn cut(text: &str) -> String {
     let mut characters = text.chars();
     let mut start: String = characters.by_ref().take(TEXT).collect();
@@ -252,7 +252,7 @@ pub(crate) fn turns(rows: &dyn Rows, agent: AgentRef) -> Result<view::Page<view:
                 Some(_) | None => match kept(Part::Reply(turn))? {
                     Some(Row::Bytes(reply)) => {
                         bytes += reply.len() as u64;
-                        let reply = view::said(&reply);
+                        let reply = Said::of(&reply);
                         Some(TurnState::Done { reply })
                     }
                     Some(_) | None => None,
@@ -334,7 +334,7 @@ pub(crate) fn one_value(rows: &dyn Rows, agent: AgentRef, name: Name) -> Result<
         .ok_or_else(|| Problem::new(Code::NoValue, format!("the agent has no value {}", name.0)))?;
     Ok(view::Value {
         name: name.0,
-        value: view::said(&value),
+        value: Said::of(&value),
     })
 }
 
@@ -361,7 +361,7 @@ pub(crate) fn items(
         }
         for item in colossal_core::items(rows, agent, list, place..place + 1, SAVED)? {
             budget.spend(item.len() as u64);
-            items.push(view::said(&item));
+            items.push(Said::of(&item));
         }
     }
     let length = span.len();

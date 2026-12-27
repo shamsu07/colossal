@@ -55,7 +55,7 @@ fn events_go_in_one_by_one_until_the_turn_ends() {
     let ran = ran(world.step(1, turn(&[], &["c", "c", done, "c"])));
     assert_eq!(ran.events, 3);
     assert_eq!(ran.outcome.asked.len(), 2);
-    assert_eq!(ran.outcome.status, Status::Done(Some("7".to_owned())));
+    assert_eq!(ran.outcome.status, Status::Done("7".to_owned()));
 }
 
 #[test]

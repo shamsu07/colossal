@@ -160,10 +160,15 @@ impl Speech {
     }
 }
 
-/// `data` is JSON, which has no line breaks.
+/// `data` is JSON, which has line breaks only between its parts. There a space means the same, and
+/// a line break would end the event's data.
 fn event(kind: &str, data: &[u8]) -> Vec<u8> {
     let mut event = format!("event: {kind}\ndata: ").into_bytes();
-    event.extend(data);
+    let is_break = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    event.extend(
+        data.iter()
+            .map(|byte| if is_break(byte) { b' ' } else { *byte }),
+    );
     event.extend(b"\n\n");
     event
 }
