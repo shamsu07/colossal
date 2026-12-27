@@ -2,7 +2,7 @@ use std::iter;
 
 use colossal_core::limits::{DUE_IN_TICK, REQUEST};
 use colossal_core::testing::scripts::{
-    HOME, ROOM, Script, booker, groundwork, make, name, picky, thinker, to,
+    HOME, ROOM, Script, TOP, booker, groundwork, make, name, picky, thinker, to,
 };
 use colossal_core::testing::{self, State};
 use colossal_core::{
@@ -401,6 +401,25 @@ fn a_boundary_that_goes_on_has_its_steps_and_calls_again() {
     desk.ask(change(BoundaryChange::Resume));
     assert!(desk.take_job().is_some(), "of the second agent");
     assert!(matches!(desk.work.take_actions()[..], [Action::Claim(again)] if again == attempt));
+}
+
+/// Others may have thousands of calls that wait for a gateway or stand still, and anyone who has a
+/// boundary may pause it and let it go on as often as they like.
+#[test]
+fn a_boundary_that_goes_on_leaves_the_calls_of_others_alone() {
+    let mut desk = Desk::new(booker).with_agent("a");
+    desk.run_step();
+    assert!(matches!(desk.work.take_actions()[..], [Action::Claim(_)]));
+    let small = BoundaryId::made_by(RecordNumber(desk.records + 1), 0);
+    desk.ask(Command::MakeBoundary {
+        parent: TOP,
+        name: "small".into(),
+        limits: Limits::NONE,
+    });
+    let change = |change| Command::Boundary { id: small, change };
+    desk.ask(change(BoundaryChange::Pause));
+    desk.ask(change(BoundaryChange::Resume));
+    assert!(desk.work.take_actions().is_empty());
 }
 
 #[test]

@@ -25,7 +25,7 @@ impl Changes<'_> {
     }
 
     pub(super) fn resume_boundary(&mut self, id: BoundaryId) -> Result<()> {
-        self.look_again = true;
+        self.resumed = Some(id);
         self.change_life(id, Life::Paused, Life::Running)
     }
 

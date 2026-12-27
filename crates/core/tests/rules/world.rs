@@ -39,7 +39,7 @@ pub(crate) struct World {
     /// Until when people agreed to calls, and to what.
     pub(crate) agreed: BTreeMap<CallName, (Digest, Time)>,
     /// Whether the last record told the leader to look through all tasks.
-    pub(crate) look_again: bool,
+    pub(crate) resumed: Option<BoundaryId>,
     history: History,
 }
 
@@ -67,7 +67,7 @@ impl World {
             last: None,
             settled: Vec::new(),
             agreed: BTreeMap::new(),
-            look_again: false,
+            resumed: None,
             history: History::default(),
         }
     }
@@ -77,7 +77,7 @@ impl World {
         hash(&Self {
             records: 0,
             settled: Vec::new(),
-            look_again: false,
+            resumed: None,
             ..self.clone()
         })
     }
@@ -121,7 +121,7 @@ impl World {
         }
         self.last = Some(record);
         self.settled = applied.settled;
-        self.look_again = applied.look_again;
+        self.resumed = applied.resumed;
         Ok(())
     }
 

@@ -14,7 +14,7 @@ use std::{io, mem};
 
 use colossal_core::{
     AgentChange, AgentRef, Applied, Attempt, Command, GatewayId, Record, Rows, Task, Time,
-    next_wake, tasks,
+    next_wake, tasks, waiting_inside,
 };
 
 use crate::action::Action;
@@ -161,30 +161,17 @@ impl Work {
             News::Tick => self.wake = Wake::first(rows)?,
             News::Other => {}
         }
-        for task in &applied.tasks {
+        let again = match applied.resumed {
+            Some(boundary) => waiting_inside(rows, boundary)?,
+            None => Vec::new(),
+        };
+        for task in applied.tasks.iter().chain(&again) {
             match *task {
                 Task::Step(agent) => self.step(agent),
                 Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
                 Task::Send(attempt) => self.send(rows, attempt)?,
                 Task::Stop(attempt) => self.stop(rows, attempt)?,
                 Task::Wake(time, _) => self.wake = self.wake.or_at(time),
-            }
-        }
-        if applied.look_again {
-            self.look_at_all(rows)?;
-        }
-        Ok(())
-    }
-
-    /// Agents and calls that stood still may go on.
-    fn look_at_all(&mut self, rows: &dyn Rows) -> io::Result<()> {
-        for task in tasks(rows) {
-            match task? {
-                Task::Step(agent) => self.step(agent),
-                Task::Claim(attempt) => self.actions.push(Action::Claim(attempt)),
-                // What was on its way stayed so.
-                Task::Send(_) | Task::Stop(_) => {}
-                Task::Wake(..) => break,
             }
         }
         Ok(())

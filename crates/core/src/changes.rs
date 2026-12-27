@@ -39,7 +39,7 @@ pub(crate) struct Changes<'a> {
     pub(crate) number: RecordNumber,
     pub(crate) now: Time,
     /// See [`Applied`].
-    pub(crate) look_again: bool,
+    pub(crate) resumed: Option<BoundaryId>,
     /// All tools of the boundary that a call without a tool's name was made in.
     pub(crate) tools: Option<(BoundaryId, Vec<Found>)>,
 }
@@ -74,7 +74,7 @@ impl<'a> Changes<'a> {
             effort: 0,
             number,
             now: clock.map_or(time, |clock| clock.max(time)),
-            look_again: false,
+            resumed: None,
             tools: None,
         };
         if clock != Some(changes.now) {
@@ -87,7 +87,7 @@ impl<'a> Changes<'a> {
     pub(crate) fn finish(mut self) -> io::Result<(Written, Applied)> {
         self.count_bytes()?;
         let mut applied = Applied {
-            look_again: self.look_again,
+            resumed: self.resumed,
             ..Applied::default()
         };
         for (key, row) in &self.written {
