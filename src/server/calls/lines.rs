@@ -1,6 +1,6 @@
 //! Whose turn it is. Attempts wait here as names only, in a line for each key, and the lines take turns.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::time::Instant;
 
@@ -21,7 +21,7 @@ enum What {
 }
 
 /// An attempt that needs a gateway.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Need {
     /// To be named in the claim of a `once` call.
     Claim(Attempt),
@@ -42,6 +42,9 @@ pub(super) enum Turn {
 #[derive(Debug, Default)]
 pub(super) struct Lines {
     needs: BTreeMap<Keeper, VecDeque<Need>>,
+    /// All that waits in some line, each in one place. A leader asks again for all that a boundary's
+    /// calls need when the boundary goes on, and when it leads for another time.
+    waiting: BTreeSet<Need>,
     /// Each line once, by when its next turn is.
     turns: VecDeque<Keeper>,
     /// The lines in which nothing goes on before then.
@@ -62,8 +65,21 @@ impl Keeper {
 }
 
 impl Lines {
-    /// The line of this keeper, for something to be put into it.
-    pub(super) fn of(&mut self, keeper: Keeper) -> &mut VecDeque<Need> {
+    /// Puts it at the end of this keeper's line, unless it waits somewhere already.
+    pub(super) fn add(&mut self, keeper: Keeper, need: Need) {
+        if self.waiting.insert(need) {
+            self.of(keeper).push_back(need);
+        }
+    }
+
+    /// The same at the beginning, for what has had its turn.
+    pub(super) fn add_first(&mut self, keeper: Keeper, need: Need) {
+        if self.waiting.insert(need) {
+            self.of(keeper).push_front(need);
+        }
+    }
+
+    fn of(&mut self, keeper: Keeper) -> &mut VecDeque<Need> {
         self.needs.entry(keeper).or_insert_with_key(|keeper| {
             self.turns.push_back(keeper.clone());
             VecDeque::new()
@@ -95,6 +111,7 @@ impl Lines {
             };
             match turn {
                 Turn::Taken => {
+                    self.waiting.remove(&need);
                     self.of(keeper.clone()).pop_front();
                     self.turns.push_back(keeper);
                 }
@@ -165,22 +182,40 @@ mod tests {
     fn lines_take_turns_however_long_they_are() {
         let mut lines = Lines::default();
         for agent in 0..10 {
-            lines.of(keeper("busy")).push_back(need(agent));
+            lines.add(keeper("busy"), need(agent));
         }
-        lines.of(keeper("quiet")).push_back(need(100));
+        lines.add(keeper("quiet"), need(100));
         assert_eq!(go_out(&mut lines, 1), [need(0)]);
         assert_eq!(go_out(&mut lines, 1), [need(100)]);
-        lines.of(keeper("quiet")).push_back(need(101));
+        lines.add(keeper("quiet"), need(101));
         assert_eq!(go_out(&mut lines, 3), [need(1), need(101), need(2)]);
         assert_eq!(go_out(&mut lines, 100).len(), 7);
         assert!(lines.needs.is_empty() && lines.turns.is_empty());
     }
 
     #[test]
+    fn whatever_waits_already_gets_no_second_place() {
+        let mut lines = Lines::default();
+        for _ in 0..3 {
+            for agent in 0..3 {
+                lines.add(keeper("tool"), need(agent));
+            }
+            // Its tool has another key by now, or it had its turn before.
+            lines.add(keeper("another"), need(1));
+            lines.add_first(keeper("tool"), need(2));
+        }
+        assert_eq!(go_out(&mut lines, 1), [need(0)]);
+        // Once it is out, it may need another turn.
+        lines.add_first(keeper("tool"), need(0));
+        assert_eq!(go_out(&mut lines, 10), [need(0), need(1), need(2)]);
+        assert!(lines.waiting.is_empty() && lines.needs.is_empty());
+    }
+
+    #[test]
     fn a_line_that_is_paused_waits_and_no_other() {
         let mut lines = Lines::default();
-        lines.of(keeper("paused")).push_back(need(1));
-        lines.of(keeper("other")).push_back(need(2));
+        lines.add(keeper("paused"), need(1));
+        lines.add(keeper("other"), need(2));
         let until = Instant::now() + Duration::from_millis(100);
         lines.pause(keeper("paused"), until);
         // The longest pause counts.

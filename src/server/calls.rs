@@ -183,10 +183,7 @@ impl Calls {
     pub(super) fn claim(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<()> {
         self.claims.remove(attempt);
         match find(node.rows(), attempt)? {
-            Some((_, found)) => self
-                .lines
-                .of(Keeper::of(&found))
-                .push_back(Need::Claim(attempt)),
+            Some((_, found)) => self.lines.add(Keeper::of(&found), Need::Claim(attempt)),
             // The agent has lost the tool. The core says so once the call is claimed.
             None => node.claim(attempt, self.nobody),
         }
@@ -207,11 +204,11 @@ impl Calls {
             node.settled(attempt, NEVER_LEFT);
             return Ok(());
         };
-        let line = self.lines.of(Keeper::of(&found));
+        let keeper = Keeper::of(&found);
         match gateway {
             // It has had its turn.
-            Some(_) => line.push_front(Need::Send(attempt)),
-            None => line.push_back(Need::Send(attempt)),
+            Some(_) => self.lines.add_first(keeper, Need::Send(attempt)),
+            None => self.lines.add(keeper, Need::Send(attempt)),
         }
         let sent = Sent::Waiting {
             gateway,
