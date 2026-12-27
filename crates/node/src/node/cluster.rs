@@ -126,7 +126,10 @@ impl Node {
             node.tick_sending();
             if ticks.is_multiple_of(REPEAT) {
                 node.ask_for_gateways();
-                node.tell_evidence();
+                // What a leader has told itself is in its log, or goes with the lead.
+                if node.lead.is_none() {
+                    node.tell_all_evidence();
+                }
             }
             Ok(())
         });
@@ -155,17 +158,24 @@ impl Node {
     }
 
     /// Tells the leader what became of this machine's `once` calls, as far as the log lacks it.
-    pub(super) fn tell_evidence(&mut self) {
-        let Some(leader) = self.leader() else {
-            return;
-        };
+    pub(super) fn tell_all_evidence(&mut self) {
         let evidence: Vec<_> = self.claimed.evidence().collect();
         for (attempt, evidence) in evidence {
-            if leader != self.id {
+            self.tell_evidence(attempt, evidence);
+        }
+    }
+
+    pub(super) fn tell_evidence(&mut self, attempt: Attempt, evidence: Evidence) {
+        match self.leader() {
+            Some(leader) if leader != self.id => {
                 self.tell(leader, Word::Evidence { attempt, evidence });
-            } else if let Some(work) = self.work() {
-                work.settle(attempt, evidence);
             }
+            Some(_) => {
+                if let Some(work) = self.work() {
+                    work.settle(attempt, evidence);
+                }
+            }
+            None => {}
         }
     }
 

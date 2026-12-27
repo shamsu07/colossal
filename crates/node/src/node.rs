@@ -215,8 +215,9 @@ impl Node {
     pub fn settled(&mut self, attempt: Attempt, evidence: Evidence) {
         self.run(|node| {
             if node.claimed.holds(attempt) {
-                node.claimed.settled(attempt, evidence);
-                node.tell_evidence();
+                if let Some(evidence) = node.claimed.settled(attempt, evidence) {
+                    node.tell_evidence(attempt, evidence);
+                }
             } else if let Some(work) = node.lead.as_mut().and_then(|lead| lead.work.as_mut()) {
                 work.settled(attempt, evidence);
             }
