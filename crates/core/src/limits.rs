@@ -30,6 +30,9 @@ pub const STATE: u64 = 1 << 30;
 pub const VALUE: u64 = MB;
 /// The tools of one boundary.
 pub const TOOLS: usize = 100;
+/// The keys of one boundary for its tools, and the sealed bytes of one.
+pub const TOOL_KEYS: usize = 100;
+pub const TOOL_KEY: u64 = 4 << 10;
 /// A program's text.
 pub const PROGRAM: u64 = 16 * MB;
 pub const NAME: usize = 256;

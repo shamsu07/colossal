@@ -210,3 +210,16 @@ pub(crate) fn own(boundary: BoundaryId, name: &Name) -> Key {
 pub(crate) fn handed(boundary: BoundaryId, name: &Name) -> Key {
     Key::Boundary(boundary, Section::Handed(name.clone()))
 }
+
+pub(crate) fn tool_key(boundary: BoundaryId, name: &Name) -> Key {
+    Key::Boundary(boundary, Section::ToolKey(name.clone()))
+}
+
+/// A key that a tool of this boundary [names](ToolKey), as it was sealed.
+pub fn sealed_key(
+    rows: &dyn Rows,
+    boundary: BoundaryId,
+    name: &Name,
+) -> io::Result<Option<Vec<u8>>> {
+    read(rows, &tool_key(boundary, name))
+}

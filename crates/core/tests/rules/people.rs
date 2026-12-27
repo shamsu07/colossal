@@ -11,6 +11,7 @@ use crate::by_hand::one_agent;
 use crate::scripts::{
     HOME, PROGRAM, PROVIDER, ROOM, TOP, add_person, limit, make, provider, put_program, to, unlock,
 };
+use crate::tool_keys::{put_key, remove_key};
 use crate::tree::{boundary as make_boundary, own_boundary};
 use crate::world::World;
 
@@ -67,6 +68,8 @@ fn about_boundary(id: BoundaryId, someone: Caller) -> Vec<(Right, Command)> {
         (Right::Rule, unlock(id, Door::Among)),
         (Right::Rule, tool),
         (Right::Rule, no_tool),
+        (Right::Rule, put_key(boundary, "key", 40)),
+        (Right::Rule, remove_key(boundary, "key")),
         (Right::Rule, add_person(id, &[])),
         (Right::Rule, Command::RemovePerson { person: someone }),
         (Right::Rule, change(id, BoundaryChange::Show)),

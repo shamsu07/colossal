@@ -153,6 +153,7 @@ enums! {
         8 Boundary(name),
         9 Member(member),
         10 Door(member, door),
+        11 ToolKey(name),
     }
     Part {
         0 Head,
