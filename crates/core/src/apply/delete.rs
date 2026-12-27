@@ -17,8 +17,7 @@ use crate::rows::{Rows, read};
 use crate::state;
 use crate::task::{Due, Task};
 use crate::tree::{self, members};
-
-use super::make::member;
+use crate::walls::Door;
 
 impl Changes<'_> {
     pub(super) fn pause_boundary(&mut self, id: BoundaryId) -> Result<()> {
@@ -85,11 +84,11 @@ impl Changes<'_> {
         let Life::Ending { keep } = head.life else {
             return Ok(());
         };
-        let members = members(self, id, first).take(limits::ROWS_AT_ONCE + 1);
-        let mut members: Vec<Place> = members.collect::<io::Result<_>>()?;
-        if members.is_empty() && first == Place::FIRST {
+        if head.members == 0 && first == Place::FIRST {
             return self.remove_boundary(id, &head);
         }
+        let members = members(self, id, first).take(limits::ROWS_AT_ONCE + 1);
+        let mut members: Vec<Place> = members.collect::<io::Result<_>>()?;
         if members.len() > limits::ROWS_AT_ONCE
             && let Some(next) = members.pop()
         {
@@ -114,10 +113,14 @@ impl Changes<'_> {
         if self.take_doors(Place::Boundary(id))? == Rest::Something {
             return self.clear_later(id, Place::FIRST);
         }
-        // Before these comes the head.
-        let rest = id.rows_from(Section::Program(Name::default()));
-        if self.delete_some(&rest)? == Rest::Something {
-            return self.clear_later(id, Place::FIRST);
+        // Before these comes the head, and between them were the members.
+        let first = Key::Boundary(id, Section::Program(Name::default()));
+        let members = Key::Boundary(id, Section::Member(Place::FIRST));
+        let doors = Section::Door(Place::FIRST, Box::new(Door::Among));
+        for keys in [first..members, id.rows_from(doors)] {
+            if self.delete_some(&keys)? == Rest::Something {
+                return self.clear_later(id, Place::FIRST);
+            }
         }
         self.count_bytes()?;
         self.delete(&Key::Boundary(id, Section::Head))?;
@@ -132,17 +135,14 @@ impl Changes<'_> {
 
     /// Takes away a member whose rows are gone. If its boundary only waited for it, that goes too.
     pub(super) fn leave_boundary(&mut self, id: BoundaryId, gone: Place) -> io::Result<()> {
-        self.delete(&member(id, gone))?;
-        let is_ending = matches!(tree::boundary(self, id)?.life, Life::Ending { .. });
-        // Members go from the first to the last. So there is mostly one behind this one, and a store
-        // would have to step over all that went before to find it from the front.
-        if is_ending
-            && members(self, id, gone).next().is_none()
-            && members(self, id, Place::FIRST).next().is_none()
-        {
-            self.clear_later(id, Place::FIRST)?;
+        self.delete(&Key::Boundary(id, Section::Member(gone)))?;
+        let key = Key::Boundary(id, Section::Head);
+        self.update(key, |boundary: &mut Boundary| boundary.members -= 1)?;
+        let boundary = tree::boundary(self, id)?;
+        match boundary.life {
+            Life::Ending { .. } if boundary.members == 0 => self.clear_later(id, Place::FIRST),
+            Life::Ending { .. } | Life::Running | Life::Paused => Ok(()),
         }
-        Ok(())
     }
 
     /// Until when the rows of an agent in `boundary` are kept that ends now.

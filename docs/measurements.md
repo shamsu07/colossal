@@ -401,6 +401,11 @@ step that each sets off, and 12,000 steps that take ten messages.
 
   Instructions don't depend on how busy the Mac is. (One run each on 27 December.)
 
+- **Deleting a boundary keeps nobody waiting for long.** With 10,000 sleeping agents in it, all of them on disk, the
+  longest of its ticks takes about 1 ms, and about the same with 40,000. Before the store kept where nothing is left,
+  the last tick took 2 ms and 8 ms. (Five runs each on 27 December, load average 8 to 10, without those that something
+  else interrupted.)
+
 A million agents that sleep after their first step, with their requests forgotten:
 
 | | |

@@ -105,7 +105,7 @@ impl Changes<'_> {
 
     fn place_boundary(&mut self, id: BoundaryId, boundary: Boundary) -> io::Result<()> {
         if let Some(parent) = boundary.parent {
-            self.write(member(parent, Place::Boundary(id)), ())?;
+            self.add_member(parent, Place::Boundary(id))?;
         }
         self.write(Key::Boundary(id, Section::Head), boundary)
     }
@@ -292,7 +292,7 @@ impl Changes<'_> {
         let (birth, boundary) = (self.number, head.boundary);
         let agent = AgentRef { id, birth };
         self.write(Key::Address(id), birth)?;
-        self.write(member(boundary, Place::Agent(agent)), ())?;
+        self.add_member(boundary, Place::Agent(agent))?;
         self.count_agent(boundary, &head.program, |agents| agents + 1)?;
         self.write(Key::Agent(agent, Part::Head), head)?;
         if let Some(around) = tree::around(self, Place::Agent(agent))? {
@@ -300,8 +300,10 @@ impl Changes<'_> {
         }
         Ok(agent)
     }
-}
 
-pub(super) fn member(boundary: BoundaryId, member: Place) -> Key {
-    Key::Boundary(boundary, Section::Member(member))
+    fn add_member(&mut self, boundary: BoundaryId, member: Place) -> io::Result<()> {
+        self.write(Key::Boundary(boundary, Section::Member(member)), ())?;
+        let key = Key::Boundary(boundary, Section::Head);
+        self.update(key, |boundary: &mut Boundary| boundary.members += 1)
+    }
 }

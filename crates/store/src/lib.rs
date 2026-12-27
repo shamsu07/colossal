@@ -29,6 +29,7 @@ mod error;
 pub mod faults;
 #[cfg(test)]
 mod formats;
+mod gaps;
 mod key;
 mod layers;
 mod partition;

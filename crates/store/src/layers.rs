@@ -2,7 +2,7 @@
 //! is on disk.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::io;
 use std::iter;
 use std::ops::Range;
@@ -12,6 +12,7 @@ use colossal_core::{Agent, Boundary, Key, Row, Rows, Section, merge};
 
 use crate::Result;
 use crate::database::{Found, View};
+use crate::gaps::Gaps;
 
 type Scan<'a> = Box<dyn Iterator<Item = io::Result<(Key, Row)>> + 'a>;
 
@@ -87,9 +88,7 @@ pub(crate) struct Layers {
     /// What the checkpoint under way writes.
     pub(crate) writing: Option<Arc<Changes>>,
     pub(crate) saved: View,
-    /// No task has a key in this range. Tasks are done from the front, and each leaves a deletion
-    /// there until the next checkpoint, which no scan should go over twice.
-    done: RefCell<Range<Key>>,
+    gaps: RefCell<Gaps>,
 }
 
 impl Layers {
@@ -99,7 +98,7 @@ impl Layers {
             recent: Changes::default(),
             writing: None,
             saved,
-            done: RefCell::new(Key::Clock..Key::Clock),
+            gaps: RefCell::default(),
         }
     }
 
@@ -129,35 +128,46 @@ impl Layers {
         }
     }
 
-    fn merge<'a>(&'a self, saved: Found<'a>, keys: Range<&Key>) -> Scan<'a> {
+    fn find(&self, keys: &Range<&Key>) -> Result<Scan<'_>> {
+        /// It takes about as long to step over so many rows as to note that they are gone.
+        const MANY: usize = 32;
+        let skipped = self.gaps.borrow().end(keys.start).cloned();
+        let rest = skipped.as_ref().unwrap_or(keys.start)..keys.end;
+        if rest.start >= rest.end {
+            return Ok(Box::new(iter::empty()));
+        }
+        let saved = self.saved.scan(&rest)?;
+        let recent = self.recent.rows.range::<Key, _>(rest.clone());
+        let deleted = recent.clone().take_while(|(_, row)| row.is_none());
+        let steps_over_many = deleted.take(MANY).count() == MANY;
+        let rows = self.merge(saved, rest.clone(), recent);
+        if !steps_over_many {
+            return Ok(rows);
+        }
+        let mut rows = rows.peekable();
+        let first = match rows.peek() {
+            Some(Ok((key, _))) => key,
+            Some(Err(_)) => return Ok(Box::new(rows)),
+            None => rest.end,
+        };
+        if rest.start < first {
+            self.gaps.borrow_mut().add(keys.start, first);
+        }
+        Ok(Box::new(rows))
+    }
+
+    fn merge<'a>(
+        &'a self,
+        saved: Found<'a>,
+        keys: Range<&Key>,
+        recent: btree_map::Range<'a, Key, Option<Row>>,
+    ) -> Scan<'a> {
         let saved = saved.map(|row| row.map_err(io::Error::from));
-        let recent = self.recent.scan(keys.clone());
+        let recent = recent.map(|(key, row)| (key.clone(), row.clone()));
         match &self.writing {
             Some(writing) => Box::new(merge(merge(saved, writing.scan(keys)), recent)),
             None => Box::new(merge(saved, recent)),
         }
-    }
-
-    /// Goes over what is done only once.
-    fn scan_tasks(&self, keys: &Range<&Key>) -> Result<Scan<'_>> {
-        let mut done = self.done.borrow_mut();
-        let is_known = done.contains(keys.start);
-        let start = if is_known { &done.end } else { keys.start }.clone();
-        if start >= *keys.end {
-            return Ok(Box::new(iter::empty()));
-        }
-        let keys = &start..keys.end;
-        let mut rows = self.merge(self.saved.scan(&keys)?, keys.clone()).peekable();
-        let first = match rows.peek() {
-            Some(Ok((key, _))) => key,
-            Some(Err(_)) => return Ok(Box::new(rows)),
-            None => keys.end,
-        };
-        if !is_known {
-            done.start = keys.start.clone();
-        }
-        done.end = first.clone();
-        Ok(Box::new(rows))
     }
 }
 
@@ -178,20 +188,12 @@ impl Rows for Layers {
     }
 
     fn scan(&self, keys: Range<&Key>) -> Scan<'_> {
-        let rows = if matches!(keys.start, Key::Task(_)) {
-            self.scan_tasks(&keys)
-        } else {
-            let saved = self.saved.scan(&keys);
-            saved.map(|saved| self.merge(saved, keys))
-        };
-        rows.unwrap_or_else(|error| Box::new(iter::once(Err(error.into()))))
+        self.find(&keys)
+            .unwrap_or_else(|error| Box::new(iter::once(Err(error.into()))))
     }
 
     fn put(&mut self, key: Key, row: Row) -> io::Result<()> {
-        let done = self.done.get_mut();
-        if done.contains(&key) {
-            done.end = key.clone();
-        }
+        self.gaps.get_mut().fill(&key);
         self.change(key, Some(row));
         Ok(())
     }
@@ -210,6 +212,7 @@ impl Rows for Layers {
 
 #[cfg(test)]
 mod tests {
+    use colossal_core::testing::Dice;
     use colossal_core::{BoundaryId, RecordNumber, Section, Time};
     use redb::backends::InMemoryBackend;
 
@@ -248,5 +251,68 @@ mod tests {
             "it is on disk soon"
         );
         assert_eq!(layers.get(&key).unwrap(), None);
+    }
+
+    fn number(number: u64) -> Key {
+        Key::Boundary(BoundaryId(1), Section::Person(RecordNumber(number)))
+    }
+
+    /// As if a checkpoint had taken all that changed, but isn't through.
+    fn save(layers: &mut Layers) {
+        layers.writing = Some(Arc::new(std::mem::take(&mut layers.recent)));
+    }
+
+    #[test]
+    fn working_through_rows_does_not_step_over_all_that_are_done() {
+        let mut layers = empty();
+        for row in 0..1_000 {
+            layers.put(number(row), Time(row).into()).unwrap();
+        }
+        save(&mut layers);
+        let (first, end) = (number(0), number(u64::MAX));
+        for row in 0..1_000 {
+            let (next, _) = layers.scan(&first..&end).next().unwrap().unwrap();
+            assert_eq!(next, number(row));
+            let begins = layers.gaps.borrow().end(&first).cloned();
+            let begins = begins.unwrap_or(first.clone());
+            let done = layers.recent.rows.range(begins..next.clone()).count();
+            assert!(done <= 32, "steps over {done}");
+            layers.delete(&next).unwrap();
+        }
+        assert!(layers.scan(&first..&end).next().is_none());
+    }
+
+    #[test]
+    fn rows_are_found_wherever_others_were_deleted() {
+        const ROWS: u64 = 1_000;
+        let mut dice = Dice(1);
+        let mut layers = empty();
+        let mut right = BTreeMap::new();
+        for row in 0..ROWS {
+            layers.put(number(row), Time(row).into()).unwrap();
+            right.insert(number(row), Row::from(Time(row)));
+        }
+        save(&mut layers);
+        for _ in 0..1_000 {
+            let first = dice.roll(ROWS);
+            // Many side by side go at once, and a few come again.
+            if dice.roll(2) == 0 {
+                for row in first..first + dice.roll(200) {
+                    layers.delete(&number(row)).unwrap();
+                    right.remove(&number(row));
+                }
+            } else {
+                layers.put(number(first), Time(first).into()).unwrap();
+                right.insert(number(first), Row::from(Time(first)));
+            }
+            for _ in 0..10 {
+                let start = number(dice.roll(ROWS));
+                let end = number(ROWS + dice.roll(100));
+                let found: Vec<_> = layers.scan(&start..&end).map(Result::unwrap).collect();
+                let rows = right.range(start..end);
+                let rows: Vec<_> = rows.map(|(key, row)| (key.clone(), row.clone())).collect();
+                assert_eq!(found, rows);
+            }
+        }
     }
 }

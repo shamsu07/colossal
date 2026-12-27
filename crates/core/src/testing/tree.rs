@@ -51,6 +51,12 @@ pub(super) fn check_tree(state: &State) {
     });
     assert_eq!(found.collect::<BTreeSet<_>>(), members, "11: the members");
     for (key, row) in state {
+        if let (Key::Boundary(id, Section::Head), Row::Boundary(boundary)) = (key, row) {
+            let inside = members.iter().map(|(around, _)| u64::from(around == id));
+            assert_eq!(boundary.members, inside.sum(), "11: members of {id}");
+        }
+    }
+    for (key, row) in state {
         if let (Key::Agent(agent, Part::Head), Row::Agent(head)) = (key, row) {
             let made = made.remove(agent).unwrap_or_default();
             assert_eq!(head.made, made, "11: what {agent} made");
