@@ -8,17 +8,14 @@ use serde_json::{Value, json};
 use super::town::Town;
 use crate::Test;
 use crate::client::{Client, Reply};
+use crate::machines::Child;
 
 pub(crate) const TESTS: &[Test] = tests![every_code_is_met,];
 
 /// Those that a test elsewhere provokes, with where.
-const ELSEWHERE: [(Code, &str); 11] = [
-    (Code::Busy, "server::desk::tests"),
+const ELSEWHERE: [(Code, &str); 10] = [
     (Code::AskAgain, "messages"),
-    (
-        Code::MadeByAgent,
-        "takes an agent that makes a boundary, which programs can't do yet",
-    ),
+    (Code::MadeByAgent, "server::desk::tests"),
     (Code::TooSlow, "serve::tests, on a clock of its own"),
     (Code::TooMany, "serve::tests, with 10,000 requests"),
     (Code::NameMeets, "takes two names with the same hash"),
@@ -250,4 +247,11 @@ fn faults(tour: &mut Tour) {
     let old = "Idempotency-Key: 0198c5f0-0000-7000-8000-000000000001";
     let expired = tour.client.ask("POST", path, &[old], other);
     tour.check(Code::RequestExpired, &expired);
+
+    // Nobody can say whether a program is good while no worker starts.
+    let machines = &tour.town.machines;
+    machines.forbid_workers();
+    while machines.kill_child(1, Child::Worker) {}
+    let busy = tour.meet(Code::Busy, ("PUT", "/v1/programs/late"), "a program");
+    assert!(busy.header("retry-after").is_some());
 }

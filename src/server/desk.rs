@@ -2,7 +2,7 @@
 //! changes to the node, and keeps those who wait.
 //!
 //! It is a thread of its own, which asks the server through a [`Handle`] and never makes it wait. What
-//! runs in the server's loop reads a bounded part of the rows.
+//! runs in the server's loop reads little of the rows at a time.
 
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, TcpListener};
@@ -13,7 +13,8 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{panic, thread};
 
-use colossal_core::{CallName, Caller, Digest, RequestId};
+use colossal_core::{Caller, Digest, RequestId};
+use colossal_door::view::Cluster;
 use colossal_door::{
     About, Answer, Heard, How, Identity, Json, Problem, RequestName, Room, Signature,
 };
@@ -34,7 +35,10 @@ mod looks;
 mod pages;
 mod places;
 mod questions;
+mod readers;
 mod stuck;
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
 mod visitor;
@@ -42,7 +46,7 @@ mod why;
 
 use changes::Then;
 use doorway::Setup;
-use followers::{AskId, Audience, Follower, Piece};
+use followers::{AskId, Audience, Follower, Piece, Search};
 use keeper::Keeper;
 use looks::Look;
 
@@ -71,16 +75,22 @@ struct Post(Sender<News>);
 
 enum News {
     Door(u64, Heard),
-    Came(AskId, Reaction),
     /// What a program's start is like, or what is wrong with it.
     Prepared(AskId, Box<Submission>, Accepted, Result<Digest, Problem>),
     Submitted(AskId, Accepted, colossal_node::Answer),
     Settled(Caller, RequestId),
     Piece(Piece),
-    /// None if nobody can say now.
-    Audience(CallName, Option<Audience>),
-    Looked(Vec<(AskId, Look)>),
+    /// A read is back.
+    Found(Found),
+    Counted(AskId, Cluster),
     Stop,
+}
+
+/// What reading the rows brought. None if nobody can say now.
+enum Found {
+    Reaction(AskId, Reaction),
+    Audience(Search, Option<Audience>),
+    Look(AskId, Option<Look>),
 }
 
 /// What comes of reading the rows for someone.

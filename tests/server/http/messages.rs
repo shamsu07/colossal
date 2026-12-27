@@ -4,15 +4,14 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use colossal_door::RequestName;
 use rustix::process::Pid;
 use serde_json::{Value, json};
 
+use super::client::Message;
 use super::town::Town;
 use crate::Test;
-use crate::client::{Client, answer, wait_until};
+use crate::client::{Client, PATIENCE, answer, wait_until};
 use crate::machines::{Child, Machines};
-use crate::people::now;
 
 pub(crate) const TESTS: &[Test] = tests![
     a_reply_can_be_fetched_later,
@@ -172,17 +171,11 @@ fn a_door_that_dies_takes_nobodys_work_with_it() {
 /// Sends messages to an agent of its own one after the other, each until its reply is there.
 fn talk((address, key): (SocketAddr, &str), sender: usize, replies: &AtomicUsize) {
     for index in 0..MESSAGES {
-        let number = u64::try_from(sender * MESSAGES + index).unwrap();
-        let name = RequestName::new(now(), number);
-        let body = json!({"text": format!("number {index}"), "program": "assistant"}).to_string();
-        let request = format!(
-            "POST /v1/agents/a{sender}/messages?wait=30 HTTP/1.1\r\nHost: x\r\n\
-             Authorization: Bearer {key}\r\nIdempotency-Key: {name}\r\nConnection: close\r\n\
-             Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let reply = format!("you said: number {index}");
-        wait_until(|| answer(address, request.as_bytes()).contains(&reply));
+        let text = format!("number {index}");
+        let message = Message::new(&format!("a{sender}"), &text);
+        let bytes = message.bytes(key, "?wait=30", "");
+        let reply = format!("you said: {text}");
+        wait_until(|| answer(address, &bytes, PATIENCE).contains(&reply));
         replies.fetch_add(1, Ordering::Relaxed);
     }
 }

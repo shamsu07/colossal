@@ -10,7 +10,7 @@ use colossal_core::limits::PROGRAM;
 use serde_json::json;
 
 use crate::bench::Bench;
-use crate::client::{Client, answer};
+use crate::client::{Client, PATIENCE, answer};
 
 /// The same door as before still answers.
 fn assert_unharmed(bench: &Bench) {
@@ -45,7 +45,7 @@ fn a_head_that_is_too_long_is_refused() {
     let many = format!("GET /v1/me HTTP/1.1\r\n{}\r\n", "X-Many: x\r\n".repeat(100));
     let address = format!("GET /{} HTTP/1.1\r\n\r\n", "x".repeat(20_000));
     for head in [long, many, address] {
-        let answer = answer(bench.address, head.as_bytes());
+        let answer = answer(bench.address, head.as_bytes(), PATIENCE);
         assert!(answer.starts_with("HTTP/1.1 431 "), "{answer:.200}");
     }
     assert_unharmed(&bench);
@@ -64,7 +64,7 @@ fn what_is_no_http_is_refused() {
         hello_of_tls,
         two_lengths,
     ] {
-        let answer = answer(bench.address, &[bytes, b"\r\n\r\n"].concat());
+        let answer = answer(bench.address, &[bytes, b"\r\n\r\n"].concat(), PATIENCE);
         assert!(
             answer.is_empty() || answer.starts_with("HTTP/1.1 400 "),
             "{answer}"

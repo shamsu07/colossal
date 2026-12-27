@@ -1,7 +1,7 @@
 //! What followers hear when their request or agent is looked at.
 
 use colossal_core::{
-    Agent, AgentRef, CallName, Key, Part, Right, Row, Rows, Time, ToolRequest, may,
+    Agent, AgentRef, CallName, Digest, Key, Part, Right, Row, Rows, Time, ToolRequest, may,
 };
 use colossal_door::view::{AgentState, Request, RequestState};
 use colossal_door::{Answer, Code, Json, Problem, Speech};
@@ -13,7 +13,7 @@ use super::visitor::{Result, Visitor, read};
 pub(crate) enum Look {
     Same,
     /// The agent changed.
-    Agent(Json),
+    Agent(Json, Digest),
     Last(Answer),
 }
 
@@ -38,12 +38,13 @@ fn look_with(rows: &dyn Rows, visitor: &Visitor, subject: &Subject) -> Result<Lo
                 return Ok(Look::Last(problem.into()));
             };
             let json = Json::of(&detail);
+            let digest = Digest::of(&json.0);
             Ok(if detail.agent.state == AgentState::Ended {
                 Look::Last(Answer::Found(json))
-            } else if json == *last {
+            } else if digest == *last {
                 Look::Same
             } else {
-                Look::Agent(json)
+                Look::Agent(json, digest)
             })
         }
     }

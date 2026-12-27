@@ -60,7 +60,12 @@ fn turn(links: &mut Links) -> Vec<(NodeId, Message)> {
     poll(&mut fds, Some(&moment)).unwrap();
     let ready: Vec<_> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
     links.woken(ready);
-    let heard = links.receive(Instant::now());
+    let heard = links.receive(Instant::now()).into_iter();
+    let heard = heard.map(|(from, word)| match word {
+        Word::Node(message) => (from, message),
+        Word::Live(live) => panic!("nobody said {live:?}"),
+    });
+    let heard = heard.collect();
     links.flush();
     heard
 }

@@ -219,7 +219,7 @@ GET /v1/agents/ben/why
 }
 ```
 
-`waits` has the first hundred waits of an agent. `for` is `call`, `answer` (of a person), `message` or
+`waits` has the first waits of an agent, a hundred at most and fewer if they are long. `for` is `call`, `answer` (of a person), `message` or
 `timer`. A call has a `stage`: `asking` (a person has to agree), `ready`, `sent`, `paused` (until its next try) or `unknown`. `refused` has the
 calls of the open turn that didn't go out, and `last_failed` a turn that failed lately.
 
@@ -235,7 +235,8 @@ GET /v1/agents/anna/turns
 }
 ```
 
-These are the last 20, as far as they are kept: a reply for an hour, and a failed turn for a week.
+These are the last 20, or fewer if the replies are long, as far as they are kept: a reply for an hour, and a
+failed turn for a week.
 
 What an agent keeps are values and lists. What an open turn writes counts once the turn is done. Values,
 items, replies and questions are JSON to the agent. You get a string as its text, and anything else as the
