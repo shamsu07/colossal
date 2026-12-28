@@ -17,7 +17,8 @@
 //!    keep the log after [`Outgoing::record`] until it has caught up.
 //! 6. As that follower, give the pieces to [`Store::receive`]. Once they are [`Received::Whole`],
 //!    write in the log that it starts after that record, sync it, and then [`Store::replace`].
-//! 7. After any error but a refusal or a peer's bad piece, stop and open everything again.
+//! 7. To look at files that must not change, such as a backup, use [`Store::open_checked`].
+//! 8. After any error but a refusal or a peer's bad piece, stop and open everything again.
 
 mod against;
 mod copy;
@@ -36,6 +37,7 @@ mod partition;
 mod record;
 mod squeeze;
 mod store;
+mod unchanged;
 
 pub use copy::{Incoming, Outgoing, Received, Whole};
 pub use database::Sums;

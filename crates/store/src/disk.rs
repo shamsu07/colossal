@@ -43,7 +43,7 @@ pub(crate) trait Disk: Debug + Send + Sync {
 pub(crate) struct Directory(pub(crate) PathBuf);
 
 impl Directory {
-    fn path(&self, name: Name) -> PathBuf {
+    pub(crate) fn path(&self, name: Name) -> PathBuf {
         self.0.join(match name {
             Name::State => "state.redb",
             Name::Half => "state.half",
