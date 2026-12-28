@@ -230,7 +230,8 @@ Write for a reader who knows Rust and has the design open.
   does so for an hour. What happens when is seeded, but how the programs take it is up to the machine. It is
   a program of its own too, which takes nothing but a part of a test's name.
 - `tests/commands` uses the command line as people do, with real machines. Each example of `--help` runs there. It
-  needs the programs of the whole workspace, so `cargo build --workspace` comes first if you run it alone.
+  needs the programs of the whole workspace, so `cargo build --workspace` comes first if you run it alone. What
+  [the guide for newcomers](docs/start.md) says to type runs there too.
 - For `colossal-log`, `colossal-store`, `colossal-node`, `runtime`, `agent`, `worker` and `node`, break the code on
   purpose once and check that a test catches it.
 - `cargo test --release cost -- --ignored --nocapture` measures cost, and
@@ -285,6 +286,9 @@ quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && no
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
 cargo test --release --package colossal --lib server::engine -- --ignored
 cargo test --release --package colossal --test server javascript
+(cd ../sdk && npm run build)
+cargo build --release --workspace --bins
+cargo test --release --package colossal --test commands libraries -- --ignored
 ```
 
 `engine/rig` is a workspace of its own, so the checks above don't see it. If you change `crates/core` or

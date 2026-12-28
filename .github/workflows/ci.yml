@@ -92,6 +92,7 @@ jobs:
           npm ci --ignore-scripts
           npm run check
           npm test
+          npm run build
       - name: Test the adapter and the rig
         working-directory: engine/rig
         run: |
@@ -103,6 +104,8 @@ jobs:
           cargo test --release --locked --package colossal-worker --test pool javascript:: -- --ignored
           cargo test --release --locked --package colossal --lib server::engine -- --ignored
           cargo test --release --locked --package colossal --test server javascript
+          cargo build --release --locked --workspace --bins
+          cargo test --release --locked --package colossal --test commands libraries -- --ignored
 
   simulation:
     runs-on: ubuntu-latest

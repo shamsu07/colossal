@@ -159,6 +159,7 @@ three machines, and has an agent in Rust and one in Go.
 | If you want to know | Read |
 | --- | --- |
 | What we are building, and why this way | [The kernel](docs/design/kernel.md), [Boundaries](docs/design/boundaries.md) |
+| How to try what becomes 0.2.0, if you build it yourself | [Start here](docs/start.md) |
 | What is done and what comes next | [Roadmap](docs/roadmap.md) |
 | How fast it is, and what happens when things break | [Measurements](docs/measurements.md), [Linux checks](docs/linux-checks.md) |
 | What 0.1.0 promises | [Semantics](docs/semantics.md), [Limits](docs/limits.md), [Storage and backups](docs/storage.md), [Encryption between machines](docs/transport.md) |
