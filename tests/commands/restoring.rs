@@ -200,7 +200,7 @@ fn a_directory_that_no_machine_has_used_is_no_backup() {
     assert!(!home.path("shop-copy").exists());
     let refused = home.run("restore shop-cpoy shop").bad(1);
     assert!(
-        refused.contains("there is nothing in shop-cpoy"),
+        refused.contains("shop-cpoy can't be used: it isn't whole"),
         "{refused}"
     );
 }

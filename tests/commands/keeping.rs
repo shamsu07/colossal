@@ -122,7 +122,7 @@ fn one_machine_is_backed_up_while_the_others_go_on() {
     assert!(made.contains("The last thing in it happened"), "{made}");
     assert!(made.contains("colossal serve shop/2"), "{made}");
     let names: Vec<_> = files(&home.path("shop-copy")).into_keys().collect();
-    assert_eq!(names, ["journal", "state.redb"]);
+    assert_eq!(names, ["backup.txt", "journal", "state.redb"]);
     home.serve("shop/2");
     home.run_until("status", "All is well.");
 

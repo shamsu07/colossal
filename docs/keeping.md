@@ -58,8 +58,8 @@ somewhere else helps then. Make one as often as you can bear to lose what came a
    well before you stop another one.
 4. Bring the copy to another place.
 
-It says when the last thing in the copy happened. If the machine had stopped by itself some days ago, that is some days
-ago, too. If the command is interrupted, run it again.
+`colossal backup` says when the last thing in the copy happened. If the machine had stopped by itself some days ago,
+that is some days ago, too. If the command is interrupted, run it again.
 
 If you have only one machine, nobody can reach your agents until it runs again.
 
@@ -107,14 +107,18 @@ the agents did in that time.
    Calls that may go out only once are there if they were on their way, since nobody knows whether they happened.
    `colossal settle` takes your word for it. The agents may also have made calls after the copy, which nobody here knows
    of, and may make them again. So compare with what your tools themselves say: bookings, payments, mails.
+
+   A call that waits there for a person's yes may have gone out after the copy, too, if someone said yes then. Look at
+   the tool before you say yes again.
 7. Let everything go on:
 
    ```sh
    colossal resume
    ```
 
-The first key is a new one now, which `colossal init` showed. All other keys of people and programs go on working. The
-programs need the new `ca.pem`, too, if they check the machines' certificates with the old one.
+The first key of the old cluster no longer works. The one that `colossal init` showed for the new cluster took its
+place. All other keys of people and programs go on working. The programs need the new `ca.pem`, too, if they check the
+machines' certificates with the old one.
 
 If `colossal restore` is interrupted, run it again. It never changes the copy, and never touches a machine that has
 something already.

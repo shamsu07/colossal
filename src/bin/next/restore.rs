@@ -69,12 +69,12 @@ fn explain(error: &Error, copy: &Path, data: &Path) -> Failure {
     let (copy, data) = (copy.display(), data.display());
     match error {
         Error::Blank => Failure::here(
-            format!("there is nothing in {copy} to go on with"),
-            "Give the directory that `colossal backup` made.",
+            format!("nothing had happened yet when {copy} was made"),
+            "Start the new machines as they are.",
         ),
-        Error::NotWhole => Failure::here(
-            format!("{copy} is from a machine that didn't have everything itself"),
-            "Take one that `colossal backup` made.",
+        Error::NoBackup | Error::CutShort(_) => Failure::here(
+            format!("{copy} can't be used: {error}"),
+            "Bring the whole copy here again, or take another one. The machine is as it was.",
         ),
         Error::Occupied => Failure::here(
             format!("there is something in {data} already"),
@@ -128,7 +128,8 @@ impl fmt::Display for Restored {
              when the copy was made:\n\n  colossal stuck\n\nNobody knows whether the calls there have \
              happened, and the agents may have made others after\nthe copy. So look at the tools \
              themselves, too. When you are done, let everything go on:\n\n  colossal resume\n\nThe first \
-             key is now the one that `colossal init` showed for this cluster. All others go on working."
+             key of the old cluster no longer works. The one that `colossal init` showed for this\n\
+             cluster took its place. All other keys go on working."
         )
     }
 }

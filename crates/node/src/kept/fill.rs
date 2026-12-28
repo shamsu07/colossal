@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
+use super::backup::NOTE;
 use crate::log::JOURNAL;
 use crate::{Error, Result};
 
@@ -43,7 +44,8 @@ fn clear(directory: &Path) -> Result<()> {
         return Ok(());
     }
     let names = names(directory)?;
-    let is_ours = |name: &OsStr| name == UNFINISHED || colossal_store::is_file(name);
+    let is_ours =
+        |name: &OsStr| name == UNFINISHED || name == NOTE || colossal_store::is_file(name);
     if names.iter().any(|name| !is_ours(name)) || !names.iter().any(|name| name == UNFINISHED) {
         return if names.is_empty() {
             Ok(())
@@ -58,7 +60,7 @@ fn clear(directory: &Path) -> Result<()> {
 }
 
 /// Everything in a directory but what a file system puts into its own root.
-fn names(directory: &Path) -> io::Result<Vec<OsString>> {
+pub(super) fn names(directory: &Path) -> io::Result<Vec<OsString>> {
     let files = fs::read_dir(directory)?.map(|file| Ok(file?.file_name()));
     let names = files.collect::<io::Result<Vec<_>>>()?;
     Ok(names
@@ -100,12 +102,14 @@ mod tests {
         let whole = [("journal", "new"), ("state.redb", "new")]
             .map(|(name, text)| (name.to_owned(), text.to_owned()));
         // What is there, and whether it may be filled.
-        let cases: [(&[&str], bool); 7] = [
+        let cases: [(&[&str], bool); 9] = [
             (&[], true),
             (&["lost+found"], true),
             (&["unfinished/state.redb"], true),
             (&["unfinished/journal", "state.redb"], true),
+            (&["unfinished/journal", "state.redb", "backup.txt"], true),
             (&["state.redb"], false),
+            (&["backup.txt"], false),
             (&["unfinished/journal", "journal"], false),
             (&["unfinished/journal", "letter"], false),
         ];

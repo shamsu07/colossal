@@ -16,7 +16,6 @@ use super::fill::fill;
 use super::{Kept, MEMORY};
 use crate::lead::encode;
 use crate::log::{GROUP, JOURNAL, extent};
-use crate::newcomer::is_new;
 use crate::{Error, NodeId, Result};
 
 /// Fills `machine`, which is empty or isn't there, with what a backup holds, for the machine `id` of
@@ -32,10 +31,7 @@ pub fn restore(
     (id, members): (NodeId, &BTreeSet<NodeId>),
     (name, key): (Name, Digest),
 ) -> Result<Kept> {
-    if is_new(copy)? {
-        return Err(Error::NotWhole);
-    }
-    let mut kept = Kept::open(copy)?;
+    let mut kept = Kept::open_backup(copy)?;
     let time = kept.time()?.ok_or(Error::Blank)?;
     let term = kept.term;
     let first = encode(kept.rows(), &Record::Restore { name, key }, time)?;

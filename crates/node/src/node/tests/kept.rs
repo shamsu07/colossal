@@ -54,13 +54,8 @@ fn a_backup_of_one_machine_holds_all_that_it_had_while_the_others_go_on() {
     assert_same(kept.rows(), &right);
     drop(kept);
     assert_eq!(files(directory.path()), before);
-    let sizes = files(copy.path()).into_iter();
-    let sizes: Vec<_> = sizes.map(|(name, bytes)| (name, bytes.len())).collect();
-    assert!(
-        sizes
-            .iter()
-            .all(|(name, size)| *size < before[name].len() || name != "journal")
-    );
+    let journal = |files: &BTreeMap<String, Vec<u8>>| files["journal"].len();
+    assert!(journal(&files(copy.path())) < journal(&before));
     // The machine goes on from a backup as from its own directory.
     let kept = Kept::open(copy.path()).unwrap();
     assert_same(kept.rows(), &right);

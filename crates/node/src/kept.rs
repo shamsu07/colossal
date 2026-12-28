@@ -1,22 +1,22 @@
 //! What a machine that doesn't run has on its disk, or what a backup of it holds. That is its state,
-//! and the log after it. A backup has the same files, without the history.
+//! and the log after it.
 
 use std::fmt;
 use std::path::Path;
 
 use colossal_core::{Key, RecordNumber, Rows, Time};
 use colossal_log::Stopped;
-use colossal_store::{Memory, Outgoing, Store, copy_files};
+use colossal_store::{Memory, Outgoing, Store};
 
 use crate::log::{GROUP, JOURNAL, extent};
-use crate::newcomer::is_new;
 use crate::state::{has_record, read};
 use crate::{Error, Result};
 
+mod backup;
 mod fill;
 mod restore;
 
-use fill::fill;
+pub use backup::back_up;
 pub use restore::restore;
 
 /// Nothing goes to the disk, so all that the log changes has to fit.
@@ -103,19 +103,4 @@ impl fmt::Debug for Kept {
             .field("last", &self.last())
             .finish_non_exhaustive()
     }
-}
-
-/// Copies what a machine needs to go on into a directory that is empty or isn't there, and checks the
-/// copy. The machine must not run, and must have everything that it ever promised to keep. If this is
-/// interrupted, it can be done again.
-pub fn back_up(machine: &Path, copy: &Path) -> Result<Kept> {
-    if is_new(machine)? {
-        return Err(Error::NotWhole);
-    }
-    let journal = journal_in(machine)?;
-    fill(copy, |inside| {
-        journal.copy(&inside.join(JOURNAL))?;
-        copy_files(machine, inside)?;
-        Kept::open(inside)
-    })
 }

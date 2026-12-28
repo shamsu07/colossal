@@ -601,7 +601,8 @@ otherwise throw away what others use.
 - **Ask.** `colossal why AGENT` says what it waits for and what was refused. `stuck` lists what needs a person,
   `calls` settles unknown ones, `replay` runs history again.
 - **Back up.** In the first release, stop one of the three machines, copy what it keeps with `colossal backup`, which
-  also checks the copy, and start it again. From step 9 it happens by itself, and every night some partitions are
+  also checks the copy, and start it again. A copy that was cut
+  short or lost a file on its way is refused. From step 9 it happens by itself, and every night some partitions are
   rebuilt from the bucket on another machine and their hashes compared. A restore cuts all logs at one moment and uses
   today's rules and limits, not the old ones. `colossal restore` puts a backup into the machines of a new cluster, once
   the old ones are off for good. They have other certificates, so an old one that wakes up can't take part. The first
