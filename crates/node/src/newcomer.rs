@@ -8,10 +8,12 @@
 //! 1. It asks all others how far they are, and stays out of Raft until each has answered. Whoever
 //!    counted on a promise of it has at least its term and the record.
 //! 2. From then on it follows, in no earlier term than theirs. It neither votes nor leads until it has
-//!    applied as much as the furthest of them had.
+//!    applied as much as the furthest of them had, and until its own disk has the term.
 //!
 //! Each journal has a number of its own, which tells the lives of a machine's disk apart. Once a
-//! machine was asked by a new life of another, it hears nothing more from those before.
+//! machine was asked by a new life of another, it hears nothing more from those before. The other way
+//! round there is nothing to tell apart: what was sent to an earlier life ends with its connection.
+//! Whoever changes how machines are connected has to keep that so.
 //!
 //! All others have to be whole. If two forgot, what only they had is gone, and a person has to
 //! decide. Only if nobody has a record or ever knew a leader is it a new cluster, and it begins when
@@ -106,6 +108,9 @@ pub(crate) enum Standing {
     Asking(BTreeMap<NodeId, Place>),
     /// It follows until it has applied the log through here.
     Filling(End),
+    /// It has. Now so many of the journal's batches have to become durable, since they hold the term
+    /// and the vote that the others' answers gave it.
+    Filled(u64),
 }
 
 /// Why a machine that began with an empty directory doesn't take part in everything yet.
@@ -147,7 +152,7 @@ impl Standing {
     pub(crate) fn waits_for(&self, others: impl Iterator<Item = NodeId>) -> Option<Waiting> {
         match self {
             Self::Whole => None,
-            Self::Filling(_) => Some(Waiting::Filling),
+            Self::Filling(_) | Self::Filled(_) => Some(Waiting::Filling),
             Self::Asking(places) => {
                 let (known, silent): (Vec<_>, Vec<_>) =
                     others.partition(|id| places.contains_key(id));

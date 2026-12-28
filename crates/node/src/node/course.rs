@@ -16,7 +16,7 @@ use crate::work::Work;
 impl Node {
     /// Goes on until there is nothing left that the machine can do without its caller.
     pub(super) fn advance(&mut self) -> Result<()> {
-        self.join()?;
+        self.join();
         loop {
             self.follow_lead();
             let committed = self.log.replica.advance();
@@ -27,6 +27,7 @@ impl Node {
                 break;
             }
         }
+        self.become_whole()?;
         self.send()?;
         for asker in self.askers.take_readers(self.state.applied()) {
             self.actions.push(Action::Answer(asker, Answer::Current));

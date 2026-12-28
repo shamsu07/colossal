@@ -58,16 +58,26 @@ impl Node {
         }
     }
 
-    /// Goes one step further if there is what it takes.
-    pub(super) fn join(&mut self) -> Result<()> {
+    /// Follows from now on, if all others have said how far they are.
+    pub(super) fn join(&mut self) {
         let others = self.members.len() - 1;
         if let Some((term, through)) = self.standing.answers(others, self.place()) {
             self.log.replica.abstain(term);
             self.standing = Standing::Filling(through);
         }
+    }
+
+    /// Takes part in everything from now on, if this machine has all that it may have promised. The
+    /// replica must have nothing left to do, so that whatever it knows is among its writes.
+    pub(super) fn become_whole(&mut self) -> Result<()> {
         if let Standing::Filling(through) = self.standing
             && let Some(applied) = self.log.replica.last_applied()
             && through <= applied.into()
+        {
+            self.standing = Standing::Filled(self.log.batches());
+        }
+        if let Standing::Filled(batches) = self.standing
+            && self.log.has_durable(batches)
         {
             self.mark.remove()?;
             self.log.replica.stop_abstaining();

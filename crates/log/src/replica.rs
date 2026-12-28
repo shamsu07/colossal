@@ -311,6 +311,11 @@ impl Replica {
         mem::take(&mut self.writes)
     }
 
+    /// Whether [`Replica::take_writes`] has a batch to give.
+    pub fn has_writes(&self) -> bool {
+        !self.writes.is_empty()
+    }
+
     pub fn queued_for_disk(&self) -> bool {
         !self.writes.is_empty() || !self.held.is_empty()
     }

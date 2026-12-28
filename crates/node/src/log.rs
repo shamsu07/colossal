@@ -199,6 +199,15 @@ impl Log {
         self.replica.last().into()
     }
 
+    /// The number of batches that hold everything that the replica wants to have written by now.
+    pub(crate) fn batches(&self) -> u64 {
+        self.under_way.end + u64::from(self.replica.has_writes())
+    }
+
+    pub(crate) fn has_durable(&self, batches: u64) -> bool {
+        self.under_way.start >= batches
+    }
+
     /// Whether this machine is behind with writing. If it doesn't lead, its clock then stands still,
     /// so that it doesn't call for elections that it can't take part in.
     pub(crate) fn is_behind(&self) -> bool {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::fitness::Fitness;
-use crate::newcomer::{End, Place, Waiting};
+use crate::newcomer::{End, Place, Waiting, is_new};
 use colossal_core::testing::Dice;
 use raft::eraftpb::{self, MessageType};
 
@@ -38,6 +38,34 @@ impl Machines {
             }
             self.settle();
         }
+    }
+
+    /// The machine loses its disk and gets everything from the first one, but believes that there is
+    /// one record more.
+    fn fill_halfway(&mut self, id: u16) {
+        self.lose_disk(id);
+        self.node(id).tick();
+        while self.last(id) == End::default() {
+            self.node(1).tick();
+            for (from, to, mut message) in self.go_on().unwrap() {
+                if let Word::Place { place, .. } = &mut message.word {
+                    place.last.index += 1;
+                }
+                self.node(to.0).receive(from, message);
+            }
+        }
+        self.settle();
+        assert_eq!(self.node(id).waits_for(), Some(Waiting::Filling));
+    }
+
+    /// What a machine says, while its disk does nothing.
+    fn said(&mut self, id: u16) -> Vec<(NodeId, Message)> {
+        let actions = self.node(id).take_actions().unwrap().into_iter();
+        let said = actions.filter_map(|action| match action {
+            Action::Tell(to, message) => Some((to, message)),
+            _ => None,
+        });
+        said.collect()
     }
 
     fn last(&mut self, id: u16) -> End {
@@ -244,20 +272,7 @@ fn a_machine_that_stops_halfway_keeps_what_it_has() {
     for id in 0..5 {
         machines.ask(1, agent(id));
     }
-    machines.lose_disk(2);
-    machines.node(2).tick();
-    // The leader says that there is more than it ever sends.
-    while machines.last(2) == End::default() {
-        machines.node(1).tick();
-        for (from, to, mut message) in machines.go_on().unwrap() {
-            if let Word::Place { place, .. } = &mut message.word {
-                place.last.index += 1;
-            }
-            machines.node(to.0).receive(from, message);
-        }
-    }
-    machines.settle();
-    assert_eq!(machines.node(2).waits_for(), Some(Waiting::Filling));
+    machines.fill_halfway(2);
     let last = machines.last(2);
     assert_eq!(last, machines.last(1));
 
@@ -269,4 +284,64 @@ fn a_machine_that_stops_halfway_keeps_what_it_has() {
     machines.nodes.insert(NodeId(3), third);
     machines.wait(20);
     assert_eq!(machines.node(2).waits_for(), None);
+}
+
+/// What the others said gave it a term, and its vote in that. If only its memory had them, a power
+/// cut would let it vote in that term again.
+#[test]
+fn a_machine_is_whole_only_once_its_disk_has_what_it_promised() {
+    let mut machines = Machines::default();
+    for id in 1..=3 {
+        machines.start(id, TempDir::new().unwrap());
+    }
+    machines.wait(3);
+    // Nobody has a record yet, and nobody hears that the third wants to lead.
+    machines.node(3).log.replica.campaign().unwrap();
+    machines.said(3);
+    machines.lose_disk(2);
+    let directory = machines.nodes[&NodeId(2)].1.path().to_owned();
+
+    machines.node(2).tick();
+    for (to, question) in machines.said(2) {
+        machines.node(to.0).receive(NodeId(2), question);
+        for (_, answer) in machines.said(to.0) {
+            if place_in(&answer).is_some() {
+                machines.node(2).receive(to, answer);
+            }
+        }
+    }
+    machines.said(2);
+    let node = machines.node(2);
+    assert_eq!(node.log.replica.term(), 1);
+    assert_eq!(node.waits_for(), Some(Waiting::Filling));
+    let batch = node.take_batch().unwrap().unwrap();
+    assert!(is_new(&directory).unwrap());
+
+    node.did(batch.run());
+    machines.said(2);
+    let node = machines.node(2);
+    assert_eq!(node.waits_for(), None);
+    assert!(!is_new(&directory).unwrap());
+    machines.restart(2);
+    assert_eq!(machines.node(2).log.replica.term(), 1);
+}
+
+/// It claims less than what the machine may have confirmed since.
+#[test]
+fn an_answer_to_an_earlier_life_counts_for_nothing() {
+    let mut machines = Machines::new(3);
+    machines.lose_disk(2);
+    machines.node(2).tick();
+    let mut late = Vec::new();
+    for (to, question) in machines.said(2) {
+        machines.node(to.0).receive(NodeId(2), question);
+        late.extend(machines.said(to.0).into_iter().map(|(_, it)| (to, it)));
+    }
+    machines.lose_disk(2);
+    for (from, answer) in late {
+        assert!(place_in(&answer).is_some(), "{answer:?}");
+        machines.node(2).receive(from, answer);
+    }
+    let silent = Waiting::Silent(vec![NodeId(1), NodeId(3)]);
+    assert_eq!(machines.node(2).waits_for(), Some(silent));
 }
