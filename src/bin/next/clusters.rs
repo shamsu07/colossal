@@ -17,6 +17,12 @@ use serde::{Deserialize, Serialize};
 use crate::failure::{Failure, Kind, Result};
 use crate::settings::may_others_read;
 
+/// The cluster of `colossal dev` is only known in the directory where that runs, and only by its name.
+pub(crate) const DEV: &str = "dev";
+pub(crate) const DEV_FOLDER: &str = ".colossal";
+/// In that folder.
+pub(crate) const DEV_FILE: &str = "clusters.toml";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cluster {
@@ -45,6 +51,9 @@ pub(crate) fn find(name: Option<&str>) -> Result<Cluster> {
     {
         return Ok(cluster);
     }
+    if name == Some(DEV) {
+        return of_dev();
+    }
     let mut known = Clusters::open()?;
     let Some(name) = name.map(str::to_owned).or_else(|| known.current.clone()) else {
         let next = "Make one with `colossal init DIR`, or set COLOSSAL_URL and COLOSSAL_KEY.";
@@ -54,13 +63,35 @@ pub(crate) fn find(name: Option<&str>) -> Result<Cluster> {
     found.ok_or_else(|| known.lacks(&name))
 }
 
+/// That of `colossal dev` in this directory.
+pub(crate) fn of_dev() -> Result<Cluster> {
+    let mut known = Clusters::read(&Path::new(DEV_FOLDER).join(DEV_FILE))?;
+    known.clusters.remove(DEV).ok_or_else(|| {
+        let next =
+            "`colossal dev agent.ts` makes one. Its commands have to run in the same directory.";
+        Failure::new(Kind::Missing, "there is no cluster dev here", next)
+    })
+}
+
+pub(crate) fn keep_dev(cluster: &Cluster) -> Result<()> {
+    let clusters = Clusters {
+        current: None,
+        clusters: BTreeMap::from([(DEV.to_owned(), cluster.clone())]),
+    };
+    let path = Path::new(DEV_FOLDER).join(DEV_FILE);
+    clusters.write(&path).map_err(|error| {
+        let what = format!("{} can't be written: {error}", path.display());
+        Failure::here(what, "This directory has to belong to you.")
+    })
+}
+
 /// Adds one that commands talk to from now on. If there is another one of this name, it keeps it, and
 /// the new one gets a number. Returns the name.
 pub(crate) fn add(name: &str, cluster: &Cluster) -> Result<String> {
     let mut known = Clusters::open()?;
     let numbered = (2_u32..).map(|number| format!("{name}-{number}"));
     let mut names = [name.to_owned()].into_iter().chain(numbered);
-    let name = names.find(|name| !known.clusters.contains_key(name));
+    let name = names.find(|name| name != DEV && !known.clusters.contains_key(name));
     let name = name.expect("there are more numbers than clusters");
     known.clusters.insert(name.clone(), cluster.clone());
     known.current = Some(name.clone());

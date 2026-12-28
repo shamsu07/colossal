@@ -67,18 +67,10 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
         let next = "Take another name. This never changes or deletes what is there.";
         return Err(Failure::here(what, next));
     }
-    let person = Secret::draw().map_err(no_luck)?;
-    let mut common = vec![
-        File::new(settings::CLUSTER_KEY, draw()?),
-        File::new(settings::FIRST_PERSON, String::from(Hash(person.hash()))),
-    ];
+    let (mut common, key) = common()?;
     let mut way = Cluster {
         urls: Vec::new(),
-        key: Key {
-            caller: Caller::FIRST,
-            secret: person,
-        }
-        .reveal(),
+        key,
         ca: None,
     };
     let (places, files) = if machines.is_empty() {
@@ -94,11 +86,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
         together(directory, &machines, &common, &mut way)?
     };
     for (place, files) in places.iter().zip(files) {
-        write_all(&place.directory, &files).map_err(|error| {
-            let directory = place.directory.display();
-            let what = format!("{directory} can't be written: {error}");
-            Failure::here(what, "Remove what is there of it, and try again.")
-        })?;
+        write_all(&place.directory, &files)?;
     }
     let cluster = clusters::add(&name(directory), &way)?;
     let made = Made {
@@ -108,6 +96,29 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     };
     screen.show(&made, ToString::to_string);
     Ok(())
+}
+
+/// Makes the directory of a machine that is alone, with these settings, and keeps it out of git. Returns
+/// the key of its first person.
+pub(crate) fn hide(directory: &Path, settings: &str) -> Result<String> {
+    let (mut files, key) = common()?;
+    // It is there before anything that is secret.
+    files.insert(0, File::new(".gitignore", "*\n"));
+    files.push(File::new(settings::FILE, settings));
+    write_all(directory, &files)?;
+    Ok(key)
+}
+
+/// The files that all machines of a new cluster have, and the key of its first person, of which they have
+/// only the hash.
+fn common() -> Result<(Vec<File>, String)> {
+    let secret = Secret::draw().map_err(no_luck)?;
+    let files = vec![
+        File::new(settings::CLUSTER_KEY, draw()?),
+        File::new(settings::FIRST_PERSON, String::from(Hash(secret.hash()))),
+    ];
+    let caller = Caller::FIRST;
+    Ok((files, Key { caller, secret }.reveal()))
 }
 
 fn alone(door: SocketAddr) -> String {
@@ -251,8 +262,15 @@ impl Clone for File {
     }
 }
 
+fn write_all(directory: &Path, files: &[File]) -> Result<()> {
+    try_to_write(directory, files).map_err(|error| {
+        let what = format!("{} can't be written: {error}", directory.display());
+        Failure::here(what, "Remove what is there of it, and try again.")
+    })
+}
+
 /// Nobody else may read any of it.
-fn write_all(directory: &Path, files: &[File]) -> io::Result<()> {
+fn try_to_write(directory: &Path, files: &[File]) -> io::Result<()> {
     let mut private = fs::DirBuilder::new();
     private.recursive(true).mode(0o700);
     private.create(directory.join(settings::DATA))?;

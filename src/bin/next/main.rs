@@ -18,6 +18,7 @@ mod choose;
 mod client;
 mod clusters;
 mod control;
+mod dev;
 mod doctor;
 mod failure;
 mod init;
@@ -56,6 +57,21 @@ enum Reach {
     Cluster,
 }
 
+/// What else someone has to know before they run a command.
+const NOTES: [(&str, &str); 2] = [
+    (
+        "dev",
+        "If ANTHROPIC_API_KEY or OPENAI_API_KEY is set, the provider is paid, $1 a day at most unless you\n\
+         change that. To go without, and talk with a made-up model:\n\
+         \x20         ANTHROPIC_API_KEY= colossal dev agent.ts",
+    ),
+    (
+        "serve",
+        "What programs log goes to the standard output, a line of JSON for each, and what the machine has to\n\
+         say goes to the standard error.",
+    ),
+];
+
 const COMMANDS: &[Command] = &[
     Command {
         name: "init",
@@ -72,6 +88,14 @@ const COMMANDS: &[Command] = &[
         about: "run the machine of this directory",
         example: "colossal serve shop",
         run: serve::run,
+    },
+    Command {
+        name: "dev",
+        reach: Reach::Here,
+        usage: "FILE [--yes]",
+        about: "talk with the agent of this file, and again after each change of it",
+        example: "colossal dev agent.ts",
+        run: dev::run,
     },
     Command {
         name: "doctor",
@@ -313,9 +337,11 @@ impl Command {
         let about = &about[1..];
         let mut help =
             format!("{first}{about}.\n\nUsage:    colossal {usage}\nExample:  {example}");
-        if self.reach == Reach::Cluster {
+        let notes = NOTES.iter().filter(|(command, _)| command == name);
+        let notes = notes.map(|(_, note)| *note);
+        for note in notes.chain((self.reach == Reach::Cluster).then_some(WHERE)) {
             help += "\n\n";
-            help += WHERE;
+            help += note;
         }
         help
     }

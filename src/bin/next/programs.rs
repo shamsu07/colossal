@@ -1,9 +1,10 @@
 //! Puts a program into a cluster and takes a new version back: `colossal deploy` and `rollback`.
 
 use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::{env, fs};
+use std::process::{Command, Stdio};
+use std::{env, fs, io};
 
 use colossal_door::form;
 use colossal_door::view::{Done, Program, Versions};
@@ -15,7 +16,6 @@ use crate::failure::{Failure, Kind, Result, UNCHANGED};
 use crate::screen::{Screen, line, note};
 use crate::shell::suggest;
 
-/// It comes with the library for agents.
 const BUNDLER: &str = "colossal-bundle";
 
 pub(crate) fn deploy(arguments: &Arguments, screen: Screen) -> Result<()> {
@@ -102,40 +102,21 @@ pub(crate) fn put(address: Address, file: &Path) -> Result<Change> {
     })
 }
 
-/// The one script that an engine loads. A `.js` file is one, and anything else is made into one.
+/// The one script that an engine loads. Anything that isn't one is made into one.
 fn script(file: &Path) -> Result<Vec<u8>> {
-    if file.extension() == Some(OsStr::new("js")) {
+    if is_script(file) || !file.exists() {
         return read(file);
     }
-    if !file.exists() {
-        return read(file);
-    }
-    let (project, bundler) = bundler(file)?;
+    let bundler = Bundler::find(file)?;
     let stem = file.file_stem().unwrap_or(OsStr::new("agent"));
-    let out = project.join("dist").join(stem).with_extension("js");
-    let run = Command::new(&bundler)
-        .arg(file)
-        .arg("--out")
-        .arg(&out)
-        .output();
-    let run = run.map_err(|error| {
-        let what = format!("{} can't run: {error}", bundler.display());
-        Failure::here(what, "It needs Node.js 24.")
-    })?;
-    let said = String::from_utf8_lossy(&run.stderr);
-    if !run.status.success() {
-        let what = format!(
-            "{} can't be a program:\n{}",
-            file.display(),
-            said.trim_end()
-        );
-        return Err(Failure::here(what, UNCHANGED));
-    }
-    // Its warnings.
-    if !said.is_empty() {
-        note(said.trim_end());
-    }
+    let out = bundler.project.join("dist").join(stem).with_extension("js");
+    bundler.run(file, &out, &[])?;
     read(&out)
+}
+
+/// Whether an engine loads this file as it is.
+pub(crate) fn is_script(file: &Path) -> bool {
+    file.extension() == Some(OsStr::new("js"))
 }
 
 fn read(file: &Path) -> Result<Vec<u8>> {
@@ -145,24 +126,68 @@ fn read(file: &Path) -> Result<Vec<u8>> {
     })
 }
 
-/// The bundler that a file's project has, and the project's directory.
-fn bundler(file: &Path) -> Result<(PathBuf, PathBuf)> {
-    let here = env::current_dir().unwrap_or_default().join(file);
-    let folders = here.ancestors().skip(1);
-    let mut projects = folders.map(|folder| {
-        let bundler = folder.join("node_modules/.bin").join(BUNDLER);
-        (folder.to_owned(), bundler)
-    });
-    projects
-        .find(|(_, bundler)| bundler.exists())
-        .ok_or_else(|| {
-            let what = format!(
-                "no `{BUNDLER}` is there to make a script of {}",
-                file.display()
-            );
+/// Makes one script of an agent and all that it imports. It comes with the library for agents.
+pub(crate) struct Bundler {
+    program: PathBuf,
+    /// The directory of the project that has it.
+    project: PathBuf,
+}
+
+impl Bundler {
+    /// The one that a file's project has.
+    pub(crate) fn find(file: &Path) -> Result<Self> {
+        let here = env::current_dir().unwrap_or_default().join(file);
+        let folders = here.ancestors().skip(1);
+        let mut all = folders.map(|folder| Self {
+            program: folder.join("node_modules/.bin").join(BUNDLER),
+            project: folder.to_owned(),
+        });
+        all.find(|bundler| bundler.program.exists()).ok_or_else(|| {
+            let file = file.display();
+            let what = format!("no `{BUNDLER}` is there to make a script of {file}");
             Failure::here(
                 what,
                 "Install the library for agents beside it, or give the `.js` that it made.",
             )
         })
+    }
+
+    /// Writes the script of this file, and returns what the bundler prints.
+    pub(crate) fn run(&self, file: &Path, out: &Path, more: &[&str]) -> Result<String> {
+        let mut command = Command::new(&self.program);
+        command.arg(file).arg("--out").arg(out).args(more);
+        let run = command.output().map_err(|error| self.cant_run(&error))?;
+        let said = String::from_utf8_lossy(&run.stderr);
+        if !run.status.success() {
+            let (file, said) = (file.display(), said.trim_end());
+            let what = format!("{file} can't be a program:\n{said}");
+            return Err(Failure::here(what, UNCHANGED));
+        }
+        // Its warnings.
+        if !said.is_empty() {
+            note(said.trim_end());
+        }
+        Ok(String::from_utf8_lossy(&run.stdout).into_owned())
+    }
+
+    /// An error of a script, with the lines in its author's files. `map` was written beside the script.
+    pub(crate) fn lines(&self, map: &Path, error: &str) -> io::Result<String> {
+        let mut command = Command::new(&self.program);
+        command.arg("--lines").arg(map);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::null()).spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(error.as_bytes())?;
+        }
+        let run = child.wait_with_output()?;
+        if !run.status.success() {
+            return Err(io::Error::other("the map can't be read"));
+        }
+        String::from_utf8(run.stdout).map_err(io::Error::other)
+    }
+
+    fn cant_run(&self, error: &io::Error) -> Failure {
+        let what = format!("{} can't run: {error}", self.program.display());
+        Failure::here(what, "It needs Node.js 24.")
+    }
 }

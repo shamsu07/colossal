@@ -6,7 +6,7 @@ use std::thread;
 
 use serde_json::json;
 
-use crate::home::{Home, Outcome};
+use crate::home::{Home, Outcome, change};
 
 #[test]
 fn a_machine_runs_after_two_commands() {
@@ -89,6 +89,9 @@ fn a_command_takes_its_cluster_from_around_it() {
     home.serve("shop");
     let key = home.run("init other --json").json()["key"].clone();
     // The other one is the newest, but it doesn't run.
+    let nobody = format!("127.0.0.1:{}", home.door(3));
+    let known = home.path(".config/colossal/clusters.toml");
+    change(&known, "127.0.0.1:7400", &nobody);
     home.run("status").bad(3);
     home.run("status --cluster shop").good();
     let failure = home.run("status --cluster shoe").bad(5);

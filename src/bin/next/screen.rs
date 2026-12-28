@@ -5,7 +5,7 @@
 //! its way out. Colours aren't codes before that, but the parts of a [`Text`].
 
 use std::fmt::Write as _;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal, Write as _};
 use std::ops::Add;
 use std::{env, process};
 
@@ -31,6 +31,8 @@ pub(crate) enum Colour {
     Green,
     Yellow,
     Red,
+    /// For what matters less.
+    Dim,
 }
 
 /// Words in their colours.
@@ -61,6 +63,7 @@ impl Text {
                 Colour::Green => 32,
                 Colour::Yellow => 33,
                 Colour::Red => 31,
+                Colour::Dim => 2,
             };
             if has_colours {
                 format!("\x1b[{code}m{}\x1b[0m", plain(text))
@@ -93,7 +96,7 @@ impl<T: Into<String>> From<T> for Cell {
 
 impl Screen {
     pub(crate) fn new(form: Form) -> Self {
-        let has_colours = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
+        let has_colours = has_colours(&io::stdout());
         Self { form, has_colours }
     }
 
@@ -169,7 +172,16 @@ pub(crate) fn print(text: impl Into<Text>) {
 /// Tells people something that is no result.
 pub(crate) fn note(text: impl Into<Text>) {
     // If nobody hears it, nothing is lost that a script needs.
-    let _ = writeln!(io::stderr(), "{}", text.into().render(false));
+    let mut out = io::stderr();
+    let _ = writeln!(out, "{}", text.into().render(has_colours(&out)));
+}
+
+pub(crate) fn dim(text: impl Into<String>) -> Text {
+    Text(vec![(text.into(), Colour::Dim)])
+}
+
+fn has_colours(out: &impl IsTerminal) -> bool {
+    out.is_terminal() && env::var_os("NO_COLOR").is_none()
 }
 
 /// The same without an end of the line, for an answer behind it.

@@ -1,7 +1,8 @@
 //! Someone's computer: a release that is unpacked there, their files, and the machines that they run.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +22,19 @@ use crate::script;
 const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
 /// What a well engine makes of the probe that a release has.
 const ADAPTER: &str = r#"{"status":"done","result":[2,4,6],"effects":[]}"#;
+const BUNDLER: &str = r#"#!/bin/sh
+echo "$@" >> "$HOME/bundled.txt"
+if [ "$1" = --lines ]; then /usr/bin/sed 's/at x/in your file/'; exit; fi
+if [ -e "$HOME/mistake" ]; then echo "agent.ts:1:1: a mistake" >&2; exit 1; fi
+/bin/mkdir -p "$(/usr/bin/dirname "$3")"
+/bin/cp "$HOME/program.js" "$3"
+echo '{"warnings": [], "files": ["agent.ts"], "tools": ["anthropic", "crm", "openai"]}'
+"#;
+const NPM: &str = r#"#!/bin/sh
+echo "$@" > "$HOME/npm.txt"
+if [ -e "$HOME/offline" ]; then echo "no network" >&2; exit 1; fi
+/bin/cp -R "$HOME/library" node_modules
+"#;
 /// For anything that isn't about time.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -82,6 +96,14 @@ impl Home {
         home
     }
 
+    /// That of agents in JavaScript, in the place of the made-up one.
+    pub(crate) fn take_real_engine(&self) {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/target");
+        for name in ["engine.wasm", "adapter.js"] {
+            fs::copy(target.join(name), self.path("release").join(name)).unwrap();
+        }
+    }
+
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.folder.path().join(name)
     }
@@ -139,6 +161,34 @@ impl Home {
         change(&settings, "# network = ", "network = ");
     }
 
+    /// A bundler in the place of the real one, which needs Node. What it makes of any file is `program.js`,
+    /// and `bundled.txt` has how it was called.
+    pub(crate) fn install_bundler(&self) {
+        let bin = self.path("node_modules/.bin");
+        fs::create_dir_all(&bin).unwrap();
+        write_program(&bin.join("colossal-bundle"), BUNDLER);
+    }
+
+    /// What that bundler makes of any file.
+    pub(crate) fn write_program_of(&self, providers: &Providers) {
+        fs::write(self.path("program.js"), script::program(providers)).unwrap();
+    }
+
+    /// An npm that brings that bundler with the library. `npm.txt` has how it was called.
+    pub(crate) fn install_npm(&self) {
+        self.install_bundler();
+        fs::rename(self.path("node_modules"), self.path("library")).unwrap();
+        fs::create_dir(self.path("bin")).unwrap();
+        write_program(&self.path("bin/npm"), NPM);
+    }
+
+    /// The program where that npm is.
+    pub(crate) fn with_npm(&self, words: &[&str]) -> Command {
+        let mut command = self.colossal(words);
+        command.env("PATH", self.path("bin"));
+        command
+    }
+
     pub(crate) fn furnish(&self, providers: &Providers) {
         self.write_shop(providers);
         self.run("apply shop.toml --yes").good();
@@ -166,6 +216,11 @@ impl Home {
         words.split_whitespace().next().unwrap().to_owned()
     }
 
+    /// Where machines hear each other, from this port on.
+    pub(crate) fn first_port(&self) -> u16 {
+        self.ports.first()
+    }
+
     /// The port of a machine's door.
     pub(crate) fn door(&self, machine: u16) -> u16 {
         self.ports.first_door() + machine - 1
@@ -179,14 +234,14 @@ impl Home {
 
     /// The same for three. Their directories are in this one.
     pub(crate) fn init_three(&self, name: &str) {
-        let machines = Ports::addresses(self.ports.first(), 3).replace('\n', ",");
+        let machines = Ports::addresses(self.first_port(), 3).replace('\n', ",");
         self.run(&format!("init {name} --machines {machines}"))
             .good();
         self.move_doors(name, 3);
     }
 
     /// `init` gives every first machine the same port, and tests run beside each other.
-    fn move_doors(&self, name: &str, count: u16) {
+    pub(crate) fn move_doors(&self, name: &str, count: u16) {
         let known = self.path(".config/colossal/clusters.toml");
         for machine in 1..=count {
             let (old, new) = (7399 + machine, self.door(machine));
@@ -342,6 +397,12 @@ impl Drop for Home {
             }
         }
     }
+}
+
+/// A program that anyone can run.
+pub(crate) fn write_program(file: &Path, text: &str) {
+    fs::write(file, text).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o755)).unwrap();
 }
 
 pub(crate) fn words(line: &str) -> Vec<&str> {
