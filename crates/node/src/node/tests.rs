@@ -87,13 +87,17 @@ impl Machines {
 
     /// Goes on until nobody has anything more to say or to write.
     fn settle(&mut self) {
-        while let Some(told) = self.go_on() {
+        for _ in 0..10_000 {
+            let Some(told) = self.go_on() else {
+                return;
+            };
             for (from, to, message) in told {
                 if let Some((node, _)) = self.nodes.get_mut(&to) {
                     node.receive(from, message);
                 }
             }
         }
+        panic!("they never stop");
     }
 
     /// Does what each machine wants done. Returns what they say, or None if all are done.
