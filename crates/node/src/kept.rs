@@ -37,7 +37,7 @@ impl Kept {
     /// Reads all of it, and changes nothing. An error means that something is damaged, that parts of it
     /// don't belong together, or that a machine runs with it.
     pub fn open(directory: &Path) -> Result<Self> {
-        let journal = Stopped::open(&directory.join(JOURNAL))?;
+        let journal = journal_in(directory)?;
         let (id, mut groups) = journal.read()?;
         let saved = groups.remove(&GROUP).unwrap_or_default();
         let mut store = Store::open_checked(directory, extent(id, &saved), MEMORY)?;
@@ -88,6 +88,14 @@ impl Kept {
     }
 }
 
+fn journal_in(directory: &Path) -> Result<Stopped> {
+    let path = directory.join(JOURNAL);
+    if !path.try_exists()? {
+        return Err(Error::Blank);
+    }
+    Ok(Stopped::open(&path)?)
+}
+
 impl fmt::Debug for Kept {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -104,7 +112,7 @@ pub fn back_up(machine: &Path, copy: &Path) -> Result<Kept> {
     if is_new(machine)? {
         return Err(Error::NotWhole);
     }
-    let journal = Stopped::open(&machine.join(JOURNAL))?;
+    let journal = journal_in(machine)?;
     fill(copy, |inside| {
         journal.copy(&inside.join(JOURNAL))?;
         copy_files(machine, inside)?;

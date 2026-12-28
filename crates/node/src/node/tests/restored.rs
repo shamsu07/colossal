@@ -98,9 +98,10 @@ fn a_cluster_that_is_gone_goes_on_from_the_backup_of_one_machine() {
 #[test]
 fn what_can_not_be_restored_leaves_nothing_behind() {
     let mut machines = Machines::new(3);
-    let blank = machines.stop(2);
-    let refused = restored(blank.path(), 1, 3);
-    assert!(matches!(refused, Err(Error::Blank)), "{refused:?}");
+    for blank in [machines.stop(2), TempDir::new().unwrap()] {
+        let refused = restored(blank.path(), 1, 3);
+        assert!(matches!(refused, Err(Error::Blank)), "{refused:?}");
+    }
     machines.lose_disk(3);
     let filling = machines.stop(3);
     let refused = restored(filling.path(), 1, 3);

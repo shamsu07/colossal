@@ -19,7 +19,8 @@ pub enum Error {
     #[error("the machine is still being filled by the others")]
     NotWhole,
 
-    #[error("nothing has happened there yet")]
+    /// No machine ever ran with this directory, or nothing happened while one did.
+    #[error("there is nothing in it")]
     Blank,
 
     /// It isn't empty, and nobody but a person may say that what is there can go.

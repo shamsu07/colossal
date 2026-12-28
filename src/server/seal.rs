@@ -7,7 +7,7 @@ use std::{fmt, fs, io};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
 use aws_lc_rs::hmac::{self, HMAC_SHA256};
-use colossal_core::{BoundaryId, Digest, Name};
+use colossal_core::{BoundaryId, Digest, Key as CoreKey, Name, Rows, Section};
 use colossal_gateway::Key;
 
 use super::{Error, Result};
@@ -73,6 +73,22 @@ impl Seal {
     }
 }
 
+/// Whether the cluster's key in this file opens all tools' keys that the state has.
+pub fn opens_tool_keys(file: &Path, rows: &dyn Rows) -> Result<bool> {
+    let seal = Seal::read(file)?;
+    let first = CoreKey::Boundary(BoundaryId::OUTERMOST, Section::Head);
+    let end = CoreKey::Boundary(BoundaryId(u64::MAX), Section::Head);
+    for row in rows.scan(&first..&end) {
+        let (key, row) = row?;
+        if let CoreKey::Boundary(boundary, Section::ToolKey(name)) = key
+            && seal.open(boundary, &name, row.try_into()?).is_none()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl fmt::Debug for Seal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("Seal")
@@ -85,6 +101,7 @@ fn place(BoundaryId(boundary): BoundaryId, name: &Name) -> Aad<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use colossal_core::testing::State;
     use sha2::{Digest as _, Sha256};
 
     use super::*;
@@ -100,6 +117,23 @@ mod tests {
 
     fn key() -> Key {
         "a-key-of-a-provider".to_owned().try_into().unwrap()
+    }
+
+    #[test]
+    fn one_key_that_another_cluster_sealed_is_enough_to_say_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("seal");
+        fs::write(&file, [1; 32]).unwrap();
+        let (own, other) = (seal(&[1; 32]).unwrap(), seal(&[2; 32]).unwrap());
+        let name = Name::from("model");
+        let mut rows = State::new();
+        assert!(opens_tool_keys(&file, &rows).unwrap());
+        for (seal, boundary, opens) in [(&own, HERE, true), (&other, BoundaryId(8), false)] {
+            let sealed = seal.close(boundary, &name, key()).unwrap();
+            let place = CoreKey::Boundary(boundary, Section::ToolKey(name.clone()));
+            rows.insert(place, sealed.into());
+            assert_eq!(opens_tool_keys(&file, &rows).unwrap(), opens);
+        }
     }
 
     #[test]

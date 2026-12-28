@@ -23,6 +23,7 @@ mod doctor;
 mod failure;
 mod init;
 mod programs;
+mod restore;
 mod screen;
 mod send;
 mod serve;
@@ -89,6 +90,14 @@ const COMMANDS: &[Command] = &[
         about: "copy what the stopped machine of this directory keeps",
         example: "colossal backup shop shop-copy",
         run: backup::run,
+    },
+    Command {
+        name: "restore",
+        reach: Reach::Here,
+        usage: "COPY DIR",
+        about: "go on with a backup in a new cluster, after all machines were lost",
+        example: "colossal restore shop-copy new-shop",
+        run: restore::run,
     },
     Command {
         name: "use",
@@ -213,8 +222,8 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "resume",
         reach: Reach::Cluster,
-        usage: "AGENT [--in PLACE]",
-        about: "let an agent that is held go on",
+        usage: "[AGENT] [--yes] [--in PLACE]",
+        about: "let an agent that is held go on, or without one all that is paused",
         example: "colossal resume anna",
         run: control::resume,
     },

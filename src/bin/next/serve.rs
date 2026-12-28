@@ -43,6 +43,8 @@ const QUIET: Duration = Duration::from_secs(5);
 /// How long the children of a machine that was killed may take to end.
 const LAST_ONES: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_millis(200);
+/// What the first person is called.
+pub(crate) const FIRST: &str = "first";
 
 pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
@@ -108,7 +110,7 @@ pub(crate) fn lock(machine: &Machine) -> Result<File> {
     }
 }
 
-fn first_person(machine: &Machine) -> Result<Hash> {
+pub(crate) fn first_person(machine: &Machine) -> Result<Hash> {
     let file = machine.path(settings::FIRST_PERSON);
     let hash = fs::read_to_string(&file).map_err(|error| settings::unreadable(&file, &error))?;
     hash.trim().to_owned().try_into().map_err(|error| {
@@ -281,7 +283,7 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
     let command = Command::Begin {
         hash_key,
         limits: Limits::NONE,
-        name: "first".into(),
+        name: FIRST.into(),
         key,
     };
     loop {

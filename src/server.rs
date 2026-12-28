@@ -46,6 +46,7 @@ pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
 pub use room::Space;
+pub use seal::opens_tool_keys;
 pub use watch::{Call, End, Moment, Scope, Seen, Step, Watch};
 pub use workers::Workers;
 

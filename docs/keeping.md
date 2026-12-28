@@ -68,7 +68,61 @@ messages. The keys of your tools are in it, too, but only `cluster.key` opens th
 
 The copy lacks the history that a machine keeps to go through old steps again. It isn't needed to go on.
 
+## All machines are gone
+
+Then a new cluster goes on with the backup. **Whatever happened after the copy was made is gone**, and nobody knows what
+the agents did in that time.
+
+1. Make sure that no old machine ever starts again. It would do the same work once more. The new machines don't talk to
+   the old ones, but your tools and models can't tell them apart.
+2. Make a new cluster, as you made the first one, but don't start it yet:
+
+   ```sh
+   colossal init new-shop --machines 10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000
+   ```
+
+   If you had changed a `colossal.toml`, change the new ones in the same way.
+3. Take `cluster.key` from where you kept the old directories, and put it into each of the new ones. Only that key opens
+   the keys of your tools. Take nothing else from there:
+
+   ```sh
+   cp shop/1/cluster.key new-shop/1/cluster.key
+   ```
+
+4. Put the copy into each machine. All need the same copy. Each says how old it is and with which record it ends, and
+   that has to be the same number on all of them:
+
+   ```sh
+   colossal restore shop-copy new-shop/1
+   ```
+
+5. Start all of them with `colossal serve`. Everything stands still at first: no agent takes a step, and no call goes
+   out.
+6. See what was open when the copy was made:
+
+   ```sh
+   colossal stuck
+   ```
+
+   Calls that may go out only once are there if they were on their way, since nobody knows whether they happened.
+   `colossal settle` takes your word for it. The agents may also have made calls after the copy, which nobody here knows
+   of, and may make them again. So compare with what your tools themselves say: bookings, payments, mails.
+7. Let everything go on:
+
+   ```sh
+   colossal resume
+   ```
+
+The first key is a new one now, which `colossal init` showed. All other keys of people and programs go on working. The
+programs need the new `ca.pem`, too, if they check the machines' certificates with the old one.
+
+If `colossal restore` is interrupted, run it again. It never changes the copy, and never touches a machine that has
+something already.
+
 ## Two disks died at once
 
 Then the machines wait, and say which ones have lost their files. They don't go on by themselves, because the one that
 is left may lack the last messages that the other two had saved. Don't empty its disk: it is all that there is.
+
+If the other two disks are really gone, stop that machine, make a backup of it, and go on as if all were gone. The last
+messages that it hadn't got yet are lost then.

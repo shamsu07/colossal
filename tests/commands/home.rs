@@ -166,6 +166,11 @@ impl Home {
         words.split_whitespace().next().unwrap().to_owned()
     }
 
+    /// Where machines hear each other, from this port on.
+    pub(crate) fn first_port(&self) -> u16 {
+        self.ports.first()
+    }
+
     /// The port of a machine's door.
     pub(crate) fn door(&self, machine: u16) -> u16 {
         self.ports.first_door() + machine - 1
@@ -179,7 +184,7 @@ impl Home {
 
     /// The same for three. Their directories are in this one.
     pub(crate) fn init_three(&self, name: &str) {
-        let machines = Ports::addresses(self.ports.first(), 3).replace('\n', ",");
+        let machines = Ports::addresses(self.first_port(), 3).replace('\n', ",");
         self.run(&format!("init {name} --machines {machines}"))
             .good();
         self.move_doors(name, 3);

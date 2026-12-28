@@ -67,6 +67,10 @@ fn explain(error: &Error, data: &Path, copy: &Path) -> Failure {
             "Copy another machine, or start this one and wait until `colossal status` says that all is \
              well.",
         ),
+        Error::Blank => Failure::here(
+            "this machine has never run, so there is nothing to copy",
+            "`colossal serve` starts it.",
+        ),
         Error::Occupied => Failure::here(
             format!("there is something in {copy} already"),
             "Take another name. This never changes or deletes what is there.",
