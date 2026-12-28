@@ -218,7 +218,9 @@ Write for a reader who knows Rust and has the design open.
 - Tests that run agents need the worker program, which only integration tests can find, so they
   live in `tests/runtime`.
 - Keep tests deterministic and local. Use seeded faults and bounded waits. Only the ignored
-  load benchmark accepts operator-supplied addresses. See the [three-machine procedure](docs/measurements.md#three-machine-procedure).
+  load benchmark and `how_long_messages_take` accept operator-supplied addresses. See the procedures for three machines
+  with [0.1.0](docs/measurements.md#three-machine-procedure) and with
+  [the new kernel](docs/measurements.md#three-machines-with-the-new-kernel).
 - `tests/runtime/simulation.rs` runs nodes on a simulated network that loses, repeats and delays
   messages, cuts nodes off and crashes them, as FoundationDB and TigerBeetle test theirs. It checks
   safety after every tick and liveness once the faults stop. A failure names its seed:

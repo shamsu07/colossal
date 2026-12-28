@@ -951,3 +951,56 @@ agent's sequence, count and last value through quorum reads.
   ```
 
 We ran it [on AWS](#three-machines-on-aws), and nobody has run it on bare metal.
+
+## Three machines with the new kernel
+
+The machines need separate drives and [a kernel that we support](linux-checks.md#supported-kernels). They have to
+reach each other at port 7300, and a fourth one, from which the load comes, has to reach them at port 7400. It
+also builds the programs, so all four need the same system. There, in a checkout with what
+[building needs](../CONTRIBUTING.md#workflow):
+
+```sh
+cargo build --release --locked --workspace --bins
+(cd engine && quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js)
+mkdir -p target/next
+cp target/release/{colossal-next,worker,gateway,door} engine/target/{engine.wasm,adapter.js} target/next
+target/next/colossal-next init target/load --machines 10.0.0.1:7300,10.0.0.2:7300,10.0.0.3:7300
+for machine in 1 2 3; do
+  scp -rp target/next 10.0.0.${machine}:
+  scp -rp target/load/$machine 10.0.0.${machine}:load
+done
+```
+
+On each of the three, with the directory `load` on the drive under test:
+
+```sh
+next/colossal-next doctor load
+next/colossal-next serve load
+```
+
+Then the load, with the key that `init` printed. First the clients send to all machines, and then only to the one that
+leads, as those of 0.1.0 do. `status` says which one that is, here the first:
+
+```sh
+key=...
+load() {
+  COLOSSAL_LOAD_DOORS=$1 COLOSSAL_KEY=$key COLOSSAL_CA=target/load/1/ca.pem \
+    cargo test --release --locked --test server how_long_messages_take
+}
+load https://10.0.0.1:7400,https://10.0.0.2:7400,https://10.0.0.3:7400
+target/next/colossal-next status
+load https://10.0.0.1:7400
+```
+
+- Each run makes a boundary of its own with 2,000 agents, and leaves it there. It takes about a minute, and says for
+  1, 4, 16, 64 and 256 clients how long a message takes until it is accepted, how many a second are accepted and
+  how many have their turns, and then the same until the reply.
+- The agents run JavaScript, as a real cluster has no made-up engine. So compare them with the second table of
+  [the runs on one Mac](#until-a-message-is-accepted), and remember that these go through the doors, with TLS.
+- Each line names the machine that leads. If that changes within a run, or if it isn't the one that the clients
+  send to, run it again.
+- Record the machines, their drives and the network as [above](#three-machine-procedure), and run the load of 0.1.0 on the
+  same ones.
+
+Nobody has run it on three machines yet. The commands have been tried on one Mac whose engine was built before, with
+three addresses on 127.0.0.1 and `cp` in the place of `scp`.
