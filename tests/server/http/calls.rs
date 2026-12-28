@@ -71,8 +71,9 @@ fn a_person_sees_the_exact_request_before_it_goes_out() {
     let by_name = format!("/v1/calls/{call}");
     assert_eq!(client.get(&by_name).expect(200), right);
     // This one is still to be made.
-    let next = call.strip_suffix("-1").unwrap().to_owned() + "-2";
-    let next = client.get(&format!("/v1/calls/{next}"));
+    let (name, attempt) = call.rsplit_once('-').unwrap();
+    let next = attempt.parse::<u32>().unwrap() + 1;
+    let next = client.get(&format!("/v1/calls/{name}-{next}"));
     assert_eq!(next.code(), "no_call");
     client
         .post("/v1/boundaries", r#"{"name": "room"}"#)

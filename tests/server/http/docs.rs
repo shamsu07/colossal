@@ -18,9 +18,9 @@ pub(crate) const TESTS: &[Test] = tests![the_examples_in_the_documentation_are_t
 const DOCS: &str = include_str!("../../../docs/http.md");
 
 /// The fields whose values are others each time.
-const LEARNED: [&str; 11] = [
-    "bytes", "call", "goes", "id", "key", "person", "question", "record", "since", "until",
-    "version",
+const LEARNED: [&str; 12] = [
+    "bytes", "call", "goes", "id", "key", "person", "question", "record", "sha256", "since",
+    "until", "version",
 ];
 
 /// Where the tool of the document is.
