@@ -13,7 +13,7 @@ use crate::work::NEVER_LEFT;
 
 /// Machines of which the second misses so much that it needs a copy. It has all of that and gets
 /// Raft's snapshot next, which is returned.
-fn before_the_snapshot() -> (Machines, Message) {
+pub(super) fn before_the_snapshot() -> (Machines, Message) {
     let mut machines = Machines::new(3);
     machines.ask(1, agent(0));
     let away = machines.nodes.remove(&NodeId(2)).unwrap();

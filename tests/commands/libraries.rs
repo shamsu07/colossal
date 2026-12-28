@@ -1,5 +1,6 @@
 //! `colossal dev` with the real engine, bundler and libraries, none of which knows that its model is made
-//! up. It needs what `engine/build.js` and `npm run build` in `sdk` make, and Node.
+//! up, and `colossal replay` of JavaScript. They need what `engine/build.js` and `npm run build` in `sdk`
+//! make, and Node.
 
 use std::env;
 use std::fs;
@@ -7,7 +8,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use rustix::process::Signal;
+
 use crate::home::{Home, Outcome, write_program};
+use crate::providers::Providers;
 
 const AI_SDK: &str = include_str!("../../sdk/examples/writer.ts");
 const ANTHROPIC: &str = r#"
@@ -81,4 +85,53 @@ fn a_made_up_model_answers_whichever_library_asks() {
         let expected = "I am a made-up model, and cost nothing. You said: \"Hello there\"";
         assert!(outcome.out.starts_with(expected), "{name}: {outcome:?}");
     }
+}
+
+/// Asks a model with the time and a random number in the request, naps, and keeps what it heard.
+fn forgetful(providers: &Providers) -> String {
+    let model = providers.model();
+    format!(
+        r#"
+process.getBuiltinModule("colossal").agent(async (message, {{ state }}) => {{
+  const body = JSON.stringify({{ message, at: Date.now(), chance: Math.random() }});
+  const answer = await (await fetch("{model}", {{ method: "POST", body }})).text();
+  await new Promise((wake) => setTimeout(wake, 20));
+  state.list("heard").append([body, answer, Date.now(), crypto.randomUUID()]);
+  return answer;
+}});
+"#
+    )
+}
+
+#[test]
+#[ignore = "needs the engine"]
+fn what_javascript_did_comes_to_the_same_again() {
+    const AGENTS: u64 = 20;
+    const TURNS: u64 = 5;
+    let providers = Providers::new();
+    let mut home = Home::new();
+    home.take_real_engine();
+    home.init("shop");
+    home.open_network("shop");
+    home.serve("shop");
+    home.write_shop(&providers);
+    fs::write(home.path("assistant.js"), forgetful(&providers)).unwrap();
+    home.run("apply shop.toml --yes").good();
+    for turn in 0..TURNS {
+        for agent in 0..AGENTS {
+            let send = format!("send a{agent} {turn} --program assistant --wait 0");
+            home.run(&send).good();
+            providers.next_call().answer("\"well\"");
+        }
+    }
+    for agent in 0..AGENTS {
+        home.run_until(&format!("agent a{agent}"), "idle");
+    }
+    home.signal("shop", Signal::INT);
+    assert_eq!(home.see_off("shop"), Some(0));
+    let found = home.run("replay shop --json").json();
+    println!("{found}");
+    assert_eq!(found["different"], 0);
+    // Each begins, hears from the model, and wakes up.
+    assert_eq!(found["same"], 3 * AGENTS * TURNS);
 }

@@ -143,16 +143,10 @@ fn raise_limits() {
 
 fn setup(machine: &Machine, watch: Watch) -> Result<Setup> {
     let settings = &machine.settings;
-    let directory = machine.path(settings::DATA);
-    let unknown = |error: io::Error| {
-        let what = format!("this computer doesn't say what it has: {error}");
-        Failure::here(what, "Give `memory` and `processors` in colossal.toml.")
-    };
-    let computer = Computer::of(&settings.computer).map_err(unknown)?;
-    let disk = Disk::of(&directory, &settings.computer).map_err(unknown)?;
+    let computer = Computer::of(&settings.computer).map_err(|error| unknown(&error))?;
     let parts = Parts::find()?;
     Ok(Setup {
-        directory,
+        directory: machine.path(settings::DATA),
         id: NodeId(settings.machine),
         cluster: cluster(machine)?,
         seal: machine.path(settings::CLUSTER_KEY),
@@ -162,17 +156,7 @@ fn setup(machine: &Machine, watch: Watch) -> Result<Setup> {
             most: settings.computer.disk.map(|Bytes(most)| most),
             spare: settings.computer.spare,
         },
-        workers: Workers {
-            program: parts.worker,
-            engine: Engine {
-                module: parts.engine,
-                adapter: parts.adapter,
-                probe: Probe::new(),
-            },
-            processors: computer.workers(),
-            processes: computer.processes(),
-            starts: disk.starts(),
-        },
+        workers: workers(machine)?,
         gateways: Gateways {
             program: parts.gateway,
             network: match settings.tools.network {
@@ -188,6 +172,32 @@ fn setup(machine: &Machine, watch: Watch) -> Result<Setup> {
         }),
         watch: Some(watch),
     })
+}
+
+/// What it takes to run agents' programs as this machine does.
+pub(crate) fn workers(machine: &Machine) -> Result<Workers> {
+    let share = &machine.settings.computer;
+    let computer = Computer::of(share).map_err(|error| unknown(&error))?;
+    let disk = Disk::of(&machine.path(settings::DATA), share).map_err(|error| unknown(&error))?;
+    let parts = Parts::find()?;
+    Ok(Workers {
+        program: parts.worker,
+        engine: Engine {
+            module: parts.engine,
+            adapter: parts.adapter,
+            probe: Probe::new(),
+        },
+        processors: computer.workers(),
+        processes: computer.processes(),
+        starts: disk.starts(),
+    })
+}
+
+fn unknown(error: &io::Error) -> Failure {
+    Failure::here(
+        format!("this computer doesn't say what it has: {error}"),
+        "Give `memory` and `processors` in colossal.toml.",
+    )
 }
 
 fn cluster(machine: &Machine) -> Result<Cluster> {

@@ -106,6 +106,7 @@ wasmtime = { version = "=51.0.1", default-features = false, features = ["craneli
 colossal-core = { path = "crates/core", features = ["testing"] }
 colossal-gateway = { path = "crates/gateway", features = ["testing"] }
 colossal-log = { path = "crates/log", features = ["faults"] }
+colossal-steps = { path = "crates/steps", features = ["testing"] }
 rustix = { workspace = true, features = ["pty", "stdio"] }
 tempfile.workspace = true
 tiny_http = "0.12.0"

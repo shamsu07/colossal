@@ -186,6 +186,11 @@ fn a_restore_that_is_interrupted_can_be_done_again() {
         home.serve("new-shop");
         home.run_until("agent anna", "before");
         home.kill("new-shop");
+        let refused = home.run("replay new-shop").bad(1);
+        assert!(
+            refused.contains("began with a backup never had it"),
+            "{refused}"
+        );
         fs::remove_dir_all(home.path("new-shop")).unwrap();
         tries += 1;
     }

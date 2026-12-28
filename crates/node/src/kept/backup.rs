@@ -39,6 +39,11 @@ pub fn back_up(machine: &Path, copy: &Path) -> Result<Kept> {
     })
 }
 
+/// Whether [`back_up`] made it. It can have lost anything but its note since.
+pub fn is_backup(directory: &Path) -> bool {
+    directory.join(NOTE).exists()
+}
+
 impl Kept {
     /// Reads a backup, as [`open`](Self::open) does. An error also means that it isn't what
     /// [`back_up`] made.

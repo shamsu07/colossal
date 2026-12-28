@@ -131,6 +131,32 @@ machines' certificates with the old one.
 If `colossal restore` is interrupted, run it again. It never changes the copy, and never touches a machine that has
 something already.
 
+## Running old steps again
+
+A machine keeps all that its agents were told and what they did then. If you doubt it, or want to be sure that nothing
+an agent did was left to chance, let it run all their steps again:
+
+1. Stop one machine, as for a backup.
+2. Run its steps again, or only those of the agents with one name:
+
+   ```sh
+   colossal replay shop/2
+   colossal replay shop/2 anna
+   ```
+
+3. Start the machine again.
+
+Nothing goes out meanwhile: models and tools aren't called, and all answers come from the log. The machine's directory
+stays as it is. The state is made anew in a folder of its own, which needs as much room as `state.redb` in the machine's
+`data`, and is deleted at the end. Set `TMPDIR` if your folder for temporary files is too small.
+
+It tells how many steps came to the same as before, how many it couldn't check and why, and shows each that came to
+something else, with what it was then and what it is now. It ends with 1 if there is one, so that a script notices.
+
+It needs the history from the first day on. A machine deletes the oldest when its disk gets full, and one that the
+others filled, or that began with a backup, never had it. The command says so then. Try another machine. A backup has no
+history at all.
+
 ## Two disks died at once
 
 Then the machines wait, and say which ones have lost their files. They don't go on by themselves, because the one that

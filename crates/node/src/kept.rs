@@ -16,7 +16,7 @@ mod backup;
 mod fill;
 mod restore;
 
-pub use backup::back_up;
+pub use backup::{back_up, is_backup};
 pub use restore::restore;
 
 /// Nothing goes to the disk, so all that the log changes has to fit.
