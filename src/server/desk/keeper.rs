@@ -3,16 +3,16 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{AgentRef, BoundaryId, Build, Caller, Command, Name, Refusal, Right, Rows};
+use colossal_core::{AgentRef, BoundaryId, Build, Caller, Command, Name, Refusal, Rows};
 use colossal_door::{
     Answer, Ask, Code, Follow, Heard, How, Json, Live, Problem, RequestName, Signature, What, view,
 };
 use colossal_node::Submission;
 use colossal_steps::Fault;
 
-use super::super::handle::Handle;
+use super::super::handle::{Age, Handle};
 use super::super::{live, now};
-use super::changes::{self, Then};
+use super::changes::{self, Then, Wanted};
 use super::doorway::{Doorway, Setup};
 use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject, Told};
 use super::looks::{self, Look};
@@ -72,10 +72,10 @@ impl Keeper {
             self.next_word = now + live::AGAIN;
             self.follow(self.followers.agents());
         }
-        while let Some(read) = self.readers.next() {
+        while let Some((age, read)) = self.readers.next() {
             let post = self.post.clone();
             self.handle
-                .read(move |rows| post.send(News::Found(read(rows))));
+                .read_of(age, move |rows| post.send(News::Found(read(rows))));
         }
     }
 
@@ -184,7 +184,36 @@ impl Keeper {
             Found::Reaction(id, Some((signature, share)), reaction)
         };
         let share = self.doorway.shares.of(signature);
-        self.readers.add(share, Box::new(read));
+        self.readers.add(share, (Age::Current, Box::new(read)));
+    }
+
+    fn plan(&mut self, id: AskId, signature: Signature, wanted: Wanted) {
+        let handle = self.handle.clone();
+        self.read(id, signature, move |rows, visitor| {
+            let (submission, accepted) = changes::plan(rows, visitor, &handle, wanted)?;
+            Ok(Reaction::Submit(submission, accepted))
+        });
+    }
+
+    /// Plans it with the rows that this machine has, so that it doesn't wait for a round of the majority
+    /// before its own.
+    fn plan_here(&mut self, id: AskId, signature: Signature, wanted: Box<Wanted>) {
+        let handle = self.handle.clone();
+        let read = move |rows: Option<&dyn Rows>| {
+            let plan = |rows| {
+                let visitor = Visitor::meet(rows, signature, now())?;
+                let planned = changes::plan(rows, &visitor, &handle, Wanted::clone(&wanted))?;
+                Result::Ok((visitor.customer, planned))
+            };
+            let Some(Ok((customer, (submission, accepted)))) = rows.map(plan) else {
+                return Found::Reaction(id, None, Reaction::PlanAgain(signature, wanted));
+            };
+            let again = Some(wanted);
+            let reaction = Reaction::Submit(submission, Accepted { again, ..accepted });
+            Found::Reaction(id, Some((signature, Some(customer))), reaction)
+        };
+        let share = self.doorway.shares.of(signature);
+        self.readers.add(share, (Age::Here, Box::new(read)));
     }
 
     fn ask(&mut self, id: AskId, ask: Ask) {
@@ -202,28 +231,19 @@ impl Keeper {
                 change,
                 how,
             } => {
-                let handle = self.handle.clone();
-                let digest = changes::digest(&handle, &place, &change);
-                self.read(id, signature, move |rows, visitor| {
-                    if how == How::Follow(Follow::Live) {
-                        visitor.check(Right::Read)?;
-                    }
-                    let wanted = changes::Wanted {
-                        place,
-                        id: name,
-                        change,
-                        digest,
-                    };
-                    let (submission, about, then) = changes::plan(rows, visitor, &handle, wanted)?;
-                    let accepted = Accepted {
-                        signature,
-                        id: name,
-                        about,
-                        then,
-                        how,
-                    };
-                    Ok(Reaction::Submit(submission, accepted))
-                });
+                let digest = changes::digest(&self.handle, &place, &change);
+                let wanted = Wanted {
+                    place,
+                    id: name,
+                    change,
+                    digest,
+                    how,
+                };
+                if wanted.is_checked_again() {
+                    self.plan_here(id, signature, Box::new(wanted));
+                } else {
+                    self.plan(id, signature, wanted);
+                }
             }
         }
     }
@@ -246,6 +266,7 @@ impl Keeper {
                 }
             }
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
+            Reaction::PlanAgain(signature, wanted) => self.plan(id, signature, *wanted),
             Reaction::GoOn(signature, next) => self.read(id, signature, next),
             Reaction::Cluster => {
                 let post = self.post.clone();
@@ -313,11 +334,15 @@ impl Keeper {
             about,
             then,
             how,
+            again,
         } = accepted;
         let caller = signature.caller;
         let record = match answer {
             colossal_node::Answer::Done(record) => record,
             colossal_node::Answer::Refused(refusal) => {
+                if let Some(wanted) = again {
+                    return self.plan(id, signature, *wanted);
+                }
                 return self.read(id, signature, move |rows, _| {
                     Err(visitor::refuse(rows, caller, refusal, &about))
                 });
@@ -386,7 +411,7 @@ impl Keeper {
                 Found::Look(id, rows.map(|rows| looks::look(rows, &follower, now())))
             };
             let share = self.doorway.shares.of(signature);
-            self.readers.add(share, Box::new(look));
+            self.readers.add(share, (Age::Current, Box::new(look)));
         }
     }
 
@@ -420,7 +445,7 @@ impl Keeper {
                         Found::Audience(search, rows.and_then(find))
                     };
                     let share = self.doorway.shares.of(signature);
-                    self.readers.add(share, Box::new(find));
+                    self.readers.add(share, (Age::Current, Box::new(find)));
                 }
             }
         }
@@ -468,3 +493,6 @@ fn follow_message(
     let json = Json::of(&view::Request::new(id, state));
     Ok(Reaction::Follow(json, Follower { signature, subject }))
 }
+
+#[cfg(test)]
+mod tests;

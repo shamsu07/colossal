@@ -35,7 +35,17 @@ pub(super) type Counter = Box<dyn FnOnce(view::Cluster) + Send>;
 
 pub(super) enum Question {
     Submit(Box<Submission>, Submitter),
-    Read(Reader),
+    Read(Age, Reader),
+}
+
+/// Which rows someone reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Age {
+    /// They hold everything that was accepted before now, which only the leader and a majority can say.
+    Current,
+    /// Those that this machine has. They may lack what someone has just heard of, so whatever comes of
+    /// them has to be checked again.
+    Here,
 }
 
 /// A program that isn't in the state yet.
@@ -54,7 +64,11 @@ impl Handle {
     /// Reads rows that hold everything accepted before now, on any machine. It gets none if nobody
     /// can say now whether they do. Ask again then.
     pub fn read(&self, then: impl FnOnce(Option<&dyn Rows>) + Send + 'static) {
-        self.ask(Question::Read(Box::new(then)));
+        self.read_of(Age::Current, then);
+    }
+
+    pub(super) fn read_of(&self, age: Age, then: impl FnOnce(Option<&dyn Rows>) + Send + 'static) {
+        self.ask(Question::Read(age, Box::new(then)));
     }
 
     /// Finds out how the machines are, as far as this one knows.
@@ -131,10 +145,11 @@ impl Askers {
                 node.submit(asker, *submission);
                 Waiting::Submitter(then)
             }
-            Question::Read(then) => {
+            Question::Read(Age::Current, then) => {
                 node.read(asker);
                 Waiting::Reader(then)
             }
+            Question::Read(Age::Here, then) => return self.readers.push_back(then),
         };
         self.waiting.insert(asker, waiting);
     }

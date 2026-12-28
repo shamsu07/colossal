@@ -6,14 +6,15 @@ use std::collections::{HashMap, VecDeque};
 
 use colossal_core::Rows;
 
+use super::super::handle::Age;
 use super::Found;
 use super::shares::Share;
 
 /// The reads that are out at once. An answer has a few megabytes at most.
 const OUT: usize = 64;
 
-/// It gets no rows if nobody can say now whether they are current.
-pub(crate) type Read = Box<dyn FnOnce(Option<&dyn Rows>) -> Found + Send>;
+/// It gets no rows if they have to be current, and nobody can say now whether they are.
+pub(crate) type Read = (Age, Box<dyn FnOnce(Option<&dyn Rows>) -> Found + Send>);
 
 #[derive(Default)]
 pub(crate) struct Readers {
@@ -105,11 +106,14 @@ mod tests {
 
     fn add(readers: &mut Readers, share: Share, number: u64) {
         let id = AskId { door: 1, number };
-        readers.add(share, Box::new(move |_| Found::Look(id, None)));
+        readers.add(
+            share,
+            (Age::Current, Box::new(move |_| Found::Look(id, None))),
+        );
     }
 
     fn next(readers: &mut Readers) -> Option<u64> {
-        readers.next().map(|read| match read(None) {
+        readers.next().map(|(_, read)| match read(None) {
             Found::Look(id, _) => id.number,
             Found::Reaction(..) | Found::Audience(..) => unreachable!("only looks are added"),
         })

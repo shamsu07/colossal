@@ -46,7 +46,7 @@ mod versions;
 mod visitor;
 mod why;
 
-use changes::Then;
+use changes::{Then, Wanted};
 use doorway::Setup;
 use followers::{AskId, Audience, Follower, Piece, Search};
 use keeper::Keeper;
@@ -107,6 +107,8 @@ enum Reaction {
     /// More follows this.
     Follow(Json, Follower),
     Submit(Box<Submission>, Accepted),
+    /// This machine's rows don't allow it, which may be because they are old.
+    PlanAgain(Signature, Box<Wanted>),
     /// They may know how the machines are.
     Cluster,
     /// There was too much to read at once for whoever has this key.
@@ -122,6 +124,8 @@ struct Accepted {
     about: About,
     then: Then,
     how: How,
+    /// What was wanted, if it was planned with rows that may be old. A refusal then says nothing yet.
+    again: Option<Box<Wanted>>,
 }
 
 pub(super) struct Desk {
