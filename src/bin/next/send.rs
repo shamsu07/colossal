@@ -18,14 +18,12 @@ use ureq::http::Method;
 
 use crate::arguments::Arguments;
 use crate::ask;
-use crate::client::{Address, Change, Client, Event};
+use crate::client::{Address, Change, Client};
 use crate::failure::{Failure, Kind, Result};
 use crate::screen::{Screen, aside, line, note};
 use crate::shell::suggest;
 use crate::voice::Voice;
 
-/// If a connection ends at once, the next one may, too.
-const PAUSE: Duration = Duration::from_millis(100);
 /// How long one question for a reply waits for it, in seconds.
 const WAIT: u64 = 30;
 
@@ -69,6 +67,9 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let mut voice = Voice::new(screen);
     let request = sent.hear(&client, until, &mut voice);
     let heard = voice.end();
+    if heard.is_some() {
+        screen.say("\n");
+    }
     let request = request?;
     let reply = sent.reply(&request)?.to_text();
     if heard.is_none_or(|heard| heard.trim() != reply.trim()) {
@@ -91,23 +92,10 @@ fn is_too_old(failure: &Failure) -> bool {
 impl Sent<'_> {
     /// Waits until nothing more can become of it.
     fn hear(&self, client: &Client, until: Option<Instant>, voice: &mut Voice) -> Result<Request> {
-        loop {
-            let mut events = match client.hear(&self.change, self.left(until)?) {
-                Ok(events) => events,
-                Err(failure) if is_too_old(&failure) => return self.wait(client, until),
-                Err(failure) => return Err(self.doubt(failure)),
-            };
-            // If the connection breaks, the next one goes on from there.
-            while let Ok(Some(event)) = events.next() {
-                match event {
-                    Event::Request(request) if request.state == RequestState::Waiting => {}
-                    Event::Request(request) => return Ok(request),
-                    Event::Words(words) => voice.hear(&words),
-                    Event::Missed => voice.miss(),
-                    Event::Error(failure) => return Err(self.doubt(failure)),
-                }
-            }
-            thread::sleep(PAUSE);
+        let left = || self.left(until);
+        match client.follow(&self.change, left, |speech| voice.hear(&speech)) {
+            Err(failure) if is_too_old(&failure) => self.wait(client, until),
+            heard => heard.map_err(|failure| self.doubt(failure)),
         }
     }
 

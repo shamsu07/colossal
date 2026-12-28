@@ -59,6 +59,12 @@ fn each_example_does_what_its_command_is_for() {
                     "[tools.bookings]\nask_first = true",
                 );
             }
+            "dev" => {
+                home.install_bundler();
+                fs::write(home.path("agent.ts"), "").unwrap();
+                home.write_program_of(&providers);
+                home.run(&line).good();
+            }
             "serve" => home.serve(line.strip_prefix("serve ").unwrap()),
             "backup" => back_up(&mut home, &line),
             "restore" => {

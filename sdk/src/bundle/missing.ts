@@ -30,6 +30,14 @@ export function warningOfModule(name: string, importer: string): string | undefi
   return `An agent has next to nothing of "${name}", since it runs without files, processes and sockets.`;
 }
 
+/** Says how to get a package that isn't there. esbuild would leave it out, and then no agent could load. */
+export function withInstall(error: PartialMessage): PartialMessage {
+  const [, name] = /^Could not resolve "((?:@[\w.-]+\/)?\w[\w.-]*)(?:\/[^"]*)?"$/.exec(error.text ?? "") ?? [];
+  // If a package is there and lacks only this file, more is said of it.
+  const isMissing = error.notes?.length === 1 && error.notes[0]?.text?.startsWith("You can mark the path");
+  return name && isMissing ? { ...error, notes: [{ text: `\`npm install ${name}\` gets it.` }] } : error;
+}
+
 const marks = Object.fromEntries(Object.keys(absent).map((name) => [name, `colossal_absent_${name}`]));
 
 /** Warns where these files, if they are the author's own, use a global that isn't there, or a format of dates. */

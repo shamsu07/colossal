@@ -6,11 +6,13 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod apply;
+mod dev;
 mod harmless;
 mod help;
 mod home;
 mod keeping;
 mod leave;
+mod libraries;
 mod logs;
 mod mistakes;
 #[path = "../server/ports.rs"]
@@ -22,6 +24,7 @@ mod restoring;
 #[path = "../server/http/script.rs"]
 mod script;
 mod send;
+mod start;
 mod status;
 mod stuck;
 mod terminal;
