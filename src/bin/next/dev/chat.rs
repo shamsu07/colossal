@@ -18,6 +18,7 @@ use colossal_door::view::{
 };
 use ureq::http::Method;
 
+use super::asked::{self, Asked};
 use super::earlier::Earlier;
 use super::project::Project;
 use super::version::{Program, Put};
@@ -32,12 +33,10 @@ use crate::voice::Voice;
 
 /// How often files and what waits for a person are looked at.
 const AGAIN: Duration = Duration::from_millis(250);
-/// How long a yes to a call counts, in seconds.
-const YES: u64 = 3_600;
 
 pub(super) enum News {
-    /// Someone typed this.
-    Line(String),
+    /// Someone typed this, and ended the line at this time.
+    Line(String, Instant),
     /// Nobody will type any more.
     NoMoreLines,
     Seen(Seen),
@@ -65,6 +64,7 @@ pub(super) struct Chat {
     has_failed: bool,
     /// What waits for a person.
     stuck: Vec<Stuck>,
+    asked: Asked,
     earlier: Earlier,
     /// Why calls of the open turn didn't go out, as far as it was said.
     refused: BTreeSet<String>,
@@ -129,6 +129,7 @@ impl Chat {
             open: 0,
             has_failed: false,
             stuck: Vec::new(),
+            asked: Asked::Nothing,
             earlier,
             refused: BTreeSet::new(),
             next_look: Instant::now(),
@@ -140,6 +141,7 @@ impl Chat {
     pub(super) fn run(mut self, machine: &Handle) -> Result<()> {
         let mut end = Ok(());
         self.renew();
+        self.look();
         loop {
             self.prompt();
             match self.heard.recv_timeout(AGAIN) {
@@ -192,9 +194,9 @@ impl Chat {
 
     fn hear(&mut self, news: News) {
         match news {
-            News::Line(text) => {
+            News::Line(text, typed) => {
                 self.cursor = Cursor::Start;
-                if let Err(failure) = self.read(&text) {
+                if let Err(failure) = self.read(&text, typed) {
                     self.has_failed = true;
                     self.tell(failure.to_string());
                 }
@@ -261,34 +263,34 @@ impl Chat {
         }
     }
 
-    /// Hands on what a person typed.
-    fn read(&mut self, text: &str) -> Result<()> {
-        if text.trim().is_empty() {
-            return Ok(());
+    /// Hands on what a person typed at this time.
+    fn read(&mut self, text: &str, typed: Instant) -> Result<()> {
+        if matches!(self.asked, Asked::Need(..)) {
+            // It may have gone just now.
+            self.look();
         }
-        let change = match self.waiting().map(|stuck| &stuck.needs) {
-            Some(Needs::Answer { question, .. }) => {
-                let text = Said::text(text);
-                let address = Address::new(["questions", question]);
-                Change::with(Method::POST, address, &form::Reply { text })
+        let is_empty = text.trim().is_empty();
+        let (stuck, shown) = match mem::replace(&mut self.asked, Asked::Nothing) {
+            Asked::Need(stuck, shown) => (stuck, shown),
+            Asked::Gone if !is_empty => {
+                self.tell("Nobody waits for that any more, so it counts for nothing.");
+                return Ok(());
             }
-            Some(Needs::Decide { call, request, .. }) => {
-                let request = *request;
-                let address = |what| Address::new(["calls", call, what]);
-                match &*text.trim().to_lowercase() {
-                    "y" | "yes" => {
-                        let seconds = YES;
-                        let yes = form::Yes { request, seconds };
-                        Change::with(Method::POST, address("agree"), &yes)
-                    }
-                    "n" | "no" => {
-                        Change::with(Method::POST, address("refuse"), &form::No { request })
-                    }
-                    // It is asked again.
-                    _ => return Ok(()),
-                }
-            }
-            Some(Needs::Resume { .. } | Needs::Settle { .. }) | None => return self.write(text),
+            Asked::Nothing | Asked::Message if !is_empty => return self.write(text),
+            Asked::Nothing | Asked::Message | Asked::Gone => return Ok(()),
+        };
+        let change = if is_empty {
+            None
+        } else if typed < shown {
+            self.tell("You wrote that before you were asked, so it counts for nothing.");
+            None
+        } else {
+            asked::answer(&stuck.needs, text)
+        };
+        let Some(change) = change else {
+            // The same is asked again.
+            self.asked = Asked::Need(stuck, shown);
+            return Ok(());
         };
         self.client.make::<Done>(&change)?;
         self.look();
@@ -357,12 +359,15 @@ impl Chat {
             return;
         };
         let before = mem::replace(&mut self.stuck, items);
-        let new: Vec<_> = self
-            .stuck
-            .iter()
-            .filter(|it| !before.contains(it))
-            .collect();
-        let new: Vec<_> = new.into_iter().map(|it| self.about(it)).collect();
+        if let Asked::Need(asked, _) = &self.asked
+            && !self.stuck.contains(asked)
+        {
+            let gone = format!("{} doesn't wait for that any more.", line(&asked.agent));
+            self.asked = Asked::Gone;
+            self.tell(gone);
+        }
+        let new = self.stuck.iter().filter(|it| !before.contains(it));
+        let new: Vec<_> = new.filter_map(|it| self.about(it)).collect();
         for text in new {
             self.tell(text);
         }
@@ -404,18 +409,26 @@ impl Chat {
         ));
     }
 
-    fn about(&self, stuck: &Stuck) -> String {
+    /// What to say of it at once. A question is shown when it is its turn.
+    fn about(&self, stuck: &Stuck) -> Option<String> {
         let what = stuck::words(stuck);
         match &stuck.needs {
-            Needs::Answer { .. } | Needs::Decide { .. } => what,
+            Needs::Answer { .. } | Needs::Decide { .. } if !ask::is_someone_there() => Some(what),
+            Needs::Answer { .. } | Needs::Decide { .. } => {
+                let agent = line(&stuck.agent);
+                let is_waiting = matches!(self.asked, Asked::Message);
+                is_waiting.then(|| format!("{agent} needs you. Press Enter to see what for."))
+            }
             Needs::Resume { .. } => {
                 let file = self.project.shown();
-                format!("{what} It goes on when you save {file} or write to it.")
+                Some(format!(
+                    "{what} It goes on when you save {file} or write to it."
+                ))
             }
-            Needs::Settle { call, .. } => format!(
+            Needs::Settle { call, .. } => Some(format!(
                 "{what}\nLook it up there. `colossal settle {call} --cluster dev` takes what you find out, and \
                  `colossal settle --help` shows how."
-            ),
+            )),
         }
     }
 
@@ -441,22 +454,26 @@ impl Chat {
 
     /// The first that a line of text can help.
     fn waiting(&self) -> Option<&Stuck> {
-        self.stuck
-            .iter()
-            .find(|stuck| matches!(stuck.needs, Needs::Answer { .. } | Needs::Decide { .. }))
+        self.stuck.iter().find(|stuck| asked::needs_a_line(stuck))
     }
 
     /// Asks for the next line, if it is a person's turn.
     fn prompt(&mut self) {
-        let question = match self.waiting().map(|stuck| &stuck.needs) {
-            Some(Needs::Decide { .. }) => "May it go out? [y/n] ",
-            Some(_) => "> ",
-            None if self.open == 0 => "> ",
-            None => return,
-        };
-        if self.cursor == Cursor::Start && self.typing == Typing::GoesOn && ask::is_someone_there()
+        if self.typing != Typing::GoesOn || !ask::is_someone_there() {
+            return;
+        }
+        if matches!(self.asked, Asked::Nothing) {
+            if let Some(next) = self.waiting().cloned() {
+                self.tell(stuck::words(&next));
+                self.asked = Asked::Need(next.into(), Instant::now());
+            } else if self.open == 0 {
+                self.asked = Asked::Message;
+            }
+        }
+        if let Some(words) = self.asked.prompt()
+            && self.cursor == Cursor::Start
         {
-            screen::ask(question);
+            screen::ask(words);
             self.cursor = Cursor::Prompt;
         }
     }

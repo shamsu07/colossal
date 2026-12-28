@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::home::{Home, Outcome, change, words};
 use crate::providers::Providers;
@@ -126,6 +127,140 @@ fn an_author_sees_a_call_and_agrees_to_it() {
     terminal.read_until("May it go out? [y/n] ");
     terminal.type_line("n");
     terminal.read_until("> ");
+}
+
+/// An agent that asks for two calls at once, which both need a yes, and replies what the first answer says.
+fn with_two_calls(providers: &Providers) -> Home {
+    let home = with_agent(providers);
+    let call = |path: &str| {
+        let url = providers.bookings() + path;
+        format!(r#"{{"call":{{"tag":"{path}","method":"POST","url":"{url}","headers":[]}}}}"#)
+    };
+    let open = |effects: &str| format!(r#"{{"status":"open","effects":[{effects}]}}"#);
+    let done = r#"{"status":"done","result":"$","effects":[]}"#;
+    let calls = [call("one"), call("two")].join(",");
+    let rules = [
+        format!("=\"call\":{{\t\"body\":\"\t{done}"),
+        format!("\"call\":{{\t\"code\":\"\t{}", open("")),
+        format!("\"message\":{{\t\"body\":\"two\t{}", open(&calls)),
+        format!("\"message\":{{\t\"body\":\"\t{done}\n"),
+    ];
+    fs::write(home.path("anna.js"), rules.join("\n")).unwrap();
+    home
+}
+
+const MAY_IT: &str = "May it go out? [y/n] ";
+
+/// Reads on until a person has to decide, and sees that they were shown this call and not the other one.
+fn read_one(terminal: &mut Terminal, path: &str) {
+    let shown = terminal.read_until(MAY_IT);
+    let other = match path {
+        "/v1/one" => "/v1/two",
+        _ => "/v1/one",
+    };
+    assert!(shown.contains(path) && !shown.contains(other), "{shown}");
+}
+
+#[test]
+fn a_yes_counts_for_the_call_that_stands_above_it() {
+    let providers = Providers::new();
+    let home = with_two_calls(&providers);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    home.run("apply tools.toml --yes --cluster dev").good();
+    terminal.type_line("two");
+    read_one(&mut terminal, "/v1/one");
+    terminal.type_line("n");
+    read_one(&mut terminal, "/v1/two");
+    terminal.type_line("y");
+    providers.next_call().answer("booked");
+    let call = terminal.read_until("answered 200");
+    assert!(call.contains("/v1/two"), "{call}");
+    terminal.read_until("booked");
+
+    // Whoever types ahead hasn't read what comes next.
+    terminal.type_line("two");
+    read_one(&mut terminal, "/v1/one");
+    terminal.type_line("y\ny");
+    let _first = providers.next_call();
+    terminal.read_until("before you were asked, so it counts for nothing");
+    terminal.read_until(MAY_IT);
+    assert!(providers.call_within(Duration::from_millis(300)).is_none());
+}
+
+#[test]
+fn a_yes_counts_for_nothing_if_nobody_waits_for_it_any_more() {
+    let providers = Providers::new();
+    let home = with_two_calls(&providers);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    home.run("apply tools.toml --yes --cluster dev").good();
+    terminal.type_line("two");
+    read_one(&mut terminal, "/v1/one");
+    let stuck = home.run("stuck --cluster dev --json").json();
+    let first = stuck["items"][0]["call"].as_str().unwrap().to_owned();
+    home.run(&format!("refuse {first} --cluster dev")).good();
+    let gone = terminal.read_until("Press Enter to go on. ");
+    assert!(
+        gone.contains("anna doesn't wait for that any more"),
+        "{gone}"
+    );
+    assert!(!gone.contains("/v1/two"), "{gone}");
+    terminal.type_line("y");
+    terminal.read_until("counts for nothing");
+    read_one(&mut terminal, "/v1/two");
+    assert!(providers.call_within(Duration::from_millis(300)).is_none());
+}
+
+#[test]
+fn a_message_stays_a_message_if_a_question_comes_meanwhile() {
+    let providers = Providers::new();
+    let home = with_two_calls(&providers);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    home.run("apply tools.toml --yes --cluster dev").good();
+    let line = "send ben two --program anna --wait 0 --cluster dev";
+    home.run(line).good();
+    terminal.read_until("ben needs you. Press Enter to see what for.");
+    terminal.read_until("> ");
+    // It is what the author wanted to write to anna.
+    terminal.type_line("yes");
+    read_one(&mut terminal, "/v1/one");
+    assert!(providers.call_within(Duration::from_millis(300)).is_none());
+    home.run_until("agent anna --cluster dev --json", "yes");
+}
+
+#[test]
+fn a_call_that_comes_later_takes_no_answer_from_the_one_that_is_shown() {
+    let providers = Providers::new();
+    let home = with_two_calls(&providers);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    home.run("apply tools.toml --yes --cluster dev").good();
+    terminal.type_line("hello");
+    terminal.read_until("hello\r\n> ");
+    home.run("send ben hello --program anna --cluster dev")
+        .good();
+    // Which of them comes first in all lists is up to the cluster.
+    let agents = home.run("agents --cluster dev --json").json();
+    let [first, second] = [0, 1].map(|at| agents["items"][at]["name"].as_str().unwrap());
+    let ask = |agent| {
+        home.run(&format!("send {agent} two --wait 0 --cluster dev"))
+            .good();
+        home.run_until("stuck --cluster dev", &format!("{agent} wants to call"));
+    };
+    ask(second);
+    terminal.read_until(&format!("{second} needs you."));
+    terminal.type_line("");
+    read_one(&mut terminal, "/v1/one");
+    ask(first);
+    terminal.type_line("n");
+    terminal.read_until(&format!("{first} wants to call"));
+    terminal.read_until(MAY_IT);
+    let stuck = home.run("stuck --cluster dev --json").json();
+    let agents = stuck["items"].as_array().unwrap().iter();
+    let agents = agents.map(|it| it["agent"].as_str().unwrap());
+    assert!(agents.eq([first, first, second]), "{stuck}");
 }
 
 #[test]

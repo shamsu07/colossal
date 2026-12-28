@@ -6,6 +6,7 @@ use std::io::{self, BufRead as _, BufReader};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel, sync_channel};
 use std::thread;
+use std::time::Instant;
 
 use colossal::server::{Error, Scope, Server, Watch};
 use colossal_door::Hash;
@@ -16,6 +17,7 @@ use crate::failure::{Failure, Result};
 use crate::screen::{Screen, note};
 use crate::serve;
 
+mod asked;
 mod chat;
 mod earlier;
 mod folder;
@@ -58,7 +60,9 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
         .lines()
         .map_while(io::Result::ok);
     hand_on(
-        lines.map(News::Line).chain([News::NoMoreLines]),
+        lines
+            .map(|line| News::Line(line, Instant::now()))
+            .chain([News::NoMoreLines]),
         news.clone(),
     );
     Chat::new(screen, client, project, (news, heard))?.run(&handle)
