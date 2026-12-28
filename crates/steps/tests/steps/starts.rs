@@ -60,6 +60,10 @@ pub(crate) const TESTS: &[Test] = &[
         too_many_jobs_for_one_start_are_turned_away,
     ),
     (
+        "a_program_is_not_blamed_when_no_worker_can_load_it",
+        a_program_is_not_blamed_when_no_worker_can_load_it,
+    ),
+    (
         "the_starts_that_were_used_least_go",
         the_starts_that_were_used_least_go,
     ),
@@ -86,6 +90,18 @@ fn a_step_says_that_its_program_no_longer_loads() {
     let done = site.run(&run);
     assert_eq!(done.ran, Ran::NotLoaded);
     assert_eq!(done.log.trouble, Some(format!(" {MARK}")));
+}
+
+fn a_program_is_not_blamed_when_no_worker_can_load_it() {
+    let mut site = Site::new();
+    let program = site.add(MARK);
+    let (_, run) = site.agent(1, &program);
+    site.restart_with_nothing();
+    let done = site.run(&run);
+    assert_eq!(done.ran, Ran::NotRun);
+    assert_eq!(done.log.trouble, Some(Fault::NoWorker.to_string()));
+    site.restart();
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
 }
 
 fn inode(site: &Site) -> u64 {
