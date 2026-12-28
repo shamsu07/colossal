@@ -189,6 +189,7 @@ impl Chat {
             News::Line(text) => {
                 self.cursor = Cursor::Start;
                 if let Err(failure) = self.read(&text) {
+                    self.has_failed = true;
                     self.tell(failure.to_string());
                 }
             }
@@ -232,9 +233,8 @@ impl Chat {
         };
         let (name, file) = (line(&self.program.name), self.project.shown());
         self.tell(match put {
-            Put::First(version) => format!(
-                "{name} is ready, in version {version}. Write to it, or change {file}: what you save counts \
-                 from your next message on."
+            Put::First => format!(
+                "{name} is ready. Write to it, or change {file}: what you save counts from your next message on."
             ),
             Put::Next(version) if self.open == 0 => format!("{name} has version {version} now."),
             Put::Next(version) => format!(

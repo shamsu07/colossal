@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Stdio};
 
-use crate::home::{Home, Outcome, change, words, write_program};
+use crate::home::{Home, Outcome, change, words};
 use crate::providers::Providers;
 use crate::script;
 use crate::terminal::Terminal;
@@ -120,19 +120,9 @@ fn a_call_that_no_tool_allows_is_named_while_the_turn_goes_on() {
 fn a_first_agent_is_written_and_its_libraries_are_fetched() {
     let providers = Providers::new();
     let home = Home::new();
-    fs::write(home.path("program.js"), script::program(&providers)).unwrap();
-    // It brings the bundler with the library.
-    home.install_bundler();
-    fs::rename(home.path("node_modules"), home.path("library")).unwrap();
-    fs::create_dir(home.path("bin")).unwrap();
-    let npm =
-        "#!/bin/sh\necho \"$@\" > \"$HOME/npm.txt\"\n/bin/cp -R \"$HOME/library\" node_modules\n";
-    write_program(&home.path("bin/npm"), npm);
-    let dev = |words: &[&str]| {
-        let mut dev = home.colossal(words);
-        dev.env("PATH", home.path("bin"));
-        dev
-    };
+    home.write_program_of(&providers);
+    home.install_npm();
+    let dev = |words: &[&str]| home.with_npm(words);
     let failure = Outcome::of(&mut dev(&["dev", "agent.ts"])).bad(2);
     assert!(failure.contains("--yes"), "{failure}");
     assert!(!home.path("agent.ts").exists());
@@ -198,6 +188,8 @@ fn a_script_gets_only_the_replies() {
     let outcome = pipe(&home, "throw\nhello again\n");
     assert_eq!(outcome.code, 7, "{outcome:?}");
     assert_eq!(outcome.out, "you said: hello again\n");
+    let outcome = pipe_into(&home, "dev nothing.js", "hello\n");
+    assert_eq!(outcome.code, 7, "{outcome:?}");
     let outcome = pipe(&home, "ask How many?\n");
     assert_eq!(outcome.code, 8, "{outcome:?}");
 }

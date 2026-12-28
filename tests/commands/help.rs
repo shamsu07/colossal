@@ -4,7 +4,6 @@ use std::fs;
 
 use crate::home::{Home, change};
 use crate::providers::Providers;
-use crate::script;
 use crate::terminal::Terminal;
 
 /// The names of all commands, in the order of `--help`.
@@ -54,7 +53,7 @@ fn each_example_does_what_its_command_is_for() {
             "dev" => {
                 home.install_bundler();
                 fs::write(home.path("agent.ts"), "").unwrap();
-                fs::write(home.path("program.js"), script::program(&providers)).unwrap();
+                home.write_program_of(&providers);
                 home.run(&line).good();
             }
             "serve" => home.serve(line.strip_prefix("serve ").unwrap()),

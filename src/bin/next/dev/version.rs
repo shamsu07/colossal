@@ -21,7 +21,7 @@ pub(super) struct Program {
 /// What became of a script.
 pub(super) enum Put {
     /// It is the first version of this start.
-    First(u64),
+    First,
     Next(u64),
     /// The program has this text already.
     Same,
@@ -44,7 +44,7 @@ impl Program {
         let now: Versions = self.client.get(&address)?;
         let version = now.program.version;
         Ok(match self.version.replace(version) {
-            None => Put::First(version),
+            None => Put::First,
             Some(before) if before == version => Put::Same,
             Some(_) => Put::Next(version),
         })

@@ -11,6 +11,7 @@ mod harmless;
 mod help;
 mod home;
 mod leave;
+mod libraries;
 mod logs;
 mod mistakes;
 #[path = "../server/ports.rs"]
@@ -21,6 +22,7 @@ mod providers;
 #[path = "../server/http/script.rs"]
 mod script;
 mod send;
+mod start;
 mod status;
 mod stuck;
 mod terminal;

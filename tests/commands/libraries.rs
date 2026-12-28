@@ -1,0 +1,84 @@
+//! `colossal dev` with the real engine, bundler and libraries, none of which knows that its model is made
+//! up. It needs what `engine/build.js` and `npm run build` in `sdk` make, and Node.
+
+use std::env;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use crate::home::{Home, Outcome, write_program};
+
+const AI_SDK: &str = include_str!("../../sdk/examples/writer.ts");
+const ANTHROPIC: &str = r#"
+import Anthropic from "@anthropic-ai/sdk";
+import { agent } from "colossal";
+
+const client = new Anthropic({ apiKey: "tool:anthropic" });
+
+export default agent(async (content: string) => {
+  const messages = [{ role: "user" as const, content }];
+  const answer = await client.messages.create({ model: "claude-sonnet-5-6", max_tokens: 1000, messages });
+  return answer.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+});
+"#;
+const LANGGRAPH: &str = r#"
+import { ChatAnthropic } from "@langchain/anthropic";
+import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
+import { agent } from "colossal";
+
+const model = new ChatAnthropic({ model: "claude-sonnet-5-6", apiKey: "tool:anthropic" });
+const graph = new StateGraph(MessagesAnnotation)
+  .addNode("think", async ({ messages }) => ({ messages: [await model.invoke(messages)] }))
+  .addEdge(START, "think")
+  .addEdge("think", END)
+  .compile();
+
+export default agent(async (content: string) => {
+  const { messages } = await graph.invoke({ messages: [{ role: "user", content }] });
+  return messages.at(-1)?.text ?? "";
+});
+"#;
+
+fn repository(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+/// All libraries of the engine's tests, and ours.
+fn install(home: &Home) {
+    let modules = home.path("node_modules");
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    for library in fs::read_dir(repository("engine/node_modules")).unwrap() {
+        let library = library.unwrap();
+        if library.file_name() != ".bin" {
+            symlink(library.path(), modules.join(library.file_name())).unwrap();
+        }
+    }
+    symlink(repository("sdk"), modules.join("colossal")).unwrap();
+    let bundler = repository("sdk/dist/bundle/cli.js");
+    let bundler = format!("#!/bin/sh\nexec node '{}' \"$@\"\n", bundler.display());
+    write_program(&modules.join(".bin/colossal-bundle"), &bundler);
+}
+
+#[test]
+#[ignore = "needs the engine, its libraries and Node"]
+fn a_made_up_model_answers_whichever_library_asks() {
+    let home = Home::new();
+    home.take_real_engine();
+    install(&home);
+    fs::write(home.path("lines.txt"), "Hello there\n").unwrap();
+    for (name, program) in [
+        ("ai-sdk", AI_SDK),
+        ("anthropic", ANTHROPIC),
+        ("langgraph", LANGGRAPH),
+    ] {
+        let file = format!("{name}.ts");
+        fs::write(home.path(&file), program).unwrap();
+        let mut dev = home.colossal(&["dev", &file]);
+        dev.env("PATH", env::var_os("PATH").unwrap());
+        dev.stdin(Stdio::from(fs::File::open(home.path("lines.txt")).unwrap()));
+        let outcome = Outcome::of(&mut dev);
+        let expected = "I am a made-up model, and cost nothing. You said: \"Hello there\"";
+        assert!(outcome.out.starts_with(expected), "{name}: {outcome:?}");
+    }
+}
