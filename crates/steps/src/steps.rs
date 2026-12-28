@@ -6,8 +6,8 @@ use std::time::Instant;
 use std::{io, mem};
 
 use colossal_core::{
-    Agent, AgentRef, BoundaryId, Build, CodeVersion, Input, Key, Micros, Part, Rows, Run,
-    StepNumber, StepResult, TurnNumber, find_version, limits, program_text,
+    Agent, AgentRef, Boundary, BoundaryId, Build, CodeVersion, Input, Key, Micros, Part, Prefix,
+    Rows, Run, Section, StepNumber, StepResult, TurnNumber, find_version, limits, program_text,
 };
 use colossal_gateway::Prices;
 use colossal_node::Ran;
@@ -16,7 +16,7 @@ use rustix::event::PollFd;
 
 use crate::prices::listed;
 use crate::programs::{
-    Chore, Did, Fault, Health, Made, MakingId, News, Programs, Wanted, Workshop,
+    Chore, Did, Fault, Health, Made, MakingId, News, Owner, Programs, Wanted, Workshop,
 };
 use crate::record::Asking;
 use crate::state::read;
@@ -126,8 +126,8 @@ impl Steps {
     pub fn open(setup: Setup, workshop: Workshop) -> io::Result<Self> {
         Ok(Self {
             room: 2 * setup.processors,
+            programs: Programs::open(workshop, setup.processors)?,
             pool: Pool::new(setup),
-            programs: Programs::open(workshop)?,
             prices: listed(),
             last: 0,
             jobs: BTreeMap::new(),
@@ -165,7 +165,7 @@ impl Steps {
         };
         let wanted = Wanted {
             code,
-            owner,
+            owner: programs_owner(rows, owner)?,
             build: version.build,
         };
         if let Some(made) = self.programs.ready(wanted) {
@@ -191,10 +191,16 @@ impl Steps {
     }
 
     /// Finds out whether a new program of this boundary loads, and keeps its start.
-    pub fn prepare(&mut self, owner: BoundaryId, text: String) -> Ticket {
+    pub fn prepare(
+        &mut self,
+        rows: &dyn Rows,
+        owner: BoundaryId,
+        text: String,
+    ) -> io::Result<Ticket> {
         let ticket = self.ticket();
-        self.programs.prepare(owner, text, ticket);
-        ticket
+        self.programs
+            .prepare(programs_owner(rows, owner)?, text, ticket);
+        Ok(ticket)
     }
 
     fn ticket(&mut self) -> Ticket {
@@ -215,6 +221,14 @@ impl Steps {
     pub fn did(&mut self, did: Did) {
         let news = self.programs.did(did);
         self.hear(news);
+        self.load();
+    }
+
+    fn load(&mut self) {
+        while let Some((id, job)) = self.programs.next_load() {
+            let task = self.pool.start(job);
+            self.tasks.insert(task, Doing::Start(id));
+        }
     }
 
     /// What tells that a worker has said something.
@@ -264,6 +278,7 @@ impl Steps {
                 None => {}
             }
         }
+        self.load();
         Ok(())
     }
 
@@ -280,10 +295,6 @@ impl Steps {
     fn hear(&mut self, news: Option<News>) {
         match news {
             None => {}
-            Some(News::Load(id, job)) => {
-                let task = self.pool.start(job);
-                self.tasks.insert(task, Doing::Start(id));
-            }
             Some(News::Ready(tickets, made)) => {
                 for ticket in tickets {
                     self.run(ticket, made.clone());
@@ -455,6 +466,14 @@ impl Job {
         };
         Done { ticket, ran, log }
     }
+}
+
+/// Of a boundary that is gone, nobody.
+fn programs_owner(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Owner> {
+    let head = rows.get(&Key::Boundary(boundary, Section::Head))?;
+    let head: Option<Arc<Boundary>> = head.map(TryFrom::try_from).transpose()?;
+    let prefix = head.map_or(Prefix::NONE, |head| head.prefix);
+    Ok(Owner { boundary, prefix })
 }
 
 fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {

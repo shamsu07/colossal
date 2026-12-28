@@ -65,8 +65,8 @@ pub(crate) const TESTS: &[Test] = &[
         a_program_is_not_blamed_when_no_worker_can_load_it,
     ),
     (
-        "programs_that_never_load_hold_up_no_step",
-        programs_that_never_load_hold_up_no_step,
+        "programs_that_never_load_hold_up_nobody",
+        programs_that_never_load_hold_up_nobody,
     ),
     (
         "the_starts_that_were_used_least_go",
@@ -284,19 +284,24 @@ fn too_many_jobs_for_one_start_are_turned_away() {
     assert!(site.steps.start(&site.world.state, &run).unwrap().is_some());
 }
 
-fn programs_that_never_load_hold_up_no_step() {
+fn programs_that_never_load_hold_up_nobody() {
     let mut site = Site::new();
     let program = site.add(MARK);
     let (_, run) = site.agent(1, &program);
-    let other = BoundaryId(HOME.0 + 1);
-    // As many as the workers of these tests take at once.
-    for number in 0..4 {
-        site.steps.prepare(other, format!("%{number}"));
+    // From more boundaries of one client than there are workers for.
+    for number in 0..8 {
+        let boundary = BoundaryId(HOME.0 + 1 + number);
+        let text = format!("%{number}");
+        site.steps
+            .prepare(&site.world.state, boundary, text)
+            .unwrap();
     }
     site.do_chores();
     site.steps.pump(&site.world.state).unwrap();
     assert!(site.steps.has_room(), "no step begins for 10 seconds");
     assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+    // It is done before any of the others, whose time isn't up yet.
+    site.add("a program of another client");
 }
 
 fn the_starts_that_were_used_least_go() {

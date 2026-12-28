@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 
-use colossal_core::{BoundaryId, Build, CodeVersion, Digest, Micros};
+use colossal_core::{BoundaryId, Build, CodeVersion, Digest, Micros, Prefix};
 use colossal_worker::{End, Job, Limits, Start, Task};
 use sha2::{Digest as _, Sha256};
 
@@ -18,9 +18,11 @@ use crate::steps::Ticket;
 
 mod chore;
 mod files;
+mod loads;
 
 use chore::{Found, Look, Outcome, Save, Work};
 use files::{FileName, Files};
+use loads::{Load, Loads};
 
 pub(crate) use chore::Health;
 pub use chore::{Chore, Did};
@@ -78,6 +80,7 @@ pub(crate) struct Programs {
     makings: BTreeMap<MakingId, Making>,
     last: u64,
     chores: VecDeque<Chore>,
+    loads: Loads,
 }
 
 struct Ready {
@@ -92,10 +95,16 @@ pub(crate) struct MakingId(u64);
 
 /// A start that isn't ready. One chore or one job for a worker is out for it at any time.
 struct Making {
-    /// Who has the program, and so whose time it takes.
-    owner: BoundaryId,
+    owner: Owner,
     purpose: Purpose,
     stage: Stage,
+}
+
+/// Who has a program, and so whose time it takes to load it.
+#[derive(Clone, Copy)]
+pub(crate) struct Owner {
+    pub(crate) boundary: BoundaryId,
+    pub(crate) prefix: Prefix,
 }
 
 enum Purpose {
@@ -114,15 +123,13 @@ enum Purpose {
 enum Stage {
     /// Its file may be there.
     Looking,
-    /// A worker makes it.
+    /// A worker makes it, now or when it is its turn.
     Loading(FileName),
     Saving,
 }
 
 /// What comes of a chore or of a worker's job.
 pub(crate) enum News {
-    /// A worker has to do this, and [`Programs::loaded`] has to hear of its end.
-    Load(MakingId, Job),
     /// These jobs can begin.
     Ready(Vec<Ticket>, Made),
     /// These jobs can't run on this machine.
@@ -136,7 +143,7 @@ pub(crate) enum News {
 #[derive(Clone, Copy)]
 pub(crate) struct Wanted {
     pub(crate) code: CodeVersion,
-    pub(crate) owner: BoundaryId,
+    pub(crate) owner: Owner,
     pub(crate) build: Build,
 }
 
@@ -148,7 +155,7 @@ pub(crate) struct Made {
 }
 
 impl Programs {
-    pub(crate) fn open(workshop: Workshop) -> io::Result<Self> {
+    pub(crate) fn open(workshop: Workshop, processors: usize) -> io::Result<Self> {
         let hash = Sha256::new()
             .chain_update(workshop.engine.0)
             .chain_update(Sha256::digest(&workshop.adapter));
@@ -161,6 +168,7 @@ impl Programs {
             makings: BTreeMap::new(),
             last: 0,
             chores: VecDeque::new(),
+            loads: Loads::new(processors),
         })
     }
 
@@ -224,11 +232,11 @@ impl Programs {
     }
 
     /// Finds out whether a program loads, for [`News::Prepared`].
-    pub(crate) fn prepare(&mut self, owner: BoundaryId, text: String, ticket: Ticket) {
+    pub(crate) fn prepare(&mut self, owner: Owner, text: String, ticket: Ticket) {
         self.make(owner, Purpose::Prepare(ticket), text);
     }
 
-    fn make(&mut self, owner: BoundaryId, purpose: Purpose, text: String) {
+    fn make(&mut self, owner: Owner, purpose: Purpose, text: String) {
         self.last += 1;
         let id = MakingId(self.last);
         let start = purpose.start();
@@ -273,13 +281,19 @@ impl Programs {
             } => {
                 let making = self.makings.get_mut(&id)?;
                 making.stage = Stage::Loading(name);
+                let Owner { boundary, prefix } = making.owner;
                 let job = Job {
-                    boundary: making.owner,
+                    boundary,
                     start: self.blank.clone(),
                     limits: LOADING,
                     task: Task::Load(vec![self.adapter.clone(), text]),
                 };
-                Some(News::Load(id, job))
+                self.loads.push(Load {
+                    id,
+                    of: prefix,
+                    job,
+                });
+                None
             }
             Outcome::Saved { id, name, saved } => self.end(id, saved.map(|found| (name, found))),
             Outcome::Removed => None,
@@ -287,7 +301,13 @@ impl Programs {
         }
     }
 
-    /// A worker is done with what [`News::Load`] asked for.
+    /// A worker has to do this, and [`Self::loaded`] has to hear of its end. To be asked again after each
+    /// [`Self::did`] and [`Self::loaded`].
+    pub(crate) fn next_load(&mut self) -> Option<(MakingId, Job)> {
+        self.loads.next()
+    }
+
+    /// A worker is done with what [`Self::next_load`] asked for.
     pub(crate) fn loaded(&mut self, id: MakingId, end: End) -> Option<News> {
         let making = self.makings.get_mut(&id)?;
         let Stage::Loading(name) = making.stage else {
@@ -314,6 +334,7 @@ impl Programs {
 
     fn end(&mut self, id: MakingId, made: Result<(FileName, Found), Fault>) -> Option<News> {
         let making = self.makings.remove(&id)?;
+        self.loads.end(id);
         let engine = self.engine();
         let made = made.map(|(file, found)| {
             self.keep(file, found.bytes);
