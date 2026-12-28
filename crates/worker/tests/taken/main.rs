@@ -69,6 +69,10 @@ fn main() {
         ),
     ];
     for (name, test) in tests {
+        if cfg!(target_os = "macos") && name == "an_idle_worker_gets_no_time" {
+            println!("test {name} ... ignored, only Linux stops them");
+            continue;
+        }
         test();
         println!("test {name} ... ok");
     }

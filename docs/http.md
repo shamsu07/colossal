@@ -165,9 +165,8 @@ data: {"id": "019b5a10-0c00-7000-8000-000000000004", "state": "answered", "reply
 | `error` | The stream can't go on. The data is that of an [error](#errors). |
 
 Every 15 seconds without an event comes a line with only a `:`. If the connection breaks, send the
-message again under the same id, and the stream goes on. What a call says there with a higher `attempt` than
-you had begins from its start, so forget what came before. With the same one it goes on, and `missed` comes first
-if you were away for a part of it.
+message again under the same id, and the stream goes on. If a call has a higher `attempt` there than you had,
+forget what came of it before. `missed` comes first if the stream begins in the middle of what a call says.
 
 ## Agents
 
@@ -188,6 +187,10 @@ GET /v1/agents/anna
 counts the messages that wait for the next turn, `agents` the living helpers inside it, and `set_aside` the
 money for calls that aren't settled. Money is in dollars, as text, so that nothing is lost in
 rounding.
+
+An agent that is held has `held` too: `by_person`, `failed_turns`, `crashed` (a step ended its worker twice),
+`diverged` (its turn asked for something else when it ran again) or `not_loaded` (its program doesn't load on this
+release of Colossal).
 
 `GET /v1/agents` lists them, without `waits`. `POST /v1/agents` makes one and fails if there is one with
 this name, and else is the same as a message:

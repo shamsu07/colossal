@@ -173,6 +173,7 @@ impl Work {
                 })
             }
             Ran::Crashed => stuck(StuckCause::Crashed),
+            Ran::NotLoaded => stuck(StuckCause::NotLoaded),
             Ran::Diverged { build } => {
                 self.built(rows, agent, given.code, build)?;
                 stuck(StuckCause::Diverged)

@@ -24,6 +24,12 @@ cargo run --release cost ai-sdk         # how long a step takes there
 | URLs and copies in the adapter | core-js 3.52.0 | MIT |
 | Streams in the adapter | web-streams-polyfill 4.5.1 | MIT |
 
+The builds put the notices of their authors into `target/licenses`, from where they get into the npm package. The
+archive of wasi-sdk has none, so those of its C library are in [`licenses`](licenses), as they are in
+[wasi-libc](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) and in
+[LLVM's compiler-rt](https://github.com/llvm/llvm-project/tree/5b10d2d74929eae78912771222c9855af97496f4/compiler-rt),
+the commits that wasi-sdk 35 is built from. Look at them again when its version changes.
+
 The patch makes `AsyncLocalStorage` possible. JavaScript can't see what goes on in an `await`, so the engine
 hands one value on from each job to the jobs that it causes.
 

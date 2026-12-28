@@ -6,11 +6,12 @@
 //! call the node.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::fs::{File, TryLockError};
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{fmt, io};
+use std::{fmt, io, thread};
 
 use colossal_core::Time;
 use colossal_node::{Action, Config, Node, NodeId};
@@ -72,6 +73,7 @@ const BETWEEN_BATCHES: Duration = Duration::from_micros(333);
 const OTHER_CHORES: usize = 2;
 /// Each reads or writes up to 256 MiB, so more of them would only wait for each other.
 const START_CHORES: usize = 2;
+const LAST_CHILD: Duration = Duration::from_secs(1);
 
 /// What a server has to know at its start.
 #[derive(Clone, Debug)]
@@ -99,7 +101,9 @@ pub enum Cluster {
     /// This machine is all there is.
     Alone,
     Together {
-        /// Where each machine listens for the others, this one too.
+        /// Where this machine listens for the others.
+        listen: SocketAddr,
+        /// Where each machine is found by the others, this one too.
         machines: BTreeMap<NodeId, SocketAddr>,
         /// A directory that holds
         ///
@@ -109,6 +113,28 @@ pub enum Cluster {
         /// - `ca.pem`, the certificate of whoever signed them.
         keys: PathBuf,
     },
+}
+
+impl Cluster {
+    /// All members, and the links of the one with this id.
+    fn join(self, id: NodeId) -> Result<(BTreeSet<NodeId>, Option<Links>)> {
+        match self {
+            Self::Alone => Ok((BTreeSet::from([id]), None)),
+            Self::Together {
+                listen,
+                machines,
+                keys,
+            } => {
+                let members = machines.keys().copied().collect();
+                let listener = TcpListener::bind(listen).map_err(|source| Error::Listen {
+                    address: listen,
+                    source,
+                })?;
+                let links = Links::open(id, listener, machines, &keys)?;
+                Ok((members, Some(links)))
+            }
+        }
+    }
 }
 
 pub struct Server {
@@ -133,6 +159,8 @@ pub struct Server {
     next_batch: Instant,
     /// Whether to look then, because a batch might have begun by now.
     is_batch_late: bool,
+    /// The directory, which goes last, after everything that uses it.
+    _held: File,
 }
 
 impl fmt::Debug for Server {
@@ -157,14 +185,9 @@ impl Server {
             gateways,
             door,
         } = setup;
+        let held = hold(&directory)?;
         let seal = Arc::new(Seal::read(&seal)?);
-        let (members, links) = match cluster {
-            Cluster::Alone => (BTreeSet::from([id]), None),
-            Cluster::Together { machines, keys } => {
-                let members = machines.keys().copied().collect();
-                (members, Some(Links::open(id, machines, &keys)?))
-            }
-        };
+        let (members, links) = cluster.join(id)?;
         let health = Health::new(Room::new(directory.clone(), space));
         let config = Config {
             id,
@@ -202,6 +225,7 @@ impl Server {
             next_tick: now + TICK,
             next_batch: now,
             is_batch_late: false,
+            _held: held,
         })
     }
 
@@ -430,6 +454,26 @@ impl Server {
             self.next_batch = now + BETWEEN_BATCHES;
         }
         Ok(())
+    }
+}
+
+/// Takes the directory for this server, as long as the file is open.
+fn hold(directory: &Path) -> Result<File> {
+    let file = File::open(directory)?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            // A child that a server was about to start when it was killed has it for a moment.
+            Err(TryLockError::WouldBlock) if start.elapsed() < LAST_CHILD => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                let directory = directory.to_owned();
+                return Err(Error::InUse { directory });
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
 }
 

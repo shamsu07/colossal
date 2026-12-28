@@ -155,6 +155,7 @@ impl Changes<'_> {
         }
         let held = match cause {
             StuckCause::Crashed => Held::Crashed,
+            StuckCause::NotLoaded => Held::NotLoaded,
             StuckCause::Diverged => {
                 let rebuilt = times_rebuilt(self, &head)?;
                 if matches!(head.stage, Stage::Open(turn) if turn.rebuilt != rebuilt) {

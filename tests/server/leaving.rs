@@ -1,10 +1,15 @@
-//! Machines that are asked to end, as at an upgrade.
+//! How machines end: asked to, as at an upgrade, or killed.
 
+use std::os::unix::process::CommandExt as _;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::test_kill_process;
+
 use super::Test;
-use super::machines::Machines;
+use super::agents::{COUNTS, PROGRAM, Told, heard, put_program, tell};
+use super::machines::{Child, Machines, PATIENCE};
 use super::people::People;
 use super::provider::{
     AGAIN, ANSWER, ONCE, asked, begin, ends, let_through, patient_provider, program, put_all,
@@ -15,6 +20,7 @@ pub(crate) const TESTS: &[Test] = tests![
     machines_that_leave_one_by_one_lose_no_call,
     a_machine_that_is_alone_waits_for_its_calls_and_begins_none,
     a_machine_leaves_in_the_end_whatever_is_under_way,
+    an_idle_worker_ends_with_a_machine_that_is_killed,
 ];
 
 /// How long a provider lets a machine wait that is to leave.
@@ -79,4 +85,30 @@ fn a_machine_leaves_in_the_end_whatever_is_under_way() {
     machines.see_off(1);
     let took = start.elapsed().as_secs();
     assert!((19..29).contains(&took), "{took} s");
+}
+
+fn an_idle_worker_ends_with_a_machine_that_is_killed() {
+    let mut machines = Machines::start(1);
+    let mut people = People::new(&mut machines, 1);
+    put_program(&mut machines, &mut people, PROGRAM, COUNTS);
+    let mut told = Told::new();
+    tell(&mut machines, &mut people, &mut told, 0);
+    people.wait(&mut machines);
+    heard(&mut machines, &people, &told);
+    let worker = machines.child(1, Child::Worker).unwrap();
+    // Without anyone else in the group the system itself would end a worker that is stopped.
+    let group = machines.group(1).as_raw_nonzero().get();
+    let mut other = Command::new("sleep")
+        .arg("120")
+        .process_group(group)
+        .spawn()
+        .unwrap();
+    machines.kill_alone(1);
+    let start = Instant::now();
+    while test_kill_process(worker).is_ok() {
+        assert!(start.elapsed() < PATIENCE, "it is still there");
+        thread::sleep(Duration::from_millis(10));
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

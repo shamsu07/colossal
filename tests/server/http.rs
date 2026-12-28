@@ -1,6 +1,7 @@
 //! What people and programs hear over HTTP from servers with doors of their own.
 
 mod agents;
+mod app;
 mod calls;
 mod client;
 mod cluster;
@@ -19,8 +20,9 @@ mod tls;
 mod town;
 mod walls;
 
-pub(crate) const TESTS: [&[super::Test]; 14] = [
+pub(crate) const TESTS: [&[super::Test]; 15] = [
     agents::TESTS,
+    app::TESTS,
     calls::TESTS,
     cluster::TESTS,
     cost::TESTS,

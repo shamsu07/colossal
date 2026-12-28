@@ -1,5 +1,5 @@
 // Bundles the adapter, its tests and the rig's agents into target/. Prints how large each became.
-import { stat } from "node:fs/promises";
+import { copyFile, mkdir, stat } from "node:fs/promises";
 import { builtin, bundleAdapter, bundleProgram, library } from "./bundle.js";
 
 const here = (path) => new URL(path, import.meta.url).pathname;
@@ -17,6 +17,11 @@ const programs = {
 };
 for (const [name, entry] of Object.entries(programs)) {
   outputs[name] = bundleProgram(here(entry), here(`target/${name}.js`), builtin);
+}
+// Whose code is in the adapter.
+await mkdir(here("target/licenses"), { recursive: true });
+for (const name of ["core-js", "web-streams-polyfill"]) {
+  await copyFile(here(`node_modules/${name}/LICENSE`), here(`target/licenses/${name}.txt`));
 }
 for (const [name, output] of Object.entries(outputs)) {
   await output;

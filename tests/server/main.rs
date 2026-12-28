@@ -36,6 +36,7 @@ mod ports;
 mod provider;
 mod releases;
 mod secrets;
+mod starting;
 mod wire;
 
 /// Its name, what it needs, and what panics if it fails.
@@ -91,6 +92,7 @@ fn run(name: Option<&str>) -> ExitCode {
     let tests = tests
         .chain(releases::TESTS)
         .chain(health::TESTS)
+        .chain(starting::TESTS)
         .chain(leaving::TESTS)
         .chain(load::TESTS);
     let tests = tests.chain(http::TESTS.into_iter().flatten());

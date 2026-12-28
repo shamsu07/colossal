@@ -221,6 +221,7 @@ Held 00 ByPerson
 Held 01 FailedTurns
 Held 02 Crashed
 Held 03 Diverged
+Held 04 NotLoaded
 Life 00 Running
 Life 01 Paused
 Life 0201 Ending { keep: Time(1) }
@@ -275,6 +276,7 @@ StepResult 02670003156e01010968747470733a2f2f6100002703021a000202003519000000010
 StuckCause 00 Crashed
 StuckCause 01 Diverged
 StuckCause 02 Outdated
+StuckCause 03 NotLoaded
 BadAddress 00 TooLong
 BadAddress 01 Scheme
 BadAddress 02 Host

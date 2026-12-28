@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::town::Town;
 use crate::Test;
-use crate::client::Client;
+use crate::client::{Client, wait_until};
+use crate::machines::ENGINE;
 
 pub(crate) const TESTS: &[Test] = tests![
     pages_have_everything_once,
@@ -14,6 +15,7 @@ pub(crate) const TESTS: &[Test] = tests![
     a_dry_run_says_what_would_happen_and_changes_nothing,
     whoever_watches_an_agent_hears_each_change,
     whoever_loses_the_right_to_watch_hears_no_more,
+    people_hear_of_a_program_that_a_new_release_does_not_load,
 ];
 
 fn town() -> Town {
@@ -186,4 +188,45 @@ fn whoever_loses_the_right_to_watch_hears_no_more() {
         ("error", &json!("denied"))
     );
     assert_eq!(eve.event(), None);
+}
+
+fn people_hear_of_a_program_that_a_new_release_does_not_load() {
+    let mut town = town();
+    let old = r#" {"status":"done","result":"hello","effects":[]}"#;
+    let mut client = town.client();
+    client.put("/v1/programs/old", old).expect(200);
+    let message = r#"{"text": "hello", "program": "old"}"#;
+    let messages = "/v1/agents/anna/messages";
+    client
+        .post(&format!("{messages}?wait=30"), message)
+        .expect(200);
+
+    // The next one refuses a program that begins with a space.
+    let engine = ENGINE.replace("(i32.const 33)", "(i32.const 32)");
+    assert_ne!(engine, ENGINE);
+    let module = wat::parse_str(engine).unwrap();
+    town.machines.install(&module, "an adapter");
+    town.machines.kill(1);
+    town.machines.begin(1);
+    let mut client = town.client();
+    // It leads only after a moment, and has people ask again until then.
+    wait_until(|| client.post(messages, message).status == 202);
+    let mut stuck = Value::Null;
+    wait_until(|| {
+        stuck = client.get("/v1/stuck").expect(200)["items"][0].clone();
+        stuck.is_object()
+    });
+    let right = json!({"agent": "anna", "needs": "resume", "held": "not_loaded"});
+    assert_eq!(stuck, right);
+    let why = client.get("/v1/agents/anna/why").expect(200);
+    let because = why["because"][0].as_str().unwrap();
+    assert!(because.contains("doesn't load"), "{why}");
+
+    let program = r#"{"program": "assistant"}"#;
+    client.put("/v1/agents/anna/program", program).expect(200);
+    client.post("/v1/agents/anna/resume", "").expect(200);
+    wait_until(|| {
+        let turns = client.get("/v1/agents/anna/turns").expect(200);
+        turns["items"][0]["reply"] == "you said: hello"
+    });
 }
