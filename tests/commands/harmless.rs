@@ -110,3 +110,22 @@ fn a_command_that_is_suggested_does_only_that_whatever_the_name_is() {
     }
     assert!(!home.path("stolen").exists());
 }
+
+#[test]
+fn a_long_question_says_that_it_goes_on() {
+    let providers = Providers::new();
+    let home = Home::with_shop(&providers);
+    let question = "How many boxes? ".repeat(300);
+    home.run(&format!(
+        "send anna \"ask {question}\" --program assistant --wait 0"
+    ))
+    .good();
+    let stuck = home.run_until("stuck", &question);
+    assert!(!stuck.contains("It goes on"), "{stuck}");
+    let why = home.run("why anna").good();
+    assert!(why.contains("\n    How many boxes?"), "{why}");
+    assert!(
+        why.contains("…\n  It goes on. `colossal stuck` shows all of it."),
+        "{why}"
+    );
+}

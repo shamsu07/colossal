@@ -205,8 +205,15 @@ pub(crate) fn why(arguments: &Arguments, screen: Screen) -> Result<()> {
 fn what_to_do(arguments: &Arguments, wait: &Wait) -> Option<String> {
     let about = |command, call| suggest(arguments, command, call, None);
     match &wait.on {
-        On::Answer { question, text, .. } => {
-            let text = indent(&text.to_text());
+        On::Answer {
+            question,
+            text,
+            cut,
+        } => {
+            let mut text = indent(&text.to_text());
+            if *cut {
+                text += "\n  It goes on. `colossal stuck` shows all of it.";
+            }
             let answer = about("answer", question)?;
             Some(format!("{text}\n  {answer} TEXT"))
         }
