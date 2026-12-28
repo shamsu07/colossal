@@ -169,6 +169,7 @@ fn setup(machine: &Machine) -> Result<Setup> {
             address: settings.door.address,
             identity: machine.identity()?,
         }),
+        watch: None,
     })
 }
 

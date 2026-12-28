@@ -186,6 +186,7 @@ pub(crate) fn setup(root: &Path, machine: u16) -> Setup {
             address: read_addresses(&doors(root))[&NodeId(machine)],
             identity: read_identity(root, machine),
         }),
+        watch: None,
     }
 }
 
