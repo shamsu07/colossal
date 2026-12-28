@@ -7,8 +7,14 @@
 //!
 //! 1. It asks all others how far they are, and stays out of Raft until each has answered. Whoever
 //!    counted on a promise of it has at least its term and the record.
-//! 2. From then on it follows, in no earlier term than theirs. It neither votes nor leads until it has
-//!    applied as much as the furthest of them had, and until its own disk has the term.
+//! 2. From then on it only follows, in no earlier term than theirs, until it has applied as much as the
+//!    furthest of them had, and its own disk has the term.
+//!
+//! While it only follows it calls no election. But it votes, in a later term than any that it was told,
+//! for a candidate whose log ends no earlier than the furthest that it was told. Whoever counted on
+//! a promise of this machine had the record in its log when it answered, so that candidate has it, too.
+//! Without this, nobody could lead if the leader stops meanwhile, as at every upgrade. Before all have
+//! answered there is nothing to compare with, so the machine can't vote yet.
 //!
 //! Each journal has a number of its own, which tells the lives of a machine's disk apart. Once a
 //! machine was asked by a new life of another, it hears nothing more from those before. The other way
@@ -37,6 +43,12 @@ use crate::ids::NodeId;
 pub(crate) struct End {
     pub(crate) term: u64,
     pub(crate) index: u64,
+}
+
+impl From<End> for (u64, u64) {
+    fn from(End { term, index }: End) -> Self {
+        (term, index)
+    }
 }
 
 impl From<(u64, u64)> for End {

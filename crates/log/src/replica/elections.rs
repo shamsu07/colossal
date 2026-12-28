@@ -24,14 +24,6 @@ pub(super) struct Successor {
     ticks: usize,
 }
 
-/// Whether it asks for a vote, or for a candidate.
-pub(super) fn is_election(message: &Message) -> bool {
-    matches!(
-        message.msg_type(),
-        MessageType::MsgRequestVote | MessageType::MsgRequestPreVote | MessageType::MsgTimeoutNow
-    )
-}
-
 impl Replica {
     pub fn leader(&self) -> Option<u64> {
         let leader = self.node.raft.leader_id;
@@ -56,10 +48,11 @@ impl Replica {
             && self.node.store().term(self.applied()) == Ok(self.term())
     }
 
-    /// Takes no part in elections from now on, for a node that may have forgotten what it promised in
-    /// `term`, the highest of the others. Its vote in that term counts as given.
-    pub fn abstain(&mut self, term: u64) {
-        self.abstains = true;
+    /// Only follows from now on, for a node that may have forgotten what it promised. `term` is the
+    /// highest of the others, and its vote in that counts as given. `through` are the term and index
+    /// of the furthest entry that any of them had. In later terms it votes for whoever has as much.
+    pub fn only_follow(&mut self, term: u64, through: (u64, u64)) {
+        self.only_follows = Some(through);
         let raft = &mut self.node.raft;
         if term >= raft.term {
             raft.become_follower(term, raft::INVALID_ID);
@@ -67,9 +60,25 @@ impl Replica {
         }
     }
 
-    /// The node knows again whatever it promised.
-    pub fn stop_abstaining(&mut self) {
-        self.abstains = false;
+    /// The node has again whatever it promised.
+    pub fn take_part(&mut self) {
+        self.only_follows = None;
+    }
+
+    /// Whether this node may take such a message. While it only follows, it calls no election, and
+    /// whoever wants its vote needs all that it may have promised to keep. raft-rs then compares the
+    /// candidate with what the node has by now.
+    pub(super) fn may_hear(&self, message: &Message) -> bool {
+        let Some(through) = self.only_follows else {
+            return true;
+        };
+        match message.msg_type() {
+            MessageType::MsgTimeoutNow => false,
+            MessageType::MsgRequestVote | MessageType::MsgRequestPreVote => {
+                (message.log_term, message.index) >= through
+            }
+            _ => true,
+        }
     }
 
     /// The peer may have lost what it said it has. Without this a leader would never send it again.
@@ -101,7 +110,7 @@ impl Replica {
     /// transfer does, for a caller that chooses the leader. A candidate ignores it, as does a
     /// replica restoring a snapshot.
     pub fn campaign(&mut self) -> Result<()> {
-        if self.restoring || self.abstains {
+        if self.restoring || self.only_follows.is_some() {
             return Ok(());
         }
         let id = self.node.raft.id;
@@ -145,16 +154,29 @@ impl Replica {
         }
     }
 
-    /// Advances the clock, except while restoring a snapshot. A node that abstains needs none, since
-    /// a follower's clock only says when to call an election.
+    /// Advances the clock, except while restoring a snapshot.
     pub fn tick(&mut self) {
-        if self.restoring || self.abstains {
+        if self.restoring {
             return;
+        }
+        if self.only_follows.is_some() {
+            return self.tick_as_follower();
         }
         self.draw_timeout();
         self.node.tick();
         self.draw_timeout();
         self.try_hand_over();
+    }
+
+    /// Lets the time go on in which raft-rs believes in a silent leader, and so ignores whoever wants
+    /// to be the next. It stops before raft-rs would call an election.
+    fn tick_as_follower(&mut self) {
+        let raft = &mut self.node.raft;
+        raft.set_randomized_election_timeout(2 * ELECTION_TICKS - 1);
+        self.drawn = None;
+        if raft.election_elapsed < ELECTION_TICKS {
+            self.node.tick();
+        }
     }
 
     fn draw_timeout(&mut self) {
@@ -170,42 +192,110 @@ impl Replica {
 
 #[cfg(test)]
 mod tests {
+    use raft::eraftpb::Entry;
+
     use super::*;
     use crate::journal::Saved;
 
-    fn asks_for_a_vote(term: u64) -> Message {
+    /// The fifth term is the highest that the node was told, and this the furthest entry.
+    const THROUGH: (u64, u64) = (5, 2);
+
+    fn follower() -> Replica {
+        let mut node = Replica::new(Saved::default(), 2, &[1, 2, 3], 0).unwrap();
+        node.only_follow(5, THROUGH);
+        node
+    }
+
+    fn message(kind: MessageType, term: u64, (log_term, index): (u64, u64)) -> Message {
         let mut message = Message::default();
-        message.set_msg_type(MessageType::MsgRequestVote);
+        message.set_msg_type(kind);
         (message.from, message.to, message.term) = (1, 2, term);
+        (message.log_term, message.index) = (log_term, index);
         message
     }
 
-    /// Whether the node votes for the one that asks in this term. It has lost its leader.
-    fn votes(node: &mut Replica, term: u64) -> bool {
-        node.receive(asks_for_a_vote(term)).unwrap();
+    /// What the node answers once its disk has all.
+    fn answers(node: &mut Replica, message: Message) -> Vec<Message> {
+        node.receive(message).unwrap();
         node.advance();
         while node.queued_for_disk() {
             node.take_writes();
             node.persisted();
+            node.advance();
         }
-        let answers = node.take_messages(true);
-        answers.iter().any(|answer| !answer.reject)
+        node.take_messages(true)
+    }
+
+    /// Whether the node votes for the one that asks in this term and has so much. If it does, it has
+    /// to have said so before the election, too.
+    fn votes(node: &mut Replica, term: u64, end: (u64, u64)) -> bool {
+        let [early, vote] =
+            [MessageType::MsgRequestPreVote, MessageType::MsgRequestVote].map(|it| {
+                let answers = answers(node, message(it, term, end));
+                answers.iter().any(|answer| !answer.reject)
+            });
+        assert_eq!(early, vote, "term {term}, {end:?}");
+        vote
     }
 
     #[test]
-    fn a_node_that_may_have_voted_already_does_not_vote_again() {
-        let mut node = Replica::new(Saved::default(), 2, &[1, 2, 3], 0).unwrap();
-        node.abstain(5);
-        assert!(!votes(&mut node, 6), "it still abstains");
+    fn a_node_that_forgot_votes_only_for_those_who_have_what_it_may_have_promised() {
+        let mut node = follower();
+        assert!(!votes(&mut node, 6, (5, 1)));
+        assert!(!votes(&mut node, 6, (4, 9)));
         assert_eq!(node.term(), 5);
+        assert!(votes(&mut node, 6, THROUGH));
+        assert!(votes(&mut follower(), 6, (6, 1)));
+    }
+
+    #[test]
+    fn a_node_that_forgot_does_not_vote_again_in_a_term_of_before() {
+        let mut node = follower();
+        for term in [4, 5] {
+            let vote = message(MessageType::MsgRequestVote, term, THROUGH);
+            assert!(answers(&mut node, vote).iter().all(|answer| answer.reject));
+        }
+        node.take_part();
+        let vote = message(MessageType::MsgRequestVote, 5, THROUGH);
+        assert!(answers(&mut node, vote).iter().all(|answer| answer.reject));
+        assert!(votes(&mut node, 6, (0, 0)));
+    }
+
+    /// The leader of the fifth term sends so many entries.
+    fn append(count: u64) -> Message {
+        let mut append = message(MessageType::MsgAppend, 5, (0, 0));
+        let entries = (1..=count).map(|index| Entry {
+            term: 5,
+            index,
+            ..Entry::default()
+        });
+        append.entries = entries.collect();
+        append
+    }
+
+    #[test]
+    fn what_a_node_confirmed_since_it_forgot_counts_as_well() {
+        let mut node = follower();
+        answers(&mut node, append(4));
+        for _ in 0..ELECTION_TICKS {
+            node.tick();
+        }
+        assert!(!votes(&mut node, 6, (5, 3)));
+        assert!(votes(&mut node, 6, (5, 4)));
+    }
+
+    #[test]
+    fn a_node_that_forgot_votes_once_its_leader_is_silent_and_never_leads() {
+        let mut node = follower();
+        answers(&mut node, append(1));
+        node.tick();
+        assert!(!votes(&mut node, 6, THROUGH), "its leader is there");
         for _ in 0..100 {
             node.tick();
         }
         node.campaign().unwrap();
+        answers(&mut node, message(MessageType::MsgTimeoutNow, 5, (0, 0)));
         assert_eq!(node.term(), 5, "it called an election");
-
-        node.stop_abstaining();
-        assert!(!votes(&mut node, 5));
-        assert!(votes(&mut node, 6));
+        assert!(votes(&mut node, 6, THROUGH));
     }
 }

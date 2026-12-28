@@ -62,7 +62,7 @@ impl Node {
     pub(super) fn join(&mut self) {
         let others = self.members.len() - 1;
         if let Some((term, through)) = self.standing.answers(others, self.place()) {
-            self.log.replica.abstain(term);
+            self.log.replica.only_follow(term, through.into());
             self.standing = Standing::Filling(through);
         }
     }
@@ -80,7 +80,7 @@ impl Node {
             && self.log.has_durable(batches)
         {
             self.mark.remove()?;
-            self.log.replica.stop_abstaining();
+            self.log.replica.take_part();
             self.standing = Standing::Whole;
         }
         Ok(())

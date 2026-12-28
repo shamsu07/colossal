@@ -23,7 +23,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng as _;
 use slog::{Discard, Logger, o};
 
-use self::elections::{ELECTION_TICKS, Successor, is_election};
+use self::elections::{ELECTION_TICKS, Successor};
 pub use self::log::Covered;
 use self::log::Log;
 use crate::journal::{Saved, Write};
@@ -85,8 +85,9 @@ pub struct Replica {
     /// The followers that were sent a snapshot and lack entries trimmed since, each with the last
     /// entry that it has or that its snapshot covers.
     recovering: BTreeMap<u64, u64>,
-    /// Set while this node may have forgotten what it promised. It takes no part in elections then.
-    abstains: bool,
+    /// Set while this node may have forgotten what it promised: the term and index of the furthest
+    /// entry that any other had. It only follows then.
+    only_follows: Option<(u64, u64)>,
     random: ChaCha20Rng,
     /// raft-rs draws a new timeout whenever its term or role changes, so the replica does too.
     drawn: Option<(u64, StateRole)>,
@@ -147,7 +148,7 @@ impl Replica {
             outbox: Vec::new(),
             snapshots: Vec::new(),
             recovering: BTreeMap::new(),
-            abstains: false,
+            only_follows: None,
             random,
             drawn: None,
             successor: None,
@@ -192,9 +193,9 @@ impl Replica {
     }
 
     /// Steps `message`, which is dropped while restoring a snapshot, if no honest peer could have
-    /// sent it, or if it is about an election and this node abstains.
+    /// sent it, or if it is about an election that this node may take no part in.
     pub fn receive(&mut self, message: Message) -> Result<()> {
-        if self.restoring || !self.is_sound(&message) || self.abstains && is_election(&message) {
+        if self.restoring || !self.is_sound(&message) || !self.may_hear(&message) {
             return Ok(());
         }
         Ok(self.node.step(message)?)

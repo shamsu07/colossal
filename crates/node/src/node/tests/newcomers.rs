@@ -45,17 +45,51 @@ impl Machines {
     fn fill_halfway(&mut self, id: u16) {
         self.lose_disk(id);
         self.node(id).tick();
-        while self.last(id) == End::default() {
-            self.node(1).tick();
-            for (from, to, mut message) in self.go_on().unwrap() {
+        self.talk_until(
+            |it| it.last(id) != End::default(),
+            |it, (from, to, mut message)| {
                 if let Word::Place { place, .. } = &mut message.word {
                     place.last.index += 1;
                 }
-                self.node(to.0).receive(from, message);
-            }
-        }
+                it.node(to.0).receive(from, message);
+            },
+        );
         self.settle();
         assert_eq!(self.node(id).waits_for(), Some(Waiting::Filling));
+    }
+
+    /// A machine with an empty disk hears how far the others are, and nothing else.
+    fn only_answer(&mut self, id: u16) {
+        self.node(id).tick();
+        for (to, question) in self.said(id) {
+            self.node(to.0).receive(NodeId(id), question);
+            for (_, answer) in self.said(to.0) {
+                if place_in(&answer).is_some() {
+                    self.node(id).receive(to, answer);
+                }
+            }
+        }
+        self.said(id);
+        assert_eq!(self.node(id).waits_for(), Some(Waiting::Filling));
+    }
+
+    /// Hands on what the machines say in this way, until it has come to this. The first one's time
+    /// passes meanwhile.
+    fn talk_until(
+        &mut self,
+        is_so: impl Fn(&mut Self) -> bool,
+        hand_on: impl Fn(&mut Self, (NodeId, NodeId, Message)),
+    ) {
+        for _ in 0..MOST_ROUNDS {
+            if is_so(self) {
+                return;
+            }
+            self.node(1).tick();
+            for told in self.go_on().unwrap_or_default() {
+                hand_on(self, told);
+            }
+        }
+        panic!("it never comes to that");
     }
 
     /// What a machine says, while its disk does nothing.
@@ -142,15 +176,8 @@ fn a_machine_that_lacks_a_record_still_helps_nobody_lead_without_it() {
     machines.ask(1, agent(0));
     machines.nodes.insert(NodeId(3), late);
     machines.lose_disk(2);
-    machines.node(2).tick();
-    // The others say how far they are, and then the leader dies before it sends anything.
-    while let Some(told) = machines.go_on() {
-        for (from, to, message) in told {
-            if matches!(message.word, Word::HowFar) || place_in(&message).is_some() {
-                machines.node(to.0).receive(from, message);
-            }
-        }
-    }
+    // The leader dies before it sends anything.
+    machines.only_answer(2);
     let first = machines.nodes.remove(&NodeId(1)).unwrap();
     assert_eq!(machines.node(2).waits_for(), Some(Waiting::Filling));
     machines.wait(100);
@@ -202,14 +229,13 @@ fn late_words_from_before_a_disk_was_lost_count_for_nothing() {
 
     machines.lose_disk(2);
     machines.node(2).tick();
-    while machines.node(2).waits_for() != Some(Waiting::Filling) {
-        for (from, to, message) in machines.go_on().unwrap() {
-            machines.node(to.0).receive(from, message);
-        }
+    let is_filling = |it: &mut Machines| it.node(2).waits_for() == Some(Waiting::Filling);
+    machines.talk_until(is_filling, |it, (from, to, message)| {
+        it.node(to.0).receive(from, message);
         for late in [&asked, &confirms] {
-            machines.node(1).receive(NodeId(2), late.clone());
+            it.node(1).receive(NodeId(2), late.clone());
         }
-    }
+    });
     for late in [&asked, &confirms] {
         machines.node(1).receive(NodeId(2), late.clone());
     }
@@ -319,19 +345,9 @@ fn a_machine_is_whole_only_once_its_disk_has_what_it_promised() {
     machines.lose_disk(2);
     let directory = machines.nodes[&NodeId(2)].1.path().to_owned();
 
-    machines.node(2).tick();
-    for (to, question) in machines.said(2) {
-        machines.node(to.0).receive(NodeId(2), question);
-        for (_, answer) in machines.said(to.0) {
-            if place_in(&answer).is_some() {
-                machines.node(2).receive(to, answer);
-            }
-        }
-    }
-    machines.said(2);
+    machines.only_answer(2);
     let node = machines.node(2);
     assert_eq!(node.log.replica.term(), 1);
-    assert_eq!(node.waits_for(), Some(Waiting::Filling));
     let batch = node.take_batch().unwrap().unwrap();
     assert!(is_new(&directory).unwrap());
 
@@ -362,4 +378,45 @@ fn an_answer_to_an_earlier_life_counts_for_nothing() {
     }
     let silent = Waiting::Silent(vec![NodeId(1), NodeId(3)]);
     assert_eq!(machines.node(2).waits_for(), Some(silent));
+}
+
+/// Without it nobody could lead before the leader is back, and the last one to lose its disk would
+/// wait for good.
+#[test]
+fn the_others_go_on_when_the_leader_dies_while_a_machine_is_filled() {
+    for has_lost_disk in [false, true] {
+        let mut machines = Machines::new(3);
+        machines.ask(1, agent(0));
+        machines.lose_disk(2);
+        machines.only_answer(2);
+        let first = machines.nodes.remove(&NodeId(1)).unwrap();
+        machines.wait(100);
+        assert_eq!(machines.node(2).leader(), Some(NodeId(3)));
+        assert_eq!(machines.node(2).waits_for(), None);
+        assert!(matches!(machines.ask(3, begin()), Answer::Done(_)));
+
+        machines.nodes.insert(NodeId(1), first);
+        if has_lost_disk {
+            machines.lose_disk(1);
+        }
+        machines.wait(100);
+        assert_eq!(machines.node(1).waits_for(), None);
+        assert_eq!(machines.last(1), machines.last(3));
+    }
+}
+
+#[test]
+fn a_machine_that_asks_votes_for_nobody() {
+    let mut machines = Machines::new(3);
+    machines.lose_disk(2);
+    for kind in [MessageType::MsgRequestPreVote, MessageType::MsgRequestVote] {
+        let mut vote = raft(&mut machines, kind, 1);
+        (vote.to, vote.term, vote.log_term, vote.index) = (2, 100, 100, 100);
+        let vote = machines.message(1, Word::Raft(Box::new(vote)));
+        machines.node(2).receive(NodeId(1), vote);
+    }
+    assert!(machines.node(2).take_batch().unwrap().is_none());
+    let said = machines.said(2);
+    let is_raft = |(_, message): &(NodeId, Message)| matches!(message.word, Word::Raft(_));
+    assert!(!said.iter().any(is_raft), "{said:?}");
 }

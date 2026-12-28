@@ -53,6 +53,9 @@ struct Machines {
     disks: BTreeMap<NodeId, SimulatedDisk>,
 }
 
+/// How long machines of a test may talk before it has failed. Each round can take a sync.
+const MOST_ROUNDS: usize = 1_000;
+
 impl Machines {
     /// The first of so many leads.
     fn new(count: u16) -> Self {
@@ -87,7 +90,7 @@ impl Machines {
 
     /// Goes on until nobody has anything more to say or to write.
     fn settle(&mut self) {
-        for _ in 0..10_000 {
+        for _ in 0..MOST_ROUNDS {
             let Some(told) = self.go_on() else {
                 return;
             };

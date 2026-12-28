@@ -137,7 +137,8 @@ impl Node {
         }
         let mut random = ChaCha20Rng::from_seed(config.seed);
         let standing = if is_new {
-            log.replica.abstain(0);
+            // Nobody has enough for its vote before the others have said how much that is.
+            log.replica.only_follow(0, (u64::MAX, u64::MAX));
             Standing::Asking(BTreeMap::new())
         } else {
             Standing::Whole
