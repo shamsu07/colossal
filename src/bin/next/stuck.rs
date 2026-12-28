@@ -93,6 +93,7 @@ fn why_held(held: Held) -> &'static str {
         Held::FailedTurns => "is held, since several turns in a row failed",
         Held::Crashed => "is held, since a step ended its worker twice",
         Held::Diverged => "is held, since its turn asked for something else when it ran again",
+        Held::NotLoaded => "is held, since its program doesn't load on this release of Colossal",
     }
 }
 
