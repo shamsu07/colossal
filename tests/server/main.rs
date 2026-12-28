@@ -10,6 +10,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{env, panic, thread};
 
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
 /// Tests that need nothing, by the names of their functions.
 macro_rules! tests {
     ($($test:ident),* $(,)?) => {
@@ -57,6 +59,9 @@ enum Needs {
 /// time.
 const AT_ONCE: usize = 12;
 
+/// The open files that this program may have, and each machine that it starts. Ubuntu allows 1,024 at first.
+const FILES: u64 = 10_240;
+
 fn main() -> ExitCode {
     if is_door() {
         let _ = colossal_door::serve();
@@ -80,6 +85,15 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn open_more_files() {
+    let files = getrlimit(Resource::Nofile);
+    let most = files.maximum.map_or(FILES, |most| most.min(FILES));
+    if files.current.is_some_and(|now| now < most) {
+        let current = Some(most);
+        setrlimit(Resource::Nofile, Rlimit { current, ..files }).unwrap();
+    }
+}
+
 /// A door gets no arguments, but a socket in the place of its output.
 fn is_door() -> bool {
     let address = rustix::net::getsockname(rustix::stdio::stdout());
@@ -88,6 +102,7 @@ fn is_door() -> bool {
 
 /// Runs some tests beside each other, since they wait most of the time.
 fn run(name: Option<&str>) -> ExitCode {
+    open_more_files();
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
     let tests = tests.chain(calls::TESTS).chain(secrets::TESTS);
     let tests = tests
