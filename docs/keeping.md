@@ -1,7 +1,7 @@
-# When a disk dies
+# When a disk dies, or all of them
 
 Three machines each keep everything. If one of them is lost, the other two go on, and nothing that was saved is gone.
-This page says how to bring the third one back.
+This page says how to bring the third one back, and how to be ready for the day when all three are gone.
 
 ## Before anything happens
 
@@ -41,6 +41,32 @@ since the disk may only not be mounted.
 Either with the disk that it had last, or with an empty one. **Never with an older copy of its `data`, and never with an
 older snapshot of a virtual machine.** Such a machine has forgotten what it told the others since, and can't know that
 it has. Neither can they. Saved messages could be lost, and calls could go out twice, without anyone noticing.
+
+## A backup, for the day when all are gone
+
+A fire can take three machines at once, and a wrong command deletes the same things on all of them. Only a copy
+somewhere else helps then. Make one as often as you can bear to lose what came after it:
+
+1. Stop one machine, with Ctrl-C or as your system stops programs. The other two go on.
+2. Copy what it keeps into a directory that isn't there yet:
+
+   ```sh
+   colossal backup shop/2 shop-copy
+   ```
+
+3. Start the machine again. It gets what it has missed from the others. Wait until `colossal status` says that all is
+   well before you stop another one.
+4. Bring the copy to another place.
+
+It says when the last thing in the copy happened. If the machine had stopped by itself some days ago, that is some days
+ago, too. If the command is interrupted, run it again.
+
+If you have only one machine, nobody can reach your agents until it runs again.
+
+**Keep the directories that `colossal init` made as well, but not beside the copy.** Whoever has the copy can read all
+messages. The keys of your tools are in it, too, but only `cluster.key` opens them, and that file isn't in the copy.
+
+The copy lacks the history that a machine keeps to go through old steps again. It isn't needed to go on.
 
 ## Two disks died at once
 

@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use rustix::process::Signal;
+
 use crate::home::{Home, change};
 use crate::providers::Providers;
 use crate::terminal::Terminal;
@@ -51,6 +53,12 @@ fn each_example_does_what_its_command_is_for() {
                 );
             }
             "serve" => home.serve(line.strip_prefix("serve ").unwrap()),
+            "backup" => {
+                home.signal("shop", Signal::INT);
+                assert_eq!(home.see_off("shop"), Some(0));
+                home.run(&line).good();
+                home.serve("shop");
+            }
             "answer" => {
                 home.run("send ben \"ask How many?\" --program assistant --wait 0")
                     .good();
