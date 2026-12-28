@@ -11,6 +11,8 @@ use super::rows::state;
 /// Whoever is named in one gets its call and loses it if it dies, so calls that can't leave soon
 /// aren't claimed.
 const MOST: usize = 256;
+/// Of one customer. Whoever pauses a boundary at the right moment has claims that never land.
+const MOST_OF_ONE: usize = MOST / 4;
 /// One that takes longer may have been refused.
 const LATE: Duration = Duration::from_secs(1);
 /// And one that takes this long went with the lead.
@@ -26,8 +28,11 @@ struct Claim {
 }
 
 impl Claims {
-    pub(super) fn has_room(&self) -> bool {
-        self.0.len() < MOST
+    pub(super) fn has_room_for(&self, attempt: Attempt) -> bool {
+        let customer = |attempt: &Attempt| attempt.call.agent.id.prefix();
+        let of_one = self.0.keys().map(customer);
+        let of_one = of_one.filter(|other| *other == customer(&attempt));
+        self.0.len() < MOST && of_one.count() < MOST_OF_ONE
     }
 
     pub(super) fn add(&mut self, attempt: Attempt, gateway: GatewayId) {
@@ -70,5 +75,44 @@ fn may_land(state: Option<CallState>) -> bool {
             | CallState::Unknown { .. },
         )
         | None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use colossal_core::{
+        AgentId, AgentRef, CallName, EffectId, RecordNumber, StepNumber, TurnNumber,
+    };
+
+    use super::*;
+
+    fn attempt(customer: u32, number: u32) -> Attempt {
+        let agent = AgentRef {
+            id: AgentId(u128::from(customer) << 64),
+            birth: RecordNumber(1),
+        };
+        let effect = EffectId {
+            turn: TurnNumber(1),
+            step: StepNumber(1),
+            place: 0,
+        };
+        let call = CallName { agent, effect };
+        Attempt { call, number }
+    }
+
+    #[test]
+    fn claims_that_never_land_leave_room_for_those_of_others() {
+        let mut claims = Claims::default();
+        let gateway = GatewayId(1);
+        let mine = (0..1_000).map(|number| attempt(1, number));
+        for attempt in mine {
+            if claims.has_room_for(attempt) {
+                claims.add(attempt, gateway);
+            }
+        }
+        assert_eq!(claims.0.len(), MOST_OF_ONE);
+        assert!(claims.has_room_for(attempt(2, 0)));
+        claims.remove(attempt(1, 0));
+        assert!(claims.has_room_for(attempt(1, 1_000)));
     }
 }

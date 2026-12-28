@@ -293,7 +293,7 @@ impl Calls {
             // Nobody waits for it any more.
             return Ok(Turn::Taken);
         }
-        if !self.claims.has_room() {
+        if !self.claims.has_room_for(attempt) {
             return Ok(Turn::Blocked);
         }
         let Some(gateway) = self.gateway(node, keeper.owner) else {
