@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::town::Town;
-use crate::agents::with_javascript;
+use crate::agents::{ECHO, with_javascript};
 use crate::client::Client;
 use crate::machines::Machines;
 use crate::{Needs, Test};
@@ -33,8 +33,6 @@ pub(crate) const TESTS: &[Test] = &[
     ),
 ];
 
-const ECHO: &str =
-    r#"process.getBuiltinModule("colossal").agent(async (message) => "you said: " + message);"#;
 const LASTS: Duration = Duration::from_secs(5);
 
 /// Everyone talks to an agent of their own, through one machine after the other.

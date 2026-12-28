@@ -53,6 +53,9 @@ process.getBuiltinModule("colossal").agent(async (message, { state }) => {
   state.list("heard").append(message);
 });
 "#;
+/// Repeats what it hears.
+pub(crate) const ECHO: &str =
+    r#"process.getBuiltinModule("colossal").agent(async (message) => "you said: " + message);"#;
 /// The name of the program that the agents here run.
 pub(crate) const PROGRAM: &str = "program";
 
