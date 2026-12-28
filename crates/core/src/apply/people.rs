@@ -4,13 +4,24 @@ use crate::boundary::{Boundary, Privacy};
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::length;
-use crate::ids::{BoundaryId, Caller, Place, RecordNumber};
+use crate::ids::{BoundaryId, Caller, Digest, Name, Place, RecordNumber};
 use crate::key::{Key, Section};
 use crate::limits;
 use crate::people::{Look, Person, Right, find_person};
 use crate::rows::{ROW, Rows};
 
 impl Changes<'_> {
+    /// Whoever has this key has every right everywhere.
+    pub(super) fn put_first_person(&mut self, name: Name, key: Digest) -> Result<()> {
+        if !name.is_proper() {
+            return Err(Refusal::BadName.into());
+        }
+        let Caller { home, number } = Caller::FIRST;
+        let rights = Right::ALL.into();
+        let person = Person { name, key, rights };
+        Ok(self.write(Key::Boundary(home, Section::Person(number)), person)?)
+    }
+
     pub(super) fn add_person(
         &mut self,
         giver: Caller,

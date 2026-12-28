@@ -120,7 +120,7 @@ pub enum Refusal {
     /// It was settled, or is not the call's last attempt.
     #[error("no such attempt")]
     NoAttempt,
-    #[error("the call is in no state for this")]
+    #[error("the call or boundary is in no state for this")]
     WrongState,
     #[error("the call sends another request than the one that was agreed to")]
     OtherRequest,

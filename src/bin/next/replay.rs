@@ -12,6 +12,7 @@ use std::{env, process};
 
 use colossal::server::{self, Difference, Replay, Unchecked, What, Wish, replay};
 use colossal_core::RecordNumber;
+use colossal_node::is_backup;
 use serde::Serialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
@@ -21,7 +22,7 @@ use crate::backup::hold;
 use crate::failure::{Failure, Kind, Result};
 use crate::screen::{Screen, indent, line};
 use crate::serve;
-use crate::settings::{DATA, FILE, Machine};
+use crate::settings::{DATA, Machine};
 
 mod differences;
 
@@ -137,9 +138,8 @@ fn listen() -> Result<Arc<AtomicBool>> {
     Ok(stop)
 }
 
-/// A backup has a machine's files, but not its settings.
 fn refuse_backup(directory: &Path) -> Result<()> {
-    if directory.join(FILE).exists() || !directory.join("journal").exists() {
+    if !is_backup(directory) {
         return Ok(());
     }
     Err(Failure::here(

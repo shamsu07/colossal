@@ -56,10 +56,18 @@ somewhere else helps then. Make one as often as you can bear to lose what came a
 
 3. Start the machine again. It gets what it has missed from the others. Wait until `colossal status` says that all is
    well before you stop another one.
-4. Bring the copy to another place.
+4. Bring the copy to another place, and see there that all of it has arrived:
 
-It says when the last thing in the copy happened. If the machine had stopped by itself some days ago, that is some days
-ago, too. If the command is interrupted, run it again.
+   ```sh
+   colossal check shop-copy
+   ```
+
+`colossal backup` says when the last thing in the copy happened. If the machine had stopped by itself some days ago,
+that is some days ago, too. If the command is interrupted, run it again.
+
+`colossal check` reads the whole copy and changes nothing. Run it again from time to time, since disks lose things, too.
+It does the same for a machine that is stopped, with `colossal check shop/2`. But only for a copy can it say that
+nothing is missing at the end.
 
 If you have only one machine, nobody can reach your agents until it runs again.
 
@@ -68,7 +76,62 @@ messages. The keys of your tools are in it, too, but only `cluster.key` opens th
 
 The copy lacks the history that a machine keeps to go through old steps again. It isn't needed to go on.
 
-## Is what the log says what really happened?
+## All machines are gone
+
+Then a new cluster goes on with the backup. **Whatever happened after the copy was made is gone**, and nobody knows what
+the agents did in that time.
+
+1. Make sure that no old machine ever starts again. It would do the same work once more. The new machines don't talk to
+   the old ones, but your tools and models can't tell them apart.
+2. Make a new cluster, as you made the first one, but don't start it yet:
+
+   ```sh
+   colossal init new-shop --machines 10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000
+   ```
+
+   If you had changed a `colossal.toml`, change the new ones in the same way.
+3. Take `cluster.key` from where you kept the old directories, and put it into each of the new ones. Only that key opens
+   the keys of your tools. Take nothing else from there:
+
+   ```sh
+   cp shop/1/cluster.key new-shop/1/cluster.key
+   ```
+
+4. Put the copy into each machine. All need the same copy. Each says how old it is and with which record it ends, and
+   that has to be the same number on all of them:
+
+   ```sh
+   colossal restore shop-copy new-shop/1
+   ```
+
+5. Start all of them with `colossal serve`. Everything stands still at first: no agent takes a step, and no call goes
+   out.
+6. See what was open when the copy was made:
+
+   ```sh
+   colossal stuck
+   ```
+
+   Calls that may go out only once are there if they were on their way, since nobody knows whether they happened.
+   `colossal settle` takes your word for it. The agents may also have made calls after the copy, which nobody here knows
+   of, and may make them again. So compare with what your tools themselves say: bookings, payments, mails.
+
+   A call that waits there for a person's yes may have gone out after the copy, too, if someone said yes then. Look at
+   the tool before you say yes again.
+7. Let everything go on:
+
+   ```sh
+   colossal resume
+   ```
+
+The first key of the old cluster no longer works. The one that `colossal init` showed for the new cluster took its
+place. All other keys of people and programs go on working. The programs need the new `ca.pem`, too, if they check the
+machines' certificates with the old one.
+
+If `colossal restore` is interrupted, run it again. It never changes the copy, and never touches a machine that has
+something already.
+
+## Running old steps again
 
 A machine keeps all that its agents were told and what they did then. If you doubt it, or want to be sure that nothing
 an agent did was left to chance, let it run all their steps again:
@@ -98,3 +161,6 @@ history at all.
 
 Then the machines wait, and say which ones have lost their files. They don't go on by themselves, because the one that
 is left may lack the last messages that the other two had saved. Don't empty its disk: it is all that there is.
+
+If the other two disks are really gone, stop that machine, make a backup of it, and go on as if all were gone. The last
+messages that it hadn't got yet are lost then.

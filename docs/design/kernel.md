@@ -601,11 +601,14 @@ otherwise throw away what others use.
 - **Ask.** `colossal why AGENT` says what it waits for and what was refused. `stuck` lists what needs a person,
   `calls` settles unknown ones, `replay` runs history again.
 - **Back up.** In the first release, stop one of the three machines, copy what it keeps with `colossal backup`, which
-  also checks the copy, and start it again. From step 9 it happens by itself, and every night some partitions are
+  also checks the copy, and start it again. `colossal check` reads it again wherever it is. A copy that was cut
+  short or lost a file on its way is refused. From step 9 it happens by itself, and every night some partitions are
   rebuilt from the bucket on another machine and their hashes compared. A restore cuts all logs at one moment and uses
-  today's rules and limits, not the old ones. It comes up with sending turned off, once the old machines are off for
-  good. Calls that were open become `unknown`. What was done after the backup isn't in it, so agents that may make
-  `once` calls stay held until a person has compared them with the tools' own lists.
+  today's rules and limits, not the old ones. `colossal restore` puts a backup into the machines of a new cluster, once
+  the old ones are off for good. They have other certificates, so an old one that wakes up can't take part. The first
+  record of the new cluster pauses everything and makes `once` calls that were out `unknown`, also those that no gateway
+  had yet. What was done after the backup isn't in it, so everything stands still until a person has compared the calls
+  with the tools' own lists and resumes the outermost boundary.
 
 ## 4. One agent's life
 

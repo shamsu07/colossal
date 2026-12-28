@@ -14,7 +14,7 @@ use crate::home::{Home, Outcome, PATIENCE};
 use crate::providers::Providers;
 
 /// The page has these words, too.
-fn on_page(words: &'static str) -> &'static str {
+pub(crate) fn on_page(words: &'static str) -> &'static str {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/keeping.md");
     let page = fs::read_to_string(page).unwrap();
     assert!(page.contains(words), "the page never says {words}");
@@ -48,6 +48,11 @@ fn a_machine_with_an_empty_disk_says_whom_it_waits_for() {
     home.kill("shop/3");
     home.begin("shop/1");
     home.wait_for("shop/1", on_page("Not heard of yet: machine 3"));
+    home.kill("shop/1");
+    let checked = home.run("check shop/1").good();
+    assert!(checked.contains("doesn't have everything yet"), "{checked}");
+    home.begin("shop/1");
+    home.wait_for("shop/1", "Not heard of yet: machine 3");
     home.begin("shop/3");
     home.wait_for(
         "shop/1",
@@ -56,7 +61,7 @@ fn a_machine_with_an_empty_disk_says_whom_it_waits_for() {
     home.run_until("status", "All is well.");
 }
 
-fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(directory).unwrap().map(|file| {
         let file = file.unwrap();
         let name = file.file_name().into_string().unwrap();
@@ -67,19 +72,26 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Three machines that run, with a program and its tools.
-fn three(providers: &Providers) -> Home {
+pub(crate) fn three(providers: &Providers) -> Home {
     let mut home = Home::new();
     home.init_three("shop");
     let machines = ["shop/1", "shop/2", "shop/3"];
     for machine in machines {
         home.open_network(machine);
+    }
+    start(&mut home, &machines);
+    home.furnish(providers);
+    home
+}
+
+/// Returns once all of them answer.
+pub(crate) fn start(home: &mut Home, machines: &[&str]) {
+    for machine in machines {
         home.begin(machine);
     }
     for machine in machines {
         home.wait_for(machine, "Ready.");
     }
-    home.furnish(providers);
-    home
 }
 
 /// The machine leaves, as on Ctrl-C.
@@ -115,7 +127,7 @@ fn one_machine_is_backed_up_while_the_others_go_on() {
     assert!(made.contains("The last thing in it happened"), "{made}");
     assert!(made.contains("colossal serve shop/2"), "{made}");
     let names: Vec<_> = files(&home.path("shop-copy")).into_keys().collect();
-    assert_eq!(names, ["journal", "state.redb"]);
+    assert_eq!(names, ["backup.txt", "journal", "state.redb"]);
     home.serve("shop/2");
     home.run_until("status", "All is well.");
 

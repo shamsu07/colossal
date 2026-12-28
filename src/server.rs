@@ -6,12 +6,12 @@
 //! call the node.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::net::{SocketAddr, TcpListener};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{fmt, io, thread};
+use std::{fmt, io};
 
 use colossal_core::Time;
 use colossal_node::{Action, Config, Node, NodeId};
@@ -28,6 +28,7 @@ mod engine;
 mod error;
 mod handle;
 mod health;
+mod hold;
 mod inbox;
 mod keys;
 mod links;
@@ -48,6 +49,7 @@ pub use error::{Error, Result};
 pub use handle::Handle;
 pub use replay::{Difference, Replay, Unchecked, What, Wish, replay};
 pub use room::Space;
+pub use seal::opens_tool_keys;
 pub use watch::{Call, End, Moment, Scope, Seen, Step, Watch};
 pub use workers::Workers;
 
@@ -57,6 +59,7 @@ use crew::{Chore, Crew, Done, Duty};
 use desk::Desk;
 use handle::Askers;
 use health::Health;
+use hold::hold;
 use inbox::{Inbox, News, Post};
 use links::Links;
 use live::{Elsewhere, Live};
@@ -78,7 +81,6 @@ const BETWEEN_BATCHES: Duration = Duration::from_micros(333);
 const OTHER_CHORES: usize = 2;
 /// Each reads or writes up to 256 MiB, so more of them would only wait for each other.
 const START_CHORES: usize = 2;
-const LAST_CHILD: Duration = Duration::from_secs(1);
 
 /// What a server has to know at its start.
 #[derive(Clone, Debug)]
@@ -463,26 +465,6 @@ impl Server {
             self.next_batch = now + BETWEEN_BATCHES;
         }
         Ok(())
-    }
-}
-
-/// Takes the directory for this server, as long as the file is open.
-fn hold(directory: &Path) -> Result<File> {
-    let file = File::open(directory)?;
-    let start = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            // A child that a server was about to start when it was killed has it for a moment.
-            Err(TryLockError::WouldBlock) if start.elapsed() < LAST_CHILD => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(TryLockError::WouldBlock) => {
-                let directory = directory.to_owned();
-                return Err(Error::InUse { directory });
-            }
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
     }
 }
 

@@ -88,7 +88,8 @@ impl From<&Record> for News {
             Record::Settle { attempt, .. } => Self::Settled(*attempt),
             Record::Tick => Self::Tick,
             Record::Rebuild { code, .. } => Self::Rebuilt(*code),
-            Record::Claim { .. } => Self::Other,
+            // It is applied before anyone leads.
+            Record::Claim { .. } | Record::Restore { .. } => Self::Other,
             Record::Outside { command, .. } => command.into(),
         }
     }

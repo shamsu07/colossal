@@ -1,4 +1,5 @@
-//! Stops agents and lets them go on: `colossal hold`, `resume` and `end`.
+//! Stops agents and lets them go on: `colossal hold`, `resume` and `end`. Without an agent, `resume` is
+//! about all that is in a paused boundary.
 
 use colossal_door::view::Detail;
 use ureq::http::Method;
@@ -16,12 +17,17 @@ pub(crate) fn hold(arguments: &Arguments, screen: Screen) -> Result<()> {
 }
 
 pub(crate) fn resume(arguments: &Arguments, screen: Screen) -> Result<()> {
-    act(
-        arguments,
-        screen,
-        &change(arguments, "resume"),
-        "It goes on.",
-    )
+    if arguments.get("AGENT").is_some() {
+        let change = change(arguments, "resume");
+        return act(arguments, screen, &change, "It goes on.");
+    }
+    let place = arguments.get("--in");
+    let here = place.map_or_else(|| "here".to_owned(), |place| format!("in {}", line(place)));
+    let question = format!("Everything {here} goes on, and the calls that waited go out. Go on?");
+    ask::confirm(arguments, &question)?;
+    let address = Address::new(["boundary", "resume"]).inside(place);
+    let change = Change::new(Method::POST, address);
+    act(arguments, screen, &change, "It goes on.")
 }
 
 fn change(arguments: &Arguments, what: &str) -> Change {

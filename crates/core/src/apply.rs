@@ -18,6 +18,7 @@ mod pace;
 mod people;
 mod program;
 mod reply;
+mod restore;
 mod step;
 mod tool;
 mod tool_key;
@@ -78,6 +79,7 @@ impl Changes<'_> {
                 code,
                 build,
             } => self.rebuild(boundary, code, build),
+            Record::Restore { name, key } => self.restore(name, key),
         }
     }
 }

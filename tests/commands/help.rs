@@ -32,6 +32,13 @@ fn run_for(home: &Home, command: &str) -> String {
     example.replace(id, &home.proposed(command))
 }
 
+fn run_while_stopped(home: &mut Home, line: &str) {
+    home.signal("shop", Signal::INT);
+    assert_eq!(home.see_off("shop"), Some(0));
+    home.run(line).good();
+    home.serve("shop");
+}
+
 #[test]
 fn each_example_does_what_its_command_is_for() {
     let mut home = Home::new();
@@ -59,11 +66,11 @@ fn each_example_does_what_its_command_is_for() {
                 home.run(&line).good();
             }
             "serve" => home.serve(line.strip_prefix("serve ").unwrap()),
-            "backup" | "replay" => {
-                home.signal("shop", Signal::INT);
-                assert_eq!(home.see_off("shop"), Some(0));
+            "backup" | "replay" => run_while_stopped(&mut home, &line),
+            "restore" => {
+                home.run("init new-shop").good();
                 home.run(&line).good();
-                home.serve("shop");
+                home.run("use shop").good();
             }
             "answer" => {
                 home.run("send ben \"ask How many?\" --program assistant --wait 0")

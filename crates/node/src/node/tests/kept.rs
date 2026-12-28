@@ -16,7 +16,7 @@ impl Machines {
 }
 
 /// All rows after so many entries of the log.
-fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
+pub(super) fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
     let mut rows = State::new();
     for entry in history.iter().filter(|entry| entry.number <= last) {
         // Some are refused.
@@ -25,7 +25,7 @@ fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
     rows
 }
 
-fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(directory).unwrap().map(|file| file.unwrap());
     let files = files.filter(|file| file.path().is_file()).map(|file| {
         let name = file.file_name().into_string().unwrap();
@@ -54,13 +54,8 @@ fn a_backup_of_one_machine_holds_all_that_it_had_while_the_others_go_on() {
     assert_same(kept.rows(), &right);
     drop(kept);
     assert_eq!(files(directory.path()), before);
-    let sizes = files(copy.path()).into_iter();
-    let sizes: Vec<_> = sizes.map(|(name, bytes)| (name, bytes.len())).collect();
-    assert!(
-        sizes
-            .iter()
-            .all(|(name, size)| *size < before[name].len() || name != "journal")
-    );
+    let journal = |files: &BTreeMap<String, Vec<u8>>| files["journal"].len();
+    assert!(journal(&files(copy.path())) < journal(&before));
     // The machine goes on from a backup as from its own directory.
     let kept = Kept::open(copy.path()).unwrap();
     assert_same(kept.rows(), &right);

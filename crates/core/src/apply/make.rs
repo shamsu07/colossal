@@ -9,11 +9,10 @@ use crate::budget::Limits;
 use crate::changes::Changes;
 use crate::error::{Breach, Refusal, Result};
 use crate::event::{Body, Message, Origin, length};
-use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, Caller, Digest, Name, Place};
+use crate::ids::{AgentId, AgentRef, BoundaryId, CallName, Digest, Name, Place};
 use crate::key::{Key, Part, Section};
 use crate::limits;
 use crate::names::{HashKey, Resident, find_helper, free_id, resident};
-use crate::people::{Person, Right};
 use crate::program::find_program;
 use crate::record::{NewAgent, Setup, Within};
 use crate::rows::{Row, Rows, read};
@@ -31,20 +30,14 @@ impl Changes<'_> {
         name: Name,
         key: Digest,
     ) -> Result<()> {
-        let Caller { home, number } = Caller::FIRST;
-        let head = Key::Boundary(home, Section::Head);
+        let head = Key::Boundary(BoundaryId::OUTERMOST, Section::Head);
         if read::<Boundary>(self, &head)?.is_some() {
             return Err(Refusal::HasBegun.into());
-        }
-        if !name.is_proper() {
-            return Err(Refusal::BadName.into());
         }
         self.write(Key::HashKey, hash_key)?;
         let boundary = Boundary::new(None, Name::default(), Prefix::NONE, limits);
         self.write(head, boundary)?;
-        let rights = Right::ALL.into();
-        let person = Person { name, key, rights };
-        Ok(self.write(Key::Boundary(home, Section::Person(number)), person)?)
+        self.put_first_person(name, key)
     }
 
     pub(super) fn make_boundary(

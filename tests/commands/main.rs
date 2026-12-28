@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod apply;
+mod checking;
 mod dev;
 mod harmless;
 mod help;
@@ -21,6 +22,7 @@ mod programs;
 #[path = "../server/http/providers.rs"]
 mod providers;
 mod replaying;
+mod restoring;
 #[path = "../server/http/script.rs"]
 mod script;
 mod send;

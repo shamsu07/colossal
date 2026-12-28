@@ -272,14 +272,7 @@ fn what_has_no_whole_history_is_refused() {
     assert!(refused.contains("Stop it first"), "{refused}");
     stop(&mut home);
 
-    fs::create_dir(home.path("copy")).unwrap();
-    for file in ["journal", "state.redb"] {
-        fs::copy(
-            home.path("shop/data").join(file),
-            home.path("copy").join(file),
-        )
-        .unwrap();
-    }
+    home.run("backup shop copy").good();
     let refused = home.run("replay copy").bad(1);
     assert!(
         refused.contains("copy is a backup, which has no history"),
