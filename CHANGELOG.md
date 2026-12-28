@@ -11,25 +11,20 @@ What changed in each release, for operators and for agent authors.
   listed here with the way to move old data. Tests pin both.
 - The protocol between nodes and clients, the Rust API and the command line can change in any
   release.
-- An agent's history replays only under the execution profile and module that made it. See the
-  [storage guide](docs/storage.md) for what each build can open.
 
 ## Unreleased
 
 - Colossal has a new license, the [Functional Source License](README.md#license). You can still run it
   for free, in production too, and build products on it. You can't sell Colossal itself or a hosted
-  version of it. Each version moves to Apache 2.0 two years after we publish it. The agents, the
-  examples and the documentation stay under Apache 2.0, and so does everything we published before this
+  version of it. Each version moves to Apache 2.0 two years after we publish it. The examples and the
+  documentation stay under Apache 2.0, and so does everything we published before this
   change, including 0.1.0.
-- `colossal node --once-endpoints FILE` takes providers that ignore `Idempotency-Key` and would act on
-  a repeated call again. A node sends each call to one at most once. If the answer is lost, it holds
-  the call.
-- `colossal calls` lists, shows and [settles](docs/semantics.md#providers-that-would-act-twice) held
-  calls. It needs the new `operator` identity, which each node's `identities` file must list. The
-  journal keeps who settled a call, and `colossal replay` prints it.
+- Agents are written in JavaScript or TypeScript. Those in Rust or Go, compiled to WebAssembly, no longer
+  run. If you have some, stay with [0.1.0](https://github.com/shamsu07/colossal/tree/v0.1.0).
+- A directory that 0.1.0 wrote can't be opened, and there is no way to move its agents. `colossal serve` and
+  `colossal doctor` say so and leave it as it is. Go on with 0.1.0 there, or make a new cluster with
+  `colossal init`.
 - `colossal` prints its errors in words, after `error:`.
-- A settled call is a new kind of record in the journal, still version 3. 0.1.0 can't open a journal
-  that has one.
 
 ## 0.1.0
 
