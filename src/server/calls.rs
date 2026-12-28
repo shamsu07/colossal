@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use std::{io, mem};
 
 use colossal_core::{
-    Attempt, BoundaryId, CallState, Evidence, Found, GatewayId, Millis, Money, Price, Rows,
-    Sending, Terms, Time, ToolKey, sealed_key,
+    Attempt, CallState, Evidence, Found, GatewayId, Millis, Money, Price, Rows, Sending, Terms,
+    Time, ToolKey, sealed_key,
 };
 use colossal_gateway::{
     Answer, Call, Meter, Network, News, Patience, Piece, Pool, PriceList, Refusal, Request, Secret,
@@ -25,13 +25,16 @@ use rustix::event::PollFd;
 
 mod claims;
 mod lines;
+mod places;
 mod rows;
+mod starts;
 #[cfg(test)]
 mod tests;
 
 use claims::Claims;
 use lines::{Keeper, Lines, Need, Turn};
-use rows::{find, state, tool};
+use places::Places;
+use rows::{find, state, tool, whose};
 
 use super::seal::Seal;
 use super::watch::Watcher;
@@ -51,8 +54,6 @@ pub struct Gateways {
 
 /// A gateway without calls ends after this. Its connections to providers end with it.
 const IDLE: Duration = Duration::from_secs(60);
-/// How long to wait before another gateway is started if one couldn't.
-const AGAIN: Duration = Duration::from_secs(1);
 const NEVER_LEFT: Evidence = Evidence::Failed {
     cost: Money::ZERO,
     pause: Millis(0),
@@ -85,12 +86,15 @@ pub(super) struct Calls {
     /// Stands for no gateway, for calls that are to end without one.
     nobody: GatewayId,
     lines: Lines,
+    places: Places,
     sent: BTreeMap<Attempt, Sent>,
     claims: Claims,
     /// Gateways that are gone. The node doesn't know yet, since claims may still name them.
     ended: Vec<GatewayId>,
     /// Why no gateway starts, as far as it was reported.
     trouble: Option<String>,
+    /// No gateway starts before then.
+    next_start: Instant,
     /// Whether a gateway may have said something.
     is_called: bool,
 }
@@ -123,10 +127,12 @@ impl Calls {
             prices: PriceList::shipped(),
             nobody: node.name_gateway(),
             lines: Lines::default(),
+            places: Places::default(),
             sent: BTreeMap::new(),
             claims: Claims::default(),
             ended: Vec::new(),
             trouble: None,
+            next_start: Instant::now(),
             is_called: false,
         }
     }
@@ -169,7 +175,10 @@ impl Calls {
                 News::Overcharged { attempt, by } => {
                     eprintln!("{attempt:?} cost {by:?} more than it could");
                 }
-                News::Ended(gateway) => self.ended.push(gateway),
+                News::Ended(gateway) => {
+                    self.places.ended(gateway);
+                    self.ended.push(gateway);
+                }
             }
         }
         Ok(())
@@ -256,69 +265,85 @@ impl Calls {
         }
     }
 
-    /// Hands the gateways what they have room for, from each line in turn.
+    /// Hands the gateways what they have room for, from each line in turn, and starts others for those
+    /// who have none.
     pub(super) fn go_on(&mut self, node: &mut Node) -> io::Result<()> {
         self.claims.tidy(node.rows())?;
-        let mut lines = mem::take(&mut self.lines);
-        lines.go_round(|keeper, need| self.take_turn(node, keeper, need))?;
-        self.lines = lines;
+        self.go_round(node)?;
         self.bury(node);
+        if self.start_gateways(node)? {
+            self.go_round(node)?;
+        }
         Ok(())
     }
 
-    /// Whether the log has nothing of it yet, so that it can wait until there is room.
-    fn is_new(&self, need: Need) -> bool {
+    fn go_round(&mut self, node: &mut Node) -> io::Result<()> {
+        let mut lines = mem::take(&mut self.lines);
+        lines.go_round(|keeper, need| self.take_turn(node, keeper, need))?;
+        self.lines = lines;
+        Ok(())
+    }
+
+    /// The only gateway that may send it, if the log names one.
+    fn chosen(&self, need: Need) -> Option<GatewayId> {
         match need {
-            Need::Claim(_) => true,
-            Need::Send(attempt) => matches!(
-                self.sent.get(&attempt),
-                Some(Sent::Waiting { gateway: None, .. })
-            ),
+            Need::Claim(_) => None,
+            Need::Send(attempt) => match self.sent.get(&attempt)? {
+                Sent::Waiting { gateway, .. } => *gateway,
+                Sent::Out { .. } => None,
+            },
         }
     }
 
+    /// Whether it could begin if its owner had a gateway with room.
+    fn may_begin(&self, node: &Node, need: Need) -> bool {
+        node.may_begin()
+            && match need {
+                Need::Claim(attempt) => self.claims.has_room_for(attempt),
+                Need::Send(_) => true,
+            }
+    }
+
+    /// Nothing here starts a gateway. A call that the log has given to one is either sent by that, or
+    /// by none.
     fn take_turn(&mut self, node: &mut Node, keeper: &Keeper, need: Need) -> io::Result<Turn> {
-        if !self.pool.has_room(keeper.owner) || self.is_new(need) && !node.may_begin() {
+        let gateway = self.pool.gateway(keeper.owner);
+        let chosen = self.chosen(need);
+        if let (Some(_), Need::Send(attempt)) = (chosen, need)
+            && chosen != gateway
+        {
+            return Ok(self.settle(node, attempt, NEVER_LEFT));
+        }
+        let Some(gateway) = gateway else {
+            if !self.places.is_waiting(keeper.owner) {
+                let whose = whose(node.rows(), keeper.owner)?;
+                self.places.wait(keeper.owner, whose);
+            }
+            return Ok(Turn::Parked);
+        };
+        if !self.pool.has_room(gateway) || chosen.is_none() && !self.may_begin(node, need) {
             return Ok(Turn::Blocked);
         }
-        match need {
-            Need::Claim(attempt) => self.name(node, keeper, attempt),
-            Need::Send(attempt) => self.hand_out(node, attempt),
-        }
-    }
-
-    /// Has a `once` call claimed for the gateway that will send it.
-    fn name(&mut self, node: &mut Node, keeper: &Keeper, attempt: Attempt) -> io::Result<Turn> {
-        if !matches!(state(node.rows(), attempt)?, Some(CallState::Ready { .. })) {
-            // Nobody waits for it any more.
+        if is_over(&self.sent, node.rows(), need)? {
             return Ok(Turn::Taken);
         }
-        if !self.claims.has_room_for(attempt) {
-            return Ok(Turn::Blocked);
+        match need {
+            Need::Claim(attempt) => {
+                self.claims.add(attempt, gateway);
+                node.claim(attempt, gateway);
+                Ok(Turn::Taken)
+            }
+            Need::Send(attempt) => self.hand_out(node, (keeper, gateway), attempt),
         }
-        let Some(gateway) = self.gateway(node, keeper.owner) else {
-            return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
-        };
-        self.claims.add(attempt, gateway);
-        node.claim(attempt, gateway);
-        Ok(Turn::Taken)
     }
 
-    /// The gateway for this owner's calls. None if none starts.
-    fn gateway(&mut self, node: &mut Node, owner: BoundaryId) -> Option<GatewayId> {
-        let gateway = self.pool.gateway(owner, || node.name_gateway());
-        let trouble = gateway.as_ref().err().map(ToString::to_string);
-        if let Some(trouble) = &trouble
-            && self.trouble.as_ref() != Some(trouble)
-        {
-            eprintln!("no gateway starts: {trouble}");
-        }
-        self.trouble = trouble;
-        gateway.ok()
-    }
-
-    /// Gives an attempt to the gateway of whoever has its tool now, which gets the tool's key too.
-    fn hand_out(&mut self, node: &mut Node, attempt: Attempt) -> io::Result<Turn> {
+    /// Gives an attempt to the gateway of its keeper, which gets the tool's key too.
+    fn hand_out(
+        &mut self,
+        node: &mut Node,
+        (keeper, gateway): (&Keeper, GatewayId),
+        attempt: Attempt,
+    ) -> io::Result<Turn> {
         let Some(&Sent::Waiting {
             gateway: chosen,
             terms,
@@ -332,17 +357,18 @@ impl Calls {
         let Some((request, found)) = found else {
             return Ok(self.settle(node, attempt, NEVER_LEFT));
         };
+        if found.owner != keeper.owner {
+            // Another has the tool since. No gateway gets the key of anyone but its owner.
+            return Ok(match chosen {
+                Some(_) => self.settle(node, attempt, NEVER_LEFT),
+                None => Turn::Moved(Keeper::of(&found)),
+            });
+        }
         let Ok(secret) = self.secret(node.rows(), &found)? else {
             let answer = Answer::Refused(Refusal::NoKey).encode();
             let cost = Money::ZERO;
             return Ok(self.settle(node, attempt, Evidence::Answered { answer, cost }));
         };
-        let Some(gateway) = self.gateway(node, found.owner) else {
-            return Ok(Turn::BlockedUntil(Instant::now() + AGAIN));
-        };
-        if chosen.is_some_and(|chosen| chosen != gateway) {
-            return Ok(self.settle(node, attempt, NEVER_LEFT));
-        }
         let out = Sent::Out {
             keeper: Keeper::of(&found),
             sending: terms.sending,
@@ -404,6 +430,14 @@ impl Calls {
             Price::List { .. } => None,
         }
     }
+}
+
+/// Whether nobody waits for it any more.
+fn is_over(sent: &BTreeMap<Attempt, Sent>, rows: &dyn Rows, need: Need) -> io::Result<bool> {
+    Ok(match need {
+        Need::Claim(attempt) => !matches!(state(rows, attempt)?, Some(CallState::Ready { .. })),
+        Need::Send(attempt) => !sent.contains_key(&attempt),
+    })
 }
 
 /// How long the provider wants no more calls.

@@ -283,30 +283,29 @@ fn whoever_comes_only_when_the_pool_says_hears_of_the_end() {
 #[test]
 fn a_gateway_has_room_for_as_much_as_it_begins_at_once() {
     let mut played = Played::new();
-    assert!(played.pool.has_room(OWNER));
+    assert!(played.pool.has_room(NAME));
     let mut call = call_to("https://a.test", 1);
     call.request = vec![0; MOST_BYTES];
     played.pool.send(NAME, call);
     // Whether it waits or is out.
-    assert!(!played.pool.has_room(OWNER));
+    assert!(!played.pool.has_room(NAME));
     played.say(&Report::Ready);
     played.pool.pump();
-    assert!(!played.pool.has_room(OWNER));
-    assert!(played.pool.has_room(BoundaryId(2)));
+    assert!(!played.pool.has_room(NAME));
     let ended = Report::Ended(call_to("https://a.test", 1).attempt, Evidence::Lost);
     played.say(&ended);
     played.pool.pump();
-    assert!(played.pool.has_room(OWNER));
+    assert!(played.pool.has_room(NAME));
 
     let mut played = Played::new();
     for place in 0..1_000 {
-        assert!(played.pool.has_room(OWNER));
+        assert!(played.pool.has_room(NAME));
         played.send(place);
     }
-    assert!(!played.pool.has_room(OWNER));
+    assert!(!played.pool.has_room(NAME));
     played.say(&Report::Ready);
     played.pool.pump();
-    assert!(!played.pool.has_room(OWNER));
+    assert!(!played.pool.has_room(NAME));
 }
 
 #[test]
@@ -342,4 +341,38 @@ fn the_lock_is_free_once_the_system_has_cleaned_a_gateway_up() {
         assert!(start.elapsed() < LONG);
         thread::yield_now();
     }
+}
+
+#[test]
+fn only_a_gateway_that_is_ready_and_has_no_calls_is_idle() {
+    let mut played = Played::new();
+    assert_eq!(played.pool.idle(), []);
+    played.say(&Report::Ready);
+    played.pool.pump();
+    assert_eq!(played.pool.idle(), [NAME]);
+    let attempt = played.send(1);
+    assert_eq!(played.pool.idle(), []);
+    played.say(&Report::Ended(attempt, answered(b"x", 1)));
+    played.pool.pump();
+    assert_eq!(played.pool.idle(), [NAME]);
+
+    played.pool.end(NAME);
+    assert_eq!(
+        (played.pool.gateway(OWNER), played.pool.idle()),
+        (None, vec![])
+    );
+    assert_eq!(played.until_ended(), [News::Ended(NAME)]);
+}
+
+#[test]
+fn the_longest_unused_gateway_is_the_first_of_the_idle_ones() {
+    let mut played = Played::ready();
+    let (process, _gateway) = Process::played();
+    let other = GatewayId(10);
+    let mut started = Gateway::new(other, BoundaryId(2), process, Instant::now());
+    started.stage = Stage::Ready;
+    played.pool.gateways.push(started);
+    assert_eq!(played.pool.idle(), [NAME, other]);
+    assert_eq!(played.pool.gateway(OWNER), Some(NAME));
+    assert_eq!(played.pool.idle(), [other, NAME]);
 }
