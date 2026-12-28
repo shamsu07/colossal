@@ -134,7 +134,10 @@ impl Site {
     }
 
     pub(crate) fn prepare(&mut self, text: &str) -> Result<Build, Fault> {
-        let ticket = self.steps.prepare(HOME, text.to_owned());
+        let ticket = self
+            .steps
+            .prepare(&self.world.state, HOME, text.to_owned())
+            .unwrap();
         loop {
             if let Some(prepared) = self.steps.take_prepared().pop() {
                 assert_eq!(prepared.ticket, ticket);

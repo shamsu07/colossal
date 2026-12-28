@@ -30,3 +30,4 @@ pub use program::{Machine, Outside, Program};
 pub use serve::serve;
 pub use turn::{Input, Turn, digest};
 pub use wait::{Tag, Wait};
+pub use wire::MAX_REQUEST;

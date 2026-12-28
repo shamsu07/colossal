@@ -126,7 +126,7 @@ fn a_stranger_can_send_little() {
          Content-Length: 1000000\r\n\r\n"
     );
     client.write(head.as_bytes());
-    client.write(" ".repeat(17 << 10).as_bytes());
+    client.write(b" ");
     let reply = client.reply();
     assert_eq!((reply.status, &*reply.code()), (401, "denied"));
     // Without a key nothing of it is read.

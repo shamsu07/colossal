@@ -1,7 +1,7 @@
 //! The price list that tools can go by. There is one so far, which comes with a release.
 
 use colossal_core::{Price, Tool};
-use colossal_gateway::{PriceList, Prices};
+use colossal_gateway::PriceList;
 
 /// The name of the price list in [`Price::List`].
 pub const PRICE_LIST: &str = "shipped";
@@ -15,6 +15,6 @@ pub fn has_known_prices(tool: &Tool) -> bool {
 }
 
 /// The prices of a tool that goes by [`PRICE_LIST`].
-pub(crate) fn listed() -> Prices {
-    Prices::Models(PriceList::shipped())
+pub(crate) fn listed() -> PriceList {
+    PriceList::shipped()
 }

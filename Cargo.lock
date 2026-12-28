@@ -323,6 +323,7 @@ name = "colossal-loader"
 version = "0.1.0"
 dependencies = [
  "colossal-lock",
+ "libc",
  "rustix 1.1.6",
  "sha2",
  "tempfile",

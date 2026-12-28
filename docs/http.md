@@ -385,8 +385,8 @@ GET /v1/programs/assistant
 }
 ```
 
-`sha256` is that of the version's text. If you put the text that is current already, nothing changes, and there is no
-new version.
+`versions` has the current one and at most the last 100. `sha256` is that of the version's text. If you put the
+text that is current already, nothing changes, and there is no new version.
 
 A version that isn't current goes after two weeks. Until then it can be made current again:
 
@@ -927,7 +927,7 @@ silence.
 |---|---|---|
 | 400 | `bad_request` | The address, a header or the body can't be read. |
 | 400 | `bad_name` | A name has 1 to 256 bytes. |
-| 400 | `bad_tool` | The tool's name or header can't be one, or its answers are too long. |
+| 400 | `bad_tool` | The tool's name or header can't be one, its answers are too long, or there is no such price list. |
 | 400 | `bad_tool_key` | The key's name can't be one, or the key is empty or longer than 4 KB. |
 | 400 | `bad_program` | The program's text doesn't run. The sentence says why. |
 | 401, 403 | `denied` | There is no key, or it doesn't allow this. |
@@ -955,7 +955,7 @@ silence.
 | 409 | `request_expired` | The id is over an hour old, or from the future. |
 | 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `too_many_tool_keys`, `no_room` | A limit is reached. The sentence says where. |
 | 413 | `too_large` | The body, the message or the answer is too long. |
-| 429 | `too_many` | This key has too many requests under way. |
+| 429 | `too_many` | Too many requests are under way from the keys of your [customer or client](#limits), or too many watch this agent. |
 | 500 | `broken` | A fault of ours. Nobody can say whether something was done. |
 | 503 | `busy` | Too much is under way. Nothing was done this time. |
 | 503 | `ask_again` | Nobody can say now what became of it. Send it again under the same id. |
@@ -970,7 +970,9 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | Connections to one machine | 20,000 | The one that has been idle for the longest ends. |
 | Requests at once on one HTTP/2 connection | 100 | The next one waits. |
 | Requests under way on one machine | 20,000 | `busy` |
-| The same of one key | 10,000 | `too_many` |
+| The same from all keys of one client | 15,000 | `too_many` |
+| The same from all keys of one customer | 10,000 | `too_many` |
+| Those who watch one agent on one machine | 100 | `too_many` |
 | Time for a TLS handshake | 10 seconds | The connection ends. |
 | Time until the head of a request is there, and between requests | 60 seconds | The connection ends. |
 | Time for a body | 60 seconds | `too_slow` |
@@ -981,3 +983,7 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | The JSON of a message, or of an answer to a question | 1 MB | `too_large` |
 | Bodies and answers that are on their way on one machine | 256 MB | `busy`, or `ask_again` if there is no room for the answer |
 | `?wait=` | 60 seconds | `bad_request` |
+
+A client is a boundary right inside of the outermost one, with all that is in it, and a customer is one right inside of
+a client. What is in a client but in none of its customers counts as a customer too, and the outermost boundary itself
+as a client with one customer. So do all keys together that a machine hasn't looked up yet.

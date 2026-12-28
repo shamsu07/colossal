@@ -20,7 +20,7 @@ fn request(path: &str, body: &Value) -> Request {
 }
 
 fn quote(path: &str, body: &Value) -> Quote {
-    Prices::Models(PriceList::shipped()).quote(&request(path, body))
+    PriceList::shipped().quote(&request(path, body))
 }
 
 fn answer(status: u16, kind: &str, body: impl Into<Vec<u8>>) -> Response {
@@ -82,10 +82,8 @@ fn an_owners_list_with_a_slip_in_a_name_is_refused() {
 }
 
 #[test]
-fn a_fixed_price_counts_for_every_request_and_answer() {
-    let quote = Prices::Each(Money(7)).quote(&request("/search", &json!("anything")));
-    assert_eq!(quote.most, Ok(Money(7)));
-    let meter = quote.meter.unwrap();
+fn a_fixed_price_counts_for_every_answer() {
+    let meter = Meter::Each(Money(7));
     assert_eq!(meter.cost(&answer(500, "text/plain", "")), Some(Money(7)));
 }
 
@@ -222,7 +220,7 @@ fn a_request_that_is_not_for_a_known_model_has_no_known_most() {
     let nameless = Unknown::Model(String::new());
     assert_eq!(most("/v1/messages", &json!({ "model": 1 })), Err(nameless));
 
-    let prices = Prices::Models(PriceList::shipped());
+    let prices = PriceList::shipped();
     let with = |method, body: &str| {
         let mut request = request("/v1/messages", &json!({}));
         request.method = method;
@@ -339,7 +337,7 @@ fn garbage_is_read_without_harm() {
         "messages": [{ "content": [{ "type": "tool_result", "content": [{ "type": "text" }] }] }],
     });
     let request = request("/v1/messages", &body);
-    let prices = Prices::Models(PriceList::shipped());
+    let prices = PriceList::shipped();
     // Sums stop at the largest amount.
     assert_eq!(prices.quote(&request).most, Ok(Money::MAX));
     let usage = json!({ "usage": { "input_tokens": u64::MAX, "output_tokens": u64::MAX,

@@ -22,9 +22,10 @@
     (i32.store (i32.const 0) (i32.add (local.get $ptr) (local.get $len)))
     (local.get $ptr))
 
-  ;; Keeps the script. One that begins with "!" throws. One with "p" is JavaScript, as the probe of a
-  ;; release is, so the one before it stays, which is the adapter.
+  ;; Keeps the script. One that begins with "!" throws, and one with "%" never ends. One with "p" is
+  ;; JavaScript, as the probe of a release is, so the one before it stays, which is the adapter.
   (func (export "load") (param $ptr i32) (param $len i32)
+    (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 37)) (then (loop $on (br $on))))
     (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 112)) (then (return)))
     (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 33))
       (then (call $fail (local.get $ptr) (local.get $len))))

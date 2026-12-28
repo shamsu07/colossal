@@ -6,21 +6,20 @@ use std::time::Instant;
 use std::{io, mem};
 
 use colossal_core::{
-    Agent, AgentRef, BoundaryId, Build, CodeVersion, Input, Key, Micros, Name, Part, Rows, Run,
-    StepNumber, StepResult, TurnNumber, find_version, items, limits, list_length, program_text,
-    value,
+    Agent, AgentRef, Boundary, BoundaryId, Build, CodeVersion, Input, Key, Micros, Part, Prefix,
+    Rows, Run, Section, StepNumber, StepResult, TurnNumber, find_version, limits, program_text,
 };
-use colossal_gateway::Prices;
+use colossal_gateway::PriceList;
 use colossal_node::Ran;
 use colossal_worker::{End, Limits, Pool, Setup, Task, Turn};
 use rustix::event::PollFd;
-use serde::Deserialize;
 
 use crate::prices::listed;
 use crate::programs::{
-    Chore, Did, Fault, Health, Made, MakingId, News, Programs, Wanted, Workshop,
+    Chore, Did, Fault, Health, Made, MakingId, News, Owner, Programs, Wanted, Workshop,
 };
 use crate::record::Asking;
+use crate::state::read;
 use crate::text;
 
 /// What a step may take (`kernel.md`, 3.1). Boundaries can't set other limits yet.
@@ -37,8 +36,8 @@ const MOST_WAITING: usize = 1_000;
 pub struct Steps {
     pool: Pool,
     programs: Programs,
-    prices: Prices,
-    /// The tasks that a worker can take at once, and as many that are at hand when it is done.
+    prices: PriceList,
+    /// The steps that the workers can take at once, and as many that are at hand when they are done.
     room: usize,
     last: u64,
     jobs: BTreeMap<Ticket, Job>,
@@ -111,15 +110,6 @@ pub struct Prepared {
     pub build: Result<Build, Fault>,
 }
 
-/// What the engine asks for, as `engine/README.md` describes it.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Read {
-    Value(Name),
-    Length(Name),
-    List { name: Name, from: u64, to: u64 },
-}
-
 impl std::fmt::Debug for Steps {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let jobs: Vec<_> = self.jobs.keys().collect();
@@ -136,8 +126,8 @@ impl Steps {
     pub fn open(setup: Setup, workshop: Workshop) -> io::Result<Self> {
         Ok(Self {
             room: 2 * setup.processors,
+            programs: Programs::open(workshop, setup.processors)?,
             pool: Pool::new(setup),
-            programs: Programs::open(workshop)?,
             prices: listed(),
             last: 0,
             jobs: BTreeMap::new(),
@@ -148,9 +138,11 @@ impl Steps {
     }
 
     /// Whether to take another job. One that is taken early only waits, and misses what happens
-    /// meanwhile.
+    /// meanwhile. Programs that load don't count, since each may take many seconds.
     pub fn has_room(&self) -> bool {
-        self.tasks.len() < self.room
+        let tasks = self.tasks.values();
+        let steps = tasks.filter(|doing| matches!(doing, Doing::Step(_)));
+        steps.count() < self.room
     }
 
     /// Runs the next step of this turn. `rows` are those that the run was made from, or later ones.
@@ -173,7 +165,7 @@ impl Steps {
         };
         let wanted = Wanted {
             code,
-            owner,
+            owner: programs_owner(rows, owner)?,
             build: version.build,
         };
         if let Some(made) = self.programs.ready(wanted) {
@@ -199,10 +191,16 @@ impl Steps {
     }
 
     /// Finds out whether a new program of this boundary loads, and keeps its start.
-    pub fn prepare(&mut self, owner: BoundaryId, text: String) -> Ticket {
+    pub fn prepare(
+        &mut self,
+        rows: &dyn Rows,
+        owner: BoundaryId,
+        text: String,
+    ) -> io::Result<Ticket> {
         let ticket = self.ticket();
-        self.programs.prepare(owner, text, ticket);
-        ticket
+        self.programs
+            .prepare(programs_owner(rows, owner)?, text, ticket);
+        Ok(ticket)
     }
 
     fn ticket(&mut self) -> Ticket {
@@ -223,6 +221,14 @@ impl Steps {
     pub fn did(&mut self, did: Did) {
         let news = self.programs.did(did);
         self.hear(news);
+        self.load();
+    }
+
+    fn load(&mut self) {
+        while let Some((id, job)) = self.programs.next_load() {
+            let task = self.pool.start(job);
+            self.tasks.insert(task, Doing::Start(id));
+        }
     }
 
     /// What tells that a worker has said something.
@@ -272,6 +278,7 @@ impl Steps {
                 None => {}
             }
         }
+        self.load();
         Ok(())
     }
 
@@ -288,10 +295,6 @@ impl Steps {
     fn hear(&mut self, news: Option<News>) {
         match news {
             None => {}
-            Some(News::Load(id, job)) => {
-                let task = self.pool.start(job);
-                self.tasks.insert(task, Doing::Start(id));
-            }
             Some(News::Ready(tickets, made)) => {
                 for ticket in tickets {
                     self.run(ticket, made.clone());
@@ -465,26 +468,15 @@ impl Job {
     }
 }
 
+/// Of a boundary that is gone, nobody.
+fn programs_owner(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Owner> {
+    let head = rows.get(&Key::Boundary(boundary, Section::Head))?;
+    let head: Option<Arc<Boundary>> = head.map(TryFrom::try_from).transpose()?;
+    let prefix = head.map_or(Prefix::NONE, |head| head.prefix);
+    Ok(Owner { boundary, prefix })
+}
+
 fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
     let row = rows.get(&Key::Agent(agent, Part::Head))?;
     row.map(Arc::try_from).transpose()
-}
-
-/// State as it was when the turn began. The program itself knows what the turn wrote.
-fn read(rows: &dyn Rows, agent: AgentRef, what: &str) -> io::Result<Option<String>> {
-    // Whoever asks for something else took the worker over, and has only itself to fool.
-    let Ok(what) = serde_json::from_str(what) else {
-        return Ok(None);
-    };
-    let begun = StepNumber(1);
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    Ok(match what {
-        Read::Value(name) => value(rows, agent, &name, begun)?.map(text),
-        Read::Length(name) => Some(list_length(rows, agent, &name, begun)?.to_string()),
-        Read::List { name, from, to } => {
-            let items = items(rows, agent, &name, from..to, begun)?;
-            let items: Vec<String> = items.into_iter().map(text).collect();
-            Some(format!("[{}]", items.join(",")))
-        }
-    })
 }

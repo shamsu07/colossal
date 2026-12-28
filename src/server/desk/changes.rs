@@ -3,7 +3,7 @@
 
 use colossal_core::{
     AgentChange, BoundaryChange, BoundaryId, Build, Caller, Command, Decision, Digest, Evidence,
-    Name, NewAgent, Person, Place, Refusal, Request, Right, Rows, check_right,
+    Name, NewAgent, Person, Place, Refusal, Request, Right, Rows, Tool, check_right,
 };
 use colossal_door::{
     About, CallChange, CallId, Change, Code, Door, Finding, NewKey, Part, Path, PersonChange,
@@ -11,6 +11,7 @@ use colossal_door::{
 };
 use colossal_gateway::{Answer, Key, Response};
 use colossal_node::Submission;
+use colossal_steps::{PRICE_LIST, has_known_prices};
 
 use super::super::handle::Handle;
 use super::questions::own_boundary;
@@ -296,17 +297,26 @@ fn program(boundary: BoundaryId, name: Name, change: ProgramChange) -> Command {
 
 fn tool(handle: &Handle, id: BoundaryId, name: Name, change: ToolChange) -> Result<Command> {
     Ok(match change {
-        ToolChange::Put(tool) => Command::PutTool {
-            boundary: id,
-            name,
-            tool,
-        },
+        ToolChange::Put(tool) => put_tool(id, name, tool)?,
         ToolChange::Remove => Command::RemoveTool { boundary: id, name },
         ToolChange::PutKey(key) => put_tool_key(handle, id, name, key)?,
         ToolChange::RemoveKey => {
             let change = BoundaryChange::RemoveToolKey(name);
             Command::Boundary { id, change }
         }
+    })
+}
+
+/// The calls of a tool with other prices would each cost the most that they may.
+fn put_tool(boundary: BoundaryId, name: Name, tool: Tool) -> Result<Command> {
+    if !has_known_prices(&tool) {
+        let message = format!("the only price list is \"{PRICE_LIST}\"");
+        return Err(Problem::new(Code::BadTool, message).into());
+    }
+    Ok(Command::PutTool {
+        boundary,
+        name,
+        tool,
     })
 }
 
@@ -379,8 +389,8 @@ fn find_door(
 
 #[cfg(test)]
 mod tests {
-    use colossal_core::Lock;
-    use colossal_door::Code;
+    use colossal_core::testing::scripts::provider;
+    use colossal_core::{Lock, Money, Price};
 
     use super::super::visitor::Stop;
     use super::*;
@@ -396,5 +406,25 @@ mod tests {
         };
         assert_eq!(problem.code, Code::BadRequest);
         assert!(change_of(boundary, BoundaryChange::Pause).is_ok());
+    }
+    #[test]
+    fn a_tool_goes_by_prices_that_are_known() {
+        let put = |price| {
+            let tool = Tool {
+                price,
+                ..provider()
+            };
+            put_tool(Caller::FIRST.home, "model".into(), tool)
+        };
+        let list = |name: &str| Price::List {
+            name: name.into(),
+            worst: Money(5),
+        };
+        assert!(put(Price::Fixed(Money(5))).is_ok());
+        assert!(put(list(PRICE_LIST)).is_ok());
+        let Err(Stop::Problem(problem)) = put(list("anthropic")) else {
+            panic!("nobody knows its prices");
+        };
+        assert_eq!(problem.code, Code::BadTool);
     }
 }

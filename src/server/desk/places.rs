@@ -7,7 +7,7 @@ use colossal_core::{
     Program, RecordNumber, Row, Rows, Section, Time, named_tool, offered_program, offered_tool,
 };
 use colossal_door::view::{self, BoundaryState, Member};
-use colossal_door::{Code, Hash, Path, Problem};
+use colossal_door::{Code, Path, Problem};
 
 use super::agents::bad_cursor;
 use super::pages::{after, page};
@@ -91,7 +91,7 @@ pub(crate) fn programs(
     })
 }
 
-fn view_program(name: String, program: Program) -> view::Program {
+pub(crate) fn view_program(name: String, program: Program) -> view::Program {
     view::Program {
         name,
         version: program.current.0,
@@ -104,37 +104,6 @@ fn name_in(key: &Key) -> String {
         Key::Boundary(_, Section::Program(name)) => name.0.clone(),
         _ => String::new(),
     }
-}
-
-/// A program of this boundary itself, with its versions.
-pub(crate) fn program(
-    rows: &dyn Rows,
-    inside: (BoundaryId, &Path),
-    name: Name,
-) -> Result<view::Versions> {
-    let (boundary, path) = inside;
-    let key = Key::Boundary(boundary, Section::Program(name.clone()));
-    let Some(Row::Program(program)) = rows.get(&key)? else {
-        return Err(missing(Code::NoProgram, "program", path, &name).into());
-    };
-    let first = Key::Boundary(boundary, Section::Version(CodeVersion(0)));
-    let end = Key::Boundary(boundary, Section::Text(CodeVersion(0)));
-    let mut versions = Vec::new();
-    for row in rows.scan(&first..&end) {
-        if let (Key::Boundary(_, Section::Version(code)), Row::Version(version)) = row?
-            && version.program == name
-        {
-            versions.push(view::Version {
-                version: code.0,
-                sha256: Hash(version.text),
-                goes: version.goes.map(|goes| goes.0),
-            });
-        }
-    }
-    Ok(view::Versions {
-        program: view_program(name.0, program),
-        versions,
-    })
 }
 
 pub(crate) fn offered(
@@ -207,7 +176,7 @@ pub(crate) fn tool(
     }
 }
 
-fn missing(code: Code, what: &str, path: &Path, name: &Name) -> Problem {
+pub(crate) fn missing(code: Code, what: &str, path: &Path, name: &Name) -> Problem {
     Problem {
         place: Some(path.clone()),
         ..Problem::new(code, format!("no such {what}: {}", name.0))

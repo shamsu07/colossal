@@ -8,7 +8,7 @@ use std::io;
 use colossal_core::{
     AgentRef, BoundaryId, Effect, Limits, Name, NewAgent, Rows, Setup, StepResult, Within, limits,
 };
-use colossal_gateway::Prices;
+use colossal_gateway::PriceList;
 use colossal_worker::{Asked, Helper, Outcome, Status};
 
 use crate::names;
@@ -25,7 +25,7 @@ pub(crate) struct Asking<'a> {
     pub(crate) boundary: BoundaryId,
     /// What the agent runs.
     pub(crate) program: &'a Name,
-    pub(crate) prices: &'a Prices,
+    pub(crate) prices: &'a PriceList,
 }
 
 /// Why nothing comes of what a program asked for.

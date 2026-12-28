@@ -10,8 +10,8 @@ use colossal_core::{Digest, Seed, Time, limits};
 
 use crate::turn::{Input, Turn};
 
-/// A turn with all its events, or the scripts of a program.
-pub(crate) const MAX_REQUEST: usize = 64 << 20;
+/// A turn with all its events, the scripts of a program, or state that it asked for.
+pub const MAX_REQUEST: usize = 64 << 20;
 /// What a step came to: 8 MB of effects, as JSON.
 pub(crate) const MAX_OUTCOME: usize = 16 << 20;
 /// The most memory that a program may begin with.

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use colossal_door::{Answer, Identity, Live, Process};
 
 use super::followers::AskId;
-use super::{News, Post};
+use super::shares::Shares;
+use super::{Met, News, Post};
 
 /// What a door may say before the desk has heard the first of it. Then the door has to wait.
 const UNHEARD: usize = 8;
@@ -35,6 +36,7 @@ pub(crate) struct Doorway {
     door: Option<Running>,
     /// What it asked.
     open: HashMap<u64, Stage>,
+    pub(crate) shares: Shares,
     /// Those of all asks without an answer.
     bytes: usize,
     started: Instant,
@@ -78,6 +80,7 @@ impl Doorway {
             number: 0,
             door: None,
             open: HashMap::new(),
+            shares: Shares::default(),
             bytes: 0,
             started: Instant::now(),
             pause: PAUSES.0,
@@ -127,6 +130,7 @@ impl Doorway {
     pub(crate) fn end(&mut self) {
         self.door = None;
         self.open.clear();
+        self.shares.clear();
         self.bytes = 0;
         self.pause = if self.started.elapsed() > LONG {
             PAUSES.0
@@ -180,6 +184,11 @@ impl Doorway {
         self.open.len() <= Process::ASKS && self.bytes <= Process::BYTES
     }
 
+    /// Someone has looked up whose key it was. False if those have too many asks under way.
+    pub(crate) fn met(&mut self, id: AskId, (signature, share): Met) -> bool {
+        !self.is_current(id.door) || self.shares.met(id.number, signature, share)
+    }
+
     /// Nobody waits for this any more.
     pub(crate) fn left(&mut self, number: u64) {
         match self.open.get(&number) {
@@ -188,6 +197,7 @@ impl Doorway {
             }
             Some(Stage::Follows) => {
                 self.open.remove(&number);
+                self.shares.end(number);
             }
             Some(Stage::Left(_)) | None => {}
         }
@@ -198,6 +208,7 @@ impl Doorway {
             return None;
         }
         let stage = self.open.remove(&id.number)?;
+        self.shares.end(id.number);
         self.bytes -= stage.bytes();
         Some(stage)
     }
@@ -210,11 +221,15 @@ impl Doorway {
 
     /// An answer after which more comes, if anyone still [follows](Self::follows).
     pub(crate) fn open(&mut self, id: AskId, answer: Answer) -> bool {
-        match self.close(id) {
+        let stage = self.open.get_mut(&id.number);
+        match stage.filter(|_| self.door.is_some() && self.number == id.door) {
             None => return true,
-            Some(Stage::Left(_)) => {}
-            Some(Stage::Asked(_) | Stage::Follows) => {
-                self.open.insert(id.number, Stage::Follows);
+            Some(Stage::Left(_)) => {
+                self.close(id);
+            }
+            Some(stage) => {
+                self.bytes -= stage.bytes();
+                *stage = Stage::Follows;
             }
         }
         self.send(|door| door.answer(id.number, answer))
@@ -239,6 +254,8 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
+    use colossal_core::{Caller, Digest, Prefix};
+    use colossal_door::Signature;
     use tempfile::TempDir;
 
     use super::*;
@@ -317,6 +334,42 @@ mod tests {
             assert!(doorway.answer(id(number), full()));
         }
         assert_eq!((doorway.bytes, doorway.open.len()), (0, 0));
+    }
+
+    #[test]
+    fn an_ask_takes_its_share_until_nothing_more_comes_of_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut doorway, _inbox) = doorway(door(&folder, LISTENS));
+        let id = |number| AskId { door: 1, number };
+        let key = Signature {
+            caller: Caller::FIRST,
+            hash: Digest([1; 32]),
+        };
+        let full = || Answer::Text(String::new());
+        for number in 1..=4 {
+            assert!(doorway.asked(number, 1) && doorway.shares.begin(number, key));
+            assert!(doorway.met(id(number), (key, Some(Prefix::NONE))));
+            assert_eq!(doorway.shares.under_way(), 1);
+            match number {
+                1 => assert!(doorway.answer(id(1), full())),
+                2 => {
+                    assert!(doorway.open(id(2), full()) && doorway.shares.under_way() == 1);
+                    doorway.left(2);
+                }
+                3 => {
+                    doorway.left(3);
+                    assert!(doorway.shares.under_way() == 1 && doorway.open(id(3), full()));
+                }
+                _ => doorway.end(),
+            }
+            assert_eq!(doorway.shares.under_way(), 0);
+        }
+        // Late word of the door before says nothing of this one.
+        let due = doorway.due().unwrap();
+        doorway.tend(due);
+        assert!(doorway.asked(4, 1) && doorway.shares.begin(4, key));
+        assert!(doorway.met(id(4), (key, None)));
+        assert_eq!(doorway.shares.of(key), Some(Prefix::NONE));
     }
 
     /// The desk is as slow as can be here: it hears nothing.
