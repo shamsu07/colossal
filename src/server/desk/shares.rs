@@ -1,14 +1,18 @@
-//! Whose the asks under way are. Each customer has one share of them, and one of the turns to read,
-//! however many keys it has. All whose key nobody has looked up yet have one together, since anyone can
-//! make up keys.
+//! Whose the asks under way are. Each client has one share of them, and in it each of its customers,
+//! however many keys they have. All whose key nobody has looked up yet are one client together, since
+//! anyone can make up keys.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::Hash;
 
 use colossal_core::Prefix;
 use colossal_door::{Process, Signature};
 
-/// No customer gets more than half, so another one finds room.
+/// No customer gets more than half, so the client's others find room.
 const MOST: usize = Process::ASKS / 2;
+/// And no client more than this, since it makes as many customers as it likes.
+const MOST_OF_CLIENT: usize = Process::ASKS / 4 * 3;
 /// The keys that are remembered. For one more, all are looked up again.
 const KNOWN: usize = 100_000;
 
@@ -20,8 +24,9 @@ pub(crate) struct Shares {
     known: HashMap<Signature, Prefix>,
     /// By the numbers of the asks.
     open: HashMap<u64, Share>,
-    /// How many each has. None is 0.
+    /// How many each customer has, and each client. None is 0.
     counts: HashMap<Share, usize>,
+    clients: HashMap<Option<u32>, usize>,
 }
 
 impl Shares {
@@ -56,26 +61,23 @@ impl Shares {
 
     fn put(&mut self, number: u64, share: Share) -> bool {
         self.open.insert(number, share);
-        let count = self.counts.entry(share).or_default();
-        *count += 1;
-        *count <= MOST
+        let of_customer = add(&mut self.counts, share);
+        let of_client = add(&mut self.clients, client(share));
+        of_customer <= MOST && of_client <= MOST_OF_CLIENT
     }
 
     pub(crate) fn end(&mut self, number: u64) {
         let Some(share) = self.open.remove(&number) else {
             return;
         };
-        if let Some(count) = self.counts.get_mut(&share) {
-            *count -= 1;
-            if *count == 0 {
-                self.counts.remove(&share);
-            }
-        }
+        remove(&mut self.counts, share);
+        remove(&mut self.clients, client(share));
     }
 
     #[cfg(test)]
     pub(crate) fn under_way(&self) -> usize {
         assert_eq!(self.counts.values().sum::<usize>(), self.open.len());
+        assert_eq!(self.clients.values().sum::<usize>(), self.open.len());
         self.open.len()
     }
 
@@ -83,6 +85,27 @@ impl Shares {
     pub(crate) fn clear(&mut self) {
         self.open.clear();
         self.counts.clear();
+        self.clients.clear();
+    }
+}
+
+fn client(share: Share) -> Option<u32> {
+    share.map(|prefix| prefix.client)
+}
+
+/// Counts one more, and tells how many there are now.
+fn add<K: Hash + Eq>(counts: &mut HashMap<K, usize>, key: K) -> usize {
+    let count = counts.entry(key).or_default();
+    *count += 1;
+    *count
+}
+
+fn remove<K: Hash + Eq>(counts: &mut HashMap<K, usize>, key: K) {
+    if let Entry::Occupied(mut count) = counts.entry(key) {
+        *count.get_mut() -= 1;
+        if *count.get() == 0 {
+            count.remove();
+        }
     }
 }
 
@@ -92,14 +115,12 @@ mod tests {
 
     use super::*;
 
-    const ONE: Share = Some(Prefix {
-        client: 1,
-        customer: 1,
-    });
-    const TWO: Share = Some(Prefix {
-        client: 1,
-        customer: 2,
-    });
+    const ONE: Share = Some(of(1, 1));
+    const TWO: Share = Some(of(1, 2));
+
+    const fn of(client: u32, customer: u32) -> Prefix {
+        Prefix { client, customer }
+    }
 
     fn key(number: u8) -> Signature {
         Signature {
@@ -129,6 +150,29 @@ mod tests {
         assert_eq!(ask(&mut shares, 0..3, (4, ONE)), 2);
         shares.clear();
         assert_eq!(shares.under_way(), 0);
+    }
+
+    #[test]
+    fn many_customers_of_one_client_leave_room_for_another_client() {
+        let mut shares = Shares::default();
+        let mut customers = 0;
+        let many = |number: &usize| {
+            customers += 1;
+            ask(
+                &mut shares,
+                *number..number + 1,
+                (1, Some(of(1, customers))),
+            ) == 1
+        };
+        assert_eq!((0..Process::ASKS).filter(many).count(), MOST_OF_CLIENT);
+        for number in MOST_OF_CLIENT..Process::ASKS {
+            shares.end(number as u64);
+        }
+        let rest = MOST_OF_CLIENT..Process::ASKS;
+        assert_eq!(ask(&mut shares, rest, (2, Some(of(2, 1)))), MOST / 2);
+        shares.end(0);
+        assert_eq!(ask(&mut shares, 0..1, (3, ONE)), 1);
+        assert_eq!(shares.under_way(), Process::ASKS);
     }
 
     #[test]
