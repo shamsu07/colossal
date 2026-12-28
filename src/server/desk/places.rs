@@ -7,7 +7,7 @@ use colossal_core::{
     Program, RecordNumber, Row, Rows, Section, Time, named_tool, offered_program, offered_tool,
 };
 use colossal_door::view::{self, BoundaryState, Member};
-use colossal_door::{Code, Path, Problem};
+use colossal_door::{Code, Hash, Path, Problem};
 
 use super::agents::bad_cursor;
 use super::pages::{after, page};
@@ -126,6 +126,7 @@ pub(crate) fn program(
         {
             versions.push(view::Version {
                 version: code.0,
+                sha256: Hash(version.text),
                 goes: version.goes.map(|goes| goes.0),
             });
         }

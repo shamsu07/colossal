@@ -8,7 +8,8 @@ import { type BuildFailure, build, formatMessages, type PartialMessage } from "e
 import { Program } from "../engine.ts";
 import { missingIn, warningOfModule } from "./missing.ts";
 import { inAuthorsFiles } from "./places.ts";
-import { library, program } from "./program.ts";
+import { instead, library, program } from "./program.ts";
+import { toolsIn } from "./tools.ts";
 
 export { inAuthorsFiles } from "./places.ts";
 
@@ -22,6 +23,15 @@ export interface Bundle {
   warnings: string[];
   /** How many bytes of memory the agent takes before its first turn. 256 MB are the most. */
   start: number;
+  /** The files that it was made of. If one changes, the agent does. */
+  files: string[];
+  /** The tools that the author's own files name, as far as it can be seen. */
+  tools: string[];
+}
+
+export interface Options {
+  /** Addresses, and those to call in their place. */
+  instead?: Record<string, string>;
 }
 
 /** The agent can't be made of these files. The message is for its author, with the lines in their files. */
@@ -32,9 +42,11 @@ export class BundleError extends Error {
 /** The most that a program may take before its first turn. */
 const MOST_START = 256 * 2 ** 20;
 
-export async function bundle(entry: string): Promise<Bundle> {
+export async function bundle(entry: string, options: Options = {}): Promise<Bundle> {
+  const how = program(library, warningOfModule);
   const { outputFiles, warnings, metafile } = await build({
-    ...program(library, warningOfModule),
+    ...how,
+    plugins: [...how.plugins, instead(options.instead ?? {})],
     entryPoints: [entry],
     outfile: "agent.js",
     write: false,
@@ -52,8 +64,10 @@ export async function bundle(entry: string): Promise<Bundle> {
   if (start > MOST_START) {
     throw new BundleError(`The agent takes ${start >> 20} MB before its first turn, and 256 MB are the most.`);
   }
-  const missing = await missingIn(Object.keys(metafile.inputs));
-  return { text, map, warnings: await inWords([...warnings, ...missing], "warning"), start };
+  // What comes from the engine is no file.
+  const files = Object.keys(metafile.inputs).filter((path) => existsSync(path));
+  const [missing, tools] = await Promise.all([missingIn(files), toolsIn(files)]);
+  return { text, map, warnings: await inWords([...warnings, ...missing], "warning"), start, files, tools };
 }
 
 const inWords = (messages: PartialMessage[], kind: "error" | "warning") =>

@@ -111,6 +111,7 @@ pub(super) const ROUTES: &[(Method, &str, Route)] = &[
     (GET, "/v1/stuck", Get(b::stuck)),
     (GET, "/v1/questions/*", Get(a::asked)),
     (POST, "/v1/questions/*", Json(a::answer)),
+    (GET, "/v1/calls/*", Get(a::called)),
     (POST, "/v1/calls/*/agree", Json(a::agree)),
     (POST, "/v1/calls/*/refuse", Json(a::refuse)),
     (POST, "/v1/calls/*", Json(a::settle)),

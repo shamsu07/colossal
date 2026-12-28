@@ -1,4 +1,5 @@
-//! What the agents of these tests do, as rules of the engine that is made up.
+//! What the agents of these tests do, as rules of the engine that is made up. Those in `tests/commands`
+//! do the same.
 
 use std::fmt::Write as _;
 

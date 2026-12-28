@@ -22,7 +22,7 @@ pub(crate) const TESTS: &[Test] = tests![
 pub(crate) const RIGHTS: [&str; 5] = ["read", "write", "operate", "build", "rule"];
 
 /// One request for each right that something needs, with a body that can be read.
-const NEEDS: [(&str, &str, &str, &str); 41] = [
+const NEEDS: [(&str, &str, &str, &str); 43] = [
     ("read", "GET", "/v1/agents", ""),
     ("read", "GET", "/v1/agents/anna", ""),
     ("read", "GET", "/v1/agents/anna/why", ""),
@@ -36,6 +36,8 @@ const NEEDS: [(&str, &str, &str, &str); 41] = [
     ("read", "GET", "/v1/boundary/doors", ""),
     ("read", "GET", "/v1/people", ""),
     ("read", "GET", "/v1/stuck", ""),
+    ("read", "GET", "/v1/questions/0-0-0-0-0-0", ""),
+    ("read", "GET", "/v1/calls/0-0-0-0-0-0", ""),
     ("read", "GET", "/v1/cluster", ""),
     ("read", "GET", "/metrics", ""),
     (

@@ -13,6 +13,7 @@ use rustix::event::PollFd;
 
 use super::Result;
 use super::engine::Engine;
+use super::watch::Watcher;
 
 /// What it takes to run agents' programs.
 #[derive(Clone, Debug)]
@@ -100,10 +101,11 @@ impl Shift {
     }
 
     /// Tells the node and others what the workers have done.
-    pub(super) fn hear(&mut self, node: &mut Node) -> io::Result<()> {
+    pub(super) fn hear(&mut self, node: &mut Node, watcher: &mut Watcher) -> io::Result<()> {
         self.steps.pump(node.rows())?;
         for done in self.steps.take_done() {
             if let Some(job) = self.jobs.remove(&done.ticket) {
+                watcher.step(node.rows(), done.log, &done.ran)?;
                 node.ran(job, done.ran);
             }
         }

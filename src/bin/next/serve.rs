@@ -8,25 +8,29 @@ use std::net::{SocketAddr, TcpListener, ToSocketAddrs as _};
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{fs, thread};
+use std::{fs, process, thread};
 
 use colossal::server::{
-    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Workers,
+    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Watch, Workers,
 };
 use colossal_core::{Caller, Command, HashKey, Limits, Refusal, Request, RequestId, Time};
 use colossal_door::Hash;
 use colossal_node::{Answer, NodeId, Submission};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::arguments::Arguments;
-use crate::failure::{Failure, Result};
-use crate::screen::{self, Screen, bytes};
+use crate::failure::{Failure, Kind, Result};
+use crate::screen::{Screen, bytes, note};
 use crate::settings::{self, Bytes, Machine, Network, Settings};
 
 pub(crate) mod computer;
+mod logs;
 pub(crate) mod parts;
 
 use computer::{Computer, Disk};
+use logs::Printer;
 use parts::Parts;
 
 /// A checkpoint is taken when the log has grown by so much. A machine that starts reads as much again,
@@ -48,9 +52,11 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let first = first_person(&machine)?;
     wait_for_ports(&machine)?;
     raise_limits();
-    let setup = setup(&machine)?;
-    screen::print(&describe(&machine, &setup)?);
+    let (watch, printer) = Printer::start();
+    let setup = setup(&machine, watch)?;
+    note(describe(&machine, &setup)?);
     let server = Server::open(setup).map_err(|error| explain(&error))?;
+    leave_when_asked(server.handle())?;
     let handle = server.handle();
     let is_alone = machine.settings.machines.is_empty();
     let ready = format!(
@@ -59,9 +65,34 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     );
     thread::spawn(move || {
         begin(&handle, first, is_alone);
-        screen::print(&ready);
+        note(ready);
     });
-    server.run().map_err(|error| explain(&error))
+    server.run().map_err(|error| explain(&error))?;
+    printer.end();
+    note("It has left.");
+    Ok(())
+}
+
+/// Has the machine leave at the first Ctrl-C, or whenever the system asks, and ends it at the second.
+fn leave_when_asked(handle: Handle) -> Result<()> {
+    let mut signals = Signals::new([SIGTERM, SIGINT]).map_err(|error| {
+        let what = format!("this computer won't say when the machine has to end: {error}");
+        Failure::here(what, "Start it again.")
+    })?;
+    thread::spawn(move || {
+        let mut signals = signals.forever();
+        if signals.next().is_some() {
+            note(
+                "Leaving. It begins nothing new, and waits for its calls for up to 20 seconds. Asked \
+                 again, it ends at once.",
+            );
+            handle.leave();
+        }
+        if signals.next().is_some() {
+            process::exit(Kind::Here.exit_code().into());
+        }
+    });
+    Ok(())
 }
 
 /// Two servers with one directory would destroy each other's data.
@@ -97,7 +128,7 @@ fn raise_limits() {
     }
 }
 
-fn setup(machine: &Machine) -> Result<Setup> {
+fn setup(machine: &Machine, watch: Watch) -> Result<Setup> {
     let settings = &machine.settings;
     let directory = machine.path(settings::DATA);
     let unknown = |error: io::Error| {
@@ -142,6 +173,7 @@ fn setup(machine: &Machine) -> Result<Setup> {
             address: settings.door.address,
             identity: machine.identity()?,
         }),
+        watch: Some(watch),
     })
 }
 
@@ -266,16 +298,16 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
             // If there is no answer, the server has ended, and says why.
             Ok(Answer::Done(_) | Answer::Refused(Refusal::HasBegun)) | Err(_) => return,
             Ok(Answer::Refused(refusal)) => {
-                eprintln!("the cluster can't begin: {refusal}");
+                note(format!("The cluster can't begin: {refusal}"));
                 return;
             }
             Ok(Answer::Current | Answer::Busy | Answer::Full | Answer::AskAgain) => {}
         }
         if is_quiet && start.elapsed() > QUIET {
             is_quiet = false;
-            eprintln!(
+            note(
                 "Waiting for more than half of the machines. Start them too. If they run, \
-                 `colossal doctor` finds out whether they reach each other."
+                 `colossal doctor` finds out whether they reach each other.",
             );
         }
         thread::sleep(AGAIN);
