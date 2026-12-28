@@ -10,7 +10,7 @@ use crate::{Kept, back_up};
 
 impl Machines {
     /// The machine stops, and leaves its directory.
-    fn stop(&mut self, id: u16) -> TempDir {
+    pub(super) fn stop(&mut self, id: u16) -> TempDir {
         self.nodes.remove(&NodeId(id)).unwrap().1
     }
 }

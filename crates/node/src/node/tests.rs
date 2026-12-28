@@ -21,6 +21,7 @@ mod evidence;
 mod fitness;
 mod kept;
 mod newcomers;
+mod past;
 
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
