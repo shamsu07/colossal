@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::{io, iter};
 
-use colossal_core::testing::scripts::{HOME, ROOM, done};
+use colossal_core::testing::scripts::{HOME, ROOM, done, put_program};
 use colossal_core::{
     AgentId, AgentRef, Attempt, CallName, Command, Effect, EffectId, Key, Limits, RecordNumber,
     Row, Rows, StepNumber, StepResult, Time, TurnNumber, Within,
@@ -149,6 +149,21 @@ fn a_slow_disk_makes_pages_shorter_and_loses_nothing() {
         assert_eq!(all.len(), AGENTS);
         assert_eq!(BTreeSet::from_iter(&all).len(), AGENTS);
     }
+}
+
+#[test]
+#[ignore = "shows a fault: one look at a program reads every version of its boundary, in the node's loop"]
+fn a_look_at_a_program_with_many_versions_ends_early() {
+    const VERSIONS: usize = 200;
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    for _ in 0..VERSIONS {
+        world.outside(put_program(HOME, "it"));
+    }
+    let program = Question::Program("it".into());
+    let shown = ask(&world, &Slow(world.rows()), "home", program);
+    let shown = shown["versions"].as_array().unwrap().len();
+    assert!(shown < VERSIONS / 2, "{shown} versions, a millisecond each");
 }
 
 #[test]
