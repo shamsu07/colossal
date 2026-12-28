@@ -5,11 +5,11 @@
   </picture>
 </h1>
 
-<h3 align="center">Pull the plug. Your agents carry on.</h3>
+<h3 align="center">Infrastructure for a billion AI agents.</h3>
 
 <p align="center">
-  Colossal runs AI agents on machines of your own. It saves every step they take,<br>
-  and stops them at the dollar limit that you set.
+  Colossal runs agents on machines of your own. It locks each one in,<br>
+  saves every step it takes, and is designed to grow from a laptop to a billion of them.
 </p>
 
 <p align="center">
@@ -20,12 +20,78 @@
 </p>
 
 <p align="center">
-  <a href="#why-colossal">Why Colossal</a> &nbsp;·&nbsp;
+  <a href="#scale">Scale</a> &nbsp;·&nbsp;
+  <a href="#security">Security</a> &nbsp;·&nbsp;
+  <a href="#reliability">Reliability</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#try-it">Try it</a> &nbsp;·&nbsp;
-  <a href="#how-far-we-are">How far we are</a> &nbsp;·&nbsp;
-  <a href="#documentation">Documentation</a>
+  <a href="#how-far-we-are">How far we are</a>
 </p>
+
+<table>
+  <tr>
+    <th width="33%"><h3>Scale</h3></th>
+    <th width="33%"><h3>Security</h3></th>
+    <th width="33%"><h3>Reliability</h3></th>
+  </tr>
+  <tr>
+    <td valign="top">
+      Agents mostly wait, and one that waits takes no memory. A million of them, asleep on one disk, are ready in
+      milliseconds.
+    </td>
+    <td valign="top">
+      We treat an agent's code as an attacker's. It runs in a locked process without files, network or keys, and each
+      customer has walls around its agents.
+    </td>
+    <td valign="top">
+      Two of three machines have a step on disk before anything leaves. If one dies, another goes on from there.
+    </td>
+  </tr>
+</table>
+
+You need no Kubernetes and no database. Agents are written in TypeScript or JavaScript, by hand or with a framework you
+already use.
+
+> [!IMPORTANT]
+> Colossal is young and not ready for production. This page describes 0.2.0, which isn't released yet, so you
+> [build it yourself](#try-it). [How far we are](#how-far-we-are) says what is tested and what isn't.
+
+## Scale
+
+Between two steps an agent is only rows on a disk. A file with a million small agents asleep
+[opens in 3 to 13 ms and then takes 1.6 MB of memory](docs/measurements.md#the-state). Only the busy ones need a processor.
+
+| Agents | Busy at once | Machines | What they cost a month | |
+|---|---|---|---|---|
+| 10,000 | 100 | 3 small ones | $261 | 0.2.0 |
+| A million | 10,000 | 3 to 11, depending on the framework | $520 to $1,903 | Needs [later steps](docs/roadmap.md) |
+| A billion | 10 million | 655 to 6,797 | $227,000 to $2.4 million | What we design for |
+
+These are [estimates](docs/design/kernel.md#5-the-sums) from steps that we measured and the list prices of AWS. Copies
+between data centres come on top, about $1,050 at a million agents. The model's bill is far higher than all of it. In
+0.2.0 one machine runs all agents and the other two stand by. Clusters that grow and shrink come after that.
+
+## Security
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/walls-dark.svg">
+    <img src="docs/assets/readme/walls.svg" width="860" alt="A cluster holds two clients, and each client holds its customers with their agents. Every wall has a limit in dollars.">
+  </picture>
+</p>
+
+- **Two locks on every agent.** Its code runs in WebAssembly, inside a process that Linux has locked: no files, no
+  network, and only the few system calls it needs. Each customer's code has processes of its own.
+- **Walls inside walls.** Your customers can have customers of their own. Something gets through a wall only if both sides
+  allow it, and nobody above a private wall can read what is inside.
+- **Keys stay out of reach.** An agent knows the name of a tool, never its key. Another locked process puts the key in on
+  the way out.
+- **Limits in dollars.** The money is set aside before a call goes out, at every wall around the agent. So a thousand
+  agents that ask at the same moment can't overspend.
+
+[Boundaries](docs/design/boundaries.md) explains the rules.
+
+## Reliability
 
 An agent is a function. This one asks a person before it books anything, and waits up to three days for the answer:
 
@@ -58,52 +124,12 @@ Booked a table for two.
 
 On three machines nobody has to start it again. If one of them dies, another takes over from the last saved step.
 
-> [!IMPORTANT]
-> Colossal is young and not ready for production. This page describes 0.2.0, which isn't released yet, so you
-> [build it yourself](#try-it). [How far we are](#how-far-we-are) says what is tested and what isn't.
-
-## Why Colossal
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>A saved answer is paid once</h3>
-      Each answer from a model is saved before the agent sees it. After a crash the agent gets the saved one. Only a
-      call that was still out may have to go out again.
-    </td>
-    <td width="50%" valign="top">
-      <h3>Waiting is almost free</h3>
-      Agents mostly wait, for a model or for a person. One that waits is about 50 KB on a disk and takes no memory at
-      all.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h3>Limits in dollars that hold</h3>
-      Set one for an agent, a customer or the whole cluster. The money is set aside before a call goes out, so a
-      thousand agents that ask at the same moment can't overspend.
-    </td>
-    <td valign="top">
-      <h3>Walls inside walls</h3>
-      Your customers can have customers of their own, each behind a wall. Something gets through only if both sides
-      allow it, and no agent ever sees an API key.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h3>Some things happen once</h3>
-      Mark a tool that books or pays, and Colossal calls it at most once. If the answer gets lost on the way, a person
-      decides what to do.
-    </td>
-    <td valign="top">
-      <h3>Your framework stays</h3>
-      The AI SDK, Anthropic's SDK, the OpenAI Agents SDK and LangGraph.js run unchanged. A program in another language
-      can stay where it is and call its models through Colossal.
-    </td>
-  </tr>
-</table>
-
-You need no Kubernetes and no database. A laptop and three servers run the same program.
+- **A saved answer is paid once.** Each answer from a model is saved before the agent sees it. After a crash the agent
+  gets the saved one. Only a call that was still out may have to go out again.
+- **Some things happen once.** Mark a tool that books or pays, and Colossal calls it at most once. If the answer gets lost
+  on the way, a person decides what to do.
+- **We break it on purpose.** Our tests kill and freeze machines, workers and doors for an hour while agents work, and a
+  simulated network loses, repeats and delays their messages. [What came of it](docs/measurements.md#an-hour-of-kills)
 
 ## How it works
 
@@ -125,19 +151,6 @@ While it waits, the program is thrown away. When the answer is there, a fresh co
 saved answers again in the same order, which brings it to exactly the same place. So a crash is nothing special: it is
 handled like any other wait.
 
-### Who may spend what
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/walls-dark.svg">
-    <img src="docs/assets/readme/walls.svg" width="860" alt="A cluster holds two clients, and each client holds its customers with their agents. Every wall has a limit in dollars.">
-  </picture>
-</p>
-
-Every wall has its own people, keys and limits. A call has to fit into the limit of each wall around it. Whoever is
-inside can put up more walls, and can only hand on what they have themselves. [Boundaries](docs/design/boundaries.md)
-explains the rules.
-
 Browsers, whole computers and long calculations stay outside. An agent uses them as tools.
 
 ## Try it
@@ -155,7 +168,7 @@ It offers to write a first agent for you. A made-up model answers, so you need n
 [The guide](docs/start.md) goes on from there, up to three machines.
 
 <details>
-<summary><strong>An agent with the AI SDK</strong></summary>
+<summary><strong>An agent with the AI SDK</strong> (Anthropic's SDK, the OpenAI Agents SDK and LangGraph.js run unchanged, too)</summary>
 
 <br>
 
@@ -203,9 +216,8 @@ that shows a model's words as they come.
 | A program is back at the same place after ten saved answers | 2 to 52 ms, depending on the framework |
 | Calls of JavaScript agents in an hour in which we killed or froze something 4,882 times | [586,564](docs/measurements.md#an-hour-of-kills), none sent more often than allowed |
 
-Not done yet: a real model hasn't been called, nobody has cut the power of a machine that runs 0.2.0, and only the
-leading machine runs agents, so three machines run no more of them than one. We are aiming for a billion agents, and
-[the roadmap](docs/roadmap.md) has the steps from here to there.
+Not done yet: a real model hasn't been called, nobody has cut the power of a machine that runs 0.2.0, and
+nobody outside the project has attacked the walls. [The roadmap](docs/roadmap.md) says what each kind of use still needs.
 
 ## Documentation
 
