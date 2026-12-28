@@ -402,6 +402,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "shows a fault: 10,000 who watch one agent take 10 GB for the pieces of one search"]
+    fn all_who_hear_a_piece_share_its_bytes() {
+        let mut followers = with(10);
+        let (search, parts) = search(&mut followers);
+        let told = followers.found(search, Some(all_of(&parts[0])));
+        let places: BTreeSet<_> = told
+            .iter()
+            .map(|(_, live)| match live {
+                Live::Piece { bytes, .. } => bytes.as_ptr(),
+                Live::Agent(_) => panic!("nobody spoke of the agent"),
+            })
+            .collect();
+        assert_eq!((told.len(), places.len()), (10, 1));
+    }
+
+    #[test]
     fn whoever_comes_during_a_search_is_not_left_out() {
         let mut followers = with(1);
         let (old, parts) = search(&mut followers);
