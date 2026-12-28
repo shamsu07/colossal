@@ -203,8 +203,7 @@ cargo build --release --workspace --bins
 
 ```sh
 mkdir -p ~/colossal
-cp target/release/colossal-next ~/colossal/colossal
-cp target/release/worker target/release/gateway target/release/door ~/colossal
+cp target/release/colossal target/release/worker target/release/gateway target/release/door ~/colossal
 cp engine/target/engine.wasm engine/target/adapter.js ~/colossal
 cp sdk/colossal-*.tgz ~/colossal/colossal.tgz
 export PATH=~/colossal:$PATH

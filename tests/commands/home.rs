@@ -78,7 +78,7 @@ impl Home {
             ports: Ports::new(),
             machines: BTreeMap::new(),
         };
-        let own = Path::new(env!("CARGO_BIN_EXE_colossal-next"));
+        let own = Path::new(env!("CARGO_BIN_EXE_colossal"));
         let release = home.path("release");
         fs::create_dir(&release).unwrap();
         fs::copy(own, home.program()).unwrap();

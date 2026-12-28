@@ -57,11 +57,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-default-run = "colossal-next"
-
-[[bin]]
-name = "colossal-next"
-path = "src/bin/next/main.rs"
 
 # Its program also plays the machines that it tests, and their workers.
 [[test]]
