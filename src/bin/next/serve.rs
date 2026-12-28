@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, process, thread};
 
 use colossal::server::{
-    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Workers,
+    Cluster, Door, Engine, Error, Gateways, Handle, Probe, Server, Setup, Space, Watch, Workers,
 };
 use colossal_core::{Caller, Command, HashKey, Limits, Refusal, Request, RequestId, Time};
 use colossal_door::Hash;
@@ -22,13 +22,15 @@ use signal_hook::iterator::Signals;
 
 use crate::arguments::Arguments;
 use crate::failure::{Failure, Kind, Result};
-use crate::screen::{self, Screen, bytes, note};
+use crate::screen::{Screen, bytes, note};
 use crate::settings::{self, Bytes, Machine, Network, Settings};
 
 pub(crate) mod computer;
+mod logs;
 pub(crate) mod parts;
 
 use computer::{Computer, Disk};
+use logs::Printer;
 use parts::Parts;
 
 /// A checkpoint is taken when the log has grown by so much. A machine that starts reads as much again,
@@ -50,8 +52,9 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let first = first_person(&machine)?;
     wait_for_ports(&machine)?;
     raise_limits();
-    let setup = setup(&machine)?;
-    screen::print(describe(&machine, &setup)?);
+    let (watch, printer) = Printer::start();
+    let setup = setup(&machine, watch)?;
+    note(describe(&machine, &setup)?);
     let server = Server::open(setup).map_err(|error| explain(&error))?;
     leave_when_asked(server.handle())?;
     let handle = server.handle();
@@ -62,9 +65,10 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     );
     thread::spawn(move || {
         begin(&handle, first, is_alone);
-        screen::print(ready);
+        note(ready);
     });
     server.run().map_err(|error| explain(&error))?;
+    printer.end();
     note("It has left.");
     Ok(())
 }
@@ -78,7 +82,7 @@ fn leave_when_asked(handle: Handle) -> Result<()> {
     thread::spawn(move || {
         let mut signals = signals.forever();
         if signals.next().is_some() {
-            screen::print(
+            note(
                 "Leaving. It begins nothing new, and waits for its calls for up to 20 seconds. Asked \
                  again, it ends at once.",
             );
@@ -124,7 +128,7 @@ fn raise_limits() {
     }
 }
 
-fn setup(machine: &Machine) -> Result<Setup> {
+fn setup(machine: &Machine, watch: Watch) -> Result<Setup> {
     let settings = &machine.settings;
     let directory = machine.path(settings::DATA);
     let unknown = |error: io::Error| {
@@ -169,7 +173,7 @@ fn setup(machine: &Machine) -> Result<Setup> {
             address: settings.door.address,
             identity: machine.identity()?,
         }),
-        watch: None,
+        watch: Some(watch),
     })
 }
 

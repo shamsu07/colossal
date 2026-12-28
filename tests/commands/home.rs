@@ -210,10 +210,11 @@ impl Home {
 
     pub(crate) fn begin(&mut self, directory: &str) {
         let log = File::create(self.log(directory)).unwrap();
+        let lines = File::create(self.path("lines.log")).unwrap();
         let mut serve = self.colossal(&["serve", directory]);
         // Its workers belong to it.
         serve.process_group(0);
-        let serve = serve.stdout(log.try_clone().unwrap()).stderr(log).spawn();
+        let serve = serve.stdout(lines).stderr(log).spawn();
         self.machines.insert(directory.to_owned(), serve.unwrap());
     }
 
@@ -221,7 +222,7 @@ impl Home {
     pub(crate) fn wait_for(&mut self, directory: &str, words: &str) {
         let end = Instant::now() + PATIENCE;
         loop {
-            let said = fs::read_to_string(self.log(directory)).unwrap();
+            let said = self.said(directory);
             if said.contains(words) {
                 return;
             }
@@ -230,6 +231,30 @@ impl Home {
             assert!(Instant::now() < end, "{directory} only said {said}");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// What programs have logged, once this is among it.
+    pub(crate) fn lines_until(&self, is_it: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let text = fs::read_to_string(self.path("lines.log")).unwrap();
+            // The last one may be half there.
+            let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+            let lines: Vec<Value> = whole
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            if lines.iter().any(&is_it) {
+                return lines;
+            }
+            assert!(Instant::now() < end, "only this was logged: {text}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// All that a machine has said so far.
+    pub(crate) fn said(&self, directory: &str) -> String {
+        fs::read_to_string(self.log(directory)).unwrap()
     }
 
     fn log(&self, directory: &str) -> PathBuf {

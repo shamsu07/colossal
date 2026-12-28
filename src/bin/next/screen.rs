@@ -157,6 +157,11 @@ impl Screen {
     }
 }
 
+/// One line of many for programs, and more may follow. Fails if nobody reads them any more.
+pub(crate) fn log(line: &impl Serialize) -> io::Result<()> {
+    writeln!(io::stdout(), "{}", json(line))
+}
+
 pub(crate) fn print(text: impl Into<Text>) {
     write_out(&text.into().render(false));
 }
