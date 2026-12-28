@@ -5,202 +5,238 @@
   </picture>
 </h1>
 
+<h3 align="center">Pull the plug. Your agents carry on.</h3>
+
 <p align="center">
-  <strong>Run more agents on fewer machines.</strong><br>
-  Colossal runs AI agents on machines of your own and saves every step they take.
+  Colossal runs AI agents on machines of your own. It saves every step they take,<br>
+  and stops them at the dollar limit that you set.
 </p>
 
 <p align="center">
   <a href="https://github.com/shamsu07/colossal/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/shamsu07/colossal/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="docs/roadmap.md"><img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-985212?labelColor=253B33"></a>
+  <a href="sdk/README.md"><img alt="Agents in TypeScript" src="https://img.shields.io/badge/agents-TypeScript-005231?labelColor=253B33"></a>
   <a href="LICENSE"><img alt="FSL-1.1-ALv2 license" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-005231?labelColor=253B33"></a>
 </p>
 
 <p align="center">
-  <a href="#what-you-get">What you get</a> &nbsp;·&nbsp;
-  <a href="#what-an-agent-looks-like">An example</a> &nbsp;·&nbsp;
+  <a href="#why-colossal">Why Colossal</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#try-it">Try it</a> &nbsp;·&nbsp;
   <a href="#how-far-we-are">How far we are</a> &nbsp;·&nbsp;
-  <a href="#try-010">Try 0.1.0</a>
+  <a href="#documentation">Documentation</a>
 </p>
 
-An AI agent is a program that asks a model what to do next and uses tools to do it. Most of its life it
-waits, for the model or for a person to say yes. Colossal runs such programs. You start with one agent
-on a laptop, and we are building it so that the same software can one day run a billion of them, for
-customers who don't trust each other.
-
-You install it on one machine, or on three if it has to survive the loss of one. It doesn't need
-Kubernetes or a database.
-
-> [!IMPORTANT]
-> Colossal is young and not ready for production. This page describes version 0.2.0, which we are
-> building right now. You can already [try 0.1.0](#try-010), the first version of the engine
-> underneath, but it only runs agents that were compiled to WebAssembly.
-> [How far we are](#how-far-we-are) says what works today.
-
-## What you get
-
-- When a machine dies, another one carries on from the last saved step. An answer that was saved is
-  never paid for a second time.
-- A waiting agent takes up only what it has to remember, around 50 KB on a disk, and no memory at all.
-  It can wait three days for a person's answer and then go on in the middle of a function.
-- You set a limit in dollars for one agent, for a customer, or for everybody together. The money is
-  set aside before a call goes out, so a thousand agents asking at the same moment can't overspend.
-- Each customer has a wall around its agents, and can put up more walls inside, say one for each
-  project. Nothing gets through a wall unless both sides allow it. And an agent never sees an API key.
-- Some things must not happen twice, like booking a flight. You mark such a tool, and Colossal calls
-  it at most once. If the answer gets lost on the way, a person decides what to do.
-- You keep writing agents the way you do now, in TypeScript, by hand or with a framework. A program
-  in Python (or any other language) can stay where it is and go through Colossal for its models and
-  tools. It then gets the money limits and the walls as well.
-
-## What an agent looks like
-
-This is how it will look in 0.2.0, with [Vercel's AI SDK](https://ai-sdk.dev):
+An agent is a function. This one asks a person before it books anything, and waits up to three days for the answer:
 
 ```ts
 import { agent } from "colossal";
-import { generateText, stepCountIs } from "ai";
-import { createAnthropic } from "@ai-sdk/anthropic";
 
-const anthropic = createAnthropic({ apiKey: "tool:anthropic" });
+export default agent(async (message: string, { ask, state }) => {
+  const answer = await ask(`Book ${message}?`, "3 days");
+  if (answer !== "yes") return "Then I won't.";
+  state.list("booked").append(message);
+  return `Booked ${message}.`;
+});
+```
+
+Stop the program while it waits, and start it again. The function goes on in the middle, at the same `await`:
+
+```console
+$ colossal dev agent.ts
+> a table for two
+agent asks, and gives up in 2 days:
+    Book a table for two?
+> ^C
+
+$ colossal dev agent.ts
+agent asks, and gives up in 2 days:
+    Book a table for two?
+> yes
+Booked a table for two.
+```
+
+On three machines nobody has to start it again. If one of them dies, another takes over from the last saved step.
+
+> [!IMPORTANT]
+> Colossal is young and not ready for production. This page describes 0.2.0, which isn't released yet, so you
+> [build it yourself](#try-it). [How far we are](#how-far-we-are) says what is tested and what isn't.
+
+## Why Colossal
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>A saved answer is paid once</h3>
+      Each answer from a model is saved before the agent sees it. After a crash the agent gets the saved one. Only a
+      call that was still out may have to go out again.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Waiting is almost free</h3>
+      Agents mostly wait, for a model or for a person. One that waits is about 50 KB on a disk and takes no memory at
+      all.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>Limits in dollars that hold</h3>
+      Set one for an agent, a customer or the whole cluster. The money is set aside before a call goes out, so a
+      thousand agents that ask at the same moment can't overspend.
+    </td>
+    <td valign="top">
+      <h3>Walls inside walls</h3>
+      Your customers can have customers of their own, each behind a wall. Something gets through only if both sides
+      allow it, and no agent ever sees an API key.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>Some things happen once</h3>
+      Mark a tool that books or pays, and Colossal calls it at most once. If the answer gets lost on the way, a person
+      decides what to do.
+    </td>
+    <td valign="top">
+      <h3>Your framework stays</h3>
+      The AI SDK, Anthropic's SDK, the OpenAI Agents SDK and LangGraph.js run unchanged. A program in another language
+      can stay where it is and call its models through Colossal.
+    </td>
+  </tr>
+</table>
+
+You need no Kubernetes and no database. A laptop and three servers run the same program.
+
+## How it works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/step-dark.svg">
+    <img src="docs/assets/readme/step.svg" width="860" alt="A message is saved on two of three machines, one step of the agent's code runs in a locked process, and only then do calls go out to models and tools. Their answers are saved too.">
+  </picture>
+</p>
+
+1. Somebody writes to an agent.
+2. Two of the three machines write the message to disk. Only then does the sender hear that it was accepted.
+3. The agent's code runs in a locked process until it has to wait. It can't call anyone itself. It hands over a list of
+   what it wants: keep this, ask that model, write to that agent.
+4. Colossal checks the list against the agent's rights and its money, and saves it. Now the calls go out.
+5. The answers come back and are saved too, and the code goes on.
+
+While it waits, the program is thrown away. When the answer is there, a fresh copy runs from the beginning and gets all
+saved answers again in the same order, which brings it to exactly the same place. So a crash is nothing special: it is
+handled like any other wait.
+
+### Who may spend what
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/walls-dark.svg">
+    <img src="docs/assets/readme/walls.svg" width="860" alt="A cluster holds two clients, and each client holds its customers with their agents. Every wall has a limit in dollars.">
+  </picture>
+</p>
+
+Every wall has its own people, keys and limits. A call has to fit into the limit of each wall around it. Whoever is
+inside can put up more walls, and can only hand on what they have themselves. [Boundaries](docs/design/boundaries.md)
+explains the rules.
+
+Browsers, whole computers and long calculations stay outside. An agent uses them as tools.
+
+## Try it
+
+You need a Mac or Linux, and [Node.js](https://nodejs.org) 24 or later. Until 0.2.0 is released you
+[build it yourself](docs/start.md#build-it-yourself), which takes some minutes. Then:
+
+```sh
+mkdir hello && cd hello
+colossal dev agent.ts
+```
+
+It offers to write a first agent for you. A made-up model answers, so you need no API key and it costs nothing. With
+`ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment a real one does, for $1 a day at most.
+[The guide](docs/start.md) goes on from there, up to three machines.
+
+<details>
+<summary><strong>An agent with the AI SDK</strong></summary>
+
+<br>
+
+```ts
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { generateText, stepCountIs } from "ai";
+import { agent } from "colossal";
+
+const anthropic = createAnthropic({ apiKey: "tool:anthropic" }); // the name of a tool, never a key
 
 export default agent(async (message, { state, tools }) => {
   const talk = state.list("talk");
   talk.append({ role: "user", content: message });
-
   const result = await generateText({
     model: anthropic("claude-opus-5-6"),
-    messages: talk.all(),
     tools,
+    messages: talk.all(),
     stopWhen: stepCountIs(50),
   });
-
   talk.append(...result.response.messages);
   return result.text;
 });
 ```
 
-It is an ordinary function. The list called `talk` is saved, so the agent remembers the conversation
-the next time somebody writes to it. `tool:anthropic` is only a name: Colossal puts the real key in on
-the way out, where the agent's code can't see it.
+The list `talk` is saved, so the agent remembers the conversation. Colossal puts the real key in on the way out.
+[More examples](sdk/examples): a payment that a person has to agree to, helpers that work side by side, and a web page
+that shows a model's words as they come.
 
-While the model is thinking, this function isn't running anywhere. That is why one machine can hold so
-many agents.
-
-## How it works
-
-1. Somebody sends the agent a message. Two of the three machines write it to disk, and then the
-   sender hears that it was accepted.
-2. The agent's code runs in a locked process that has no files and no network. It runs until it has
-   to wait. Then it hands over a list of what it wants: store this, ask that model, write to that
-   agent.
-3. Colossal checks the list against the agent's rights and its money, and saves it. Only now do the
-   calls go out.
-4. The answer comes back and is saved too. The code goes on from there.
-
-Between steps 3 and 4 the program can be thrown away. When the answer is in, a fresh copy starts from
-the beginning and gets all the saved answers again, in the same order, which brings it to exactly the
-same place. After ten answers this took between 2 and 52 milliseconds in our tests, depending on the
-framework. A crash is handled the same way as an ordinary wait.
-
-Browsers, whole computers and long calculations stay outside. An agent uses them as tools.
-
-The full story, with the numbers and the choices we decided against, is in
-[the design](docs/design/kernel.md). [Boundaries](docs/design/boundaries.md) explains the walls.
+</details>
 
 ## How far we are
 
-| Version | What it can do | State |
-| --- | --- | --- |
-| 0.1.0 | Runs agents in Rust or Go, compiled to WebAssembly, on one or three machines, survives crashes, marks each call so that a tool can spot a repeat, makes backups, and replays what happened | [Released](CHANGELOG.md) |
-| 0.2.0 | Agents in TypeScript or JavaScript with their frameworks, money limits, walls inside walls, an HTTP address for people and for programs that run elsewhere | We are building it |
-| Later | Clusters that grow and shrink, backups that happen by themselves, computers and browsers that agents can rent | [Planned](docs/roadmap.md) |
+| Version | What it does | State |
+|---|---|---|
+| 0.1.0 | Runs agents in Rust or Go, survives crashes, replays what happened | [Released](https://github.com/shamsu07/colossal/tree/v0.1.0#readme) |
+| **0.2.0** | Agents in TypeScript and JavaScript, frameworks, dollar limits, walls inside walls, HTTPS for people and apps | Being tested |
+| Later | Clusters that grow and shrink, backups that happen by themselves, computers and browsers for rent | [Planned](docs/roadmap.md) |
 
-We measured 0.1.0 on three small AWS machines. Together they take in 31,600 to 36,200 small messages a
-second. We also cut the power of the busiest machine five times. The other two took over within 2.4
-seconds when we timed it, and nothing that had been accepted was lost.
-[Its measurements](https://github.com/shamsu07/colossal/blob/v0.1.0/docs/measurements.md) have all the numbers, the bad
-ones too. [Those of 0.2.0](docs/measurements.md) are with the code.
+0.2.0 can't run the agents of 0.1.0 or open its data.
 
-For 0.2.0 we first tried the riskiest idea, starting a program over from its saved answers. The AI SDK,
-Anthropic's SDK, LangGraph.js and the OpenAI Agents SDK all came through a first trial with their code
-unchanged. The model's answers were made up, and there was one call at a time. We are running harder
-tests now.
+| Measured of 0.2.0 so far | Result |
+|---|---|
+| A message is saved on two of three small AWS machines | [2.4 ms](docs/measurements.md#three-machines-on-aws), and we want 1.5 |
+| A JavaScript agent replies, on the same machines | [4.0 ms](docs/measurements.md#three-machines-on-aws) |
+| A program is back at the same place after ten saved answers | 2 to 52 ms, depending on the framework |
+| Calls of JavaScript agents in an hour in which we killed or froze something 4,882 times | [586,564](docs/measurements.md#an-hour-of-kills), none sent more often than allowed |
 
-## Try 0.1.0
-
-The demo starts 10,000 small agents, stops everything while all of them are waiting, starts again and
-checks that none of them lost its place. It takes a few seconds and needs no API key.
-
-On [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) on x86-64:
-
-```sh
-curl -LO https://github.com/shamsu07/colossal/releases/download/v0.1.0/colossal-0.1.0-x86_64-linux.tar.gz
-tar -xzf colossal-0.1.0-x86_64-linux.tar.gz
-./colossal-0.1.0-x86_64-linux/colossal demo
-```
-
-On a Mac you have to build it. That needs [rustup](https://rustup.rs/), the Xcode command line tools and
-`brew install protobuf`. On Debian or Ubuntu it needs
-`sudo apt install build-essential protobuf-compiler` besides rustup.
-
-```sh
-git clone --branch v0.1.0 https://github.com/shamsu07/colossal.git
-cd colossal
-cargo build --release --locked --bins
-./target/release/colossal demo
-```
-
-The [guide of 0.1.0](https://github.com/shamsu07/colossal/tree/v0.1.0#run-a-cluster) shows how to run
-three machines, and has an agent in Rust and one in Go. Later releases run neither, and can't open what
-0.1.0 has saved.
+Not done yet: a real model hasn't been called, nobody has cut the power of a machine that runs 0.2.0, and only the
+leading machine runs agents, so three machines run no more of them than one. We are aiming for a billion agents, and
+[the roadmap](docs/roadmap.md) has the steps from here to there.
 
 ## Documentation
 
-| If you want to know | Read |
-| --- | --- |
-| What we are building, and why this way | [The kernel](docs/design/kernel.md), [Boundaries](docs/design/boundaries.md) |
-| How to try what becomes 0.2.0, if you build it yourself | [Start here](docs/start.md) |
-| What is done and what comes next | [Roadmap](docs/roadmap.md) |
-| How fast it is, and what happens when things break | [Measurements](docs/measurements.md), [Linux checks](docs/linux-checks.md) |
-| What to do when a disk dies, and how to back up | [Keeping a cluster](docs/keeping.md) |
-| How programs talk to it | [HTTP](docs/http.md) |
-| What 0.1.0 promises | [Its documents](https://github.com/shamsu07/colossal/tree/v0.1.0/docs) |
+| If you want to | Read |
+|---|---|
+| Go from an empty directory to three machines | [Start here](docs/start.md) |
+| Write agents, or an app around them | [The library](sdk/README.md) |
+| Talk to a cluster from any language | [HTTP](docs/http.md) |
+| Back up, or replace a dead disk | [Keeping a cluster](docs/keeping.md) |
+| Know why it is built this way | [The design](docs/design/kernel.md), [Boundaries](docs/design/boundaries.md) |
+| See all numbers, the bad ones too | [Measurements](docs/measurements.md) |
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out and the rules we follow. Before you
-send something, run:
-
-```sh
-cargo fmt --check
-scripts/check-lengths.sh
-cargo clippy --all-targets -- -D warnings
-cargo test
-```
-
-Found a bug? [Open an issue](https://github.com/shamsu07/colossal/issues) with the commit, your system
-and the steps to see it. If a simulation test failed, add the seed it printed.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out, the rules we follow and the checks to run. Found a
+bug? [Open an issue](https://github.com/shamsu07/colossal/issues) with the commit, your system and the steps to see it.
+If a simulation failed, add the seed it printed.
 
 ## License
 
-Colossal is [fair source](https://fair.io/about/). Its code is under the
-[Functional Source License 1.1](LICENSE), and each version moves to Apache 2.0 two years
-after we publish it.
+Colossal is [fair source](https://fair.io/about/), under the [Functional Source License 1.1](LICENSE). Each version moves
+to Apache 2.0 two years after we publish it.
 
-You can run Colossal for free, in production and at any size, on your own machines or
-rented ones. You can change it, and you can build products on it and sell them. You can't
-sell Colossal itself, hosted or not, or a product made from it that does much the same.
-The license has the exact terms.
+You can run it for free, in production and at any size, on your own machines or rented ones. You can change it, and you
+can build products on it and sell them. You can't sell Colossal itself, hosted or not, or a product made from it that
+does much the same. The license has the exact terms.
 
-A product may let its customers add agents of their own if they buy it for something else,
-such as customer support. If what they buy is a place to run agents,
-[ask us](https://github.com/shamsu07/colossal/issues) first.
+A product may let its customers add agents of their own if they buy it for something else, such as customer support. If
+what they buy is a place to run agents, [ask us](https://github.com/shamsu07/colossal/issues) first.
 
-The examples and the documentation are under the [Apache License 2.0](licenses/Apache-2.0.txt), so
-you can copy them into your own code. So is everything we published before the license changed,
-including 0.1.0. See [NOTICE](NOTICE) for attribution.
-
-The rhino logos are under neither license. You may copy, display, and distribute
-them unchanged to identify Colossal, including in forks. Other uses require permission.
+The examples and the documentation are under the [Apache License 2.0](licenses/Apache-2.0.txt), so you can copy them into
+your own code. So is everything we published before the license changed, including 0.1.0. See [NOTICE](NOTICE) for
+attribution. The rhino logos are under neither license. You may copy, display, and distribute them unchanged to identify
+Colossal, including in forks. Other uses require permission.
