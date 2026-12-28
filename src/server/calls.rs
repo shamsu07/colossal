@@ -24,6 +24,8 @@ use colossal_steps::PRICE_LIST;
 use rustix::event::PollFd;
 
 mod claims;
+#[cfg(test)]
+mod cost;
 mod lines;
 mod places;
 mod rows;
