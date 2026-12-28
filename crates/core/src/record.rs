@@ -60,6 +60,13 @@ pub enum Record {
         code: CodeVersion,
         build: Build,
     },
+    /// The state is from a copy of a cluster that is gone. This is the first record of the new one, and
+    /// comes in no other place. `name` and `key` are those of [`Caller::FIRST`](crate::Caller::FIRST)
+    /// from now on.
+    Restore {
+        name: Name,
+        key: Digest,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

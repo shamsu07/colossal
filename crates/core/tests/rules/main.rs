@@ -24,6 +24,7 @@ mod random;
 mod reads;
 mod rebuilds;
 mod replies;
+mod restored;
 mod scripts;
 mod state;
 mod tool_keys;

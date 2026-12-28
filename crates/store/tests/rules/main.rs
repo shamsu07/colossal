@@ -51,6 +51,8 @@ mod reads;
 mod rebuilds;
 #[path = "../../../core/tests/rules/replies.rs"]
 mod replies;
+#[path = "../../../core/tests/rules/restored.rs"]
+mod restored;
 #[path = "../../../core/tests/rules/scripts.rs"]
 mod scripts;
 #[path = "../../../core/tests/rules/tool_keys.rs"]

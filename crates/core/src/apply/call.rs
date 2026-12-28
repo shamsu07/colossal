@@ -10,6 +10,8 @@
 //!   +---- Asking <-----------+
 //! ```
 //!
+//! In a state that is restored from a copy, `Ready` and `Claimed` calls are `Unknown` at once.
+//!
 //! A tool may want a person's yes to each request. It is looked at right before each sending, like the
 //! tool itself, and a call without one, or with one that is too old, asks.
 //!
@@ -288,6 +290,22 @@ impl Changes<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a `once` call has happened can't be known any more, not even of one that no gateway had
+    /// here. One that may repeat goes on as if its gateway were gone.
+    pub(super) fn doubt(&mut self, name: CallName) -> io::Result<()> {
+        let mut call: Call = read_known(self, &row(name))?;
+        match call.state {
+            CallState::Ready { since } | CallState::Claimed { since, .. } => {
+                call.state = CallState::Unknown { since };
+                self.store_call(name, call)
+            }
+            CallState::Paused { .. }
+            | CallState::Asking
+            | CallState::Sent { .. }
+            | CallState::Unknown { .. } => Ok(()),
+        }
     }
 
     /// Nobody waits for the call any more. What isn't out never leaves.
