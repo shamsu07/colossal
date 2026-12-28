@@ -19,6 +19,9 @@ use crate::newcomer::{End, Life};
 /// There is one log so far, and the journal could hold more.
 pub(crate) const GROUP: u64 = 0;
 
+/// Its file in the machine's directory.
+pub(crate) const JOURNAL: &str = "journal";
+
 /// How many bytes of entries a machine takes from the leader between two batches. This holds the
 /// leader's window of 16 appends twice over.
 const MOST_UNWRITTEN: usize = 32 << 20;
@@ -71,20 +74,14 @@ impl Log {
         members: &[u64],
         open_store: impl FnOnce(colossal_store::Log) -> colossal_store::Result<Store>,
     ) -> Result<Opened> {
-        let path = directory.join("journal");
+        let path = directory.join(JOURNAL);
         let mark = Mark::of(directory);
         if !path.try_exists()? {
             mark.set()?;
         }
         let (mut journal, mut groups) = Journal::open_node(&path, id, 0, members)?;
         let mut saved = groups.remove(&GROUP).unwrap_or_default();
-        let trimmed = saved.snapshot.get_metadata().index;
-        let last = saved.entries.last().map_or(trimmed, |entry| entry.index);
-        let store = open_store(colossal_store::Log {
-            id: journal.id(),
-            trimmed: RecordNumber(trimmed),
-            last: RecordNumber(last),
-        })?;
+        let store = open_store(extent(journal.id(), &saved))?;
         let mut archive = journal.archive(GROUP);
         trim(
             &mut saved,
@@ -212,6 +209,17 @@ impl Log {
     /// so that it doesn't call for elections that it can't take part in.
     pub(crate) fn is_behind(&self) -> bool {
         !self.under_way.is_empty() && self.replica.queued_for_disk()
+    }
+}
+
+/// What the state on disk has to fit.
+pub(crate) fn extent(id: u128, saved: &Saved) -> colossal_store::Log {
+    let trimmed = saved.snapshot.get_metadata().index;
+    let last = saved.entries.last().map_or(trimmed, |entry| entry.index);
+    colossal_store::Log {
+        id,
+        trimmed: RecordNumber(trimmed),
+        last: RecordNumber(last),
     }
 }
 

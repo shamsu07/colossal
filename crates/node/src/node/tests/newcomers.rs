@@ -10,7 +10,7 @@ use raft::eraftpb::{self, MessageType};
 
 impl Machines {
     /// The machine starts again on an empty disk.
-    fn lose_disk(&mut self, id: u16) {
+    pub(super) fn lose_disk(&mut self, id: u16) {
         self.disks.remove(&NodeId(id));
         self.start(id, TempDir::new().unwrap());
     }
@@ -98,7 +98,7 @@ impl Machines {
     }
 
     /// The same if its disk does what it should.
-    fn hand_and_save(
+    pub(super) fn hand_and_save(
         &mut self,
         to: u16,
         from: u16,
@@ -132,7 +132,7 @@ impl Machines {
     }
 
     /// What a machine says, while its disk does nothing.
-    fn said(&mut self, id: u16) -> Vec<(NodeId, Message)> {
+    pub(super) fn said(&mut self, id: u16) -> Vec<(NodeId, Message)> {
         let actions = self.node(id).take_actions().unwrap().into_iter();
         let said = actions.filter_map(|action| match action {
             Action::Tell(to, message) => Some((to, message)),

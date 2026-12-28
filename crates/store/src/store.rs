@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io;
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use crate::copy::{Incoming, Outgoing, Whole};
 use crate::database::{self, Position, Sums, View, builder};
 use crate::disk::{Directory, Disk, Name};
 use crate::layers::{Changes, Layers};
+use crate::unchanged::Unchanged;
 use crate::{Error, Result};
 
 /// The log that a state follows, and which records it still holds.
@@ -60,16 +62,28 @@ impl Store {
     }
 
     pub(crate) fn open_on(disk: Arc<dyn Disk>, log: Log, memory: Memory) -> Result<Self> {
-        disk.remove(Name::Half)?;
-        settle_copy(&*disk, log, memory)?;
-        if !disk.has(Name::State)? {
-            if log.trimmed != RecordNumber(0) {
-                let state = RecordNumber(0);
-                return Err(Error::WrongLog { state });
+        let database = open_database(&*disk, log, memory)?;
+        Self::over(disk, database, log, memory)
+    }
+
+    /// Opens the state for reading, once all of it was checked. Nothing in the directory changes, and
+    /// what is done to the state from then on stays in memory.
+    pub fn open_checked(directory: &Path, log: Log, memory: Memory) -> Result<Self> {
+        let open = || {
+            let disk = Arc::new(Unchanged::new(&Directory(directory.to_owned()))?);
+            let mut database = open_database(&*disk, log, memory)?;
+            if !database.check_integrity()? {
+                return Err(Error::Damaged("state"));
             }
-            make_empty(&*disk, log, memory)?;
-        }
-        let database = disk.open(Name::State, &builder(memory.cache))?;
+            let store = Self::over(disk, database, log, memory)?;
+            store.layers.saved.check()?;
+            Ok(store)
+        };
+        // redb trusts what it once wrote, and panics over some of what else can be there.
+        catch_unwind(open).unwrap_or(Err(Error::Damaged("state, which redb can't read")))
+    }
+
+    fn over(disk: Arc<dyn Disk>, database: Database, log: Log, memory: Memory) -> Result<Self> {
         let view = View::new(Arc::new(database))?;
         let Position { log: id, record } = view.position;
         if id != log.id || record < log.trimmed || record > log.last {
@@ -197,6 +211,20 @@ impl Store {
         *self = Self::open_on(self.disk.clone(), log, self.memory)?;
         Ok(())
     }
+}
+
+/// Opens the file of the state, after whatever a crash left was settled.
+fn open_database(disk: &dyn Disk, log: Log, memory: Memory) -> Result<Database> {
+    disk.remove(Name::Half)?;
+    settle_copy(disk, log, memory)?;
+    if !disk.has(Name::State)? {
+        if log.trimmed != RecordNumber(0) {
+            let state = RecordNumber(0);
+            return Err(Error::WrongLog { state });
+        }
+        make_empty(disk, log, memory)?;
+    }
+    disk.open(Name::State, &builder(memory.cache))
 }
 
 /// A crash can leave a whole copy that hasn't taken the state's place. It does so now if the log

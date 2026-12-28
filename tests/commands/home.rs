@@ -36,7 +36,7 @@ if [ -e "$HOME/offline" ]; then echo "no network" >&2; exit 1; fi
 /bin/cp -R "$HOME/library" node_modules
 "#;
 /// For anything that isn't about time.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(crate) struct Home {
     folder: TempDir,

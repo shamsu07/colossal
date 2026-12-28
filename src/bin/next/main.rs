@@ -14,6 +14,7 @@ mod agents;
 mod apply;
 mod arguments;
 mod ask;
+mod backup;
 mod choose;
 mod client;
 mod clusters;
@@ -104,6 +105,14 @@ const COMMANDS: &[Command] = &[
         about: "find out whether this computer is fit for the machine of this directory",
         example: "colossal doctor shop",
         run: doctor::run,
+    },
+    Command {
+        name: "backup",
+        reach: Reach::Here,
+        usage: "DIR COPY",
+        about: "copy what the stopped machine of this directory keeps",
+        example: "colossal backup shop shop-copy",
+        run: backup::run,
     },
     Command {
         name: "use",

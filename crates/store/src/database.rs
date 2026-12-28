@@ -175,6 +175,22 @@ impl View {
         })))
     }
 
+    /// Reads every row. Fails if one can't be read, or if they aren't those that were written.
+    pub(crate) fn check(&self) -> Result<()> {
+        let mut sums = Sums::EMPTY;
+        for row in self.all()? {
+            let (key, row) = row?;
+            key::decode(key.value())?;
+            decode_row(row.value())?;
+            sums.add(key.value(), row.value());
+        }
+        if sums == self.sums {
+            Ok(())
+        } else {
+            Err(Error::Damaged("rows, whose sums differ"))
+        }
+    }
+
     pub(crate) fn all(&self) -> Result<OwnedRange<Bytes, Bytes>> {
         Ok(self.rows.range_owned(..)?)
     }
@@ -246,6 +262,9 @@ pub(crate) fn finish(transaction: WriteTransaction, position: Position, sums: &S
 
 #[cfg(test)]
 mod tests {
+    use colossal_core::Time;
+    use redb::backends::InMemoryBackend;
+
     use super::*;
 
     #[test]
@@ -256,5 +275,27 @@ mod tests {
         assert_eq!(sums.bytes(), 15);
         sums.remove(&[1, 2, 3], &[4; 10]);
         assert_eq!(sums.bytes(), 2);
+    }
+
+    #[test]
+    fn a_row_that_the_sums_do_not_know_is_damage() {
+        let key = key::encode(&Key::Clock);
+        let mut row = Vec::new();
+        encode_row(&Row::Time(Time(1)), &mut row);
+        let mut sums = Sums::EMPTY;
+        sums.add(&key, &row);
+        for (sums, is_right) in [(sums, true), (Sums::EMPTY, false)] {
+            let backend = InMemoryBackend::new();
+            let database = builder(1 << 20).create_with_backend(backend).unwrap();
+            let transaction = database.begin_write().unwrap();
+            rows(&transaction).unwrap().insert(&*key, &*row).unwrap();
+            let position = Position {
+                log: 7,
+                record: RecordNumber(1),
+            };
+            finish(transaction, position, &sums).unwrap();
+            let view = View::new(Arc::new(database)).unwrap();
+            assert_eq!(view.check().is_ok(), is_right);
+        }
     }
 }

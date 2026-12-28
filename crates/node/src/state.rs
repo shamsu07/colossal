@@ -78,24 +78,14 @@ impl State {
         self.has_room().then(|| self.waiting.pop_front())?
     }
 
-    /// Applies an entry. The one with which a leader begins holds no record.
     pub(crate) fn apply(&mut self, entry: &eraftpb::Entry) -> Result<Option<Applied>> {
         self.applied = entry.index;
-        if entry.data.is_empty() {
+        if !has_record(entry) {
             return Ok(None);
         }
-        let mut bytes = entry.data.as_slice();
-        let (stamp, record) = decode_record(self.rows(), &mut bytes)?;
-        if !bytes.is_empty() {
-            return Err(colossal_store::Error::Damaged("entry with more than a record").into());
-        }
-        let number = RecordNumber(entry.index);
-        let news = News::from(&record);
-        let entry = Entry {
-            number,
-            time: stamp.time,
-            record,
-        };
+        let entry = read(self.rows(), entry)?;
+        let number = entry.number;
+        let news = News::from(&entry.record);
         #[cfg(feature = "faults")]
         self.history.push(entry.clone());
         let result = match self.store.apply(entry) {
@@ -171,4 +161,23 @@ impl State {
         self.applied = through;
         Ok(())
     }
+}
+
+/// The entry with which a leader begins has none.
+pub(crate) fn has_record(entry: &eraftpb::Entry) -> bool {
+    !entry.data.is_empty()
+}
+
+/// The record in an entry, once those before it are applied to these rows.
+pub(crate) fn read(rows: &dyn Rows, entry: &eraftpb::Entry) -> Result<Entry> {
+    let mut bytes = entry.data.as_slice();
+    let (stamp, record) = decode_record(rows, &mut bytes)?;
+    if !bytes.is_empty() {
+        return Err(colossal_store::Error::Damaged("entry with more than a record").into());
+    }
+    Ok(Entry {
+        number: RecordNumber(entry.index),
+        time: stamp.time,
+        record,
+    })
 }
