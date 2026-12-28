@@ -1,9 +1,13 @@
 //! What a model says, taken out of the stream in which its provider writes it, so that no client needs
 //! a parser.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::answer::Speech;
+
+use super::room::{Held, Room};
 
 /// The longest event that is read. One that is longer says nothing that people read.
 const LONGEST: usize = 256 << 10;
@@ -13,8 +17,11 @@ pub(super) struct Reader {
     speech: Speech,
     /// The place in the body of the next byte.
     at: u64,
-    /// The start of an event, or of a character.
+    /// The start of an event, which has no line break yet, or of a character.
     held: Vec<u8>,
+    /// Where that takes room, and what it has of it.
+    room: Arc<Room>,
+    taken: Option<Held>,
     /// Until the next event begins, what comes is the end of one that is lost.
     is_lost: bool,
 }
@@ -28,27 +35,37 @@ pub(super) struct Said {
 }
 
 impl Reader {
-    pub(super) fn new(speech: Speech) -> Self {
+    pub(super) fn new(speech: Speech, room: Arc<Room>) -> Self {
         Self {
             speech,
             at: 0,
             held: Vec::new(),
+            room,
+            taken: None,
             is_lost: false,
         }
     }
 
     pub(super) fn hear(&mut self, at: u64, bytes: &[u8]) -> Said {
-        let missed = at != self.at;
+        let mut missed = at != self.at;
         self.at = at.saturating_add(bytes.len() as u64);
         if missed {
             self.held.clear();
             self.is_lost = true;
         }
+        let known = self.held.len();
         self.held.extend(bytes);
         let text = match self.speech {
             Speech::Other => self.characters(),
-            Speech::Messages | Speech::ChatCompletions | Speech::Responses => self.events(),
+            Speech::Messages | Speech::ChatCompletions | Speech::Responses => self.events(known),
         };
+        self.taken = None;
+        self.taken = self.room.take(self.held.capacity());
+        if self.taken.is_none() {
+            self.held = Vec::new();
+            self.is_lost = true;
+            missed = true;
+        }
         Said { text, missed }
     }
 
@@ -59,16 +76,19 @@ impl Reader {
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
             Ok(_) | Err(_) => self.held.len(),
         };
-        let bytes: Vec<u8> = self.held.drain(..whole).collect();
+        let rest = self.held.split_off(whole);
+        let bytes = std::mem::replace(&mut self.held, rest);
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    fn events(&mut self) -> String {
+    /// So many bytes were looked through before.
+    fn events(&mut self, mut known: usize) -> String {
         let mut text = String::new();
         let mut from = 0;
-        while let Some(line) = self.held[from..].iter().position(|byte| *byte == b'\n') {
-            let line = &self.held[from..from + line];
+        while let Some(new) = self.held[known..].iter().position(|byte| *byte == b'\n') {
+            let line = &self.held[from..known + new];
             from += line.len() + 1;
+            known = from;
             // The rest of a line that began before the gap.
             if std::mem::take(&mut self.is_lost) {
                 continue;
@@ -81,9 +101,11 @@ impl Reader {
                 text.push_str(said);
             }
         }
-        self.held.drain(..from);
+        if from > 0 {
+            self.held = self.held.split_off(from);
+        }
         if self.held.len() > LONGEST {
-            self.held.clear();
+            self.held = Vec::new();
             self.is_lost = true;
         }
         text
@@ -142,9 +164,13 @@ mod tests {
         "data: {\"type\":\"response.output_text.done\",\"text\":\"Größe zählt\"}\n\n",
     );
 
+    fn reader(speech: Speech) -> Reader {
+        Reader::new(speech, Room::new(1 << 20))
+    }
+
     /// Everything that is said if the body comes in parts of this size, without those in `lost`.
     fn hear(speech: Speech, body: &[u8], size: usize, lost: &[usize]) -> (String, usize) {
-        let mut reader = Reader::new(speech);
+        let mut reader = reader(speech);
         let (mut text, mut gaps) = (String::new(), 0);
         for (index, part) in body.chunks(size).enumerate() {
             if lost.contains(&index) {
@@ -194,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_line_without_an_end_takes_no_more_than_its_share() {
-        let mut reader = Reader::new(Speech::Messages);
+        let mut reader = reader(Speech::Messages);
         let part = [b'x'; 1 << 10];
         for index in 0..1_000 {
             reader.hear(index << 10, &part);
@@ -202,5 +228,33 @@ mod tests {
         }
         let said = reader.hear(1_000 << 10, format!("\n{MESSAGES}").as_bytes());
         assert_eq!(said.text, "Größe zählt");
+    }
+
+    #[test]
+    fn what_a_reader_keeps_takes_room() {
+        const LONG: usize = 100 << 10;
+        let long = vec![b'x'; LONG];
+        let room = Room::new(3 * LONG);
+        let new = || Reader::new(Speech::Messages, room.clone());
+        let mut readers = [new(), new(), new(), new(), new(), new()];
+        let missed = readers.each_mut().map(|it| it.hear(0, &long).missed);
+        assert_eq!(missed, [false, false, false, true, true, true]);
+        let [first, .., last] = &mut readers;
+        let next = format!("\n{MESSAGES}");
+        assert_eq!(first.hear(LONG as u64, next.as_bytes()).text, "Größe zählt");
+        assert_eq!(last.hear(LONG as u64, next.as_bytes()).text, "Größe zählt");
+        drop(readers);
+        assert!(room.take(3 * LONG).is_some());
+    }
+
+    #[test]
+    fn a_long_event_in_small_pieces_is_looked_through_once() {
+        let mut reader = reader(Speech::Messages);
+        let start = std::time::Instant::now();
+        for at in 0..LONGEST as u64 {
+            assert_eq!(reader.hear(at, b"x"), Said::default());
+        }
+        // From its start for each piece it would be 32 GB.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 }

@@ -185,6 +185,11 @@ impl Asked {
         }
     }
 
+    /// For what else is kept while more comes.
+    pub(super) fn room(&self) -> Arc<Room> {
+        self.node.room.clone()
+    }
+
     /// Whether something was lost since this was last asked.
     pub(super) fn has_missed(&self) -> bool {
         self.missed.take()
