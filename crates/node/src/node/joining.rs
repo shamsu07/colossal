@@ -71,8 +71,7 @@ impl Node {
     /// replica must have nothing left to do, so that whatever it knows is among its writes.
     pub(super) fn become_whole(&mut self) -> Result<()> {
         if let Standing::Filling(through) = self.standing
-            && let Some(applied) = self.log.replica.last_applied()
-            && through <= applied.into()
+            && through <= self.log.last()
         {
             self.standing = Standing::Filled(self.log.batches());
         }

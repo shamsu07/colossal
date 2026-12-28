@@ -20,7 +20,7 @@ const HARM: u64 = 40_000;
 const STEP: u64 = 10;
 
 /// So many steps in the calm have to be enough.
-const PATIENCE: u64 = 200_000;
+pub(crate) const PATIENCE: u64 = 200_000;
 
 pub(crate) struct Cluster {
     pub(crate) machines: Vec<Machine>,
@@ -95,6 +95,7 @@ impl Cluster {
             self.harm();
         }
         self.mend();
+        self.lose_the_leader_too();
         self.end();
         self.check_leader();
         self.check_end();
@@ -102,7 +103,7 @@ impl Cluster {
         self.shared.seen
     }
 
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         let Self {
             machines, shared, ..
         } = self;

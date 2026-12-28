@@ -4,8 +4,8 @@ use colossal_core::Time;
 use colossal_core::testing::Dice;
 use colossal_node::Fitness;
 
-use crate::cluster::Cluster;
-use crate::machine::{End, Life};
+use crate::cluster::{Cluster, PATIENCE};
+use crate::machine::{End, Life, Machine};
 
 const SECOND: u64 = 1_000;
 
@@ -111,6 +111,64 @@ impl Cluster {
         // One of the others may stay as it is.
         self.machines[0].set_fitness(Fitness::Fit);
         self.machines[1].set_fitness(Fitness::Fit);
+    }
+
+    /// A machine is being filled, and then the leader stops, or its disk dies as well. The other two
+    /// go on alone, as long as nothing went with those disks.
+    pub(crate) fn lose_the_leader_too(&mut self) {
+        let mut leader = None;
+        for _ in 0..PATIENCE {
+            self.step();
+            leader = self
+                .leader()
+                .filter(|_| self.machines.iter().all(Machine::is_whole));
+            if leader.is_some() {
+                break;
+            }
+        }
+        let leader = leader.expect("all is mended, so all are filled and one leads");
+        let leader = usize::from(leader.0) - 1;
+        let dice = &mut self.shared.dice;
+        let (filled, other) = dice.pick(&[(1, 2), (2, 1)]);
+        let [filled, other] = [filled, other].map(|it| (leader + it) % 3);
+        self.lose_disk(filled, self.shared.now);
+        // Sometimes the third lags behind, or the leader is gone at once.
+        let ids = [leader, other].map(|it| self.machines[it].id);
+        if self.shared.dice.roll(2) == 0 {
+            let until = self.shared.now + self.shared.dice.roll(SECOND);
+            self.shared.network.cut(ids[0], ids[1], until);
+        }
+        let mut wait = self.shared.dice.roll(30);
+        while !self.can_go_on(filled, other) || wait > 0 {
+            wait = wait.saturating_sub(1);
+            self.step();
+            if self.machines[filled].is_whole() {
+                return;
+            }
+        }
+        let until = self.shared.now + 60 * SECOND;
+        if self.shared.dice.roll(2) == 0 {
+            self.stop(leader, End::PowerCut, until);
+            self.shared.note("leaders stopped while another was filled");
+        } else {
+            self.stop(leader, End::PowerCut, self.shared.now);
+            self.machines[leader].lose_disk();
+            self.shared
+                .note("leaders' disks lost while another was filled");
+        }
+        while self.shared.now < until {
+            self.step();
+            if self.leader().is_some_and(|id| id != ids[0]) {
+                return;
+            }
+        }
+        panic!("two machines have all, and neither leads");
+    }
+
+    fn can_go_on(&mut self, filled: usize, other: usize) -> bool {
+        let [filled, other] = self.machines.get_disjoint_mut([filled, other]).unwrap();
+        let nodes = filled.node().zip(other.node());
+        nodes.is_some_and(|(filled, other)| filled.can_go_on_with(other))
     }
 }
 

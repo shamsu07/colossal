@@ -8,6 +8,8 @@ use colossal_store::Store;
 use colossal_store::faults::SimulatedDisk;
 
 use crate::chore::{Chore, Kind};
+use crate::log::Log;
+use crate::newcomer::Standing;
 use crate::node::{Config, Node};
 use crate::{Error, Result};
 
@@ -29,6 +31,16 @@ impl Node {
     /// The last record that is applied here.
     pub fn applied(&self) -> RecordNumber {
         self.state.store.applied()
+    }
+
+    /// Whether this machine is being filled and could go on with this other one alone, because the
+    /// disk of one of the two has all that this one may have promised to keep.
+    pub fn can_go_on_with(&self, other: &Self) -> bool {
+        let Standing::Filling(through) = self.standing else {
+            return false;
+        };
+        let has_all = |log: &Log| log.has_durable(log.batches()) && log.last() >= through;
+        has_all(&self.log) || has_all(&other.log)
     }
 
     /// The `once` calls whose end this machine knows, and the log lacks.

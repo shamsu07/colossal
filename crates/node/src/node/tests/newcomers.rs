@@ -420,3 +420,38 @@ fn a_machine_that_asks_votes_for_nobody() {
     let is_raft = |(_, message): &(NodeId, Message)| matches!(message.word, Word::Raft(_));
     assert!(!said.iter().any(is_raft), "{said:?}");
 }
+
+/// The third lacks the record, so nobody else can lead. That the record is saved is what only a leader
+/// could say.
+#[test]
+fn a_machine_that_has_all_leads_before_it_knows_what_is_saved() {
+    let mut machines = Machines::new(3);
+    machines.submit(1, begin());
+    machines.said(1);
+    machines.lose_disk(2);
+    machines.only_answer(2);
+    // The leader's own disk does nothing, so nothing is saved yet.
+    let last = machines.last(1);
+    for _ in 0..100 {
+        machines.node(1).tick();
+        for (to, message) in machines.said(1) {
+            if to == NodeId(2) {
+                machines.node(2).receive(NodeId(1), message);
+            }
+        }
+        while let Some(batch) = machines.node(2).take_batch().unwrap() {
+            machines.node(2).did(batch.run());
+        }
+        for (to, message) in machines.said(2) {
+            machines.node(to.0).receive(NodeId(2), message);
+        }
+    }
+    assert_eq!(machines.last(2), last);
+    assert!(machines.node(2).log.replica.applied() < last.index);
+    assert!(machines.last(3) < last);
+
+    machines.nodes.remove(&NodeId(1));
+    machines.wait(100);
+    assert_eq!(machines.node(3).leader(), Some(NodeId(2)));
+    assert!(machines.node(3).applied().0 >= last.index);
+}

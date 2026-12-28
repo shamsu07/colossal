@@ -70,10 +70,10 @@ pub struct Node {
     ticks: u64,
     random: ChaCha20Rng,
     health: Health,
-    standing: Standing,
+    pub(crate) standing: Standing,
     mark: Mark,
     lives: Lives,
-    log: Log,
+    pub(crate) log: Log,
     pub(crate) state: State,
     /// Some while this machine leads.
     pub(crate) lead: Option<Lead>,

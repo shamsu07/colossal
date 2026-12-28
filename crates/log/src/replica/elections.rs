@@ -98,14 +98,6 @@ impl Replica {
         (log.last_term(), log.last_index())
     }
 
-    /// The term and index of the [last entry applied](Self::applied). None while a snapshot is about to
-    /// take its place.
-    pub fn last_applied(&self) -> Option<(u64, u64)> {
-        let index = self.applied();
-        let term = self.node.store().term(index).ok()?;
-        Some((term, index))
-    }
-
     /// Starts an election at once, skipping pre-vote and the followers' leases as a leadership
     /// transfer does, for a caller that chooses the leader. A candidate ignores it, as does a
     /// replica restoring a snapshot.

@@ -269,11 +269,12 @@ one disk. We keep Raft, through raft-rs, as today. If the leading machine dies, 
 
 **A machine with an empty disk** may be new, or may have forgotten what it promised: which records it has, and whom it
 voted for. The others still count on that. If it took part at once, it could help a machine lead that lacks saved
-records. So it first asks all others how far they are, and then only follows, in no earlier term than theirs. It votes
-again when it has all that they had. Nobody has to copy anything, and the others go on meanwhile. Each journal has a
-number, and what comes from an earlier one of the same machine no longer counts. All others have to answer, and none of
-them may be filling its own disk. So a new cluster begins when all its machines are there, and after that a majority is
-enough. If two disks are lost at once, the machines wait for a person, who goes on from a backup.
+records. So it first asks all others how far they are, and then only follows, in no earlier term than theirs. Until its
+own log has all that they had, it votes only for a machine whose log has that, and doesn't try to lead. So the others go
+on even if the leader stops meanwhile. Nobody has to copy anything. Each journal has a number, and what comes from an
+earlier one of the same machine no longer counts. All others have to answer, and none of them may be filling its own
+disk. So a new cluster begins when all its machines are there, and after that a majority is enough. If two disks are
+lost at once, the machines wait for a person, who goes on from a backup.
 
 **One log at first.** It took in 35,200 small messages a second (m), and a million agents write about 5,600 records
 (e). In a longer test with eight logs, agents handled about 20,500 messages a second (m). With a single order of

@@ -7,8 +7,9 @@
 //!
 //! 1. It asks all others how far they are, and stays out of Raft until each has answered. Whoever
 //!    counted on a promise of it has at least its term and the record.
-//! 2. From then on it only follows, in no earlier term than theirs, until it has applied as much as the
-//!    furthest of them had, and its own disk has the term.
+//! 2. From then on it only follows, in no earlier term than theirs, until its own disk has the term, and
+//!    a log that ends no earlier than the furthest of theirs. It needn't know that all of that is
+//!    saved. Only a leader could tell it, and if there is none, it may be the one that has to lead.
 //!
 //! While it only follows it calls no election. But it votes, in a later term than any that it was told,
 //! for a candidate whose log ends no earlier than the furthest that it was told. Whoever counted on
@@ -126,10 +127,10 @@ pub(crate) enum Standing {
     Whole,
     /// It waits for the others to say how far they are. These have.
     Asking(BTreeMap<NodeId, Place>),
-    /// It follows until it has applied the log through here.
+    /// It follows until its log reaches through here.
     Filling(End),
-    /// It has. Now so many of the journal's batches have to become durable, since they hold the term
-    /// and the vote that the others' answers gave it.
+    /// It does. Now so many of the journal's batches have to become durable. They hold the last of that,
+    /// and the term and the vote that the others' answers gave it.
     Filled(u64),
 }
 
