@@ -20,6 +20,7 @@ mod ports;
 mod programs;
 #[path = "../server/http/providers.rs"]
 mod providers;
+mod replaying;
 #[path = "../server/http/script.rs"]
 mod script;
 mod send;

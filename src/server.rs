@@ -32,6 +32,7 @@ mod inbox;
 mod keys;
 mod links;
 mod live;
+mod replay;
 mod room;
 mod seal;
 #[cfg(test)]
@@ -45,6 +46,7 @@ pub use desk::Door;
 pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
+pub use replay::{Difference, Replay, Unchecked, What, Wish, replay};
 pub use room::Space;
 pub use watch::{Call, End, Moment, Scope, Seen, Step, Watch};
 pub use workers::Workers;

@@ -59,7 +59,7 @@ fn each_example_does_what_its_command_is_for() {
                 home.run(&line).good();
             }
             "serve" => home.serve(line.strip_prefix("serve ").unwrap()),
-            "backup" => {
+            "backup" | "replay" => {
                 home.signal("shop", Signal::INT);
                 assert_eq!(home.see_off("shop"), Some(0));
                 home.run(&line).good();

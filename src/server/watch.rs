@@ -174,7 +174,7 @@ impl Watcher {
 }
 
 /// None if the agent is gone.
-fn moment(
+pub(super) fn moment(
     rows: &dyn Rows,
     agent: AgentRef,
     (turn, step): (u64, u32),
@@ -197,7 +197,7 @@ fn moment(
     }))
 }
 
-fn read<T: TryFrom<colossal_core::Row, Error = io::Error>>(
+pub(super) fn read<T: TryFrom<colossal_core::Row, Error = io::Error>>(
     rows: &dyn Rows,
     key: &Key,
 ) -> io::Result<Option<T>> {

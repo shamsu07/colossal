@@ -24,6 +24,7 @@ mod doctor;
 mod failure;
 mod init;
 mod programs;
+mod replay;
 mod screen;
 mod send;
 mod serve;
@@ -113,6 +114,14 @@ const COMMANDS: &[Command] = &[
         about: "copy what the stopped machine of this directory keeps",
         example: "colossal backup shop shop-copy",
         run: backup::run,
+    },
+    Command {
+        name: "replay",
+        reach: Reach::Here,
+        usage: "DIR [AGENT]",
+        about: "run what agents did on a stopped machine again, and see that it comes to the same",
+        example: "colossal replay shop",
+        run: replay::run,
     },
     Command {
         name: "use",
