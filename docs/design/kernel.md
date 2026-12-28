@@ -255,12 +255,13 @@ still reaches only what its boundary was given.
 | Outside, through the exit | Claude Agent SDK and Copilot's SDK, which start programs of their own; Python for now |
 
 **The engine.** JavaScript runs in QuickJS, compiled to WebAssembly once and shipped, signed, with our release.
-Customers hand in text. Their code runs once at deployment in a locked worker, and its memory at that moment becomes
-the start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we
-tried. Starting from it takes 0.6 ms and 9 ms (m, Mac). Compiling the engine takes 0.4 to 1.5 s (m), which we do once
-for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from the
-outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits for
-a measurement: we know neither its memory nor its start.
+Customers hand in text. Their code runs once at deployment in a locked worker, and its memory at that moment becomes the
+start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we tried.
+Starting from it takes 0.6 ms and 9 ms (m, Mac). A machine makes at most four at once, and two of them for one client,
+since a program may take ten seconds to say that it doesn't load. Compiling the engine takes 0.4 to 1.5 s (m), which we
+do once for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from
+the outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits
+for a measurement: we know neither its memory nor its start.
 
 ### 3.3 The log and the state
 

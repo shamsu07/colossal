@@ -1,84 +1,86 @@
-//! A connection that ends if the other side takes nothing of what is written to it for too long.
+//! An answer that is written for as long as someone takes it. Each part of it that goes out is noticed,
+//! since over HTTP/2 people say themselves how much of an answer may come, and none may come while
+//! everything else on the connection does.
 
-use std::future::Future;
-use std::io;
+use std::convert::Infallible;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{Context, Poll, ready};
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
-use tokio::time::{Sleep, sleep};
+use hyper::body::{self, Buf, Bytes, Frame, SizeHint};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
 
+use super::connection::Connection;
 use super::limits;
+use super::response::Body;
 
 pub(super) struct Patient {
-    stream: TcpStream,
-    /// While something waits to be written, the time at which it has waited for too long.
-    end: Option<Pin<Box<Sleep>>>,
+    body: Body,
+    taken: mpsc::Sender<()>,
+}
+
+/// Bytes on their way out.
+pub(super) struct Part {
+    bytes: Bytes,
+    /// Hears when some of them have gone. It has room for one word, which says as much as many.
+    taken: mpsc::Sender<()>,
 }
 
 impl Patient {
-    pub(super) fn new(stream: TcpStream) -> Self {
-        Self { stream, end: None }
-    }
-
-    fn check<T>(
-        &mut self,
-        written: Poll<io::Result<T>>,
-        context: &mut Context<'_>,
-    ) -> Poll<io::Result<T>> {
-        if written.is_ready() {
-            self.end = None;
-            return written;
-        }
-        let end = self
-            .end
-            .get_or_insert_with(|| Box::pin(sleep(limits::WRITE)));
-        if end.as_mut().poll(context).is_ready() {
-            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
-        }
-        Poll::Pending
+    /// Ends the connection if nothing of this body is taken for too long. One that never ends has to say
+    /// something more often than that.
+    pub(super) fn new(body: Body, connection: Rc<Connection>) -> Self {
+        let (taken, mut hears) = mpsc::channel(1);
+        tokio::task::spawn_local(async move {
+            loop {
+                match timeout(limits::WRITE, hears.recv()).await {
+                    Ok(Some(())) => {}
+                    Ok(None) => return,
+                    Err(_) => return connection.end(),
+                }
+            }
+        });
+        Self { body, taken }
     }
 }
 
-impl AsyncRead for Patient {
-    fn poll_read(
+impl body::Body for Patient {
+    type Data = Part;
+    type Error = Infallible;
+
+    fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(context, buffer)
+    ) -> Poll<Option<Result<Frame<Part>, Infallible>>> {
+        let next = ready!(Pin::new(&mut self.body).poll_frame(context));
+        let part = |bytes| Part {
+            bytes,
+            taken: self.taken.clone(),
+        };
+        Poll::Ready(next.map(|frame| frame.map(|frame| frame.map_data(part))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
-impl AsyncWrite for Patient {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let written = Pin::new(&mut self.stream).poll_write(context, bytes);
-        self.check(written, context)
+impl Buf for Part {
+    fn remaining(&self) -> usize {
+        self.bytes.remaining()
     }
 
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        parts: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        let written = Pin::new(&mut self.stream).poll_write_vectored(context, parts);
-        self.check(written, context)
+    fn chunk(&self) -> &[u8] {
+        self.bytes.chunk()
     }
 
-    fn is_write_vectored(&self) -> bool {
-        self.stream.is_write_vectored()
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(context)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(context)
+    fn advance(&mut self, count: usize) {
+        self.bytes.advance(count);
+        let _ = self.taken.try_send(());
     }
 }

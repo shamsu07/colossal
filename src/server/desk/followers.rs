@@ -15,6 +15,8 @@ const AGENT: Duration = Duration::from_secs(1);
 const PIECES: usize = 64;
 /// The calls of one agent that are remembered.
 const CALLS: usize = 64;
+/// Those who watch one agent at once. Each of them gets each piece.
+const WATCHERS: usize = 100;
 /// The followers among whom one read looks for an audience.
 const PART: usize = 100;
 
@@ -46,6 +48,12 @@ pub(crate) struct Piece {
     pub(crate) piece: colossal_gateway::Piece,
     /// The room that it takes until it is told or dropped.
     pub(crate) _held: Held,
+}
+
+/// What to tell them all.
+pub(crate) struct Told {
+    pub(crate) hearers: Vec<AskId>,
+    pub(crate) live: Live,
 }
 
 /// Who hears a call, and how to read it.
@@ -117,6 +125,20 @@ impl Subject {
 }
 
 impl Followers {
+    /// Whether it can be [added](Self::add). Whoever waits for a reply always can, since the message was
+    /// taken in.
+    pub(crate) fn has_room_for(&self, follower: &Follower) -> bool {
+        let Subject::Agent(agent, _) = follower.subject else {
+            return true;
+        };
+        let watches = |id: &&AskId| {
+            let subject = self.all.get(id).map(|(follower, _)| &follower.subject);
+            matches!(subject, Some(Subject::Agent(..)))
+        };
+        let followers = self.by_agent.get(&agent).map(|agent| &agent.followers);
+        followers.into_iter().flatten().filter(watches).count() < WATCHERS
+    }
+
     pub(crate) fn add(&mut self, id: AskId, follower: Follower, now: Instant) {
         if let Some(request) = follower.subject.request() {
             let key = (follower.signature.caller, request);
@@ -265,7 +287,7 @@ impl Followers {
         &mut self,
         Search { call, number }: Search,
         audience: Option<Audience>,
-    ) -> Vec<(AskId, Live)> {
+    ) -> Vec<Told> {
         let Some(agent) = self.by_agent.get_mut(&call.agent) else {
             return Vec::new();
         };
@@ -286,7 +308,7 @@ impl Followers {
             return Vec::new();
         }
         let pieces = std::mem::take(&mut asking.pieces).into_iter();
-        let told = pieces.flat_map(|piece| tell(&audience, piece)).collect();
+        let told = pieces.map(|piece| tell(&audience, piece)).collect();
         agent.calls.insert(call.effect, Call::Known(audience));
         told
     }
@@ -295,11 +317,11 @@ impl Followers {
 pub(crate) enum Heard {
     /// Nobody listens, or it waits.
     Nothing,
-    Tell(Vec<(AskId, Live)>),
+    Tell(Told),
     Ask(Search, Vec<Vec<(AskId, Follower)>>),
 }
 
-fn tell(audience: &Audience, piece: Piece) -> Vec<(AskId, Live)> {
+fn tell(audience: &Audience, piece: Piece) -> Told {
     let colossal_gateway::Piece { attempt, at, bytes } = piece.piece;
     let live = Live::Piece {
         attempt,
@@ -308,13 +330,15 @@ fn tell(audience: &Audience, piece: Piece) -> Vec<(AskId, Live)> {
         at,
         bytes,
     };
-    let hearers = audience.hearers.iter();
-    hearers.map(|id| (*id, live.clone())).collect()
+    Told {
+        hearers: audience.hearers.clone(),
+        live,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use colossal_core::{AgentId, Attempt, RecordNumber, StepNumber, TurnNumber};
+    use colossal_core::{AgentId, Attempt, RecordNumber, StepNumber, Time, TurnNumber};
     use colossal_door::Room;
 
     use super::*;
@@ -394,11 +418,31 @@ mod tests {
             assert!(followers.found(search, Some(all_of(part))).is_empty());
         }
         let told = followers.found(search, Some(all_of(&parts[2])));
-        assert_eq!(told.len(), 2 * (2 * PART + 1));
+        let hearers: Vec<_> = told.iter().map(|told| told.hearers.len()).collect();
+        assert_eq!(hearers, [2 * PART + 1; 2]);
         let Heard::Tell(told) = followers.hear(piece()) else {
             panic!("the audience is known");
         };
-        assert_eq!(told.len(), 2 * PART + 1);
+        assert_eq!(told.hearers.len(), 2 * PART + 1);
+    }
+
+    #[test]
+    fn an_agent_has_only_so_many_who_watch() {
+        let mut followers = with(WATCHERS - 1);
+        let waits = Subject::Live(RequestName::new(Time(5), 7), AGENT);
+        let waits = Follower {
+            subject: waits,
+            ..follower()
+        };
+        for number in 0..WATCHERS {
+            assert!(followers.has_room_for(&waits));
+            followers.add(id(1_000 + number as u64), waits.clone(), Instant::now());
+        }
+        assert!(followers.has_room_for(&follower()));
+        followers.add(id(500), follower(), Instant::now());
+        assert!(!followers.has_room_for(&follower()) && followers.has_room_for(&waits));
+        followers.remove(id(0));
+        assert!(followers.has_room_for(&follower()));
     }
 
     #[test]
@@ -408,7 +452,8 @@ mod tests {
         followers.add(id(1), follower(), Instant::now());
         let (new, both) = search(&mut followers);
         assert!(followers.found(old, Some(all_of(&parts[0]))).is_empty());
-        assert_eq!(followers.found(new, Some(all_of(&both[0]))).len(), 2);
+        let told = followers.found(new, Some(all_of(&both[0])));
+        assert_eq!(told[0].hearers.len(), 2);
     }
 
     #[test]

@@ -195,21 +195,20 @@ pub fn list_length(
 }
 
 /// The items of `list` at these places, counted from 0, as `step` of the turn sees it. Places past
-/// its end are left out.
+/// its end are left out. Each is read when its turn comes, since a list may be larger than the memory.
 pub fn items(
     rows: &dyn Rows,
     agent: AgentRef,
     list: &Name,
     places: Range<u64>,
     step: StepNumber,
-) -> io::Result<Vec<Vec<u8>>> {
+) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>>> {
     let span = span(rows, agent, list, step)?;
     let end = span.end.min(span.start.saturating_add(places.end));
     let start = end.min(span.start.saturating_add(places.start));
     let items = Part::Item(list.clone(), start)..Part::Item(list.clone(), end);
-    walk_agent(rows, agent.rows(items), |_| Some(()))
-        .map(|item| item.map(|((), item)| item))
-        .collect()
+    let items = walk_agent(rows, agent.rows(items), |_| Some(()));
+    Ok(items.map(|item| item.map(|((), item)| item)))
 }
 
 /// The start of an agent's values or lists, by name.

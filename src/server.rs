@@ -53,7 +53,7 @@ use calls::{Calls, wait_for_the_last_ones};
 use connection::Word;
 use crew::{Chore, Crew, Done, Duty};
 use desk::Desk;
-use handle::{Askers, NewProgram};
+use handle::Askers;
 use health::Health;
 use inbox::{Inbox, News, Post};
 use links::Links;
@@ -326,9 +326,7 @@ impl Server {
                     }
                 }
                 News::Asked(question) => self.askers.ask(&mut self.node, question),
-                News::Program(NewProgram { owner, text, then }) => {
-                    self.shift.prepare(owner, text, then);
-                }
+                News::Program(program) => self.shift.prepare(&self.node, program)?,
                 News::Leave => self.health.leave(),
                 News::Cluster(then) => {
                     then(cluster::view(self.id, &self.node, self.links.as_ref()));

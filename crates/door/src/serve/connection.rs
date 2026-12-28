@@ -12,7 +12,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer, tokio::TokioLocalExecutor};
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
@@ -72,16 +72,17 @@ impl Connections {
             };
             // Else the last part of an answer waits for the client to have the one before.
             let _ = stream.set_nodelay(true);
+            // What waits in buffers below HTTP counts as taken there, so only the system sees that it isn't.
+            #[cfg(target_os = "linux")]
+            let _ = rustix::net::sockopt::set_tcp_user_timeout(&stream, limits::WRITE_MILLIS);
             let Some(connection) = self.admit() else {
                 continue;
             };
             let (here, tls, node) = (self.clone(), tls.clone(), node.clone());
             tokio::task::spawn_local(async move {
                 let number = connection.0;
-                tokio::select! {
-                    () = serve(Patient::new(stream), tls, node, connection.1.clone()) => {}
-                    () = connection.1.end.notified() => {}
-                }
+                let served = serve(stream, tls, node, connection.1.clone());
+                connection.1.last(served).await;
                 here.open.borrow_mut().remove(&number);
             });
         }
@@ -95,7 +96,7 @@ impl Connections {
             let (number, _) = idle.min_by_key(|(_, other)| other.idle.get())?;
             let number = *number;
             if let Some(connection) = open.remove(&number) {
-                connection.end.notify_one();
+                connection.end();
             }
         }
         let number = self.last.get() + 1;
@@ -115,6 +116,18 @@ impl Connection {
         self.requests.set(self.requests.get() + 1);
         Busy(self.clone())
     }
+
+    pub(super) fn end(&self) {
+        self.end.notify_one();
+    }
+
+    /// Serves until that is done, or until the connection has to end.
+    async fn last(&self, served: impl Future<Output = ()>) {
+        tokio::select! {
+            () = served => {}
+            () = self.end.notified() => {}
+        }
+    }
 }
 
 impl Drop for Busy {
@@ -125,7 +138,7 @@ impl Drop for Busy {
 }
 
 async fn serve(
-    stream: Patient,
+    stream: TcpStream,
     tls: Option<TlsAcceptor>,
     node: Rc<Node>,
     connection: Rc<Connection>,
@@ -149,8 +162,9 @@ async fn speak(
     connection: Rc<Connection>,
 ) {
     let service = service_fn(move |request| {
+        let connection = connection.clone();
         let answer = exchange::answer(node.clone(), connection.clone(), request);
-        async { Ok::<_, Infallible>(answer.await) }
+        async { Ok::<_, Infallible>(answer.await.map(|body| Patient::new(body, connection))) }
     });
     let stream = TokioIo::new(stream);
     // Whoever breaks a connection knows it, so its error is nobody's business.
@@ -178,3 +192,6 @@ async fn speak(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

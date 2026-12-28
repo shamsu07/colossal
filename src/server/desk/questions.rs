@@ -1,13 +1,14 @@
 //! The answers to questions, each with the right that it takes.
 
 use colossal_core::{
-    Boundary, BoundaryId, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
+    Boundary, BoundaryId, Digest, Key, Name, Part, Place, RequestId, Right, Rows, Section, reply,
 };
 use colossal_door::view::{self, RequestState, Said};
 use colossal_door::{Answer, CallId, Code, Json, Page, Path, Problem, Question, RequestName};
 
+use super::followers::{Follower, Subject};
 use super::visitor::{Named, Result, Visitor, find_agent, read};
-use super::{Reaction, agents, places, stuck, why};
+use super::{Reaction, agents, places, stuck, versions, why};
 
 pub(crate) fn answer(
     rows: &dyn Rows,
@@ -49,7 +50,7 @@ pub(crate) fn answer(
         } => Json::of(&agents::items(rows, find(&agent)?, &list, (from, limit))?),
 
         Question::Programs(page) => Json::of(&places::programs(rows, own()?, split(&page))?),
-        Question::Program(name) => Json::of(&places::program(rows, (own()?, &inside.path), name)?),
+        Question::Program(name) => return versions::program(rows, visitor, &inside, name),
         Question::OfferedProgram(name) => {
             Json::of(&places::offered(rows, (own()?, &inside.path), name)?)
         }
@@ -77,6 +78,38 @@ pub(crate) fn answer(
         }
     };
     Ok(Reaction::Answer(Answer::Found(json)))
+}
+
+/// The same, and how it goes on for someone who waits or watches.
+pub(crate) fn follow(
+    rows: &dyn Rows,
+    visitor: &Visitor,
+    path: &Path,
+    question: Question,
+) -> Result<Reaction> {
+    let subject = if let Question::Reply(name) = &question {
+        let state = state_of(rows, visitor.caller, name.id())?;
+        (state == Some(view::RequestState::Waiting)).then_some(Subject::Reply(*name))
+    } else if let Question::Watch(name) = &question {
+        visitor.check(Right::Read)?;
+        let inside = visitor.find_inside(rows, Right::Read, path)?;
+        let agent = find_agent(rows, &inside, name)?;
+        Some(Subject::Agent(agent, Digest([0; 32])))
+    } else {
+        None
+    };
+    let answer = answer(rows, visitor, path, question)?;
+    Ok(match (subject, answer) {
+        (Some(subject), Reaction::Answer(Answer::Found(json))) => {
+            let subject = match subject {
+                Subject::Agent(agent, _) => Subject::Agent(agent, Digest::of(&json.0)),
+                other => other,
+            };
+            let signature = visitor.signature();
+            Reaction::Follow(json, Follower { signature, subject })
+        }
+        (_, answer) => answer,
+    })
 }
 
 /// What nobody measures yet isn't there.
