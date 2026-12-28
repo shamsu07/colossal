@@ -490,3 +490,6 @@ fn read(rows: &dyn Rows, agent: AgentRef, what: &str) -> io::Result<Option<Strin
         }
     })
 }
+
+#[cfg(test)]
+mod tests;
