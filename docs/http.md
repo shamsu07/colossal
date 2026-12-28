@@ -970,6 +970,7 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | Requests at once on one HTTP/2 connection | 100 | The next one waits. |
 | Requests under way on one machine | 20,000 | `busy` |
 | The same of one key | 10,000 | `too_many` |
+| Those who watch one agent on one machine | 100 | `too_many` |
 | Time for a TLS handshake | 10 seconds | The connection ends. |
 | Time until the head of a request is there, and between requests | 60 seconds | The connection ends. |
 | Time for a body | 60 seconds | `too_slow` |

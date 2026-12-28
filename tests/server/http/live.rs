@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use colossal_door::RequestName;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use super::providers::Call;
 use super::town::Town;
 use crate::Test;
 use crate::client::Client;
-use crate::machines::Machines;
+use crate::machines::{Machines, PATIENCE};
 use crate::people::now;
 
 pub(crate) const TESTS: &[Test] = tests![
@@ -22,6 +22,7 @@ pub(crate) const TESTS: &[Test] = tests![
     people_at_any_machine_hear_the_model,
     only_the_turn_that_took_the_message_in_is_heard,
     someone_who_watches_an_agent_hears_all_its_turns_and_changes,
+    an_agent_has_only_so_many_who_watch_it,
     words_are_for_those_who_may_read,
     whoever_lost_their_key_hears_no_more_words,
 ];
@@ -224,6 +225,35 @@ fn someone_who_watches_an_agent_hears_all_its_turns_and_changes() {
     client.delete("/v1/agents/anna").expect(200);
     let last = std::iter::from_fn(|| watcher.event()).last().unwrap();
     assert_eq!((&*last.0, &last.1["state"]), ("agent", &json!("ended")));
+}
+
+fn an_agent_has_only_so_many_who_watch_it() {
+    let town = Town::new();
+    town.furnish();
+    let make = json!({"name": "anna", "program": "assistant", "text": "hello"}).to_string();
+    let made = town.client().post("/v1/agents?wait=30", &make);
+    made.expect(200);
+    let watch = || {
+        let mut client = town.client();
+        client.send("GET", "/v1/agents/anna/events", &[], "");
+        (client.head().status, client)
+    };
+    let (_, mut first) = watch();
+    let others: Vec<_> = (0..99).map(|_| watch()).collect();
+    assert!(others.iter().all(|(status, _)| *status == 200));
+    assert_eq!(watch().0, 429);
+    // Those who are there hear everything all the same.
+    expect(&mut first, "agent");
+    let mut writer = town.client();
+    let (_, mut call) = think(&town, &mut writer);
+    call.say("hm");
+    while first.event().unwrap().0 != "text" {}
+    drop(first);
+    let start = Instant::now();
+    while watch().0 != 200 {
+        assert!(start.elapsed() < PATIENCE, "nobody noticed that one left");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn words_are_for_those_who_may_read() {

@@ -17,7 +17,7 @@ use super::super::handle::Handle;
 use super::super::{live, now};
 use super::changes::{self, Then};
 use super::doorway::{Doorway, Setup};
-use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject};
+use super::followers::{AskId, Follower, Followers, Heard as Hearing, Piece, Subject, Told};
 use super::looks::{self, Look};
 use super::readers::Readers;
 use super::visitor::{self, Result, Visitor};
@@ -119,8 +119,8 @@ impl Keeper {
         match found {
             Found::Reaction(id, reaction) => self.react(id, reaction),
             Found::Audience(search, audience) => {
-                for (id, live) in self.followers.found(search, audience) {
-                    self.tell(id, live);
+                for told in self.followers.found(search, audience) {
+                    self.tell_all(&told);
                 }
             }
             Found::Look(id, look) => {
@@ -223,6 +223,10 @@ impl Keeper {
         match reaction {
             Reaction::Answer(answer) => self.answer(id, answer),
             Reaction::Follow(json, follower) => {
+                if !self.followers.has_room_for(&follower) {
+                    let message = "too many watch this agent";
+                    return self.answer(id, Problem::new(Code::TooMany, message).into());
+                }
                 if !self.doorway.open(id, Answer::Open(json)) {
                     return self.end_door();
                 }
@@ -353,6 +357,13 @@ impl Keeper {
         }
     }
 
+    /// One copy at a time, since they are many.
+    fn tell_all(&mut self, told: &Told) {
+        for id in &told.hearers {
+            self.tell(*id, told.live.clone());
+        }
+    }
+
     fn look(&mut self, followers: Vec<(AskId, Follower)>) {
         for (id, follower) in followers {
             let signature = follower.signature;
@@ -380,11 +391,7 @@ impl Keeper {
     fn hear_piece(&mut self, piece: Piece) {
         match self.followers.hear(piece) {
             Hearing::Nothing => {}
-            Hearing::Tell(told) => {
-                for (id, live) in told {
-                    self.tell(id, live);
-                }
-            }
+            Hearing::Tell(told) => self.tell_all(&told),
             Hearing::Ask(search, parts) => {
                 for followers in parts {
                     let Some((_, first)) = followers.first() else {
