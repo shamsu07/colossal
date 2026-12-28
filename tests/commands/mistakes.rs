@@ -18,8 +18,10 @@ fn a_new_cluster_never_takes_the_place_of_anything() {
     // Another one of this name elsewhere doesn't cost anyone the key of the first.
     fs::rename(home.path("shop"), home.path("old")).unwrap();
     assert_eq!(home.run("init shop --json").json()["cluster"], "shop-2");
+    // That name is for the cluster of `colossal dev`.
+    assert_eq!(home.run("init dev --json").json()["cluster"], "dev-2");
     let known = fs::read_to_string(home.path(".config/colossal/clusters.toml")).unwrap();
-    assert_eq!(known.matches("key = \"colossal_0_0_").count(), 2, "{known}");
+    assert_eq!(known.matches("key = \"colossal_0_0_").count(), 3, "{known}");
 }
 
 #[test]

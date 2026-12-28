@@ -154,7 +154,12 @@ fn a_first_agent_is_written_and_its_libraries_are_fetched() {
     let dev = |words: &[&str]| home.with_npm(words);
     let failure = Outcome::of(&mut dev(&["dev", "agent.ts"])).bad(2);
     assert!(failure.contains("--yes"), "{failure}");
+    // What was missing is still missed the next time.
+    fs::write(home.path("offline"), "").unwrap();
+    let failure = Outcome::of(&mut dev(&["dev", "agent.ts", "--yes"])).bad(1);
+    assert!(failure.contains("no network"), "{failure}");
     assert!(!home.path("agent.ts").exists());
+    fs::remove_file(home.path("offline")).unwrap();
 
     let mut terminal = Terminal::start(dev(&["dev", "agent.ts"]));
     let question = terminal.read_until("[y/N] ");
@@ -227,8 +232,12 @@ fn a_script_gets_only_the_replies() {
 fn a_key_stays_only_as_long_as_the_environment_has_it() {
     let providers = Providers::new();
     let home = with_agent(&providers);
-    fs::write(home.path("keys.toml"), "[keys]\nanthropic = \"KEY\"\n").unwrap();
-    // The plan has the key if it isn't there.
+    fs::write(
+        home.path("keys.toml"),
+        "[limits]\nday = \"1\"\n\n[keys]\nanthropic = \"KEY\"\n",
+    )
+    .unwrap();
+    // The plan has the key if it isn't there, and the limit if there is another one.
     let is_there = || {
         let plan = home.run("apply keys.toml --dry-run --cluster dev --json");
         plan.json()["changes"].as_array().unwrap().is_empty()
@@ -250,6 +259,8 @@ fn a_key_stays_only_as_long_as_the_environment_has_it() {
     assert!(limits.contains("tool anthropic"), "{limits}");
     // Someone else's cluster stays the one that commands talk to.
     home.run("agents").bad(1);
+    let failure = home.run("dev anna.js").bad(1);
+    assert!(failure.contains("in another window"), "{failure}");
     terminal.interrupt();
     assert_eq!(terminal.end().0, 0);
 

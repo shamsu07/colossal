@@ -32,6 +32,7 @@ echo '{"warnings": [], "files": ["agent.ts"], "tools": ["anthropic", "crm", "ope
 "#;
 const NPM: &str = r#"#!/bin/sh
 echo "$@" > "$HOME/npm.txt"
+if [ -e "$HOME/offline" ]; then echo "no network" >&2; exit 1; fi
 /bin/cp -R "$HOME/library" node_modules
 "#;
 /// For anything that isn't about time.

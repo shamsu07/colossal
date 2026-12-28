@@ -85,10 +85,12 @@ impl Project {
         };
         ask::confirm(arguments, &question)?;
         if is_new {
-            write_first(&file)?;
-        }
-        if is_new || !has_library {
-            install(if is_new { &ITS_PACKAGES } else { &[] })?;
+            begin_package()?;
+            install(&ITS_PACKAGES)?;
+            // It comes last, or a second try after a failure wouldn't know what is missing.
+            write(&file, FIRST)?;
+        } else {
+            install(&[])?;
         }
         Ok(project)
     }
@@ -161,19 +163,20 @@ fn saved(file: &Path) -> Option<SystemTime> {
     fs::metadata(file).and_then(|about| about.modified()).ok()
 }
 
-fn write_first(file: &Path) -> Result<()> {
-    let write = |path: &Path, text: &str| {
-        fs::write(path, text).map_err(|error| {
-            let what = format!("{} can't be written: {error}", path.display());
-            Failure::here(what, "Go to a directory of yours.")
-        })
-    };
-    // Without this, npm would look for a project further up.
+/// Without this file, npm would look for a project further up.
+fn begin_package() -> Result<()> {
     let package = Path::new("package.json");
-    if !package.exists() {
-        write(package, PACKAGE)?;
+    if package.exists() {
+        return Ok(());
     }
-    write(file, FIRST)
+    write(package, PACKAGE)
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    fs::write(path, text).map_err(|error| {
+        let what = format!("{} can't be written: {error}", path.display());
+        Failure::here(what, "Go to a directory of yours.")
+    })
 }
 
 /// Gets the library for agents, and these packages.
