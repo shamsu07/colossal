@@ -38,7 +38,7 @@ pub struct Steps {
     pool: Pool,
     programs: Programs,
     prices: Prices,
-    /// The tasks that a worker can take at once, and as many that are at hand when it is done.
+    /// The steps that the workers can take at once, and as many that are at hand when they are done.
     room: usize,
     last: u64,
     jobs: BTreeMap<Ticket, Job>,
@@ -148,9 +148,11 @@ impl Steps {
     }
 
     /// Whether to take another job. One that is taken early only waits, and misses what happens
-    /// meanwhile.
+    /// meanwhile. Programs that load don't count, since each may take many seconds.
     pub fn has_room(&self) -> bool {
-        self.tasks.len() < self.room
+        let tasks = self.tasks.values();
+        let steps = tasks.filter(|doing| matches!(doing, Doing::Step(_)));
+        steps.count() < self.room
     }
 
     /// Runs the next step of this turn. `rows` are those that the run was made from, or later ones.

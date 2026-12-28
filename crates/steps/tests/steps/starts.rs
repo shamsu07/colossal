@@ -4,9 +4,10 @@ use std::fs::{self, File};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::time::Instant;
 
-use colossal_core::{Build, Digest, Micros, Run};
+use colossal_core::{BoundaryId, Build, Digest, Micros, Run};
 use colossal_node::Ran;
 use colossal_steps::Fault;
+use colossal_steps::testing::HOME;
 
 use crate::site::{ADAPTER, ENGINE, Site};
 use crate::{MARK, Test};
@@ -62,6 +63,10 @@ pub(crate) const TESTS: &[Test] = &[
     (
         "a_program_is_not_blamed_when_no_worker_can_load_it",
         a_program_is_not_blamed_when_no_worker_can_load_it,
+    ),
+    (
+        "programs_that_never_load_hold_up_no_step",
+        programs_that_never_load_hold_up_no_step,
     ),
     (
         "the_starts_that_were_used_least_go",
@@ -277,6 +282,21 @@ fn too_many_jobs_for_one_start_are_turned_away() {
     assert!(site.steps.due() <= Instant::now());
     site.wait();
     assert!(site.steps.start(&site.world.state, &run).unwrap().is_some());
+}
+
+fn programs_that_never_load_hold_up_no_step() {
+    let mut site = Site::new();
+    let program = site.add(MARK);
+    let (_, run) = site.agent(1, &program);
+    let other = BoundaryId(HOME.0 + 1);
+    // As many as the workers of these tests take at once.
+    for number in 0..4 {
+        site.steps.prepare(other, format!("%{number}"));
+    }
+    site.do_chores();
+    site.steps.pump(&site.world.state).unwrap();
+    assert!(site.steps.has_room(), "no step begins for 10 seconds");
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
 }
 
 fn the_starts_that_were_used_least_go() {
