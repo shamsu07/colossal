@@ -180,7 +180,7 @@ turn. The outermost boundary may raise the limit to 10 seconds.
    failed turns in a row the agent is **held**: it takes no steps and its inbox fills, until someone resumes it.
 2. If the worker dies or passes a limit, the step runs once more, alone, in a new worker. If that dies too, the agent
    is held and its event is kept. The machine goes on. Today it stops (`src/worker.rs`), which was right for one owner
-   and would let one customer stop all the others.
+   and would let one customer stop all the others. An agent whose program doesn't load on a new release is held too.
 3. If a turn that runs again asks for something else than it did, it is held and `colossal why` shows both requests. A
    person can put the right version back, or end the turn, and then its answers go to the next one.
 4. Crashes of customers' code never count against the machine, since anyone can make their own code crash. Every ten

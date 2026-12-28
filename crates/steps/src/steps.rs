@@ -298,11 +298,17 @@ impl Steps {
                 }
             }
             Some(News::Lost(tickets, fault)) => {
+                let ran = match fault {
+                    Fault::Program(_) => Ran::NotLoaded,
+                    Fault::OtherStart | Fault::Files(_) | Fault::NoWorker | Fault::Damaged => {
+                        Ran::NotRun
+                    }
+                };
                 for ticket in tickets {
                     if let Some(job) = self.jobs.remove(&ticket) {
                         let trouble = Some(fault.to_string());
                         self.done
-                            .push(job.done(ticket, Ran::NotRun, Vec::new(), trouble));
+                            .push(job.done(ticket, ran.clone(), Vec::new(), trouble));
                     }
                 }
             }

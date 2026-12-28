@@ -7,8 +7,8 @@ use colossal_core::testing::scripts::{
 use colossal_core::testing::{self, State};
 use colossal_core::{
     Agent, AgentChange, BoundaryChange, BoundaryId, CallState, Caller, Command, Digest, Entry,
-    Evidence, Key, Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId, Row,
-    Seed, Stage, apply, find_agent,
+    Evidence, Held, Key, Limits, Micros, Millis, Money, Part, RecordNumber, Request, RequestId,
+    Row, Seed, Stage, apply, find_agent,
 };
 
 use super::*;
@@ -280,13 +280,18 @@ fn a_step_that_comes_too_late_is_followed_by_the_one_that_is_next() {
 
 #[test]
 fn a_job_that_crashes_holds_its_agent_until_a_person_lets_it_go_on() {
-    for ran in [Ran::Crashed, Ran::Diverged { build: build(0) }] {
+    let build = build(0);
+    for (ran, held) in [
+        (Ran::Crashed, Held::Crashed),
+        (Ran::Diverged { build }, Held::Diverged),
+        (Ran::NotLoaded, Held::NotLoaded),
+    ] {
         let mut desk = Desk::new(picky).with_agent("a");
         let job = desk.take_job().unwrap();
         desk.ran(job.id, ran);
         desk.apply_proposed();
         let (agent, head) = desk.agent();
-        assert!(head.held.is_some());
+        assert_eq!(head.held, Some(held));
         desk.send("b");
         assert_eq!(desk.take_job(), None);
         desk.change(agent, AgentChange::Resume);

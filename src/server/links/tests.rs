@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use prost::Message as _;
 use raft::eraftpb;
 use rustix::event::{Timespec, poll};
@@ -48,13 +46,11 @@ fn cluster(count: u16) -> (Vec<Links>, TempDir) {
         .collect();
     let addresses = ports.iter().map(|port| port.local_addr().unwrap());
     let addresses: BTreeMap<_, _> = (1..).map(NodeId).zip(addresses).collect();
-    drop(ports);
-    let open = |id| open(root.path(), id, addresses.clone());
-    ((1..=count).map(open).collect(), root)
-}
-
-fn open(root: &Path, id: u16, addresses: BTreeMap<NodeId, SocketAddr>) -> Links {
-    Links::open(NodeId(id), addresses, &keys_of(root, id)).unwrap()
+    let open = |(id, port)| {
+        let keys = keys_of(root.path(), id);
+        Links::open(NodeId(id), port, addresses.clone(), &keys).unwrap()
+    };
+    ((1..).zip(ports).map(open).collect(), root)
 }
 
 /// What the loop does with links, once.
@@ -177,8 +173,16 @@ fn a_machine_that_isnt_there_holds_up_nobody() {
     links[0].tell(NodeId(2), &message(2, 0));
     until(&mut links, |_, heard| heard == [(NodeId(1), message(2, 0))]);
     until(&mut links, |links, _| links[0].to.len() == 1);
-    let trouble = &links[0].troubles[&NodeId(3)];
-    assert!(trouble.contains("refused"), "{trouble}");
+    assert!(links[0].troubles.contains_key(&NodeId(3)));
+}
+
+#[test]
+fn trouble_with_a_machine_is_told_in_plain_words() {
+    let mut troubles = BTreeMap::new();
+    let machine = (NodeId(3), "192.0.2.3:7400".parse().unwrap());
+    let refused = io::Error::from(ErrorKind::ConnectionRefused);
+    assert!(report(&mut troubles, machine, Err(refused)));
+    assert_eq!(troubles[&NodeId(3)], "nobody listens there");
 }
 
 #[test]

@@ -8,7 +8,7 @@ use colossal_core::{Build, Digest, Micros, Run};
 use colossal_node::Ran;
 use colossal_steps::Fault;
 
-use crate::site::{ENGINE, Site};
+use crate::site::{ADAPTER, ENGINE, Site};
 use crate::{MARK, Test};
 
 /// A program's start in these tests takes this much.
@@ -18,6 +18,10 @@ pub(crate) const TESTS: &[Test] = &[
     (
         "a_program_that_does_not_load_says_why",
         a_program_that_does_not_load_says_why,
+    ),
+    (
+        "a_step_says_that_its_program_no_longer_loads",
+        a_step_says_that_its_program_no_longer_loads,
     ),
     (
         "a_start_is_made_once_on_a_machine",
@@ -68,6 +72,20 @@ fn a_program_that_does_not_load_says_why() {
         other => panic!("{other:?}"),
     }
     assert!(site.files().is_empty());
+}
+
+fn a_step_says_that_its_program_no_longer_loads() {
+    let mut site = Site::new();
+    let program = site.add(&format!(" {MARK}"));
+    let (_, run) = site.agent(1, &program);
+    assert!(matches!(site.run(&run).ran, Ran::Step { .. }));
+    // This one refuses a program that begins with a space.
+    let engine = ENGINE.replace("(i32.const 33)", "(i32.const 32)");
+    assert_ne!(engine, ENGINE);
+    site.upgrade(&engine, ADAPTER);
+    let done = site.run(&run);
+    assert_eq!(done.ran, Ran::NotLoaded);
+    assert_eq!(done.log.trouble, Some(format!(" {MARK}")));
 }
 
 fn inode(site: &Site) -> u64 {

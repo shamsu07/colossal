@@ -43,7 +43,8 @@ const AGAIN: Duration = Duration::from_millis(200);
 pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
     machine.check_secrets()?;
-    let _lock = lock(&machine)?;
+    // The server holds it from its start on. This is so that nobody blames its ports before.
+    drop(lock(&machine)?);
     let first = first_person(&machine)?;
     wait_for_ports(&machine)?;
     raise_limits();
@@ -150,15 +151,16 @@ fn cluster(machine: &Machine) -> Result<Cluster> {
     };
     let mut machines = BTreeMap::new();
     for (number, address) in (1..).zip(&machine.settings.machines) {
-        // The server listens at its own address in the list, and the others don't see this one.
         let found = if number == machine.settings.machine {
-            listen
+            // It may not know its own name, which it only shows to people.
+            find(number, address).unwrap_or(listen)
         } else {
             find(number, address)?
         };
         machines.insert(NodeId(number), found);
     }
     Ok(Cluster::Together {
+        listen,
         machines,
         keys: machine.path(settings::PEERS),
     })
@@ -287,6 +289,9 @@ fn explain(error: &Error) -> Failure {
             "the disk is full",
             "Make room and start again. Nothing is lost.",
         );
+    }
+    if matches!(error, Error::InUse { .. }) {
+        return Failure::here(error.to_string(), "`colossal status` shows how it is.");
     }
     if matches!(error, Error::Key { .. }) {
         let next = "`colossal init` made it. Copy the machine's directory again.";
