@@ -26,8 +26,6 @@ pub(super) const HEAD_BYTES: u32 = 16 << 10;
 pub(super) const HEADERS: usize = 64;
 /// A message of 1 MB, with some of its characters written in several.
 pub(super) const JSON_BYTES: usize = 2 << 20;
-/// A longer body is read only from someone whose key the node has checked.
-pub(super) const UNCHECKED_BYTES: usize = 16 << 10;
 
 /// What all bodies and answers take together, while they are read and written.
 pub(crate) const ROOM: usize = 256 << 20;

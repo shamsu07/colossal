@@ -11,7 +11,7 @@ use crate::answer::{Answer, Json};
 use crate::ask::{Ask, Question, What};
 use crate::key::{Key, Secret, Signature};
 use crate::name::Path;
-use crate::problem::Code;
+use crate::problem::{Code, Problem};
 use crate::serve::room::Room;
 use crate::wire::Order;
 
@@ -168,19 +168,24 @@ fn someone_who_watches_and_lets_nothing_come_is_given_up() {
 }
 
 #[test]
-#[ignore = "shows a fault: what is read before the key is checked has no share of its own"]
 fn strangers_leave_room_for_others() {
     run(async {
-        // The room of a door, for as many connections as it lets in, only smaller.
         const STRANGERS: usize = 100;
-        let (node, _asks) = node(STRANGERS * limits::UNCHECKED_BYTES);
+        /// The longest that comes in one piece.
+        const START: usize = 16 << 10;
+        let (node, mut asks) = node(STRANGERS * START);
         let mut stranger = Peer::new(&node, 1 << 16).await;
-        for stream in (1..).step_by(2).take(STRANGERS) {
+        for (stream, number) in (1..).step_by(2).zip(1..).take(STRANGERS) {
             stranger.ask(stream, false, "/v1/agents/a/messages").await;
-            let start = vec![b' '; limits::UNCHECKED_BYTES];
-            stranger.write(DATA, 0, stream, &start).await;
-            stranger.stay(Duration::from_millis(1)).await;
+            stranger.write(DATA, 0, stream, &[b' '; START]).await;
+            let asked = timeout(limits::BODY / 2, asks.recv()).await;
+            assert!(asked.is_ok(), "nobody asked for the key");
+            node.hear(
+                Order::Answer(number, Problem::denied(Code::NoKey).into()),
+                0,
+            );
         }
+        stranger.stay(Duration::from_millis(1)).await;
         let ask = Ask {
             signature: Signature {
                 caller: Caller::FIRST,

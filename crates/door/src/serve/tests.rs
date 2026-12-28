@@ -199,9 +199,8 @@ fn a_body_has_its_time() {
     with_door(10, async |mut door| {
         let line = "POST /v1/agents/anna/messages";
         let mut stream = door.send(line, "Content-Length: 100000\r\n\r\n").await;
-        // After so much the door asks whether the key is good.
-        let start = vec![b' '; limits::UNCHECKED_BYTES + 1];
-        stream.write_all(&start).await.unwrap();
+        // Before it waits for more, the door asks whether the key is good.
+        stream.write_all(b" ").await.unwrap();
         let number = door.asked().await;
         door.say(Order::Answer(number, found(b"{}"))).await;
         // A byte now and then doesn't help.

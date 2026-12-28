@@ -96,7 +96,9 @@ fn signature(headers: &HeaderMap) -> Result<Signature> {
     Ok(key.signature())
 }
 
-/// Reads the body that the route takes, as long as there is room and time.
+/// Reads the body that the route takes, as long as there is room and time. Only the first part of it comes
+/// from anyone. To wait for the others, someone needs a key that the node knows, since what has come takes
+/// room meanwhile.
 async fn read_body(
     node: &Rc<Node>,
     signature: Signature,
@@ -146,7 +148,7 @@ async fn read_body(
             return Err(Problem::busy());
         }
         bytes.extend_from_slice(&data);
-        if bytes.len() > limits::UNCHECKED_BYTES && !is_checked {
+        if !is_checked && !body.is_end_stream() {
             check(node, signature).await?;
             is_checked = true;
         }
