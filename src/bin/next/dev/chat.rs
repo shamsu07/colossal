@@ -91,7 +91,7 @@ fn wait_for_replies(client: Arc<Client>, news: Sender<News>) -> Sender<Change> {
                 // If nobody listens any more, the program is about to end.
                 let _ = news.send(News::Speech(speech));
             };
-            let reply = client.follow(&message, || Ok(None), tell);
+            let reply = client.follow(&message, || Ok(None), || (), tell);
             let _ = news.send(News::Reply(reply));
         }
     });

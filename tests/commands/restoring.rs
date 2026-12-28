@@ -1,7 +1,7 @@
 //! What an operator does when all machines are gone, as `docs/keeping.md` says it.
 
 use std::fs;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,41 @@ fn check_old_key(home: &Home, key: &str) {
     assert_eq!(Outcome::of(&mut send).good(), "you said: hello\n");
 }
 
+/// People look there first.
+fn check_pause(home: &Home, is_paused: bool) {
+    home.run_until("status", "is well. The cluster goes on");
+    for command in ["status", "stuck"] {
+        let shown = home.run(command).good();
+        let help = "Everything is paused. This lets it go on:\n  colossal resume\n";
+        assert_eq!(shown.contains(help), is_paused, "{command}: {shown}");
+        assert!(!(is_paused && shown.contains("All is well")), "{shown}");
+        let shown = home.run(&format!("{command} --json")).json();
+        assert_eq!(
+            shown.get("paused").is_some(),
+            is_paused,
+            "{command}: {shown}"
+        );
+    }
+}
+
+/// Someone waits for a reply, and the machine that they are connected to dies.
+fn wait_through_a_crash(home: &mut Home) -> Child {
+    let mut send = home.colossal(&["send", "dora", "hello", "--program", "assistant"]);
+    let send = send.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let send = send.spawn().unwrap();
+    home.run_until("agent dora", "stopped");
+    home.kill(NEW[0]);
+    home.serve(NEW[0]);
+    send
+}
+
+fn check_said_once(send: Child) {
+    let sent = send.wait_with_output().unwrap();
+    assert_eq!(sent.stdout, b"you said: hello\n");
+    let said = String::from_utf8(sent.stderr).unwrap();
+    assert_eq!(said.matches("Everything is paused").count(), 1, "{said}");
+}
+
 #[test]
 fn a_new_cluster_goes_on_with_a_backup_once_a_person_says_so() {
     let providers = Providers::new();
@@ -108,6 +143,8 @@ fn a_new_cluster_goes_on_with_a_backup_once_a_person_says_so() {
     assert!(anna.contains("before") && !anna.contains("after"), "{anna}");
     home.run("send carl think --program assistant --wait 0")
         .good();
+    let send = wait_through_a_crash(&mut home);
+    check_pause(&home, true);
     let why = home.run("why carl").good();
     assert!(why.contains("A boundary around it is paused"), "{why}");
     let stuck = home.run(on_page("stuck")).good();
@@ -126,7 +163,8 @@ fn a_new_cluster_goes_on_with_a_backup_once_a_person_says_so() {
     assert!(refused.contains("boundary is in no state"), "{refused}");
     providers.next_call().answer("a thought");
     home.run_until("agent carl", "a thought");
-    home.run_until("status", "All is well.");
+    check_said_once(send);
+    check_pause(&home, false);
     home.run("send ben book --wait 0").good();
     providers.next_call().answer("table 4");
     home.run_until("agent ben", "table 4");

@@ -105,7 +105,7 @@ the agents did in that time.
    ```
 
 5. Start all of them with `colossal serve`. Everything stands still at first: no agent takes a step, and no call goes
-   out.
+   out. `colossal status` says so until step 7.
 6. See what was open when the copy was made:
 
    ```sh

@@ -5,6 +5,7 @@ use colossal_door::view::{Cluster, Health, Machine, Role};
 use crate::arguments::Arguments;
 use crate::client::{Address, Client};
 use crate::failure::Result;
+use crate::paused::{self, Seen};
 use crate::screen::{Cell, Colour, Screen, Text};
 
 pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
@@ -13,15 +14,22 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     // Only the one that leads knows how the others are.
     let leads = |machine: &Machine| machine.here && machine.role == Role::Leads;
     let mut all = client.get_from_all::<Cluster>(&address).into_iter();
-    let cluster = all.find(|cluster| cluster.machines.iter().any(leads));
-    let cluster = cluster.map_or_else(|| client.get(&address), Ok)?;
-    screen.show(&cluster, describe);
+    let led = all.find(|cluster| cluster.machines.iter().any(leads));
+    // Without one that leads nobody can say what is paused, and how the machines are matters more.
+    let paused = led.as_ref().and_then(|_| paused::find(&client, None).ok()?);
+    let it = led.map_or_else(|| client.get(&address), Ok)?;
+    screen.show(&Seen { it, paused }, |seen| describe(arguments, seen));
     Ok(())
 }
 
-fn describe(cluster: &Cluster) -> Text {
-    let rows: Vec<[Cell; 4]> = cluster.machines.iter().map(row).collect();
-    Screen::table(["MACHINE", "ADDRESS", "ROLE", "HEALTH"], &rows) + "\n\n" + conclude(cluster)
+fn describe(arguments: &Arguments, Seen { it, paused }: &Seen<Cluster>) -> Text {
+    let rows: Vec<[Cell; 4]> = it.machines.iter().map(row).collect();
+    let table = Screen::table(["MACHINE", "ADDRESS", "ROLE", "HEALTH"], &rows);
+    let mut words = conclude(it, paused.is_some());
+    if let Some(paused) = paused {
+        words = format!("{words}\n\n{}", paused::describe(arguments, paused));
+    }
+    table + "\n\n" + words
 }
 
 fn row(machine: &Machine) -> [Cell; 4] {
@@ -49,7 +57,7 @@ fn row(machine: &Machine) -> [Cell; 4] {
 }
 
 /// What it comes to, with what to do.
-fn conclude(cluster: &Cluster) -> String {
+fn conclude(cluster: &Cluster, is_paused: bool) -> String {
     let machines = &cluster.machines;
     let named = |is_so: &dyn Fn(&Machine) -> bool| {
         let such = machines.iter().filter(|machine| is_so(machine));
@@ -95,11 +103,12 @@ fn conclude(cluster: &Cluster) -> String {
         ));
     }
     if lines.is_empty() {
+        let who = if is_paused { "Each machine" } else { "All" };
         lines.push(match machines.len() {
-            1 => "All is well. If this machine is lost, the cluster is, too.".to_owned(),
+            1 => format!("{who} is well. If this machine is lost, the cluster is, too."),
             count => {
                 let more = more.unwrap_or(0);
-                format!("All is well. The cluster goes on if {more} of the {count} is lost.")
+                format!("{who} is well. The cluster goes on if {more} of the {count} is lost.")
             }
         });
     }
@@ -130,9 +139,8 @@ mod tests {
             health,
             here: false,
         });
-        conclude(&Cluster {
-            machines: machines.collect(),
-        })
+        let machines = machines.collect();
+        conclude(&Cluster { machines }, false)
     }
 
     #[test]

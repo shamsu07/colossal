@@ -119,6 +119,14 @@ impl Screen {
         is_seen
     }
 
+    /// Tells people or a script something while a command waits, beside its result.
+    pub(crate) fn tell<T: Serialize>(self, it: &T, text: impl FnOnce(&T) -> String) {
+        match self.form {
+            Form::Text => note(text(it)),
+            Form::Json => note(json(it)),
+        }
+    }
+
     pub(crate) fn fail(self, failure: &Failure) {
         let text = match self.form {
             Form::Text => format!("error: {}", plain(&failure.to_string())),

@@ -494,7 +494,8 @@ GET /v1/boundary?in=support
 ```
 
 `agents` counts the living ones at all depths, and `spent` what they all spent. `state` is `running`, `paused`
-or `ending`.
+or `ending`. If this boundary or one around it is paused, `paused` names the outermost of them, which has to go on
+first: `{"in": "support"}`, `{}` for your own, or `{"in": ".."}` for one further out, which you can't name.
 
 ```http
 PUT /v1/boundary/limits?in=support

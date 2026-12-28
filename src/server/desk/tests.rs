@@ -4,10 +4,11 @@ use std::{io, iter};
 
 use colossal_core::testing::scripts::{HOME, ROOM, done, put_program};
 use colossal_core::{
-    AgentId, AgentRef, Attempt, CallName, Command, Effect, EffectId, Key, Limits, RecordNumber,
-    Row, Rows, StepNumber, StepResult, Time, TurnNumber, Within,
+    AgentId, AgentRef, Attempt, BoundaryChange, BoundaryId, CallName, Command, Effect, EffectId,
+    Key, Limits, RecordNumber, Row, Rows, StepNumber, StepResult, Time, TurnNumber, Within,
 };
 use colossal_door::{Code, Page, Path, Question, view};
+use serde_json::{Value, json};
 
 use super::testing::{NOW, World, asks};
 use super::*;
@@ -261,6 +262,32 @@ fn what_an_agent_keeps_that_is_no_json_is_shown_as_a_string() {
     };
     let shown = ask(&world, world.rows(), "home", value);
     assert_eq!(shown["value"], "no JSON \u{fffd}");
+}
+
+#[test]
+fn a_boundary_says_which_one_has_to_go_on_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = World::new(directory.path());
+    let paused = |world: &World, place| {
+        let boundary = ask(world, world.rows(), place, Question::Boundary);
+        (boundary["state"].clone(), boundary["paused"].clone())
+    };
+    let change = |id, change| Command::Boundary { id, change };
+    assert_eq!(paused(&world, "home/room"), ("running".into(), Value::Null));
+    world.outside(change(ROOM, BoundaryChange::Pause));
+    let room = json!({"in": "home/room"});
+    assert_eq!(paused(&world, "home/room"), ("paused".into(), room));
+    assert_eq!(paused(&world, "home"), ("running".into(), Value::Null));
+    world.outside(change(BoundaryId::OUTERMOST, BoundaryChange::Pause));
+    assert_eq!(paused(&world, "home/room"), ("paused".into(), json!({})));
+    assert_eq!(paused(&world, "home"), ("running".into(), json!({})));
+    assert_eq!(paused(&world, ""), ("paused".into(), json!({})));
+    let page = Page {
+        after: None,
+        limit: 100,
+    };
+    let list = ask(&world, world.rows(), "home", Question::Boundaries(page));
+    assert_eq!(list["items"][0]["paused"], json!({}));
 }
 
 #[test]

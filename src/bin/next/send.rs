@@ -5,6 +5,7 @@
 //! agent gets it once. The cluster takes an id for an hour. After that it still says what became of the
 //! message, but only to who asks for just that.
 
+use std::cell::Cell;
 use std::io::{self, Read as _};
 use std::time::{Duration, Instant};
 use std::{process, thread};
@@ -12,6 +13,7 @@ use std::{process, thread};
 use colossal_door::Code;
 use colossal_door::form::Message;
 use colossal_door::view::{Done, FailedWhy, Request, RequestState, Said};
+use serde_json::json;
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
 use ureq::http::Method;
@@ -20,6 +22,7 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Address, Change, Client};
 use crate::failure::{Failure, Kind, Result};
+use crate::paused;
 use crate::screen::{Screen, aside, line, note};
 use crate::shell::suggest;
 use crate::voice::Voice;
@@ -49,7 +52,12 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
             Some(Instant::now() + Duration::from_secs(seconds.parse().map_err(wrong)?))
         }
     };
-    let sent = Sent { arguments, change };
+    let sent = Sent {
+        arguments,
+        change,
+        screen,
+        is_taken: Cell::new(false),
+    };
     if arguments.get("--wait") == Some("0") {
         let has_it = || format!("{} has it. {}", line(agent), sent.later());
         match client.make::<Done>(&sent.change) {
@@ -62,7 +70,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
         return Ok(());
     }
     if ask::is_someone_there() {
-        sent.say_goodbye(screen);
+        sent.say_goodbye();
     }
     let mut voice = Voice::new(screen);
     let request = sent.hear(&client, until, &mut voice);
@@ -82,6 +90,9 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
 struct Sent<'a> {
     arguments: &'a Arguments,
     change: Change,
+    screen: Screen,
+    /// Whether it is known that the cluster has it.
+    is_taken: Cell<bool>,
 }
 
 /// Whether the cluster doesn't take the id any more.
@@ -93,9 +104,27 @@ impl Sent<'_> {
     /// Waits until nothing more can become of it.
     fn hear(&self, client: &Client, until: Option<Instant>, voice: &mut Voice) -> Result<Request> {
         let left = || self.left(until);
-        match client.follow(&self.change, left, |speech| voice.hear(&speech)) {
+        let taken = || self.look_around(client);
+        match client.follow(&self.change, left, taken, |speech| voice.hear(&speech)) {
             Err(failure) if is_too_old(&failure) => self.wait(client, until),
             heard => heard.map_err(|failure| self.doubt(failure)),
+        }
+    }
+
+    /// Says once if a reply can't come because everything there is paused.
+    fn look_around(&self, client: &Client) {
+        if self.is_taken.replace(true) {
+            return;
+        }
+        // Whoever may only write can't be told, and waits all the same.
+        let paused = paused::find(client, self.arguments.get("--in"));
+        if let Ok(Some(paused)) = paused {
+            let agent = line(self.agent());
+            let words = |_: &_| {
+                let why = paused::describe(self.arguments, &paused);
+                format!("{agent} has it, and can't answer yet. {why}")
+            };
+            self.screen.tell(&json!({ "paused": paused }), words);
         }
     }
 
@@ -116,6 +145,7 @@ impl Sent<'_> {
             if request.state != RequestState::Waiting {
                 return Ok(request);
             }
+            self.look_around(client);
         }
     }
 
@@ -209,8 +239,8 @@ impl Sent<'_> {
     }
 
     /// Whoever stops waiting with Ctrl-C hears how to come back.
-    fn say_goodbye(&self, screen: Screen) {
-        let waiting = self.waiting();
+    fn say_goodbye(&self) {
+        let (screen, waiting) = (self.screen, self.waiting());
         let Ok(mut signals) = Signals::new([SIGINT]) else {
             return;
         };

@@ -11,6 +11,7 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Address, Change, Client};
 use crate::failure::{Failure, Kind, Result, UNCHANGED};
+use crate::paused::{self, Seen};
 use crate::screen::{Screen, indent, line};
 use crate::send::said;
 use crate::shell::suggest;
@@ -18,14 +19,18 @@ use crate::time::away;
 
 pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
-    let address = Address::new(["stuck"]).inside(arguments.get("--in"));
-    let stuck: Page<Stuck> = client.list(&address, most(arguments)?)?;
-    screen.show(&stuck, |Page { items, next }| {
-        if items.is_empty() {
+    let place = arguments.get("--in");
+    let address = Address::new(["stuck"]).inside(place);
+    let it: Page<Stuck> = client.list(&address, most(arguments)?)?;
+    let paused = paused::find(&client, place)?;
+    screen.show(&Seen { it, paused }, |Seen { it, paused }| {
+        let paused = paused.iter().map(|it| paused::describe(arguments, it));
+        let items = it.items.iter().map(|it| describe(arguments, it));
+        let all: Vec<_> = paused.chain(items).collect();
+        if all.is_empty() {
             return "Nothing waits for a person.".to_owned();
         }
-        let items: Vec<_> = items.iter().map(|it| describe(arguments, it)).collect();
-        items.join("\n\n") + more(next.as_deref())
+        all.join("\n\n") + more(it.next.as_deref())
     });
     Ok(())
 }

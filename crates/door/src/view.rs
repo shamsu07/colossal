@@ -20,7 +20,7 @@ pub use agent::{
     Value, Values, Wait, Why,
 };
 pub use boundary::{
-    Boundary, BoundaryState, Door, Doors, Member, Offered, Person, Privacy, Program, Spent,
+    Boundary, BoundaryState, Door, Doors, Member, Offered, Paused, Person, Privacy, Program, Spent,
     Version, Versions,
 };
 pub use cluster::{Cluster, Health, Machine, Metrics, Role};

@@ -24,6 +24,7 @@ mod dev;
 mod doctor;
 mod failure;
 mod init;
+mod paused;
 mod programs;
 mod replay;
 mod restore;
