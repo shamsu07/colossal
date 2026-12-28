@@ -57,7 +57,8 @@ only if its longest answer could be paid, so tell your library how long an answe
 does with `maxOutputTokens`. `OPENAI_API_KEY` works the same way.
 
 To go without the key once, start it with `ANTHROPIC_API_KEY= colossal dev agent.ts`. Without the variable
-the key is also deleted from `.colossal`.
+the key is also deleted from `.colossal`. If a call was out when `dev` ended, it may go out once more just
+before that, and be paid.
 
 ### Other tools
 
