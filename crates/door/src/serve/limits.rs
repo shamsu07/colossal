@@ -9,9 +9,8 @@ pub(super) const OTHER_FILES: u64 = 64;
 /// Requests on one HTTP/2 connection at once.
 pub(super) const STREAMS: u32 = 100;
 
-/// Requests that the node has, most of which wait. One key may have half of them.
+/// Requests that the node has, most of which wait. The node shares them out among customers.
 pub(crate) const ASKS: usize = 20_000;
-pub(super) const ASKS_OF_ONE_KEY: usize = ASKS / 2;
 
 /// From the first byte to the end of a TLS handshake.
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);

@@ -954,7 +954,7 @@ silence.
 | 409 | `request_expired` | The id is over an hour old, or from the future. |
 | 409 | `too_deep`, `too_many_agents`, `too_many_tools`, `too_many_tool_keys`, `no_room` | A limit is reached. The sentence says where. |
 | 413 | `too_large` | The body, the message or the answer is too long. |
-| 429 | `too_many` | This key has too many requests under way. |
+| 429 | `too_many` | Too many requests are under way from the keys of your [customer](#limits), or too many watch this agent. |
 | 500 | `broken` | A fault of ours. Nobody can say whether something was done. |
 | 503 | `busy` | Too much is under way. Nothing was done this time. |
 | 503 | `ask_again` | Nobody can say now what became of it. Send it again under the same id. |
@@ -969,7 +969,7 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | Connections to one machine | 20,000 | The one that has been idle for the longest ends. |
 | Requests at once on one HTTP/2 connection | 100 | The next one waits. |
 | Requests under way on one machine | 20,000 | `busy` |
-| The same of one key | 10,000 | `too_many` |
+| The same from all keys of one customer | 10,000 | `too_many` |
 | Those who watch one agent on one machine | 100 | `too_many` |
 | Time for a TLS handshake | 10 seconds | The connection ends. |
 | Time until the head of a request is there, and between requests | 60 seconds | The connection ends. |
@@ -981,3 +981,7 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | The JSON of a message, or of an answer to a question | 1 MB | `too_large` |
 | Bodies and answers that are on their way on one machine | 256 MB | `busy`, or `ask_again` if there is no room for the answer |
 | `?wait=` | 60 seconds | `bad_request` |
+
+A customer is a boundary two levels inside of the outermost one, with all that is in it. The outermost boundary itself
+counts as one too, and so does each of those right inside it, but for the customers in them. Keys that a machine
+hasn't looked up yet count as those of one customer together.

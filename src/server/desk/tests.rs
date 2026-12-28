@@ -170,8 +170,8 @@ fn a_look_at_a_program_among_many_versions_takes_many_turns() {
     let place = "home".parse().unwrap();
     let mut reaction = questions::answer(&rows, &world.visitor(), &place, question);
     let mut turns = 1;
-    while let Ok(Reaction::GoOn(next)) = reaction {
-        reaction = next(&rows);
+    while let Ok(Reaction::GoOn(_, next)) = reaction {
+        reaction = next(&rows, &world.visitor());
         turns += 1;
     }
     assert!(turns > 2 * VERSIONS / 32, "{turns} turns");

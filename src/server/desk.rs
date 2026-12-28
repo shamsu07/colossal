@@ -36,6 +36,7 @@ mod pages;
 mod places;
 mod questions;
 mod readers;
+mod shares;
 mod stuck;
 #[cfg(test)]
 mod testing;
@@ -50,6 +51,8 @@ use doorway::Setup;
 use followers::{AskId, Audience, Follower, Piece, Search};
 use keeper::Keeper;
 use looks::Look;
+use shares::Share;
+use visitor::Visitor;
 pub(super) use visitor::path_to;
 
 /// The way in for people and programs (`docs/http.md`).
@@ -90,10 +93,13 @@ enum News {
 
 /// What reading the rows brought. None if nobody can say now.
 enum Found {
-    Reaction(AskId, Signature, Reaction),
+    Reaction(AskId, Option<Met>, Reaction),
     Audience(Search, Option<Audience>),
     Look(AskId, Option<Look>),
 }
+
+/// Whose key it was that someone showed.
+type Met = (Signature, Share);
 
 /// What comes of reading the rows for someone.
 enum Reaction {
@@ -103,11 +109,11 @@ enum Reaction {
     Submit(Box<Submission>, Accepted),
     /// They may know how the machines are.
     Cluster,
-    /// There was too much to read at once.
-    GoOn(Next),
+    /// There was too much to read at once for whoever has this key.
+    GoOn(Signature, Next),
 }
 
-type Next = Box<dyn FnOnce(&dyn Rows) -> visitor::Result<Reaction> + Send>;
+type Next = Box<dyn FnOnce(&dyn Rows, &Visitor) -> visitor::Result<Reaction> + Send>;
 
 /// What is said when a change is accepted.
 struct Accepted {

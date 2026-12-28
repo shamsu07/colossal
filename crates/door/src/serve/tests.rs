@@ -371,23 +371,17 @@ fn question(hash: u8) -> Ask {
 }
 
 #[test]
-fn one_key_gets_half_of_what_can_be_under_way() {
+fn only_so_many_requests_are_under_way() {
     let (node, _unsent) = node::Node::new(room::Room::new(limits::ROOM));
-    let ask = |hash| node.ask(question(hash), false);
-    let code = |hash| ask(hash).err().map(|problem| problem.code);
-    let mut first: Vec<_> = (0..limits::ASKS_OF_ONE_KEY)
-        .map(|_| ask(1).unwrap())
-        .collect();
-    assert_eq!(code(1), Some(Code::TooMany));
-    let _second: Vec<_> = (0..limits::ASKS - limits::ASKS_OF_ONE_KEY)
-        .map(|_| ask(2).unwrap())
-        .collect();
-    assert_eq!(code(3), Some(Code::Busy));
+    let ask = || node.ask(question(1), false);
+    let code = || ask().err().map(|problem| problem.code);
+    let mut asks: Vec<_> = (0..limits::ASKS).map(|_| ask().unwrap()).collect();
+    assert_eq!(code(), Some(Code::Busy));
     // The node has it all the same.
-    first.remove(0);
-    assert_eq!(code(3), Some(Code::Busy));
+    asks.remove(0);
+    assert_eq!(code(), Some(Code::Busy));
     node.hear(Order::Answer(1, Problem::busy().into()), 0);
-    assert_eq!(code(1), None);
+    assert_eq!(code(), None);
 }
 
 #[test]

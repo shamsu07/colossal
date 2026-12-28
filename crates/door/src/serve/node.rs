@@ -13,8 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::answer::{Answer, Live};
 use crate::ask::Ask;
-use crate::key::Signature;
-use crate::problem::{Code, Problem};
+use crate::problem::Problem;
 use crate::wire::{self, HEAD, Order, Report};
 
 use super::limits;
@@ -32,11 +31,9 @@ struct Open {
     /// The number of the last ask.
     last: u64,
     asks: HashMap<u64, Asker>,
-    by_key: HashMap<Signature, usize>,
 }
 
 struct Asker {
-    signature: Signature,
     /// Whether more comes after an [`Answer::Open`].
     follows: bool,
     /// The room for what was asked, which the node has until its first answer. It ends a door that
@@ -91,26 +88,18 @@ impl Node {
     }
 
     pub(super) fn ask(self: &Rc<Self>, ask: Ask, follows: bool) -> Result<Asked, Problem> {
-        let signature = ask.signature;
         let mut open = self.open.borrow_mut();
         if open.asks.len() >= limits::ASKS {
             return Err(Problem::busy());
-        }
-        let of_key = open.by_key.get(&signature).copied();
-        if of_key.unwrap_or_default() >= limits::ASKS_OF_ONE_KEY {
-            let message = "this key has too many requests under way";
-            return Err(Problem::new(Code::TooMany, message));
         }
         open.last += 1;
         let number = open.last;
         let frame = encode(&Report::Ask(number, Box::new(ask)));
         let unanswered = self.room.take(frame.len()).ok_or_else(Problem::busy)?;
-        *open.by_key.entry(signature).or_default() += 1;
         let (answers, heard) = mpsc::unbounded_channel();
         let (live, pieces) = mpsc::channel(limits::PIECES);
         let missed = Rc::new(Cell::new(false));
         let asker = Asker {
-            signature,
             follows,
             unanswered: Some(unanswered),
             has_left: false,
@@ -155,7 +144,7 @@ impl Node {
                 // Whoever asked may just have left.
                 let _ = asker.answers.send(Box::new(Said { answer, held }));
                 if !goes_on {
-                    open.remove(number);
+                    open.asks.remove(&number);
                 }
             }
             Order::Live(number, live) => {
@@ -177,20 +166,6 @@ impl Node {
 
 fn encode(report: &Report) -> Vec<u8> {
     wire::encode(report).expect("bodies are shorter than frames may be")
-}
-
-impl Open {
-    fn remove(&mut self, number: u64) {
-        let Some(asker) = self.asks.remove(&number) else {
-            return;
-        };
-        if let Some(count) = self.by_key.get_mut(&asker.signature) {
-            *count -= 1;
-            if *count == 0 {
-                self.by_key.remove(&asker.signature);
-            }
-        }
-    }
 }
 
 impl Asked {
@@ -233,7 +208,7 @@ impl Drop for Asked {
         };
         asker.has_left = true;
         if asker.unanswered.is_none() {
-            open.remove(self.number);
+            open.asks.remove(&self.number);
         }
         self.node.send(encode(&Report::Leave(self.number)));
     }
@@ -274,7 +249,9 @@ mod tests {
 
     use crate::answer::Json;
     use crate::ask::{Change, How, What};
+    use crate::key::Signature;
     use crate::name::{Path, RequestName};
+    use crate::problem::Code;
 
     use super::*;
 
@@ -320,7 +297,7 @@ mod tests {
             accept(&node, number);
             assert!(node.room.take(bytes).is_some());
             let open = node.open.borrow();
-            assert!(open.asks.is_empty() && open.by_key.is_empty());
+            assert!(open.asks.is_empty());
         }
     }
 

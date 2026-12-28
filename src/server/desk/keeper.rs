@@ -3,12 +3,9 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use colossal_core::{
-    AgentRef, BoundaryId, Build, Caller, Command, Digest, Name, Refusal, Right, Rows,
-};
+use colossal_core::{AgentRef, BoundaryId, Build, Caller, Command, Name, Refusal, Right, Rows};
 use colossal_door::{
-    Answer, Ask, Code, Follow, Heard, How, Json, Live, Path, Problem, Question, RequestName,
-    Signature, What, view,
+    Answer, Ask, Code, Follow, Heard, How, Json, Live, Problem, RequestName, Signature, What, view,
 };
 use colossal_node::Submission;
 use colossal_steps::Fault;
@@ -117,7 +114,14 @@ impl Keeper {
 
     fn found(&mut self, found: Found) {
         match found {
-            Found::Reaction(id, signature, reaction) => self.react(id, signature, reaction),
+            Found::Reaction(id, met, reaction) => {
+                let has_room = met.is_none_or(|met| self.doorway.met(id, met));
+                match reaction {
+                    Reaction::Answer(answer) => self.answer(id, answer),
+                    reaction if has_room => self.react(id, reaction),
+                    _ => self.answer(id, too_many()),
+                }
+            }
             Found::Audience(search, audience) => {
                 for told in self.followers.found(search, audience) {
                     self.tell_all(&told);
@@ -139,10 +143,13 @@ impl Keeper {
         match heard {
             Heard::Ready => self.doorway.is_ready(),
             Heard::Ask { number, ask, bytes } => {
-                if self.doorway.asked(number, bytes) {
-                    self.ask(AskId { door, number }, *ask);
-                } else {
+                let id = AskId { door, number };
+                if !self.doorway.asked(number, bytes) {
                     self.end_door();
+                } else if self.doorway.shares.begin(number, ask.signature) {
+                    self.ask(id, *ask);
+                } else {
+                    self.answer(id, too_many());
                 }
             }
             Heard::Leave(number) => {
@@ -158,22 +165,26 @@ impl Keeper {
         self.forget_all();
     }
 
-    /// Reads the rows for someone when it is their turn, and goes on with what comes of it.
+    /// Reads the rows for someone with a good key when it is their turn, and goes on with what comes of it.
     fn read(
         &mut self,
         id: AskId,
         signature: Signature,
-        look: impl FnOnce(&dyn Rows) -> Result<Reaction> + Send + 'static,
+        look: impl FnOnce(&dyn Rows, &Visitor) -> Result<Reaction> + Send + 'static,
     ) {
         let read = move |rows: Option<&dyn Rows>| {
-            let reaction = match rows.map(look) {
-                None => Reaction::Answer(Problem::ask_again().into()),
-                Some(Ok(reaction)) => reaction,
-                Some(Err(stop)) => Reaction::Answer(Problem::from(stop).into()),
+            let Some(rows) = rows else {
+                return Found::Reaction(id, None, Reaction::Answer(Problem::ask_again().into()));
             };
-            Found::Reaction(id, signature, reaction)
+            let visitor = Visitor::meet(rows, signature, now());
+            let share = visitor.as_ref().ok().map(|visitor| visitor.customer);
+            let reaction = visitor.and_then(|visitor| look(rows, &visitor));
+            let reaction =
+                reaction.unwrap_or_else(|stop| Reaction::Answer(Problem::from(stop).into()));
+            Found::Reaction(id, Some((signature, share)), reaction)
         };
-        self.readers.add(signature, Box::new(read));
+        let share = self.doorway.shares.of(signature);
+        self.readers.add(share, Box::new(read));
     }
 
     fn ask(&mut self, id: AskId, ask: Ask) {
@@ -183,9 +194,8 @@ impl Keeper {
             what,
         } = ask;
         match what {
-            What::Question(question) => self.read(id, signature, move |rows| {
-                let visitor = Visitor::meet(rows, signature, now())?;
-                question_of(rows, (&visitor, signature), &place, question)
+            What::Question(question) => self.read(id, signature, move |rows, visitor| {
+                questions::follow(rows, visitor, &place, question)
             }),
             What::Change {
                 id: name,
@@ -194,8 +204,7 @@ impl Keeper {
             } => {
                 let handle = self.handle.clone();
                 let digest = changes::digest(&handle, &place, &change);
-                self.read(id, signature, move |rows| {
-                    let visitor = Visitor::meet(rows, signature, now())?;
+                self.read(id, signature, move |rows, visitor| {
                     if how == How::Follow(Follow::Live) {
                         visitor.check(Right::Read)?;
                     }
@@ -205,7 +214,7 @@ impl Keeper {
                         change,
                         digest,
                     };
-                    let (submission, about, then) = changes::plan(rows, &visitor, &handle, wanted)?;
+                    let (submission, about, then) = changes::plan(rows, visitor, &handle, wanted)?;
                     let accepted = Accepted {
                         signature,
                         id: name,
@@ -219,7 +228,7 @@ impl Keeper {
         }
     }
 
-    fn react(&mut self, id: AskId, signature: Signature, reaction: Reaction) {
+    fn react(&mut self, id: AskId, reaction: Reaction) {
         match reaction {
             Reaction::Answer(answer) => self.answer(id, answer),
             Reaction::Follow(json, follower) => {
@@ -237,7 +246,7 @@ impl Keeper {
                 }
             }
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
-            Reaction::GoOn(next) => self.read(id, signature, next),
+            Reaction::GoOn(signature, next) => self.read(id, signature, next),
             Reaction::Cluster => {
                 let post = self.post.clone();
                 self.handle
@@ -281,7 +290,7 @@ impl Keeper {
 
     fn submit(&mut self, id: AskId, submission: Box<Submission>, accepted: Accepted) {
         if accepted.how == How::Try {
-            return self.read(id, accepted.signature, move |rows| {
+            return self.read(id, accepted.signature, move |rows, _| {
                 match dry::refusal(rows, *submission, now())? {
                     None | Some(Refusal::Repeated(_)) => Ok(tried(accepted.id)),
                     Some(refusal) => {
@@ -309,7 +318,7 @@ impl Keeper {
         let record = match answer {
             colossal_node::Answer::Done(record) => record,
             colossal_node::Answer::Refused(refusal) => {
-                return self.read(id, signature, move |rows| {
+                return self.read(id, signature, move |rows, _| {
                     Err(visitor::refuse(rows, caller, refusal, &about))
                 });
             }
@@ -327,11 +336,16 @@ impl Keeper {
             (Then::Accepted, _) => self.answer(id, Answer::Found(done)),
             (Then::Message(..), How::Make | How::Try) => self.answer(id, Answer::Open(done)),
             (Then::Message(boundary, agent), How::Follow(follow)) => {
-                self.read(id, signature, move |rows| {
-                    follow_message(rows, signature, (name, follow), (boundary, &agent))
+                self.read(id, signature, move |rows, visitor| {
+                    follow_message(
+                        rows,
+                        (visitor, signature),
+                        (name, follow),
+                        (boundary, &agent),
+                    )
                 });
             }
-            (Then::Person(boundary, key), _) => self.read(id, signature, move |rows| {
+            (Then::Person(boundary, key), _) => self.read(id, signature, move |rows, _| {
                 let person = Caller {
                     home: boundary,
                     number: record,
@@ -371,7 +385,8 @@ impl Keeper {
             let look = move |rows: Option<&dyn Rows>| {
                 Found::Look(id, rows.map(|rows| looks::look(rows, &follower, now())))
             };
-            self.readers.add(signature, Box::new(look));
+            let share = self.doorway.shares.of(signature);
+            self.readers.add(share, Box::new(look));
         }
     }
 
@@ -404,41 +419,16 @@ impl Keeper {
                             |rows| looks::audience(rows, search.call, &followers, now()).ok();
                         Found::Audience(search, rows.and_then(find))
                     };
-                    self.readers.add(signature, Box::new(find));
+                    let share = self.doorway.shares.of(signature);
+                    self.readers.add(share, Box::new(find));
                 }
             }
         }
     }
 }
 
-fn question_of(
-    rows: &dyn Rows,
-    (visitor, signature): (&Visitor, Signature),
-    path: &Path,
-    question: Question,
-) -> Result<Reaction> {
-    let subject = if let Question::Reply(name) = &question {
-        let state = questions::state_of(rows, visitor.caller, name.id())?;
-        (state == Some(view::RequestState::Waiting)).then_some(Subject::Reply(*name))
-    } else if let Question::Watch(name) = &question {
-        visitor.check(Right::Read)?;
-        let inside = visitor.find_inside(rows, Right::Read, path)?;
-        let agent = visitor::find_agent(rows, &inside, name)?;
-        Some(Subject::Agent(agent, Digest([0; 32])))
-    } else {
-        None
-    };
-    let answer = questions::answer(rows, visitor, path, question)?;
-    Ok(match (subject, answer) {
-        (Some(subject), Reaction::Answer(Answer::Found(json))) => {
-            let subject = match subject {
-                Subject::Agent(agent, _) => Subject::Agent(agent, Digest::of(&json.0)),
-                other => other,
-            };
-            Reaction::Follow(json, Follower { signature, subject })
-        }
-        (_, answer) => answer,
-    })
+fn too_many() -> Answer {
+    Problem::new(Code::TooMany, "too many of your requests are under way").into()
 }
 
 /// Why a new program was turned away.
@@ -463,14 +453,13 @@ fn tried(id: RequestName) -> Reaction {
 /// Goes on about the reply to a message that was accepted.
 fn follow_message(
     rows: &dyn Rows,
-    signature: Signature,
+    (visitor, signature): (&Visitor, Signature),
     (id, follow): (RequestName, Follow),
     (boundary, agent): (BoundaryId, &Name),
 ) -> Result<Reaction> {
-    let visitor = Visitor::meet(rows, signature, now())?;
     let subject = match follow {
         Follow::Reply => Subject::Reply(id),
-        Follow::Live => match looks::heard_agent(rows, &visitor, boundary, agent)? {
+        Follow::Live => match looks::heard_agent(rows, visitor, boundary, agent)? {
             Some(agent) => Subject::Live(id, agent),
             None => Subject::Reply(id),
         },
