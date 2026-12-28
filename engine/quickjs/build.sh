@@ -38,7 +38,9 @@ rm -rf "$out/quickjs"
 unzip -q "$quickjs_archive" -d "$out/quickjs"
 patch -s -d "$out/quickjs" -p1 < async-context.patch
 
-# Its source has the notices of all its authors, in the comments before their parts.
+# The archive of wasi-sdk has no notices of the C library that ends up in the engine.
+cp ../licenses/*.txt "$out/licenses"
+# QuickJS has those of all its authors in its source, in the comments before their parts.
 awk '/^\/\*/ { notice = ""; is_notice = 0; is_comment = 1 }
     is_comment { notice = notice $0 "\n"; if (/Copyright/) is_notice = 1 }
     /\*\// { if (is_notice && !seen[notice]++) print notice; is_comment = is_notice = 0 }' \

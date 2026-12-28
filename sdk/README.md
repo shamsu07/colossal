@@ -160,5 +160,5 @@ The tests in `test/cluster` need three machines, which this starts, stops and ki
 cargo test --release --test server an_app_in_javascript
 ```
 
-The package isn't on npm, since its name there isn't settled. Before it goes there, it also needs the notices of the
-[engine's C library](../engine/README.md). Those of all other code in it are in `dist/engine/licenses`.
+The package isn't on npm, since its name there isn't settled. The notices of all code of others in it are in
+`dist/engine/licenses`.
