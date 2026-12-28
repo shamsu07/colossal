@@ -27,7 +27,7 @@ fn pool(idle: Duration) -> Pool {
         lock: tempfile::tempfile().unwrap(),
         idle,
     });
-    assert_eq!(pool.gateway(OWNER, || NAME).unwrap(), NAME);
+    assert_eq!(pool.start(OWNER, || NAME).unwrap(), NAME);
     pool
 }
 
@@ -153,10 +153,13 @@ fn a_gateway_is_locked_down_when_it_is_ready() {
 #[test]
 fn an_owner_has_one_gateway_and_shares_it_with_nobody() {
     let mut pool = pool(Duration::from_mins(1));
-    let same = pool.gateway(OWNER, || unreachable!("it has one"));
-    assert_eq!(same.unwrap(), NAME);
+    assert_eq!(pool.gateway(OWNER), Some(NAME));
+    let owner = BoundaryId(2);
+    assert_eq!(pool.gateway(owner), None);
     let other = GatewayId(10);
-    assert_eq!(pool.gateway(BoundaryId(2), || other).unwrap(), other);
+    pool.start(owner, || other).unwrap();
+    assert_eq!(pool.gateway(owner), Some(other));
+    assert_eq!(pool.gateway(OWNER), Some(NAME));
 }
 
 #[test]
@@ -165,7 +168,8 @@ fn an_idle_gateway_ends_and_the_next_has_another_name() {
     assert_eq!(wait(&mut pool), [News::Ended(NAME)]);
     assert_eq!(pool.due(), None);
     let next = GatewayId(10);
-    assert_eq!(pool.gateway(OWNER, || next).unwrap(), next);
+    assert_eq!(pool.gateway(OWNER), None);
+    assert_eq!(pool.start(OWNER, || next).unwrap(), next);
 }
 
 #[test]

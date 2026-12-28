@@ -983,6 +983,9 @@ With 429 and 503, the header `Retry-After` says in how many seconds to try again
 | The JSON of a message, or of an answer to a question | 1 MB | `too_large` |
 | Bodies and answers that are on their way on one machine | 256 MB | `busy`, or `ask_again` if there is no room for the answer |
 | `?wait=` | 60 seconds | `bad_request` |
+| Boundaries whose tools have calls under way on one machine | 500 | Calls to the tools of others wait until one of them has no more. |
+| The same of one client | 250 | The same |
+| The same of one customer | 125 | The same |
 
 A client is a boundary right inside of the outermost one, with all that is in it, and a customer is one right inside of
 a client. What is in a client but in none of its customers counts as a customer too, and the outermost boundary itself

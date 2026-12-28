@@ -114,34 +114,50 @@ impl Pool {
         }
     }
 
-    /// The gateway that makes this owner's calls now. If there is none, one starts, and `name`
-    /// gives it a name that no gateway ever had.
-    pub fn gateway(
+    /// The gateway that makes this owner's calls now, if there is one. To ask for it is to use it.
+    pub fn gateway(&mut self, owner: BoundaryId) -> Option<GatewayId> {
+        let mut gateways = self.gateways.iter_mut();
+        let gateway = gateways.find(|gateway| gateway.owner == owner && !gateway.is_ending())?;
+        gateway.used = Instant::now();
+        Some(gateway.id)
+    }
+
+    /// Starts one for an owner that has none. `name` gives it a name that no gateway ever had.
+    pub fn start(
         &mut self,
         owner: BoundaryId,
         name: impl FnOnce() -> GatewayId,
     ) -> io::Result<GatewayId> {
-        let now = Instant::now();
-        let mut gateways = self.gateways.iter_mut();
-        if let Some(gateway) =
-            gateways.find(|gateway| gateway.owner == owner && !gateway.is_ending())
-        {
-            gateway.used = now;
-            return Ok(gateway.id);
-        }
         let process = Process::start(&self.setup)?;
         let id = name();
-        self.gateways.push(Gateway::new(id, owner, process, now));
+        let gateway = Gateway::new(id, owner, process, Instant::now());
+        self.gateways.push(gateway);
         Ok(id)
     }
 
-    /// Whether this owner's gateway would begin another call at once. What is sent all the same is
-    /// kept here, with its request, so better keep it where that is.
-    pub fn has_room(&self, owner: BoundaryId) -> bool {
+    /// Whether this gateway would begin another call at once. What is sent all the same is kept
+    /// here, with its request, so better keep it where that is.
+    pub fn has_room(&self, gateway: GatewayId) -> bool {
         let mut gateways = self.gateways.iter();
         gateways
-            .find(|gateway| gateway.owner == owner && !gateway.is_ending())
-            .is_none_or(Gateway::has_room)
+            .find(|other| other.id == gateway)
+            .is_some_and(Gateway::has_room)
+    }
+
+    /// Those that are ready and have no calls, the longest unused first.
+    pub fn idle(&self) -> Vec<GatewayId> {
+        let idle = |gateway: &&Gateway| gateway.stage == Stage::Ready && gateway.is_idle();
+        let mut idle: Vec<_> = self.gateways.iter().filter(idle).collect();
+        idle.sort_by_key(|gateway| gateway.used);
+        idle.into_iter().map(|gateway| gateway.id).collect()
+    }
+
+    /// Ends a gateway, whatever it is doing.
+    pub fn end(&mut self, gateway: GatewayId) {
+        let mut gateways = self.gateways.iter_mut();
+        if let Some(gateway) = gateways.find(|other| other.id == gateway) {
+            gateway.end(Instant::now());
+        }
     }
 
     /// Has the call made by this gateway and no other. If it is gone, the call surely never leaves.
@@ -246,10 +262,14 @@ impl Gateway {
             Stage::Ending { .. } => false,
         };
         if connection == Connection::Closed || heard.is_err() || is_late {
-            self.process.kill();
-            self.stage = Stage::Ending { look: now };
+            self.end(now);
         }
         self.dispatch();
+    }
+
+    fn end(&mut self, now: Instant) {
+        self.process.kill();
+        self.stage = Stage::Ending { look: now };
     }
 
     fn hear(&mut self, now: Instant, news: &mut Vec<News>) -> Result<(), Broken> {
