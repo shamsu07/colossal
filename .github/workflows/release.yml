@@ -21,17 +21,26 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update
       - run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - run: scripts/package.sh
-      - name: Run the demo from the package
+      # It writes the agent, bundles it with the library, and runs all four programs and the engine.
+      - name: Talk with a first agent from the package
         run: |
           tar --extract --gzip --file target/package/*.tar.gz --directory "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP"/colossal-*/
-          ./colossal --version
-          ./colossal demo
+          PATH=$(echo "$RUNNER_TEMP"/colossal-*/):$PATH
+          mkdir "$RUNNER_TEMP/hello"
+          cd "$RUNNER_TEMP/hello"
+          colossal --version
+          echo hello | timeout 60 colossal dev agent.ts --yes >reply.txt
+          grep "I am a made-up model" reply.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
-          path: target/package/*.tar.gz
+          path: |
+            target/package/*.tar.gz
+            target/package/colossal.tgz
           if-no-files-found: error
 
   draft:
@@ -55,5 +64,6 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           awk -v version="$version" '/^## /{on = $2 == version; next} on' CHANGELOG.md >notes.md
           [[ -s notes.md ]]
-          gh release create "$GITHUB_REF_NAME" "colossal-$version-x86_64-linux.tar.gz" \
+          # Agents' projects install the library by its address in the release.
+          gh release create "$GITHUB_REF_NAME" "colossal-$version-x86_64-linux.tar.gz" colossal.tgz \
             --draft --verify-tag --title "Colossal $version" --notes-file notes.md

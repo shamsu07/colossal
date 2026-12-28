@@ -210,8 +210,8 @@ Write for a reader who knows Rust and has the design open.
 
 ## Releases
 
-[`scripts/package.sh`](scripts/package.sh) builds the Linux programs and packs them with
-[LICENSE](LICENSE), [NOTICE](NOTICE) and the licenses of the agent, the crates and the Rust library in them.
+[`scripts/package.sh`](scripts/package.sh) builds the Linux programs, the engine and the library for
+agents, and packs them with [LICENSE](LICENSE), [NOTICE](NOTICE) and the licenses of what is in them.
 The [release workflow](.github/workflows/release.yml) runs it.
 
 1. Set the version in `Cargo.toml` and in the README's download, and give it a section in the
@@ -219,8 +219,8 @@ The [release workflow](.github/workflows/release.yml) runs it.
 2. Review the licenses that changed since the last release: `licenses/crates.txt` in the package lists
    them all. Check what a crate brings along, such as C code and data. Say in the pull request what you found.
    A package with the rhino needs the [logo terms](README.md#license).
-3. Once `main` has passed CI, push the tag, such as `v0.1.0`. The workflow runs the demo from the
-   package and drafts the release. Read the draft, then publish it.
+3. Once `main` has passed CI, push the tag, such as `v0.1.0`. The workflow talks with a first
+   agent from the package and drafts the release. Read the draft, then publish it.
 
 ## Workflow
 
