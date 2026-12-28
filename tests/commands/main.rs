@@ -7,6 +7,7 @@
 
 mod help;
 mod home;
+mod keeping;
 mod mistakes;
 #[path = "../server/ports.rs"]
 mod ports;
