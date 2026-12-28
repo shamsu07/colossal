@@ -7,8 +7,9 @@
 //! left. A process that runs the engine has a list of those that it may make, and dies at any
 //! other. The others have a list of what is denied: creating `io_uring` rings, whose operations
 //! would get past seccomp, acting on another process, and sockets, of which a gateway may have IP
-//! ones. A door has its socket before, and may do nothing with one that begins a connection. The process also asks the kernel to flush what the CPU remembers when it switches between
-//! tenants, where the CPU needs that.
+//! ones. A door has its socket before, and may do nothing with one that begins a connection. The
+//! process also asks the kernel to flush what the CPU remembers when it switches between tenants,
+//! where the CPU needs that.
 //!
 //! On macOS, which is for development, the process starts itself again under `sandbox-exec`, with a
 //! profile that denies all but starting it, for a gateway, connecting out over IP and asking the

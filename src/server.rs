@@ -430,7 +430,6 @@ impl Server {
         Ok(())
     }
 
-    /// The machines, as this one sees them.
     /// Gives the workers what they have room for.
     fn begin_steps(&mut self) -> Result<()> {
         self.shift.begin(&mut self.node)?;
