@@ -49,6 +49,7 @@ use doorway::Setup;
 use followers::{AskId, Audience, Follower, Piece, Search};
 use keeper::Keeper;
 use looks::Look;
+pub(super) use visitor::path_to;
 
 /// The way in for people and programs (`docs/http.md`).
 #[derive(Clone, Debug)]

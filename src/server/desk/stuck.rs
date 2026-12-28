@@ -4,8 +4,8 @@
 //! where the next one goes on, and may be empty.
 
 use colossal_core::{
-    Agent, AgentRef, Boundary, BoundaryId, Call, CallName, CallState, EffectId, Key, Part, Place,
-    Right, Row, Rows, Section, ToolRequest, Wait, WaitOn, may,
+    Agent, AgentRef, Attempt, Boundary, BoundaryId, Call, CallName, CallState, EffectId, Key, Part,
+    Place, Right, Row, Rows, Section, ToolRequest, Wait, WaitOn, may,
 };
 use colossal_door::view::{self, Needs, Said, Stuck};
 use colossal_door::{Code, Hash, Problem};
@@ -168,13 +168,8 @@ fn calls(rows: &dyn Rows, agent: AgentRef, needs: &mut Vec<Needs>) -> Result<()>
         let (Key::Agent(_, Part::Call(effect)), Row::Call(call)) = row? else {
             continue;
         };
-        let more = match call.state {
-            CallState::Asking => decide(rows, agent, effect, &call)?,
-            CallState::Unknown { since } => settle(rows, agent, effect, call, since)?,
-            CallState::Paused { .. }
-            | CallState::Ready { .. }
-            | CallState::Sent { .. }
-            | CallState::Claimed { .. } => continue,
+        let Some(more) = call_needs(rows, (agent, effect), &call)? else {
+            continue;
         };
         bytes += size(&more);
         needs.push(more);
@@ -183,6 +178,22 @@ fn calls(rows: &dyn Rows, agent: AgentRef, needs: &mut Vec<Needs>) -> Result<()>
         }
     }
     Ok(())
+}
+
+/// None if it goes on by itself.
+fn call_needs(
+    rows: &dyn Rows,
+    (agent, effect): (AgentRef, EffectId),
+    call: &Call,
+) -> Result<Option<Needs>> {
+    Ok(match call.state {
+        CallState::Asking => Some(decide(rows, agent, effect, call)?),
+        CallState::Unknown { since } => Some(settle(rows, agent, effect, call, since)?),
+        CallState::Paused { .. }
+        | CallState::Ready { .. }
+        | CallState::Sent { .. }
+        | CallState::Claimed { .. } => None,
+    })
 }
 
 fn word(method: Method) -> &'static str {
@@ -228,7 +239,7 @@ fn settle(
     rows: &dyn Rows,
     agent: AgentRef,
     effect: EffectId,
-    call: Call,
+    call: &Call,
     since: colossal_core::Time,
 ) -> Result<Needs> {
     let request: ToolRequest = read(rows, &Key::Agent(agent, Part::Request(effect)))?;
@@ -267,11 +278,34 @@ fn question(rows: &dyn Rows, (agent, effect): (AgentRef, EffectId), wait: &Wait)
     })
 }
 
-/// One question by its name. Whoever may not see the agent hears that there is none.
+/// One question by its name.
 pub(crate) fn asked(rows: &dyn Rows, visitor: &Visitor, call: CallName) -> Result<Stuck> {
-    visitor.check(Right::Read)?;
-    let missing = || Problem::new(Code::NoCall, "there is no such question, or it is answered");
     let CallName { agent, effect } = call;
+    let needs = match rows.get(&Key::Agent(agent, Part::Wait(effect)))? {
+        Some(Row::Wait(wait)) if wait.on == WaitOn::Person => {
+            Some(question(rows, (agent, effect), &wait)?)
+        }
+        Some(_) | None => None,
+    };
+    one(rows, visitor, agent, needs)
+}
+
+/// One call by the name of its last attempt, if a person has to agree to it or settle it.
+pub(crate) fn called(rows: &dyn Rows, visitor: &Visitor, attempt: Attempt) -> Result<Stuck> {
+    let CallName { agent, effect } = attempt.call;
+    let needs = match rows.get(&Key::Agent(agent, Part::Call(effect)))? {
+        Some(Row::Call(call)) if call.attempt == attempt.number => {
+            call_needs(rows, (agent, effect), &call)?
+        }
+        Some(_) | None => None,
+    };
+    one(rows, visitor, agent, needs)
+}
+
+/// Whoever may not see the agent hears the same as if it needed nothing.
+fn one(rows: &dyn Rows, visitor: &Visitor, agent: AgentRef, needs: Option<Needs>) -> Result<Stuck> {
+    visitor.check(Right::Read)?;
+    let missing = || Problem::new(Code::NoCall, "nothing of this name waits for a person");
     let Some(Row::Agent(head)) = rows.get(&Key::Agent(agent, Part::Head))? else {
         return Err(missing().into());
     };
@@ -282,14 +316,11 @@ pub(crate) fn asked(rows: &dyn Rows, visitor: &Visitor, call: CallName) -> Resul
         head.boundary,
         visitor.now,
     )?;
-    if may.is_err() {
-        return Err(missing().into());
-    }
-    match rows.get(&Key::Agent(agent, Part::Wait(effect)))? {
-        Some(Row::Wait(wait)) if wait.on == WaitOn::Person => Ok(Stuck {
+    match needs {
+        Some(needs) if may.is_ok() => Ok(Stuck {
             place: place_of(rows, visitor.caller.home, agent)?.to_string(),
             agent: head.name.0.clone(),
-            needs: question(rows, (agent, effect), &wait)?,
+            needs,
         }),
         Some(_) | None => Err(missing().into()),
     }

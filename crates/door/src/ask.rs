@@ -92,6 +92,8 @@ pub enum Question {
     Stuck(Page),
     /// All that an agent asks a person under this name.
     Asked(CallId),
+    /// All of a call that a person has to agree to or settle.
+    Called(CallId),
 
     Cluster,
     Metrics,
@@ -235,6 +237,7 @@ impl Question {
                 | Self::Request(_)
                 | Self::Reply(_)
                 | Self::Asked(_)
+                | Self::Called(_)
                 | Self::Cluster
                 | Self::Metrics
         )

@@ -19,6 +19,11 @@ const absent = {
 
 const isOwn = (path: string) => !/(^|[\\/])node_modules[\\/]/.test(path);
 
+/** Whether the author wrote this file, and it has code. */
+export const isOwnScript = (path: string) => isOwn(path) && /\.[cm]?[jt]sx?$/.test(path);
+
+export const loaderOf = (path: string) => extname(path).replace(/[cm]/, "").slice(1) as Loader;
+
 /** What an author should know of a module of Node that a file imports. */
 export function warningOfModule(name: string, importer: string): string | undefined {
   if (!isOwn(importer) || present.test(name)) return undefined;
@@ -29,20 +34,24 @@ const marks = Object.fromEntries(Object.keys(absent).map((name) => [name, `colos
 
 /** Warns where these files, if they are the author's own, use a global that isn't there, or a format of dates. */
 export async function missingIn(files: string[]): Promise<PartialMessage[]> {
-  const scripts = files.filter((file) => isOwn(file) && /\.[cm]?[jt]sx?$/.test(file));
-  return (await Promise.all(scripts.map(missingInOne))).flat();
+  return (await Promise.all(files.filter(isOwnScript).map(missingInOne))).flat();
 }
 
-async function missingInOne(file: string): Promise<PartialMessage[]> {
+/** What a file does, without its comments and types. A mark stands for a name that only its surroundings have. */
+export async function codeOf(file: string): Promise<{ source: string; code: string; map: string }> {
   const source = await readFile(file, "utf8");
-  // A mark stands for a name only where the file has none of its own that is the same, and never in a text.
   const { code, map } = await transform(source, {
-    loader: extname(file).replace(/[cm]/, "").slice(1) as Loader,
+    loader: loaderOf(file),
     define: marks,
     sourcemap: "external",
     sourcefile: file,
     logLevel: "silent",
   });
+  return { source, code, map };
+}
+
+async function missingInOne(file: string): Promise<PartialMessage[]> {
+  const { source, code, map } = await codeOf(file);
   const places = new SourceMap(JSON.parse(map));
   const warnings: PartialMessage[] = [];
   for (const [index, line] of code.split("\n").entries()) {

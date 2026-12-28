@@ -5,10 +5,22 @@
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
+mod apply;
+mod harmless;
 mod help;
 mod home;
 mod keeping;
+mod leave;
+mod logs;
 mod mistakes;
 #[path = "../server/ports.rs"]
 mod ports;
+mod programs;
+#[path = "../server/http/providers.rs"]
+mod providers;
+#[path = "../server/http/script.rs"]
+mod script;
+mod send;
 mod status;
+mod stuck;
+mod terminal;

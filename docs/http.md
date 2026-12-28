@@ -375,9 +375,18 @@ GET /v1/programs/assistant
 200
 {
   "name": "assistant", "version": 213, "agents": 1,
-  "versions": [{"version": 201, "goes": 1783780200002}, {"version": 213}]
+  "versions": [
+    {
+      "version": 201, "goes": 1783780200002,
+      "sha256": "a1ff3921174f00ce120c12f5971af441b8ef7970b985fd4e86a83b5323488837"
+    },
+    {"version": 213, "sha256": "49d265939cf15235bb28cce7ea8c52559dbf2846926e2736a1aa697e3cbe4c58"}
+  ]
 }
 ```
+
+`sha256` is that of the version's text. If you put the text that is current already, nothing changes, and there is no
+new version.
 
 A version that isn't current goes after two weeks. Until then it can be made current again:
 
@@ -426,7 +435,7 @@ GET /v1/tools/bookings
 | `address` | `https://` with a path. A call may go there and below. |
 | `key` | `{"name": "crm", "header": "x-api-key"}`: the boundary's key with this name goes along in this header. |
 | `sending` | How often a call may go out: `once` (never a second time), `keyed` (again after a loss, with a key against doubles) or `repeat`. `once` if it is left out. |
-| `price` | `{"each": "0.01"}` for every attempt, or `{"list": {"name": "anthropic", "most": "2"}}` by a price list and never more than `most` |
+| `price` | `{"each": "0.01"}` for every attempt, or `{"list": {"name": "shipped", "most": "2"}}` by the models' own prices, as they come with a release, and never more than `most` |
 | `answer_bytes` | The longest answer. 1 MB if it is left out, and 8 MB at most. |
 | `seconds` | The longest that a call may take, with all attempts, and with the time that a person takes to agree. An hour if it is left out. |
 | `ask_first` | Whether [a person has to agree](#agree-to-a-call) to each request before it goes out |
@@ -821,6 +830,19 @@ GET /v1/stuck
       "call": "37c9a04e6d15b28f-202-5-1-0-1"
     }
   ]
+}
+```
+
+One call is also there by its name, as long as it needs a person:
+
+```http
+GET /v1/calls/37c9a04e6d15b28f-202-5-1-0-1
+
+200
+{
+  "agent": "anna", "needs": "settle", "tool": "bookings", "address": "https://bookings.example/v1/book",
+  "most": "0.0125", "since": 1782567000004,
+  "call": "37c9a04e6d15b28f-202-5-1-0-1"
 }
 ```
 

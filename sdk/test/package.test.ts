@@ -39,6 +39,6 @@ test("the package that npm makes has all that an author needs", async (t) => {
   const options = ["--noEmit", "--strict", "--module", "nodenext", "--allowImportingTsExtensions", "--types", "node"];
   run(process.execPath, [compiler, ...options, "agent.ts", "app.ts"]);
 
-  for (const name of ["quickjs-ng", "core-js", "web-streams-polyfill"])
+  for (const name of ["quickjs-ng", "wasi-libc", "compiler-rt", "core-js", "web-streams-polyfill"])
     assert.match(readFileSync(join(installed, `dist/engine/licenses/${name}.txt`), "utf8"), /Copyright \(c\) 20/);
 });

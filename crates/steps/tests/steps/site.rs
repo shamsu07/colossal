@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::{env, fs};
 
@@ -43,7 +43,12 @@ fn start(memory: &[u8]) -> Start {
     Start::new(File::open(file.path()).unwrap(), hash(memory))
 }
 
-fn setup(compiled: &Compiled, blank: Start) -> Setup {
+/// The program of a worker, which this one is too.
+fn worker() -> PathBuf {
+    env::current_exe().unwrap()
+}
+
+fn setup(program: PathBuf, compiled: &Compiled, blank: Start) -> Setup {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("engine");
     fs::write(&path, &compiled.code).unwrap();
@@ -54,7 +59,7 @@ fn setup(compiled: &Compiled, blank: Start) -> Setup {
     };
     let past = Vec::new();
     Setup {
-        program: env::current_exe().unwrap(),
+        program,
         code: Code::open(&path, hash(&compiled.code).0).unwrap(),
         processors: 2,
         workers: 20,
@@ -73,7 +78,7 @@ fn setup(compiled: &Compiled, blank: Start) -> Setup {
     }
 }
 
-fn open(folder: &Path, (engine, adapter): (&str, &str), most_bytes: u64) -> Steps {
+fn open(folder: &Path, worker: PathBuf, (engine, adapter): (&str, &str), most_bytes: u64) -> Steps {
     let engine = wat::parse_str(engine).unwrap();
     let compiled = compile(&engine).unwrap();
     let blank = start(&compiled.blank);
@@ -84,7 +89,7 @@ fn open(folder: &Path, (engine, adapter): (&str, &str), most_bytes: u64) -> Step
         folder: folder.to_owned(),
         most_bytes,
     };
-    Steps::open(setup(&compiled, blank), workshop).unwrap()
+    Steps::open(setup(worker, &compiled, blank), workshop).unwrap()
 }
 
 impl Site {
@@ -96,7 +101,7 @@ impl Site {
         let folder = tempfile::tempdir().unwrap();
         Self {
             world: World::new(1, Limits::NONE),
-            steps: open(folder.path(), (ENGINE, ADAPTER), most_bytes),
+            steps: open(folder.path(), worker(), (ENGINE, ADAPTER), most_bytes),
             folder,
             done: VecDeque::new(),
         }
@@ -109,7 +114,16 @@ impl Site {
 
     /// Another process, of another release.
     pub(crate) fn upgrade(&mut self, engine: &str, adapter: &str) {
-        self.steps = open(self.folder.path(), (engine, adapter), u64::MAX);
+        self.steps = open(self.folder.path(), worker(), (engine, adapter), u64::MAX);
+    }
+
+    /// Another process, which finds no starts and no program of a worker.
+    pub(crate) fn restart_with_nothing(&mut self) {
+        for file in self.files() {
+            fs::remove_file(file).unwrap();
+        }
+        let nowhere = self.folder.path().join("worker");
+        self.steps = open(self.folder.path(), nowhere, (ENGINE, ADAPTER), u64::MAX);
     }
 
     /// An engine that sets something else in a turn's first step.
@@ -249,7 +263,7 @@ impl Site {
     }
 
     /// The files of the starts, with their names.
-    pub(crate) fn files(&self) -> Vec<std::path::PathBuf> {
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
         let files = fs::read_dir(self.folder.path()).unwrap();
         files.map(|file| file.unwrap().path()).collect()
     }

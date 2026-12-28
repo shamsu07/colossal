@@ -28,13 +28,14 @@ pub(crate) struct Cluster {
     pub(crate) ca: Option<String>,
 }
 
+/// All that this computer knows.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Clusters {
+pub(crate) struct Clusters {
     /// The one that commands talk to if they name none.
-    current: Option<String>,
+    pub(crate) current: Option<String>,
     #[serde(default)]
-    clusters: BTreeMap<String, Cluster>,
+    pub(crate) clusters: BTreeMap<String, Cluster>,
 }
 
 /// Finds the one with this name, or else the one of the environment, or else the current one.
@@ -44,38 +45,26 @@ pub(crate) fn find(name: Option<&str>) -> Result<Cluster> {
     {
         return Ok(cluster);
     }
-    let path = file();
-    let mut known = Clusters::read(&path)?;
-    let Some(name) = name.map(str::to_owned).or(known.current) else {
+    let mut known = Clusters::open()?;
+    let Some(name) = name.map(str::to_owned).or_else(|| known.current.clone()) else {
         let next = "Make one with `colossal init DIR`, or set COLOSSAL_URL and COLOSSAL_KEY.";
         return Err(Failure::here("no cluster is known here", next));
     };
-    known.clusters.remove(&name).ok_or_else(|| {
-        let names: Vec<_> = known.clusters.into_keys().collect();
-        let next = format!("{} has these: {}.", path.display(), names.join(", "));
-        Failure::new(
-            Kind::Missing,
-            format!("no cluster {name:?} is known here"),
-            next,
-        )
-    })
+    let found = known.clusters.remove(&name);
+    found.ok_or_else(|| known.lacks(&name))
 }
 
 /// Adds one that commands talk to from now on. If there is another one of this name, it keeps it, and
 /// the new one gets a number. Returns the name.
 pub(crate) fn add(name: &str, cluster: &Cluster) -> Result<String> {
-    let path = file();
-    let mut known = Clusters::read(&path)?;
+    let mut known = Clusters::open()?;
     let numbered = (2_u32..).map(|number| format!("{name}-{number}"));
     let mut names = [name.to_owned()].into_iter().chain(numbered);
     let name = names.find(|name| !known.clusters.contains_key(name));
     let name = name.expect("there are more numbers than clusters");
     known.clusters.insert(name.clone(), cluster.clone());
     known.current = Some(name.clone());
-    known.write(&path).map_err(|error| {
-        let what = format!("{} can't be written: {error}", path.display());
-        Failure::here(what, "Say where it may be with XDG_CONFIG_HOME.")
-    })?;
+    known.save()?;
     Ok(name)
 }
 
@@ -122,6 +111,25 @@ fn of_environment() -> Result<Option<Cluster>> {
 }
 
 impl Clusters {
+    pub(crate) fn open() -> Result<Self> {
+        Self::read(&file())
+    }
+
+    pub(crate) fn save(&self) -> Result<()> {
+        let path = file();
+        self.write(&path).map_err(|error| {
+            let what = format!("{} can't be written: {error}", path.display());
+            Failure::here(what, "Say where it may be with XDG_CONFIG_HOME.")
+        })
+    }
+
+    pub(crate) fn lacks(&self, name: &str) -> Failure {
+        let names: Vec<_> = self.clusters.keys().map(String::as_str).collect();
+        let next = format!("{} has these: {}.", file().display(), names.join(", "));
+        let what = format!("no cluster {name:?} is known here");
+        Failure::new(Kind::Missing, what, next)
+    }
+
     fn read(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,

@@ -2,8 +2,8 @@
 
 use colossal_core::{
     AgentChange, AgentRef, BoundaryChange, BoundaryId, Breach, Caller, CodeVersion, Command,
-    Effect, Key, Limits, Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal, Reply,
-    Right, Row, Section, Seed, Sending, StepResult, StuckCause, Time, Within, find_program,
+    Digest, Effect, Key, Limits, Millis, NewAgent, Next, Place, Program, Reason, Record, Refusal,
+    Reply, Right, Row, Section, Seed, Sending, StepResult, StuckCause, Time, Within, find_program,
     find_version, limits, next_input, offered_program, program_text, reply,
 };
 
@@ -19,7 +19,12 @@ const DAY: Millis = Millis(86_400_000);
 impl World {
     /// Brings a version, whose number is that of the record.
     pub(crate) fn put_program(&mut self, boundary: BoundaryId, name: &str) -> CodeVersion {
-        self.command(put_program(boundary, name)).unwrap();
+        let mut command = put_program(boundary, name);
+        if let Command::PutProgram { text, .. } = &mut command {
+            // The same text again would be the same version.
+            text.extend(self.records.to_string().bytes());
+        }
+        self.command(command).unwrap();
         CodeVersion(self.records)
     }
 
@@ -119,6 +124,34 @@ fn whoever_brings_a_program_learns_its_version_from_the_receipt() {
     assert_eq!(world.program(ROOM, "mine").current, code);
     let (level, version) = find_version(&world.state, ROOM, code).unwrap().unwrap();
     assert_eq!((level, version.build), (HOME, build(1)));
+}
+
+#[test]
+fn the_same_program_again_changes_nothing() {
+    let mut world = one_agent(Limits::NONE);
+    let put = |text: &str, engine| Command::PutProgram {
+        boundary: HOME,
+        name: "mine".into(),
+        build: build(engine),
+        text: text.into(),
+    };
+    world.command(put("one", 1)).unwrap();
+    let first = world.program(HOME, "mine").current;
+    let version = find_version(&world.state, HOME, first).unwrap().unwrap().1;
+    assert_eq!(version.text, Digest::of(b"one"));
+    let bytes = world.boundary(HOME).budget.bytes;
+    world.command(put("one", 1)).unwrap();
+    assert_eq!(world.program(HOME, "mine").current, first);
+    assert_eq!(world.boundary(HOME).budget.bytes, bytes);
+
+    // Other text, the first again although it isn't current, and the same from another engine.
+    let mut last = first;
+    for (text, engine) in [("two", 1), ("one", 1), ("one", 2)] {
+        world.command(put(text, engine)).unwrap();
+        let current = world.program(HOME, "mine").current;
+        assert!(current > last);
+        last = current;
+    }
 }
 
 #[test]

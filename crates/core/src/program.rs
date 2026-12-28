@@ -32,6 +32,8 @@ pub struct Program {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub program: Name,
+    /// The SHA-256 of its text, by which people know it again.
+    pub text: Digest,
     pub build: Build,
     /// How often another engine has made it anew.
     pub rebuilt: u32,

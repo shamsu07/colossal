@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 
 use rustix::event::{PollFd, PollFlags};
@@ -42,6 +43,8 @@ impl Process {
         command
             .arg(format!("{ANSWERS}{}", setup.answers))
             .env_clear()
+            // Ctrl-C at the node's terminal is not for its calls, which it waits for.
+            .process_group(0)
             .stdin(OwnedFd::from(gateway))
             .stdout(setup.lock.try_clone()?);
         Self::new(command, node)

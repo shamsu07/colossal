@@ -26,12 +26,15 @@ use rustix::event::PollFd;
 mod claims;
 mod lines;
 mod rows;
+#[cfg(test)]
+mod tests;
 
 use claims::Claims;
 use lines::{Keeper, Lines, Need, Turn};
 use rows::{find, state, tool};
 
 use super::seal::Seal;
+use super::watch::Watcher;
 
 /// What it takes to make agents' calls.
 #[derive(Clone, Debug)]
@@ -64,7 +67,11 @@ enum Sent {
         terms: Terms,
         deadline: Time,
     },
-    Out(Keeper, Sending),
+    Out {
+        keeper: Keeper,
+        sending: Sending,
+        since: Instant,
+    },
 }
 
 /// The tool's owner hasn't put the key there that it goes with.
@@ -134,17 +141,28 @@ impl Calls {
     }
 
     /// Tells the node what became of its calls, and others of the answers that are on their way.
-    pub(super) fn hear(&mut self, node: &mut Node, mut watch: impl FnMut(Piece)) {
+    pub(super) fn hear(
+        &mut self,
+        node: &mut Node,
+        watcher: &mut Watcher,
+        mut watch: impl FnMut(Piece),
+    ) -> io::Result<()> {
         let is_due = self.pool.due().is_some_and(|due| due <= Instant::now());
         if !mem::take(&mut self.is_called) && !is_due {
-            return;
+            return Ok(());
         }
         for news in self.pool.pump() {
             match news {
                 News::Piece(piece) => watch(piece),
                 News::Settled(attempt, evidence) => {
-                    if let Some(Sent::Out(keeper, sending)) = self.sent.remove(&attempt) {
+                    if let Some(Sent::Out {
+                        keeper,
+                        sending,
+                        since,
+                    }) = self.sent.remove(&attempt)
+                    {
                         self.pause(keeper, pause(&evidence, sending));
+                        watcher.call(node.rows(), attempt, &evidence, since.elapsed())?;
                     }
                     node.settled(attempt, evidence);
                 }
@@ -154,6 +172,7 @@ impl Calls {
                 News::Ended(gateway) => self.ended.push(gateway),
             }
         }
+        Ok(())
     }
 
     fn pause(&mut self, keeper: Keeper, Millis(pause): Millis) {
@@ -181,7 +200,7 @@ impl Calls {
 
     /// Whether no gateway has a call.
     pub(super) fn is_idle(&self) -> bool {
-        let is_out = |sent: &Sent| matches!(sent, Sent::Out(..));
+        let is_out = |sent: &Sent| matches!(sent, Sent::Out { .. });
         !self.sent.values().any(is_out)
     }
 
@@ -228,7 +247,7 @@ impl Calls {
     /// Ends an attempt that nobody waits for any more.
     pub(super) fn stop(&mut self, node: &mut Node, attempt: Attempt) {
         match self.sent.get(&attempt) {
-            Some(Sent::Out(..)) => self.pool.stop(attempt),
+            Some(Sent::Out { .. }) => self.pool.stop(attempt),
             Some(Sent::Waiting { .. }) => {
                 self.sent.remove(&attempt);
                 node.settled(attempt, NEVER_LEFT);
@@ -324,7 +343,11 @@ impl Calls {
         if chosen.is_some_and(|chosen| chosen != gateway) {
             return Ok(self.settle(node, attempt, NEVER_LEFT));
         }
-        let out = Sent::Out(Keeper::of(&found), terms.sending);
+        let out = Sent::Out {
+            keeper: Keeper::of(&found),
+            sending: terms.sending,
+            since: Instant::now(),
+        };
         self.sent.insert(attempt, out);
         let Millis(patience) = found.tool.patience;
         let call = Call {

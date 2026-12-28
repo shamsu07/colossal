@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::arguments::Arguments;
 use crate::failure::{Failure, Result};
-use crate::screen::{Cell, Colour, Screen, bytes};
+use crate::screen::{Cell, Colour, Screen, Text, bytes};
 use crate::serve::computer::{Computer, Disk};
 use crate::serve::parts::Parts;
 use crate::serve::{blocked, find, lock};
@@ -69,7 +69,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     findings.extend(others(&machine));
     findings.extend(clock());
     findings.extend(swap());
-    screen.show(&findings, |findings| describe(findings, screen));
+    screen.show(&findings, |findings| describe(findings));
     let bad = findings
         .iter()
         .filter(|it| it.verdict == Verdict::Bad)
@@ -81,7 +81,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     Ok(())
 }
 
-fn describe(findings: &[Finding], screen: Screen) -> String {
+fn describe(findings: &[Finding]) -> Text {
     let rows = findings.iter().map(|finding| {
         let verdict = match finding.verdict {
             Verdict::Good => Cell::new("good", Colour::Green),
@@ -92,7 +92,7 @@ fn describe(findings: &[Finding], screen: Screen) -> String {
         let found = [&*finding.found, next].join(" ");
         [finding.about.into(), verdict, found.trim_end().into()]
     });
-    screen.table(["WHAT", "", "FOUND"], &rows.collect::<Vec<_>>())
+    Screen::table(["WHAT", "", "FOUND"], &rows.collect::<Vec<_>>())
 }
 
 impl Finding {

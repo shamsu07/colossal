@@ -65,6 +65,7 @@ pub(crate) fn answer(
         Question::People(page) => Json::of(&places::people(rows, own()?, split(&page))?),
         Question::Stuck(page) => Json::of(&stuck::stuck(rows, visitor, own()?, split(&page))?),
         Question::Asked(CallId(attempt)) => Json::of(&stuck::asked(rows, visitor, attempt.call)?),
+        Question::Called(CallId(attempt)) => Json::of(&stuck::called(rows, visitor, attempt)?),
 
         Question::Cluster => {
             check_outermost(visitor)?;

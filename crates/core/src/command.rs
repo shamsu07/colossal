@@ -49,7 +49,7 @@ pub enum Command {
     },
 
     /// Makes a program, or gives it a new version. That is current from now on, for all its agents.
-    /// The record's number becomes the version.
+    /// The record's number becomes the version. If the current one has the same text, nothing changes.
     PutProgram {
         boundary: BoundaryId,
         name: Name,

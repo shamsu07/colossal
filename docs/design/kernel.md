@@ -353,6 +353,8 @@ finds only its own boundary. Two owners' keys never share a gateway.
 
 **Workers stay for a while.** A step costs 0.31 ms in a worker that stays and 1.58 to 1.93 ms in one that ends after
 it (m). A worker does one step at a time, and a busy customer gets several, up to its share of the processors.
+On Linux it is stopped between steps, and ends with its node. macOS, which is for development only, can't end it like
+that. There it ends when it sees that its node is gone, and one in an endless loop has to be killed by hand.
 
 **Time is read from outside,** from the system's own count for each worker. A step that has used 5 ms gives way to
 shorter ones, and at its limit the worker is killed. Counting instructions, as we do today, costs 7 to 20% in

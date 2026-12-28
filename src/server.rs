@@ -29,7 +29,6 @@ mod error;
 mod handle;
 mod health;
 mod inbox;
-mod joining;
 mod keys;
 mod links;
 mod live;
@@ -37,6 +36,7 @@ mod room;
 mod seal;
 #[cfg(test)]
 mod testing;
+mod watch;
 mod workers;
 
 pub use calls::Gateways;
@@ -46,6 +46,7 @@ pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
 pub use room::Space;
+pub use watch::{Call, End, Moment, Scope, Seen, Step, Watch};
 pub use workers::Workers;
 
 use calls::{Calls, wait_for_the_last_ones};
@@ -55,11 +56,11 @@ use desk::Desk;
 use handle::{Askers, NewProgram};
 use health::Health;
 use inbox::{Inbox, News, Post};
-use joining::Joining;
 use links::Links;
 use live::{Elsewhere, Live};
 use room::Room;
 use seal::Seal;
+use watch::Watcher;
 use workers::Shift;
 
 /// As the node wants it. A leader that is gone is replaced after one to two seconds.
@@ -95,6 +96,8 @@ pub struct Setup {
     pub gateways: Gateways,
     /// None if people and programs only come in through other machines.
     pub door: Option<Door>,
+    /// Whoever wants to know what agents do here.
+    pub watch: Option<Watch>,
 }
 
 /// Where the machines of a cluster are. It can't change yet.
@@ -155,8 +158,8 @@ pub struct Server {
     desk: Option<Desk>,
     elsewhere: Elsewhere,
     askers: Askers,
+    watcher: Watcher,
     health: Health,
-    joining: Joining,
     next_tick: Instant,
     /// When the next batch may begin beside others.
     next_batch: Instant,
@@ -187,6 +190,7 @@ impl Server {
             workers,
             gateways,
             door,
+            watch,
         } = setup;
         let held = hold(&directory)?;
         let seal = Arc::new(Seal::read(&seal)?);
@@ -224,8 +228,8 @@ impl Server {
             desk: door.map(|door| Desk::open(door, handle)).transpose()?,
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
+            watcher: Watcher::new(watch),
             health,
-            joining: Joining::new(now),
             next_tick: now + TICK,
             next_batch: now,
             is_batch_late: false,
@@ -337,17 +341,18 @@ impl Server {
             }
         }
         self.hear_others();
-        self.calls.hear(&mut self.node, |piece| {
-            if let Some(links) = &mut self.links {
-                for machine in self.elsewhere.of(piece.attempt.call.agent) {
-                    links.tell_live(machine, &Live::Piece(piece.clone()));
+        self.calls
+            .hear(&mut self.node, &mut self.watcher, |piece| {
+                if let Some(links) = &mut self.links {
+                    for machine in self.elsewhere.of(piece.attempt.call.agent) {
+                        links.tell_live(machine, &Live::Piece(piece.clone()));
+                    }
                 }
-            }
-            if let Some(desk) = &self.desk {
-                desk.piece(piece);
-            }
-        });
-        Ok(self.shift.hear(&mut self.node)?)
+                if let Some(desk) = &self.desk {
+                    desk.piece(piece);
+                }
+            })?;
+        Ok(self.shift.hear(&mut self.node, &mut self.watcher)?)
     }
 
     fn hear_others(&mut self) {
@@ -373,14 +378,12 @@ impl Server {
         if now < self.next_tick {
             return;
         }
-        self.health.look(&self.shift, &mut self.node);
+        self.watcher.catch_up();
+        self.health.look(&self.shift, &mut self.node, now);
         if let Some(measure) = self.health.room.measure(self.node.unused(), now) {
             self.others.give(Chore::Measure(measure));
         }
         self.node.tick();
-        if let Some(news) = self.joining.look(self.node.waits_for(), now) {
-            eprintln!("{news}");
-        }
         self.journal.check();
         self.others.check();
         self.starts.check();
@@ -437,7 +440,6 @@ impl Server {
         Ok(())
     }
 
-    /// The machines, as this one sees them.
     /// Gives the workers what they have room for.
     fn begin_steps(&mut self) -> Result<()> {
         self.shift.begin(&mut self.node)?;
