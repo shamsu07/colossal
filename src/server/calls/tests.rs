@@ -137,7 +137,9 @@ impl World {
             assert!(start.elapsed() < PATIENCE, "it is still there");
             thread::sleep(Duration::from_millis(1));
             self.calls.woken();
-            self.calls.hear(&mut self.node, |_| {});
+            let mut watcher = Watcher::new(None);
+            let heard = self.calls.hear(&mut self.node, &mut watcher, |_| {});
+            heard.unwrap();
         }
     }
 }

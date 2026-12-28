@@ -1,4 +1,5 @@
-//! The providers of all of a test's tools. They do what it tells them.
+//! The providers of all of a test's tools. They do what it tells them. Those in `tests/commands` use
+//! this file too.
 
 use std::io::Write as _;
 use std::net::TcpStream;
@@ -8,7 +9,8 @@ use std::time::Duration;
 use colossal_gateway::testing::{Provider, Then, response};
 use serde_json::json;
 
-use crate::client::PATIENCE;
+/// For a call that is sure to come.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Providers {
     provider: Provider,

@@ -1,7 +1,10 @@
 // How a program is bundled with the packages that it imports into one script for the engine.
+import { readFile } from "node:fs/promises";
 import { builtinModules, createRequire } from "node:module";
 import { join } from "node:path";
 import type { BuildOptions, Plugin } from "esbuild";
+
+import { loaderOf } from "./missing.ts";
 
 const nodeModules = new RegExp(`^(node:.*|${builtinModules.join("|")})$`);
 
@@ -36,6 +39,18 @@ const axiosOnFetch: Plugin = {
     });
   },
 };
+
+/** Puts other addresses into all files, wherever they have these. */
+export const instead = (addresses: Record<string, string>): Plugin => ({
+  name: "instead",
+  setup(build) {
+    build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path }) => {
+      const before = await readFile(path, "utf8");
+      const contents = Object.entries(addresses).reduce((text, [from, to]) => text.replaceAll(from, to), before);
+      return contents === before ? undefined : { contents, loader: loaderOf(path) };
+    });
+  },
+});
 
 /** What every script for the engine has in common. */
 export const script = {

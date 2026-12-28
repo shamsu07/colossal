@@ -6,7 +6,7 @@ use crate::boundary::Boundary;
 use crate::changes::Changes;
 use crate::error::{Refusal, Result};
 use crate::event::length;
-use crate::ids::{AgentRef, BoundaryId, CodeVersion, Name, Place};
+use crate::ids::{AgentRef, BoundaryId, CodeVersion, Digest, Name, Place};
 use crate::key::{Key, Section};
 use crate::limits;
 use crate::program::{Build, Program, ProgramRef, Version, find_program, offered_program};
@@ -15,7 +15,8 @@ use crate::state;
 use crate::task::{Due, Task};
 
 impl Changes<'_> {
-    /// Makes a program, or gives it another version. That is current from now on.
+    /// Makes a program, or gives it another version. That is current from now on. If the current one is
+    /// the same, nothing changes.
     pub(super) fn put_program(
         &mut self,
         program: &ProgramRef,
@@ -30,6 +31,15 @@ impl Changes<'_> {
         if length(&text) > limits::PROGRAM {
             return Err(Refusal::TooLarge.into());
         }
+        let before: Option<Program> = read(self, &program.key())?;
+        let digest = Digest::of(&text);
+        if let Some(before) = before {
+            let key = Key::Boundary(boundary, Section::Version(before.current));
+            let version: Version = read_known(self, &key)?;
+            if (version.text, version.build) == (digest, build) {
+                return Ok(());
+            }
+        }
         let more = 3 * ROW + length(program.name.0.as_bytes()) + length(&text);
         if let Some(level) = self.crowded(Place::Boundary(boundary), more)? {
             return Err(Refusal::NoRoom(level).into());
@@ -37,13 +47,13 @@ impl Changes<'_> {
         let code = CodeVersion(self.number.0);
         let version = Version {
             program: program.name.clone(),
+            text: digest,
             build,
             rebuilt: 0,
             goes: None,
         };
         self.write(Key::Boundary(boundary, Section::Version(code)), version)?;
         self.write(Key::Boundary(boundary, Section::Text(code)), text)?;
-        let before: Option<Program> = read(self, &program.key())?;
         if let Some(before) = before {
             self.retire(boundary, before.current)?;
         }

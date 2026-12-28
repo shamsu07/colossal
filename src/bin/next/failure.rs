@@ -4,6 +4,9 @@ use std::fmt;
 
 pub(crate) type Result<T, E = Failure> = std::result::Result<T, E>;
 
+/// What to do if that is the good news.
+pub(crate) const UNCHANGED: &str = "Nothing was changed.";
+
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) kind: Kind,
@@ -28,16 +31,22 @@ pub(crate) enum Kind {
     Missing,
     /// The cluster said no, and will say it again.
     Refused,
+    /// The agent's turn failed, or was ended.
+    Failed,
+    /// There is no reply yet.
+    Waiting,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Here,
         Self::Typing,
         Self::Away,
         Self::Denied,
         Self::Missing,
         Self::Refused,
+        Self::Failed,
+        Self::Waiting,
     ];
 
     pub(crate) fn exit_code(self) -> u8 {
@@ -48,6 +57,8 @@ impl Kind {
             Self::Denied => 4,
             Self::Missing => 5,
             Self::Refused => 6,
+            Self::Failed => 7,
+            Self::Waiting => 8,
         }
     }
 
@@ -59,6 +70,8 @@ impl Kind {
             Self::Denied => "the key is missing or wrong, or doesn't allow this",
             Self::Missing => "there is no such thing",
             Self::Refused => "the cluster said no",
+            Self::Failed => "the agent failed, or nobody will answer",
+            Self::Waiting => "there is no reply yet",
         }
     }
 
@@ -71,6 +84,8 @@ impl Kind {
             Self::Denied => "denied",
             Self::Missing => "missing",
             Self::Refused => "refused",
+            Self::Failed => "failed",
+            Self::Waiting => "waiting",
         }
     }
 }

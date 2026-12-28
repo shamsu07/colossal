@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -65,6 +66,8 @@ impl Door {
         let said = node.try_clone()?;
         let child = Command::new(program)
             .env_clear()
+            // Ctrl-C at the node's terminal is not for the door, which its people still need.
+            .process_group(0)
             .stdin(OwnedFd::from(door))
             .stdout(OwnedFd::from(socket.try_clone()?))
             .stderr(Stdio::null())

@@ -1,44 +1,60 @@
 //! Asks a cluster over HTTP (`docs/http.md`). Any of its machines will do, so if one doesn't answer
 //! the next is asked, and all of them again for a while if they say that they can't tell now.
+//!
+//! A change has an id, which is the same however often and wherever it is sent. So it is made once.
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use colossal_door::Code;
-use serde::Deserialize;
+use colossal_core::Time;
+use colossal_door::RequestName;
+use colossal_door::view::Page;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use ureq::http::Response;
+use ureq::http::{Method, Request, Response, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
-use ureq::{Agent, Body, Error};
+use ureq::{Agent, Body, BodyReader, Error};
 
 use crate::arguments::Arguments;
 use crate::clusters::{self, Cluster};
 use crate::failure::{Failure, Kind, Result};
+
+mod address;
+mod events;
+mod refusal;
+
+pub(crate) use address::Address;
+pub(crate) use events::{Event, Events, Words};
 
 /// A machine that is off says nothing at all.
 const CONNECT: Duration = Duration::from_secs(5);
 /// A cluster has a new leader within two seconds of losing one, and a busy one has room again.
 const PATIENCE: Duration = Duration::from_secs(6);
 const AGAIN: Duration = Duration::from_millis(250);
-/// Longer than any answer of ours takes, and than a stream is silent.
-const SILENCE: Duration = Duration::from_secs(90);
+/// Longer than any answer of ours takes. In a stream there is a sign of life every 15 seconds.
+const SILENCE: Duration = Duration::from_secs(45);
+
+const ENDED: [ErrorKind; 4] = [
+    ErrorKind::ConnectionReset,
+    ErrorKind::ConnectionAborted,
+    ErrorKind::BrokenPipe,
+    ErrorKind::UnexpectedEof,
+];
 
 pub(crate) struct Client {
     agent: Agent,
     cluster: Cluster,
 }
 
-/// The JSON of whatever goes wrong at the cluster.
-#[derive(Deserialize)]
-struct Wrong {
-    error: Problem,
-}
-
-#[derive(Deserialize)]
-struct Problem {
-    code: String,
-    message: String,
+/// Something to change.
+#[derive(Clone)]
+pub(crate) struct Change {
+    pub(crate) method: Method,
+    pub(crate) address: Address,
+    pub(crate) body: Vec<u8>,
+    pub(crate) id: RequestName,
 }
 
 /// What one machine made of a request.
@@ -46,16 +62,50 @@ enum Said {
     Answer(Response<Body>),
     /// No other machine will say anything else.
     No(Failure),
-    /// It can't tell now, but soon some machine may.
-    NotNow(String),
+    /// It can't tell now, but after this time some machine may.
+    NotNow {
+        why: String,
+        after: Duration,
+    },
     /// It isn't there, or it is something else.
     Nothing(String),
+}
+
+impl Change {
+    /// One that is all in its address.
+    pub(crate) fn new(method: Method, address: Address) -> Self {
+        Self {
+            method,
+            address,
+            body: Vec::new(),
+            id: new_id(),
+        }
+    }
+
+    pub(crate) fn with(method: Method, address: Address, form: &impl Serialize) -> Self {
+        let body = serde_json::to_vec(form).expect("what we send has only text as names");
+        Self {
+            body,
+            ..Self::new(method, address)
+        }
+    }
+}
+
+fn new_id() -> RequestName {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_millis());
+    let random = getrandom::u64().expect("a system that runs programs has randomness");
+    RequestName::new(Time(u64::try_from(now).unwrap_or(u64::MAX)), random)
 }
 
 impl Client {
     /// For the cluster that the arguments name, or else the surroundings.
     pub(crate) fn open(arguments: &Arguments) -> Result<Self> {
-        let cluster = clusters::find(arguments.get("--cluster"))?;
+        Self::new(clusters::find(arguments.get("--cluster"))?)
+    }
+
+    pub(crate) fn new(cluster: Cluster) -> Result<Self> {
+        cluster.urls.iter().try_for_each(|url| check(url))?;
         let tls = TlsConfig::builder();
         let tls = match &cluster.ca {
             None => tls,
@@ -75,6 +125,13 @@ impl Client {
             .user_agent(concat!("colossal/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(CONNECT))
             .timeout_per_read(Some(SILENCE));
+        let stays_here = cluster.urls.iter().any(|url| !url.starts_with("https:"));
+        // A proxy would be another computer, and read what goes in the open.
+        let config = if stays_here {
+            config.proxy(None)
+        } else {
+            config
+        };
         Ok(Self {
             agent: config.build().new_agent(),
             cluster,
@@ -82,53 +139,162 @@ impl Client {
     }
 
     /// Reads what is at this address, from the first machine that can say.
-    pub(crate) fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let start = Instant::now();
-        loop {
-            let mut troubles = Vec::new();
-            let mut may_come = false;
-            for url in &self.cluster.urls {
-                match self.ask(url, path) {
-                    Said::Answer(answer) => return read(answer),
-                    Said::No(failure) => return Err(failure),
-                    Said::NotNow(why) => {
-                        may_come = true;
-                        troubles.push(format!("{url}: {why}"));
-                    }
-                    Said::Nothing(why) => troubles.push(format!("{url}: {why}")),
-                }
-            }
-            if !may_come || start.elapsed() > PATIENCE {
-                let what = format!("no machine can answer now\n  {}", troubles.join("\n  "));
-                let next = if may_come {
-                    "More than half of the machines have to run and reach each other."
-                } else {
-                    "`colossal serve DIR` starts a machine."
-                };
-                return Err(Failure::new(Kind::Away, what, next));
-            }
-            thread::sleep(AGAIN);
-        }
+    pub(crate) fn get<T: DeserializeOwned>(&self, address: &Address) -> Result<T> {
+        read(self.ask(|url| self.look(url, address))?)
     }
 
     /// Reads what is at this address from each machine that can say.
-    pub(crate) fn get_from_all<T: DeserializeOwned>(&self, path: &str) -> Vec<T> {
+    pub(crate) fn get_from_all<T: DeserializeOwned>(&self, address: &Address) -> Vec<T> {
         let urls = self.cluster.urls.iter();
-        let answers = urls.filter_map(|url| match self.ask(url, path) {
+        let answers = urls.filter_map(|url| match self.look(url, address) {
             Said::Answer(answer) => read(answer).ok(),
-            Said::No(_) | Said::NotNow(_) | Said::Nothing(_) => None,
+            Said::No(_) | Said::NotNow { .. } | Said::Nothing(_) => None,
         });
         answers.collect()
     }
 
-    fn ask(&self, url: &str, path: &str) -> Said {
-        let request = self.agent.get(format!("{url}{path}"));
-        let key = format!("Bearer {}", self.cluster.key);
-        match request.header("authorization", key).call() {
-            Ok(answer) if answer.status().is_success() => Said::Answer(answer),
-            Ok(answer) => refused(answer),
-            Err(error) => Said::Nothing(trouble(&error)),
+    /// Reads a list from its start, until there are so many items or no more. `next` of what comes
+    /// back says whether there are.
+    pub(crate) fn list<T: DeserializeOwned>(
+        &self,
+        address: &Address,
+        most: usize,
+    ) -> Result<Page<T>> {
+        let mut all = self.get::<Page<T>>(address)?;
+        while let Some(next) = &all.next
+            && all.items.len() < most
+        {
+            let more = self.get::<Page<T>>(&address.clone().with("after", next))?;
+            all.items.extend(more.items);
+            all.next = more.next;
         }
+        Ok(all)
+    }
+
+    /// Makes a change, and says what the cluster said to it.
+    pub(crate) fn make<T: DeserializeOwned>(&self, change: &Change) -> Result<T> {
+        read(self.ask(|url| self.send(url, change, None))?)
+    }
+
+    /// Makes a change, and hears what becomes of it, for so long at most.
+    pub(crate) fn hear(
+        &self,
+        change: &Change,
+        within: Option<Duration>,
+    ) -> Result<Events<BodyReader<'static>>> {
+        let listen = Listen { within };
+        let answer = self.ask(|url| self.send(url, change, Some(listen)))?;
+        Ok(Events::new(answer.into_body().into_reader()))
+    }
+
+    /// Asks one machine after the other until one can say.
+    fn ask(&self, one: impl Fn(&str) -> Said) -> Result<Response<Body>> {
+        let start = Instant::now();
+        loop {
+            let mut troubles = Vec::new();
+            let mut pause = None;
+            for url in &self.cluster.urls {
+                let why = match one(url) {
+                    Said::Answer(answer) => return Ok(answer),
+                    Said::No(failure) => return Err(failure),
+                    Said::NotNow { why, after } => {
+                        pause = Some(pause.map_or(after, |pause: Duration| pause.min(after)));
+                        why
+                    }
+                    Said::Nothing(why) => why,
+                };
+                troubles.push(format!("{url}: {why}"));
+            }
+            match pause {
+                Some(pause) if start.elapsed() < PATIENCE => thread::sleep(pause.min(PATIENCE)),
+                pause => {
+                    let troubles = troubles.join("\n  ");
+                    let what = format!("no machine can answer now\n  {troubles}");
+                    let next = match pause {
+                        Some(_) => {
+                            "More than half of the machines have to run and reach each other."
+                        }
+                        None => "`colossal serve DIR` starts a machine.",
+                    };
+                    return Err(Failure::new(Kind::Away, what, next));
+                }
+            }
+        }
+    }
+
+    fn look(&self, url: &str, address: &Address) -> Said {
+        let request = self.request(Method::GET, url, address).body(());
+        sort(
+            request
+                .map_err(Error::from)
+                .and_then(|it| self.agent.run(it)),
+        )
+    }
+
+    fn send(&self, url: &str, change: &Change, listen: Option<Listen>) -> Said {
+        let request = self.request(change.method.clone(), url, &change.address);
+        let request = request.header("idempotency-key", change.id.to_string());
+        let request = match listen {
+            None => request,
+            Some(_) => request.header("accept", "text/event-stream"),
+        };
+        let within = listen.and_then(|listen| listen.within);
+        let answer = request.body(&*change.body).map_err(Error::from);
+        let answer = answer.and_then(|request| {
+            let request = self.agent.configure_request(request);
+            self.agent.run(request.timeout_recv_body(within).build())
+        });
+        sort(answer)
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        url: &str,
+        address: &Address,
+    ) -> ureq::http::request::Builder {
+        let request = Request::builder().method(method);
+        let key = format!("Bearer {}", self.cluster.key);
+        request
+            .uri(format!("{url}{address}"))
+            .header("authorization", key)
+    }
+}
+
+/// The key goes along with every request, and nobody on its way may read it.
+fn check(url: &str) -> Result<()> {
+    let is_here = |host: &str| {
+        let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+        host == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    };
+    let known = url.parse::<Uri>().ok().filter(|url| url.host().is_some());
+    let what = match known.as_ref().map(|url| (url.scheme_str(), url.host())) {
+        Some((Some("https"), _)) => return Ok(()),
+        Some((Some("http"), Some(host))) if is_here(host) => return Ok(()),
+        Some((Some("http"), _)) => format!("anyone on the way to {url} could read your key"),
+        _ => format!("{url} is no address of a cluster"),
+    };
+    let next = "It has to begin with `https://`, also on your own network: every door that isn't only for \
+                its own computer has a certificate.";
+    Err(Failure::here(what, next))
+}
+
+/// How to hear what becomes of a change.
+#[derive(Clone, Copy)]
+struct Listen {
+    within: Option<Duration>,
+}
+
+fn sort(answer: Result<Response<Body>, Error>) -> Said {
+    match answer {
+        Ok(answer) if answer.status().is_success() => Said::Answer(answer),
+        Ok(answer) => refusal::read(answer),
+        // It ended in the middle of it.
+        Err(Error::Io(error)) if ENDED.contains(&error.kind()) => {
+            let why = "it ended the connection".to_owned();
+            Said::NotNow { why, after: AGAIN }
+        }
+        Err(error) => Said::Nothing(trouble(&error)),
     }
 }
 
@@ -142,37 +308,6 @@ fn read<T: DeserializeOwned>(mut answer: Response<Body>) -> Result<T> {
         })
 }
 
-/// Sorts what comes in place of an answer.
-fn refused(mut answer: Response<Body>) -> Said {
-    let status = answer.status().as_u16();
-    let text = answer.body_mut().read_to_string().unwrap_or_default();
-    let Ok(Wrong { error }) = serde_json::from_str(&text) else {
-        return Said::Nothing(format!("something that isn't Colossal says {status}"));
-    };
-    let Problem { code, message } = error;
-    let code = Code::ALL.iter().find(|known| known.word() == code);
-    let kind = match status {
-        401 | 403 => Kind::Denied,
-        404 => Kind::Missing,
-        // What it says is for whoever sends requests by hand.
-        503 if code == Some(&Code::AskAgain) => {
-            return Said::NotNow("it runs, but doesn't reach enough of the others".into());
-        }
-        408 | 429 | 500.. => return Said::NotNow(message),
-        _ => Kind::Refused,
-    };
-    let next = match kind {
-        Kind::Denied => "`colossal status --help` says where a command takes its key from.",
-        Kind::Missing => "Look at how the name is written, and for which boundary your key is.",
-        Kind::Here | Kind::Typing | Kind::Away | Kind::Refused => "Nothing was changed.",
-    };
-    let failure = Failure::new(kind, message, next);
-    Said::No(Failure {
-        code: code.map_or(failure.code, |code| code.word()),
-        ..failure
-    })
-}
-
 fn trouble(error: &Error) -> String {
     match error {
         Error::HostNotFound => "there is no such host".into(),
@@ -181,5 +316,28 @@ fn trouble(error: &Error) -> String {
             "nothing runs there".into()
         }
         error => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_goes_in_the_open_only_within_a_computer() {
+        for (url, is_good) in [
+            ("https://colossal.example", true),
+            ("https://10.0.0.1:7400", true),
+            ("http://127.0.0.1:7400", true),
+            ("http://localhost:7400", true),
+            ("http://[::1]:7400", true),
+            ("http://10.0.0.1:7400", false),
+            ("http://127.0.0.1.example:7400", false),
+            ("http://localhost@10.0.0.1:7400", false),
+            ("10.0.0.1:7400", false),
+            ("", false),
+        ] {
+            assert_eq!(check(url).is_ok(), is_good, "{url}");
+        }
     }
 }
