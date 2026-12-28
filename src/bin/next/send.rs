@@ -67,6 +67,9 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let mut voice = Voice::new(screen);
     let request = sent.hear(&client, until, &mut voice);
     let heard = voice.end();
+    if heard.is_some() {
+        screen.say("\n");
+    }
     let request = request?;
     let reply = sent.reply(&request)?.to_text();
     if heard.is_none_or(|heard| heard.trim() != reply.trim()) {

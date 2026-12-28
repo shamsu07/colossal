@@ -66,10 +66,11 @@ impl Voice {
         }
     }
 
-    /// Nobody will say more. Returns what the last one said, if it is on the screen.
+    /// Nobody will say more. Returns what the last one said, if it is on the screen, where the line has
+    /// no end yet.
     pub(crate) fn end(self) -> Option<String> {
         let said = self.speaker?.said;
-        self.screen.say("\n").then_some(said)
+        self.screen.say("").then_some(said)
     }
 }
 

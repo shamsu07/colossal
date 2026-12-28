@@ -17,6 +17,7 @@ use crate::screen::{Screen, note};
 use crate::serve;
 
 mod chat;
+mod earlier;
 mod folder;
 mod made_up;
 mod models;
@@ -60,7 +61,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
         lines.map(News::Line).chain([News::NoMoreLines]),
         news.clone(),
     );
-    Chat::new(screen, client, project, (news, heard)).run(&handle)
+    Chat::new(screen, client, project, (news, heard))?.run(&handle)
 }
 
 /// Starts the machine, whose door goes where nobody else listens. Returns the hash of its person's key,

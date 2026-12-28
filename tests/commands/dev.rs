@@ -73,6 +73,35 @@ fn an_agent_talks_with_its_author_and_changes_when_its_file_does() {
 }
 
 #[test]
+fn a_reply_is_shown_even_if_the_question_was_asked_before_a_restart() {
+    let providers = Providers::new();
+    let home = with_agent(&providers);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    terminal.type_line("ask How many?");
+    terminal.read_until("    How many?");
+    terminal.read_until("> ");
+    // This one waits until the turn is over.
+    home.run("send anna hello --wait 0 --cluster dev").good();
+    terminal.interrupt();
+    assert_eq!(terminal.end().0, 0);
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("    How many?");
+    terminal.read_until("> ");
+    terminal.type_line("seven");
+    terminal.read_until("\nseven\r\n");
+    terminal.read_until("you said: hello\r\n");
+    terminal.interrupt();
+    assert_eq!(terminal.end().0, 0);
+    // They are shown once.
+    let mut terminal = Terminal::new(&home, "dev anna.js");
+    terminal.read_until("> ");
+    terminal.type_line("bye");
+    let said = terminal.read_until("you said: bye\r\n");
+    assert!(!said.contains("you said: hello"), "{said}");
+}
+
+#[test]
 fn an_author_sees_a_call_and_agrees_to_it() {
     let providers = Providers::new();
     let home = with_agent(&providers);

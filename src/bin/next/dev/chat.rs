@@ -13,9 +13,12 @@ use std::time::{Duration, Instant};
 
 use colossal::server::{Error, Handle, Seen};
 use colossal_door::form;
-use colossal_door::view::{Done, Needs, Page, Request, RequestState, Said, Stuck, Why};
+use colossal_door::view::{
+    Done, Failed, Needs, Page, Request, RequestState, Said, Stuck, TurnState, Why,
+};
 use ureq::http::Method;
 
+use super::earlier::Earlier;
 use super::project::Project;
 use super::version::{Program, Put};
 use super::words;
@@ -62,6 +65,7 @@ pub(super) struct Chat {
     has_failed: bool,
     /// What waits for a person.
     stuck: Vec<Stuck>,
+    earlier: Earlier,
     /// Why calls of the open turn didn't go out, as far as it was said.
     refused: BTreeSet<String>,
     next_look: Instant,
@@ -111,8 +115,9 @@ impl Chat {
         client: Arc<Client>,
         project: Project,
         (news, heard): (Sender<News>, Receiver<News>),
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let earlier = Earlier::find(&client, &project.name)?;
+        Ok(Self {
             screen,
             program: Program::new(client.clone(), project.name.clone()),
             project,
@@ -124,10 +129,11 @@ impl Chat {
             open: 0,
             has_failed: false,
             stuck: Vec::new(),
+            earlier,
             refused: BTreeSet::new(),
             next_look: Instant::now(),
             typing: Typing::GoesOn,
-        }
+        })
     }
 
     /// Talks until the machine ends, which is asked to once nobody has anything to say any more.
@@ -357,6 +363,7 @@ impl Chat {
         for text in new {
             self.tell(text);
         }
+        self.catch_up();
         if self.open == 0 {
             return;
         }
@@ -369,6 +376,29 @@ impl Chat {
                 self.tell(format!("A call didn't go out:{}", aside(&refused.reason)));
             }
         }
+    }
+
+    /// Shows replies that someone wanted who has ended this since.
+    fn catch_up(&mut self) {
+        let ended = self.earlier.take_ended(&self.client, &self.program.name);
+        // It is looked at again.
+        for turn in ended.unwrap_or_default() {
+            match &turn.state {
+                TurnState::Done { reply } => {
+                    self.begin_line();
+                    self.screen.show(&turn, |_| reply.to_text());
+                }
+                TurnState::Failed(failed) => self.tell_failed(failed),
+                TurnState::Open { .. } => {}
+            }
+        }
+    }
+
+    fn tell_failed(&mut self, failed: &Failed) {
+        let reason = aside(&self.project.in_its_lines(&failed.reason));
+        self.tell(format!(
+            "The turn failed, and changed nothing that it keeps:{reason}"
+        ));
     }
 
     fn about(&self, stuck: &Stuck) -> String {
@@ -388,8 +418,8 @@ impl Chat {
 
     fn reply(&mut self, request: &Request) {
         let heard = mem::replace(&mut self.voice, Voice::new(self.screen)).end();
-        if heard.is_some() {
-            self.cursor = Cursor::Start;
+        if self.cursor == Cursor::Words {
+            self.begin_line();
         }
         match &request.state {
             RequestState::Answered { reply } => {
@@ -399,12 +429,7 @@ impl Chat {
                     self.screen.show(request, |_| text);
                 }
             }
-            RequestState::Failed(failed) => {
-                let reason = aside(&self.project.in_its_lines(&failed.reason));
-                self.tell(format!(
-                    "The turn failed, and changed nothing that it keeps:{reason}"
-                ));
-            }
+            RequestState::Failed(failed) => self.tell_failed(failed),
             RequestState::PutAside => self.tell("Nobody will answer: a person ended the turn."),
             RequestState::Deleted => self.tell("Nobody will answer: the agent was deleted."),
             RequestState::Done | RequestState::Waiting => {}

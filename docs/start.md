@@ -61,8 +61,8 @@ the key is also deleted from `.colossal`.
 
 ### Other tools
 
-An agent reaches nothing but its tools. To let it call something else, write the address into a file, here
-`tools.toml`:
+An agent reaches nothing but its tools. A call to anywhere else comes back as `the agent has no tool for
+this address`. To allow it, write the address into a file, here `tools.toml`:
 
 ```toml
 [tools.weather]
