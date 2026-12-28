@@ -714,6 +714,17 @@ runs. Those numbers of the first that were noted differ by up to 15%, and p99 by
 - **This misses the [target](#commit-latency) of 1.5 ms at p50** with any number of clients. 0.1.0 took 1.35 ms with one
   client and 1.7 ms with 64. It has no doors, and its agents are small programs in Rust, so not all of the difference is the
   kernel's. How much is hasn't been measured.
+- **Since `d87b507` a message doesn't wait for a round of the majority before its own.** The table is from before, when the
+  door had its sender looked up in rows that a majority had just confirmed. How much that saves here hasn't been measured.
+  In a model on one Mac, where a write sleeps for 0.9 ms and a message between machines for 0.15 ms, p50 fell from 1.9 to
+  1.6 ms with one client, from 2.2 to 1.9 ms with four, and from 8.1–8.6 to 6.4 ms with 64.
+- **What is left is one write, the network and two short waits.** With four clients in that model, the leader answers its
+  own door after 1.5 ms: 0.9 ms for the write at a follower, 0.2 ms to it and 0.2 ms back, and 0.2 ms until that write may
+  begin, since they are spaced by a third of a millisecond. Another machine's door takes 0.5 ms more, for the way to
+  the leader and back.
+- With four clients it took 1.9 ms longer here than in the model, whose processors were free. The leader's were not: it did
+  813 turns a second then, about as many as it can. So messages probably wait for the workers there, but nobody has
+  tried it without them.
 - **Turns end at about 820 a second, because only the leader runs steps,** and its two processors are busy. Each turn here
   has two steps, with a timer of 5 ms between them. Agents that answer in one step come to 1,700. A follower uses
   a quarter of one processor, and otherwise waits for its drive.
