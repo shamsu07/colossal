@@ -13,7 +13,7 @@ mod replica;
 
 pub use error::{Error, Result};
 pub use journal::{
-    Append, Archive, History, Inspection, Journal, JournalSample, Mark, Next, Saved, Write,
-    archive, history,
+    Append, Archive, History, Inspection, Journal, JournalSample, Mark, Next, Saved, Stopped,
+    Write, archive, history,
 };
 pub use replica::{Covered, Filled, Replica};

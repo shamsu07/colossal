@@ -42,6 +42,7 @@ mod mark;
 mod next;
 mod offline;
 mod open;
+mod stopped;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,7 @@ pub use mark::Mark;
 pub use next::Next;
 pub use offline::{History, Inspection, history};
 use open::Locked;
+pub use stopped::Stopped;
 use sync::sync_data;
 use zeros::add_zeros;
 
