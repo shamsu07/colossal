@@ -41,7 +41,7 @@ mod unchanged;
 
 pub use copy::{Incoming, Outgoing, Received, Whole};
 pub use database::Sums;
-pub use disk::copy_files;
+pub use disk::{copy_files, is_file};
 pub use error::{Error, Result};
 pub use partition::{OwnerCount, Partition};
 pub use record::{Stamp, decode_record, encode_record, is_record};

@@ -1,5 +1,6 @@
 //! The directory that the state's files are in, which tests replace with one that loses its power.
 
+use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io;
@@ -42,13 +43,19 @@ pub(crate) trait Disk: Debug + Send + Sync {
 #[derive(Debug)]
 pub(crate) struct Directory(pub(crate) PathBuf);
 
+impl Name {
+    fn file(self) -> &'static str {
+        match self {
+            Self::State => "state.redb",
+            Self::Half => "state.half",
+            Self::Whole => "state.whole",
+        }
+    }
+}
+
 impl Directory {
     pub(crate) fn path(&self, name: Name) -> PathBuf {
-        self.0.join(match name {
-            Name::State => "state.redb",
-            Name::Half => "state.half",
-            Name::Whole => "state.whole",
-        })
+        self.0.join(name.file())
     }
 }
 
@@ -80,6 +87,12 @@ impl Disk for Directory {
     fn sync(&self) -> io::Result<()> {
         File::open(&self.0)?.sync_all()
     }
+}
+
+/// Whether a file of the state has this name.
+pub fn is_file(name: &OsStr) -> bool {
+    let mut names = [Name::State, Name::Half, Name::Whole].into_iter();
+    names.any(|it| name == it.file())
 }
 
 /// Copies the files that the state of a machine is in, while nobody has it open. Returns when they are

@@ -13,6 +13,10 @@ use crate::newcomer::is_new;
 use crate::state::{has_record, read};
 use crate::{Error, Result};
 
+mod fill;
+
+use fill::fill;
+
 /// Nothing goes to the disk, so all that the log changes has to fit.
 const MEMORY: Memory = Memory {
     changes: usize::MAX,
@@ -76,14 +80,17 @@ impl fmt::Debug for Kept {
     }
 }
 
-/// Copies what a machine needs to go on into an empty directory, and checks the copy. The machine must
-/// not run, and must have everything that it ever promised to keep.
+/// Copies what a machine needs to go on into a directory that is empty or isn't there, and checks the
+/// copy. The machine must not run, and must have everything that it ever promised to keep. If this is
+/// interrupted, it can be done again.
 pub fn back_up(machine: &Path, copy: &Path) -> Result<Kept> {
     if is_new(machine)? {
         return Err(Error::NotWhole);
     }
     let journal = Stopped::open(&machine.join(JOURNAL))?;
-    journal.copy(&copy.join(JOURNAL))?;
-    copy_files(machine, copy)?;
-    Kept::open(copy)
+    fill(copy, |inside| {
+        journal.copy(&inside.join(JOURNAL))?;
+        copy_files(machine, inside)?;
+        Kept::open(inside)
+    })
 }
