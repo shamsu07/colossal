@@ -16,7 +16,7 @@ faults = []
 colossal-core = { path = "../core" }
 crc32fast.workspace = true
 postcard.workspace = true
-redb.workspace = true
+redb = { version = "5.0.1", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_bytes.workspace = true
 thiserror.workspace = true

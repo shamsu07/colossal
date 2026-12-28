@@ -21,7 +21,7 @@ use rustix::mm::ProtFlags;
 use rustix::process::{Pid, Signal, kill_process};
 #[cfg(target_os = "linux")]
 use rustix::stdio::{stderr, stdout};
-use wasmtime_48::Engine;
+use wasmtime::Engine;
 
 #[cfg(target_os = "linux")]
 mod calls;
@@ -82,7 +82,7 @@ const LINUX_ATTEMPTS: [(&str, Attempt); 13] = [
         std::thread::Builder::new().spawn(|| ()).is_ok()
     }),
     ("make machine code", |target| {
-        wasmtime_48::Module::new(&target.compiler, &target.wasm).is_ok()
+        wasmtime::Module::new(&target.compiler, &target.wasm).is_ok()
     }),
     ("use more memory", |_| {
         Vec::<u8>::new().try_reserve_exact(2 * MEMORY).is_ok()
@@ -161,7 +161,7 @@ fn main() {
 fn make(attempt: Attempt, is_locked: bool, folder: &str, address: &str) -> i32 {
     let compiler = Engine::default();
     let wasm = wat::parse_str("(module (func))").unwrap();
-    wasmtime_48::Module::new(&compiler, &wasm).unwrap();
+    wasmtime::Module::new(&compiler, &wasm).unwrap();
     let target = Target {
         folder: folder.into(),
         address: address.to_owned(),

@@ -21,7 +21,7 @@ use crate::serve::parts::Parts;
 use crate::serve::{blocked, find, lock};
 use crate::settings::{DATA, Machine};
 
-/// Tells this program to lock itself down as a worker does, and to try to read a file then.
+/// Tells this program to lock itself down as a door does, and to try to read a file then.
 pub(crate) const DRILL: &str = "doctor-drill";
 
 /// So many writes of a page show how long a disk takes.
@@ -237,7 +237,7 @@ pub(crate) fn drill(words: &[String]) {
     let [secret] = words else {
         return;
     };
-    let why = match lock_down(Sandbox::Worker) {
+    let why = match lock_down(Sandbox::Door) {
         Ok(()) if File::open(secret).is_err() => return,
         Ok(()) => "files stay open to it".to_owned(),
         Err(error) => error.to_string(),

@@ -33,7 +33,7 @@ fn append(replica: &mut Replica, index: u64, term: u64, commit: u64) {
     });
     replica.receive(request).unwrap();
     assert!(replica.advance().is_empty());
-    assert!(replica.take_messages(false).is_empty());
+    assert!(replica.take_messages().is_empty());
 }
 
 fn submit(replica: &mut Replica) {
@@ -44,7 +44,7 @@ fn finish(replica: &mut Replica) -> Vec<(u64, u64)> {
     replica.persisted();
     replica.advance();
     replica
-        .take_messages(false)
+        .take_messages()
         .into_iter()
         .map(|reply| {
             assert_eq!(reply.msg_type(), MessageType::MsgAppendResponse);
@@ -84,9 +84,9 @@ fn batches_in_flight_each_release_what_waits_for_them() {
     append(&mut replica, 4, 1, 4);
 
     assert_eq!(finish(&mut replica), [(1, 2)]);
-    assert_eq!((replica.applied(), replica.durable_start()), (2, 0));
+    assert_eq!(replica.applied(), 2);
     assert!(finish(&mut replica).is_empty());
-    assert_eq!((replica.applied(), replica.durable_start()), (2, 1));
+    assert_eq!(replica.applied(), 2);
     assert_eq!(finish(&mut replica), [(1, 3)]);
     assert!(replica.queued_for_disk());
     submit(&mut replica);
@@ -104,7 +104,7 @@ fn a_heartbeat_is_answered_while_an_append_waits_for_the_disk() {
     heartbeat.context = b"read".to_vec();
     replica.receive(heartbeat).unwrap();
     assert!(replica.advance().is_empty());
-    let answers = replica.take_messages(false);
+    let answers = replica.take_messages();
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].msg_type(), MessageType::MsgHeartbeatResponse);
     assert_eq!(answers[0].context, b"read");
@@ -140,9 +140,8 @@ fn compaction_alone_cannot_acknowledge_a_later_ready() {
         [Write::Compact(..)]
     ));
     append(&mut replica, 2, 1, 2);
-    assert_eq!((replica.snapshot().0, replica.durable_start()), (1, 0));
+    assert_eq!(replica.snapshot().0, 1);
     assert!(finish(&mut replica).is_empty());
-    assert_eq!(replica.durable_start(), 1);
     assert_eq!(replica.applied(), 1);
     submit(&mut replica);
     assert_eq!(finish(&mut replica), [(1, 2)]);
@@ -166,7 +165,7 @@ fn a_pending_snapshot_keeps_its_own_durability_boundary() {
     replica.receive(request).unwrap();
     replica.advance();
     assert!(replica.restoring());
-    assert!(replica.take_messages(false).is_empty());
+    assert!(replica.take_messages().is_empty());
     assert!(finish(&mut replica).iter().all(|&(term, _)| term == 1));
     assert!(replica.restoring());
     assert_eq!(replica.applied(), 0);
@@ -184,7 +183,7 @@ fn elected() -> Replica {
     submit(&mut leader);
     leader.persisted();
     leader.advance();
-    leader.take_messages(false);
+    leader.take_messages();
     let term = leader.term();
     leader
         .receive(message(MessageType::MsgRequestVoteResponse, term))
@@ -198,7 +197,7 @@ fn elected() -> Replica {
 #[test]
 fn a_leader_sends_one_window_of_appends_ahead_of_the_answers() {
     let mut leader = elected();
-    leader.take_messages(false);
+    leader.take_messages();
     let mut reply = message(MessageType::MsgAppendResponse, leader.term());
     reply.index = 1;
     leader.receive(reply).unwrap();
@@ -206,7 +205,7 @@ fn a_leader_sends_one_window_of_appends_ahead_of_the_answers() {
         leader.propose(vec![7; 1 << 20]).unwrap();
         leader.advance();
     }
-    let appends = leader.take_messages(false);
+    let appends = leader.take_messages();
     let sent = appends
         .iter()
         .filter(|m| m.to == 1 && !m.entries.is_empty());
@@ -218,7 +217,7 @@ fn a_new_leader_waits_for_local_application_even_if_both_peers_ack() {
     let mut leader = elected();
     let term = leader.term();
     // The leader's first entry in this term is replicated before its own sync.
-    let appends = leader.take_messages(false);
+    let appends = leader.take_messages();
     for peer in [1, 3] {
         let append = appends
             .iter()
@@ -250,12 +249,12 @@ fn an_earlier_append_sync_cannot_grant_a_later_vote() {
     vote.context = b"CampaignTransfer".to_vec();
     replica.receive(vote).unwrap();
     assert!(replica.advance().is_empty());
-    assert!(replica.take_messages(false).is_empty());
+    assert!(replica.take_messages().is_empty());
     assert!(finish(&mut replica).iter().all(|&(term, _)| term == 1));
     submit(&mut replica);
     replica.persisted();
     replica.advance();
-    let replies = replica.take_messages(false);
+    let replies = replica.take_messages();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].msg_type(), MessageType::MsgRequestVoteResponse);
     assert_eq!(replies[0].term, 2);

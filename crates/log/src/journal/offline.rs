@@ -1,120 +1,17 @@
-//! Reads the files of a stopped node, to back it up or to replay it.
+//! Reads the files of a stopped node, to replay it.
 //!
 //! Nothing here creates, repairs or writes a file, so what it reads can be the only copy.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use raft::eraftpb::Entry;
 
+use super::archive;
 use super::archive::Trimmed;
-use super::groups::{Group, parse, short};
-use super::{Locked, archive};
+use super::groups::parse;
 use crate::{Error, Result};
-
-/// A stopped node held exclusively for copying. Inspection never creates or repairs a file.
-#[derive(Debug)]
-pub struct Inspection {
-    lock: Locked,
-    pub id: u128,
-    pub partitions: u64,
-    groups: BTreeMap<u64, Group>,
-    /// The last entry covered by each snapshot that a group's store holds.
-    stored: BTreeMap<u64, u64>,
-}
-
-impl Inspection {
-    pub fn open<E: From<Error> + From<io::Error>>(
-        path: &Path,
-        max_depth: u8,
-        check: impl Fn(&[u8]) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        let lock = Locked::at(File::open(path)?, path)?;
-        let bytes = fs::read(path)?;
-        let parsed = parse(&bytes)?;
-        if parsed.torn {
-            return Err(
-                Error::Corrupt("journal: incomplete tail, reopen before backup".into()).into(),
-            );
-        }
-        let layout = parsed.layout;
-        if layout[1..10] != [0; 9] || layout[0] > max_depth {
-            return Err(Error::Unsupported("non-node backups").into());
-        }
-        let (owner, nodes) = layout[10..].split_first_chunk::<8>().ok_or_else(short)?;
-        let members = nodes.as_chunks::<8>().0;
-        if !members.contains(owner)
-            || members[0] == [0; 8]
-            || !members
-                .iter()
-                .copied()
-                .map(u64::from_le_bytes)
-                .is_sorted_by(|a, b| a < b)
-        {
-            return Err(Error::Corrupt("journal: invalid node".into()).into());
-        }
-        let partitions = 1 << layout[0];
-        let mut groups = BTreeMap::new();
-        let mut stored = BTreeMap::new();
-        for (group, (saved, spans)) in parsed.groups {
-            if group >= partitions {
-                return Err(Error::WrongPartition.into());
-            }
-            if saved.stored {
-                stored.insert(group, saved.snapshot.get_metadata().index);
-            }
-            check(&saved.snapshot.data)?;
-            for entry in saved.entries {
-                check(&entry.data)?;
-            }
-            groups.insert(group, spans);
-        }
-        Ok(Self {
-            lock,
-            id: parsed.id,
-            partitions,
-            groups,
-            stored,
-        })
-    }
-
-    pub fn store_range(&self, group: u64) -> (u64, u64) {
-        self.groups.get(&group).map_or((0, 0), Group::store_range)
-    }
-
-    /// The last entry covered by the snapshot the group's log starts from, if its store holds it.
-    pub fn stored(&self, group: u64) -> Option<u64> {
-        self.stored.get(&group).copied()
-    }
-
-    /// Returns the first entry that the group's history holds. A bound costs an archive its front but
-    /// never its newest segment, so a compacted log with no segments is still missing entry 1.
-    pub fn check_archive<E: From<Error> + From<io::Error>>(
-        &self,
-        group: u64,
-        segments: &BTreeMap<u64, PathBuf>,
-        check: impl Fn(&[u8]) -> Result<(), E>,
-    ) -> Result<u64, E> {
-        let empty = Group::default();
-        let spans = self.groups.get(&group).unwrap_or(&empty);
-        let first = segments.keys().next().copied().unwrap_or(1);
-        let trimmed = Trimmed {
-            id: group,
-            group: spans,
-            wal: &self.lock,
-            segments,
-        };
-        let gap = trimmed.visit(first, |entry| check(&entry.data))?;
-        if let Some(index) = gap {
-            return Err(
-                Error::Corrupt(format!("archive: group {group} missing index {index}")).into(),
-            );
-        }
-        Ok(first)
-    }
-}
 
 /// The last known commit can lag the tail when a replica has not persisted a commit-only update.
 #[derive(Debug)]
@@ -144,10 +41,7 @@ pub fn history<E: From<Error> + From<io::Error>>(
     if journal.torn {
         return Err(Error::Corrupt("journal: incomplete tail, reopen before replay".into()).into());
     }
-    if journal.layout[0] != depth
-        || (depth < 64 && id >= 1 << depth)
-        || (journal.layout[1] == 1 && journal.layout[2..10] != id.to_le_bytes())
-    {
+    if journal.layout[0] != depth || (depth < 64 && id >= 1 << depth) {
         return Err(Error::WrongPartition.into());
     }
     let (saved, group) = journal.groups.remove(&id).unwrap_or_default();
@@ -170,7 +64,7 @@ pub fn history<E: From<Error> + From<io::Error>>(
         wal: &wal,
         segments: &segments,
     };
-    if let Some(gap) = trimmed.visit(1, &mut visit)? {
+    if let Some(gap) = trimmed.visit(&mut visit)? {
         return Ok(report(Some(gap)));
     }
     // parse() checked the live suffix is contiguous from covered + 1.
@@ -182,7 +76,7 @@ pub fn history<E: From<Error> + From<io::Error>>(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::OpenOptions;
+    use std::fs::{self, OpenOptions};
 
     use prost::Message as _;
     use raft::eraftpb::HardState;
@@ -268,40 +162,31 @@ mod tests {
             .with_extension("archive")
             .join("0")
             .join(format!("{:020}", 1));
-        let files = BTreeMap::from([(1, segment.clone())]);
-        let check = || {
-            Inspection::open(&path, 3, |_| Ok::<_, Error>(()))?
-                .check_archive(0, &files, |_| Ok::<_, Error>(()))
-        };
+        let whole = (vec![1, 2, 3, 4, 5], None);
         let mut bytes = fs::read(&segment).unwrap();
-        check().unwrap();
+        assert_eq!(indexes(&path), whole);
         bytes.pop(); // Torn frame at the end of the extra append.
         fs::write(&segment, &bytes).unwrap();
-        check().unwrap();
-        assert_eq!(indexes(&path), (vec![1, 2, 3, 4, 5], None));
+        assert_eq!(indexes(&path), whole);
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&segment, &bytes).unwrap();
-        assert!(check().is_err(), "stray bytes disagree with the live log");
-        assert!(matches!(
-            history(&path, 3, 0, |_| Ok::<_, Error>(())),
-            Err(Error::Corrupt(_))
-        ));
+        let check = || history(&path, 3, 0, |_| Ok::<_, Error>(()));
+        assert!(
+            matches!(check(), Err(Error::Corrupt(_))),
+            "stray bytes disagree with the live log"
+        );
         let mut conflict = Vec::new();
         for i in 1..=3 {
             let term = if i == 3 { 2 } else { 1 };
             push_frame(&mut conflict, &entry(i, term).encode_to_vec());
         }
         fs::write(&segment, conflict).unwrap();
-        assert!(matches!(
-            history(&path, 3, 0, |_| Ok::<_, Error>(())),
-            Err(Error::Corrupt(_))
-        ));
         assert!(
-            check().is_err(),
+            matches!(check(), Err(Error::Corrupt(_))),
             "a valid checksum cannot excuse a different entry"
         );
         fs::write(&segment, &bytes[..16]).unwrap();
-        assert!(check().is_err(), "the required prefix is missing");
+        assert_eq!(indexes(&path), (vec![], Some(1)), "the prefix is missing");
     }
 
     #[test]

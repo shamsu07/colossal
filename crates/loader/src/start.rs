@@ -6,7 +6,7 @@ use std::{io, process};
 
 use rustix::fs::fstat;
 use rustix::mm::{MapFlags, ProtFlags, mmap};
-use wasmtime_48::{AsContextMut, Engine, Memory, MemoryType, Result, ensure};
+use wasmtime::{AsContextMut, Engine, Memory, MemoryType, Result, ensure};
 
 use crate::Loaded;
 
@@ -88,7 +88,7 @@ mod tests {
     use std::os::unix::fs::FileExt;
 
     use sha2::{Digest, Sha256};
-    use wasmtime_48::{Config, Store};
+    use wasmtime::{Config, Store};
 
     use super::*;
     use crate::Code;

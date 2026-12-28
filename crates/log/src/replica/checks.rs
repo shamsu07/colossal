@@ -61,7 +61,7 @@ mod tests {
     use raft::eraftpb::{ConfState, Entry, Snapshot, SnapshotMetadata};
 
     use super::*;
-    use crate::replica::tests::{elected, exchange};
+    use crate::replica::tests::{after_snapshot, elected, exchange};
 
     fn message(kind: MessageType, from: u64, to: u64, term: u64) -> Message {
         let mut message = Message::default();
@@ -93,7 +93,7 @@ mod tests {
         let first = leader.propose_all(records.to_vec()).unwrap();
         let entries = leader.advance();
         assert!(entries.is_empty(), "none has a majority");
-        let sent = leader.take_messages(true);
+        let sent = leader.take_messages();
         assert_eq!(sent.len(), 2, "one for each peer");
         for message in &sent {
             let sent = message.entries.iter().map(|entry| entry.data.clone());
@@ -109,7 +109,7 @@ mod tests {
         exchange(&mut nodes, &mut disks);
         let index = |entry: &Entry| entry.index;
         for node in nodes.values() {
-            let committed = node.committed_entries().unwrap();
+            let committed = after_snapshot(node);
             assert!(committed.iter().skip(1).map(index).eq(first..first + 3));
         }
     }

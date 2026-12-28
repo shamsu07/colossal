@@ -97,7 +97,7 @@ fn run(
     start: Start<'_>,
     memory: usize,
     turn: &Turn,
-) -> wasmtime_48::Result<Reply> {
+) -> wasmtime::Result<Reply> {
     // The node has heard what the past logged.
     let mut program = machine.start(start, memory, Node { log_room: 0 })?;
     for (step, (input, expected)) in turn.past.iter().enumerate() {
@@ -115,7 +115,7 @@ fn load(
     start: Start<'_>,
     memory: usize,
     scripts: &[String],
-) -> wasmtime_48::Result<Reply> {
+) -> wasmtime::Result<Reply> {
     let node = Node { log_room: LOG_ROOM };
     let mut program = machine.start(start, memory, node)?;
     program.load(scripts)?;
@@ -126,7 +126,7 @@ fn load(
 }
 
 /// What went wrong, without the engine's own functions that were running.
-fn reason(error: &wasmtime_48::Error) -> String {
+fn reason(error: &wasmtime::Error) -> String {
     let mut reason = error.root_cause().to_string();
     reason.truncate(reason.floor_char_boundary(MAX_REASON));
     reason

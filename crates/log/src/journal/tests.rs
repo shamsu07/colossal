@@ -106,11 +106,9 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
-    journal.sample = Some(JournalSample::default());
     let mut large = entry(2, 2);
     large.data = vec![7; 64 << 10];
     let mut archive = journal.archive(0);
-    let start = journal.len;
     journal
         .write_batch([
             (0, vec![entries(1..=2, 1)]),
@@ -121,12 +119,6 @@ fn shared_appends_keep_offsets_across_flushes_and_compaction() {
         ])
         .unwrap();
     journal.sync().unwrap();
-    let sample = journal.sample.as_ref().unwrap();
-    assert_eq!(
-        (sample.appends, sample.compactions, sample.syncs),
-        (1, 1, 1)
-    );
-    assert_eq!(sample.bytes, journal.len - start);
     assert_eq!(indexes(&path), (vec![1, 2, 3, 4], None));
     journal.rewrite().unwrap();
     drop(journal);
@@ -189,14 +181,7 @@ fn a_checksum_failure_preserves_the_file_for_repair() {
 
 #[test]
 fn a_missing_log_cannot_reset_existing_state() {
-    for previous in [
-        "partition-0",
-        "partition-0.store",
-        ".colossal-abcd-0.ready",
-        ".colossal-abcd-0.receiving",
-        "journal.archive",
-        "journal.store",
-    ] {
+    for previous in ["journal.archive", "journal.rewriting", "journal.next"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         fs::write(dir.path().join(previous), b"old state").unwrap();
@@ -207,34 +192,28 @@ fn a_missing_log_cannot_reset_existing_state() {
 }
 
 #[test]
-fn the_header_binds_the_owner_and_partition_across_rewrites() {
+fn the_header_binds_the_owner_across_rewrites() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
-    let open = |prefix| Journal::open_partition(&path, 2, 3, prefix, &[1, 2]);
-    let mut journal = open(5).unwrap().0;
+    let open = |node, depth, members: &[u64]| Journal::open_node(&path, node, depth, members);
+    let mut journal = open(2, 3, &[1, 2]).unwrap().0;
     let id = journal.id();
-    assert!(open(5).is_err(), "only one writer");
+    assert!(open(2, 3, &[1, 2]).is_err(), "only one writer");
     journal.write(5, vec![Write::Restore(snapshot(7))]).unwrap();
     journal.rewrite().unwrap();
-    assert!(open(5).is_err(), "new file must stay locked");
+    assert!(open(2, 3, &[1, 2]).is_err(), "new file must stay locked");
     drop(journal);
-    assert!(open(6).is_err());
-    assert!(Journal::open_node(&path, 2, 3, &[1, 2]).is_err());
-    assert!(Journal::open_partition(&path, 2, 4, 5, &[1, 2]).is_err());
-    assert!(Journal::open_partition(&path, 2, 3, 5, &[2]).is_err());
-    assert!(Journal::open_partition(&path, 1, 3, 5, &[1, 2]).is_err());
-    assert!(history(&path, 3, 6, |_| Ok::<_, Error>(())).is_err());
-    let (journal, _) = Journal::open_partition(&path, 2, 3, 5, &[2, 1]).unwrap();
+    assert!(open(2, 4, &[1, 2]).is_err());
+    assert!(open(2, 3, &[2]).is_err());
+    assert!(open(1, 3, &[1, 2]).is_err());
+    assert!(history(&path, 3, 8, |_| Ok::<_, Error>(())).is_err());
+    let (journal, groups) = open(2, 3, &[2, 1]).unwrap();
     assert_eq!(journal.id(), id);
-    assert_eq!(
-        journal.store_range(5),
-        (0, 7),
-        "a peer snapshot includes state"
-    );
+    assert_eq!(groups[&5].snapshot, snapshot(7));
 }
 
 #[test]
-fn a_streamed_checkpoint_is_required_before_and_after_rewrite() {
+fn a_log_that_starts_from_a_copied_state_does_so_after_a_rewrite() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
@@ -242,13 +221,12 @@ fn a_streamed_checkpoint_is_required_before_and_after_rewrite() {
         .write(0, vec![Write::Install(snapshot(9).take_metadata())])
         .unwrap();
     journal.sync().unwrap();
-    assert_eq!(journal.store_range(0), (9, 9));
+    let start = stored(snapshot(9).take_metadata());
+    assert_eq!(saved(&path, 0).snapshot, start);
     drop(journal);
     let mut journal = open(&path);
-    assert_eq!(journal.store_range(0), (9, 9));
     journal.rewrite().unwrap();
-    drop(journal);
-    assert_eq!(open(&path).store_range(0), (9, 9));
+    assert_eq!(saved(&path, 0).snapshot, start);
 }
 
 #[test]
@@ -332,11 +310,9 @@ fn a_compacted_log_starts_from_its_snapshot() {
     let Saved {
         snapshot: kept,
         entries,
-        stored: held,
         ..
     } = saved(&path, 0);
     assert_eq!(kept, stored(snapshot(3).take_metadata()));
-    assert!(held);
     assert_eq!(entries, [entry(4, 1), entry(5, 2), entry(6, 2)]);
 
     // Compacting again, through the last entry, leaves only the snapshot.
@@ -360,7 +336,7 @@ fn an_older_files_compaction_keeps_the_data_it_holds() {
     journal.frame(&mut frames, COMPACT, 0, &snapshot(1));
     journal.file.write_all_at(&frames, journal.len).unwrap();
     let saved = saved(&path, 0);
-    assert_eq!((saved.snapshot, saved.stored), (snapshot(1), false));
+    assert_eq!(saved.snapshot, snapshot(1));
 }
 
 #[test]
@@ -378,7 +354,6 @@ fn a_restored_snapshot_replaces_the_whole_log() {
     journal.write(0, vec![entries(10..=10, 2)]).unwrap();
 
     let saved = saved(&path, 0);
-    assert!(!saved.stored);
     assert_eq!(
         (saved.snapshot, saved.entries),
         (snapshot(9), vec![entry(10, 2)])

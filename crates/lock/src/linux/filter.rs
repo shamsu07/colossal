@@ -33,7 +33,6 @@ pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
             // To end the process at once also ends whatever took it over.
             install(engine()?, SeccompAction::KillProcess, SeccompAction::Allow)
         }
-        Sandbox::Worker => deny(outside(Vec::new())?, libc::EPERM),
         Sandbox::Gateway => {
             let sockets = rule(vec![
                 compare(0, SeccompCmpOp::Ne, libc::AF_INET)?,

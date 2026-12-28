@@ -1,6 +1,6 @@
 //! How wasmtime is set up, which has to be the same where the engine is compiled and where it runs.
 
-use wasmtime_48::Config;
+use wasmtime::Config;
 
 /// JavaScript's own limit has to end a deep recursion first, since that one is the same everywhere.
 const WASM_STACK: usize = 8 << 20;

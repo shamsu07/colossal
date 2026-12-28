@@ -100,7 +100,7 @@ impl Node {
 
     /// Hands out Raft's messages. Its snapshots wait here until the state is with the machine.
     pub(super) fn send(&mut self) -> Result<()> {
-        for message in self.log.replica.take_messages(true) {
+        for message in self.log.replica.take_messages() {
             if let Some(to) = NodeId::from_raft(message.to) {
                 self.tell(to, Word::Raft(Box::new(message)));
             }

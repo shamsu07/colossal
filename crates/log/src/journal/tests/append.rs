@@ -4,12 +4,12 @@ use super::*;
 /// Writes two batches at once, of which a power cut keeps those `kept`.
 fn power_cut(path: &Path, kept: [bool; 2]) -> usize {
     let mut journal = open(path);
-    let mut first = journal.stage([(0, vec![entries(1..=1, 1)])]);
+    let first = journal.stage([(0, vec![entries(1..=1, 1)])]);
     first.write().unwrap();
     journal.appended(&first);
     let synced = usize::try_from(journal.len).unwrap();
     let batches = [2, 3].map(|index| journal.stage([(0, vec![entries(index..=index, 1)])]));
-    for (mut append, kept) in batches.into_iter().zip(kept) {
+    for (append, kept) in batches.into_iter().zip(kept) {
         if kept {
             append.write().unwrap();
         }
@@ -46,8 +46,8 @@ fn a_batch_that_lost_its_end_takes_the_later_ones_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let mut journal = open(&path);
-    let mut first = journal.stage([(0, vec![Write::Entries(vec![wide(1), wide(2)])])]);
-    let mut second = journal.stage([(7, vec![entries(1..=1, 1)])]);
+    let first = journal.stage([(0, vec![Write::Entries(vec![wide(1), wide(2)])])]);
+    let second = journal.stage([(7, vec![entries(1..=1, 1)])]);
     first.write().unwrap();
     second.write().unwrap();
     drop(journal);
@@ -82,7 +82,7 @@ fn every_batch_starts_on_a_page_of_its_own() {
     for index in 1..=3 {
         let mut large = entry(index, 1);
         large.data = vec![7; PAGE];
-        let mut append = journal.stage([(0, vec![Write::Entries(vec![large])])]);
+        let append = journal.stage([(0, vec![Write::Entries(vec![large])])]);
         assert_eq!(append.at, (2 * index - 1) * PAGE as u64);
         assert_eq!(append.bytes.len(), 2 * PAGE);
         append.write().unwrap();

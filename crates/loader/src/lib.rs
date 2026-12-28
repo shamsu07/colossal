@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use wasmtime_48::{Config, Engine, Module};
+use wasmtime::{Config, Engine, Module};
 
 mod start;
 
@@ -55,7 +55,7 @@ impl Code {
     /// Maps the code. Fails if another version of wasmtime compiled it, or for another processor or
     /// with other settings.
     #[expect(unsafe_code, reason = "there is no safe way to load compiled code")]
-    pub fn load(self, mut config: Config) -> wasmtime_48::Result<Loaded> {
+    pub fn load(self, mut config: Config) -> wasmtime::Result<Loaded> {
         // This is the default. Without it, a memory could be on the heap, where `Loaded::memory`
         // would map a file over what isn't the memory's.
         config.signals_based_traps(true);

@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use wasm_encoder::{Module, RawSection};
 use wasmparser::{DataKind, Operator, Parser, Payload};
-use wasmtime_48::{Engine, Result, bail, format_err};
+use wasmtime::{Engine, Result, bail, format_err};
 
 use crate::engine::compiler_config;
 

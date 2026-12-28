@@ -16,13 +16,13 @@ harness = false
 [dependencies]
 rustix = { workspace = true, features = ["fs", "mm"] }
 sha2.workspace = true
-wasmtime-48.workspace = true
+wasmtime.workspace = true
 
 [dev-dependencies]
 colossal-lock = { path = "../lock" }
 rustix = { workspace = true, features = ["process", "stdio"] }
 tempfile.workspace = true
-wasmtime-48 = { workspace = true, features = ["cranelift"] }
+wasmtime = { workspace = true, features = ["cranelift"] }
 wat = "1.264.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

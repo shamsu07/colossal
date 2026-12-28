@@ -21,8 +21,6 @@ use crate::{Error, Result};
 pub(super) struct Group {
     /// The last entry the snapshot covers.
     pub(super) covered: u64,
-    /// Index through which only this group's store holds the agent state, zero after a restore.
-    pub(super) minimum: u64,
     pub(super) snapshot: Option<Span>,
     /// Entry `covered + 1 + i` is at `entries[i]`.
     pub(super) entries: Vec<Span>,
@@ -37,13 +35,6 @@ pub(super) struct Span {
 }
 
 impl Group {
-    /// The entries the group's store may be at, first and last. It must cover the last local
-    /// compaction and may contain only entries the file holds. A restored snapshot includes the
-    /// agents' state, so it needs nothing of the store.
-    pub(super) fn store_range(&self) -> (u64, u64) {
-        (self.minimum, self.covered + self.entries.len() as u64)
-    }
-
     /// Places entry `index`, which replaces any from there on. Fails if the log has no place for
     /// it.
     pub(super) fn entry(&mut self, index: u64, span: Span) -> Result<()> {
@@ -66,7 +57,6 @@ impl Group {
             .filter(|&covered| covered <= self.entries.len())
             .ok_or_else(|| Error::Corrupt(format!("journal: snapshot {index} out of place")))?;
         self.covered = index;
-        self.minimum = index;
         self.snapshot = Some(span);
         self.entries.drain(..covered);
         Ok(covered)
@@ -75,7 +65,6 @@ impl Group {
     /// Starts the log from a snapshot through entry `index`, in place of every entry.
     pub(super) fn restore(&mut self, index: u64, span: Span) {
         self.covered = index;
-        self.minimum = 0;
         self.snapshot = Some(span);
         self.entries.clear();
     }
@@ -196,13 +185,8 @@ fn read_back(
                 saved.entries.drain(..covered);
             } else {
                 group.restore(index, span);
-                if kind == BASE {
-                    group.minimum = index;
-                }
                 saved.entries.clear();
             }
-            // Older files hold the data of a compaction's snapshot too.
-            saved.stored = kind != RESTORE && snapshot.data.is_empty();
             saved.snapshot = snapshot;
         }
         _ => return Err(Error::Corrupt(format!("journal: frame of kind {kind}"))),
