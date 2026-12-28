@@ -242,9 +242,9 @@ The build needs Node.js 24. [Its README](engine/README.md) says what each step m
 
 ```sh
 cd engine
+(cd ../sdk && npm ci --ignore-scripts)
 quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js
 (cd rig && cargo clippy --all-targets -- -D warnings && cargo test --release)
-(cd ../sdk && npm ci --ignore-scripts)
 cargo test --release --package colossal-worker --test pool javascript:: -- --ignored
 cargo test --release --package colossal --lib server::engine -- --ignored
 cargo test --release --package colossal --test server javascript

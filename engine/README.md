@@ -7,6 +7,7 @@ wait, and run again from its saved answers. It runs programs as a [worker](../cr
 own process, and then in the kernel with real workers.
 
 ```sh
+(cd ../sdk && npm ci --ignore-scripts)  # what bundles agents
 quickjs/build.sh                        # target/engine.wasm, from pinned sources
 npm ci --ignore-scripts                 # what the adapter and the rig's agents are bundled from
 node rig/strangers/fetch.js             # agents that others wrote, for the rig

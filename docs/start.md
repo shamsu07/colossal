@@ -195,8 +195,9 @@ Xcode command line tools and `brew install protobuf`. On Debian or Ubuntu it nee
 git clone https://github.com/shamsu07/colossal.git
 cd colossal
 cargo build --release --workspace --bins
+(cd sdk && npm ci --ignore-scripts)
 (cd engine && quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js)
-(cd sdk && npm ci --ignore-scripts && npm pack)
+(cd sdk && npm pack)
 ```
 
 `colossal` looks for its other parts where it is itself, so put them into one directory:

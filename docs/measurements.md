@@ -480,6 +480,7 @@ also builds the programs, so all four need the same system. There, in a checkout
 
 ```sh
 cargo build --release --locked --workspace --bins
+(cd sdk && npm ci --ignore-scripts)
 (cd engine && quickjs/build.sh && npm ci --ignore-scripts && node rig/strangers/fetch.js && node build.js)
 mkdir -p target/programs
 cp target/release/{colossal,worker,gateway,door} engine/target/{engine.wasm,adapter.js} target/programs
