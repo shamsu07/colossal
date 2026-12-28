@@ -4,6 +4,8 @@
 //! [`COMMANDS`] is all that there is. Whatever talks to a cluster does it over HTTP, as everyone
 //! else (`docs/http.md`).
 
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 use std::env;
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -24,6 +26,7 @@ mod screen;
 mod send;
 mod serve;
 mod settings;
+mod shell;
 mod status;
 mod stuck;
 mod time;
@@ -267,15 +270,15 @@ fn run(words: Vec<String>, screen: Screen) -> Result<()> {
     let words: Vec<String> = words.collect();
     match &*name {
         "--help" | "-h" | "help" => match words.first() {
-            None => screen::print(&help()),
-            Some(name) => screen::print(&find(name)?.help()),
+            None => screen::print(help()),
+            Some(name) => screen::print(find(name)?.help()),
         },
-        "--version" | "-V" => screen::print(&format!("colossal {}", env!("CARGO_PKG_VERSION"))),
+        "--version" | "-V" => screen::print(format!("colossal {}", env!("CARGO_PKG_VERSION"))),
         doctor::DRILL => doctor::drill(&words),
         name => {
             let command = find(name)?;
             if words.iter().any(|word| word == "--help" || word == "-h") {
-                screen::print(&command.help());
+                screen::print(command.help());
                 return Ok(());
             }
             let usages = [command.usage, command.reach.usage()];

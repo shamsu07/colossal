@@ -1,12 +1,12 @@
 //! What a person is asked at a terminal. A script is never asked, since nobody would answer.
 
-use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
+use std::io::{self, BufRead as _, IsTerminal as _};
 
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
 use crate::arguments::Arguments;
 use crate::failure::{Failure, Result, UNCHANGED};
-use crate::screen::plain;
+use crate::screen::{self, note};
 
 /// Whether someone can read a question and answer it.
 pub(crate) fn is_someone_there() -> bool {
@@ -31,8 +31,7 @@ pub(crate) fn confirm(arguments: &Arguments, question: &str) -> Result<()> {
 }
 
 pub(crate) fn line(question: &str) -> Result<String> {
-    eprint!("{}", plain(question));
-    let _ = io::stderr().flush();
+    screen::ask(question);
     let mut line = String::new();
     let count = io::stdin().lock().read_line(&mut line);
     match count {
@@ -58,6 +57,6 @@ pub(crate) fn secret(question: &str) -> Result<String> {
     tcsetattr(&terminal, OptionalActions::Now, &hidden).map_err(unhidden)?;
     let answer = line(question);
     let _ = tcsetattr(&terminal, OptionalActions::Now, &before);
-    eprintln!();
+    note("");
     answer
 }

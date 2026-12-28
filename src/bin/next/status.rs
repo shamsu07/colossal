@@ -5,7 +5,7 @@ use colossal_door::view::{Cluster, Health, Machine, Role};
 use crate::arguments::Arguments;
 use crate::client::{Address, Client};
 use crate::failure::Result;
-use crate::screen::{Cell, Colour, Screen};
+use crate::screen::{Cell, Colour, Screen, Text};
 
 pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
@@ -15,14 +15,13 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let mut all = client.get_from_all::<Cluster>(&address).into_iter();
     let cluster = all.find(|cluster| cluster.machines.iter().any(leads));
     let cluster = cluster.map_or_else(|| client.get(&address), Ok)?;
-    screen.show(&cluster, |cluster| describe(cluster, screen));
+    screen.show(&cluster, describe);
     Ok(())
 }
 
-fn describe(cluster: &Cluster, screen: Screen) -> String {
+fn describe(cluster: &Cluster) -> Text {
     let rows: Vec<[Cell; 4]> = cluster.machines.iter().map(row).collect();
-    let table = screen.table(["MACHINE", "ADDRESS", "ROLE", "HEALTH"], &rows);
-    [table, String::new(), conclude(cluster)].join("\n")
+    Screen::table(["MACHINE", "ADDRESS", "ROLE", "HEALTH"], &rows) + "\n\n" + conclude(cluster)
 }
 
 fn row(machine: &Machine) -> [Cell; 4] {

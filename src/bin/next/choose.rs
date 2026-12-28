@@ -11,7 +11,7 @@ use crate::ask;
 use crate::client::{Address, Client};
 use crate::clusters::{Cluster, Clusters};
 use crate::failure::{Failure, Result};
-use crate::screen::{Cell, Colour, Screen};
+use crate::screen::{Cell, Colour, Screen, line, note};
 
 /// One that this computer knows, without its key.
 #[derive(Serialize)]
@@ -47,7 +47,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     });
     screen.show(&all.collect::<Vec<_>>(), |all| {
         let rows: Vec<[Cell; 3]> = all.iter().map(row).collect();
-        screen.table(["NAME", "ADDRESSES", ""], &rows)
+        Screen::table(["NAME", "ADDRESSES", ""], &rows)
     });
     Ok(())
 }
@@ -88,6 +88,6 @@ fn meet(arguments: &Arguments, urls: &str) -> Result<Cluster> {
         ca: ca.transpose()?,
     };
     let me: Me = Client::new(cluster.clone())?.get(&Address::new(["me"]))?;
-    eprintln!("It knows you as {}.", crate::screen::plain(&me.name));
+    note(format!("It knows you as {}.", line(&me.name)));
     Ok(cluster)
 }

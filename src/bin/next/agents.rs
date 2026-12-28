@@ -9,7 +9,8 @@ use serde::Serialize;
 use crate::arguments::Arguments;
 use crate::client::{Address, Client};
 use crate::failure::{Failure, Result};
-use crate::screen::{Cell, Colour, Screen, bytes};
+use crate::screen::{Cell, Colour, Screen, Text, aside, bytes, indent, line};
+use crate::shell::suggest;
 use crate::time::away;
 
 /// What a list shows if nobody asks for more.
@@ -21,12 +22,15 @@ pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
     let agents: Page<Agent> = client.list(&address, most(arguments)?)?;
     screen.show(&agents, |Page { items, next }| {
         if items.is_empty() {
-            return "There are no agents here. `colossal send NAME TEXT --program PROGRAM` makes one."
-                .to_owned();
+            return Text::from(
+                "There are no agents here. `colossal send NAME TEXT --program PROGRAM` makes one.",
+            );
         }
         let rows: Vec<_> = items.iter().map(row).collect();
-        let names = ["NAME", "STATE", "PROGRAM", "TURNS", "INBOX", "KEEPS", "TODAY"];
-        screen.table(names, &rows) + more(next.as_deref())
+        let names = [
+            "NAME", "STATE", "PROGRAM", "TURNS", "INBOX", "KEEPS", "TODAY",
+        ];
+        Screen::table(names, &rows) + more(next.as_deref())
     });
     Ok(())
 }
@@ -83,18 +87,17 @@ pub(crate) fn one(arguments: &Arguments, screen: Screen) -> Result<()> {
     let turns: Page<Turn> = client.get(&Address::new(["agents", name, "turns"]).inside(place))?;
     let turns = turns.items;
     screen.show(&Whole { detail, turns }, |Whole { detail, turns }| {
-        let detail = describe(detail, screen);
+        let detail = describe(detail);
         if turns.is_empty() {
             return detail;
         }
         let rows: Vec<_> = turns.iter().map(turn).collect();
-        let turns = screen.table(["TURN", "STATE", "WHAT CAME OF IT"], &rows);
-        format!("{detail}\n\n{turns}")
+        detail + "\n\n" + Screen::table(["TURN", "STATE", "WHAT CAME OF IT"], &rows)
     });
     Ok(())
 }
 
-fn describe(Detail { agent, waits }: &Detail, screen: Screen) -> String {
+fn describe(Detail { agent, waits }: &Detail) -> Text {
     let Agent { spent, limits, .. } = agent;
     let mut rows: Vec<[Cell; 2]> = vec![
         ["state".into(), state(agent.state)],
@@ -106,7 +109,7 @@ fn describe(Detail { agent, waits }: &Detail, screen: Screen) -> String {
         ["limits".into(), limits_in_words(limits).into()],
     ];
     rows.extend(waits.iter().map(|it| ["waits for".into(), wait(it).into()]));
-    screen.table(["AGENT", &agent.name], &rows)
+    Screen::table(["AGENT", &agent.name], &rows)
 }
 
 fn spending(spent: &Spent) -> String {
@@ -176,37 +179,40 @@ fn wait(wait: &Wait) -> String {
 
 pub(crate) fn why(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
-    let name = arguments.value("AGENT");
-    let address = Address::new(["agents", name, "why"]).inside(arguments.get("--in"));
-    let why: Why = client.get(&address)?;
+    let (name, place) = (arguments.value("AGENT"), arguments.get("--in"));
+    let why: Why = client.get(&Address::new(["agents", name, "why"]).inside(place))?;
     screen.show(&why, |why| {
-        let mut lines = why.because.clone();
+        let mut lines: Vec<_> = why.because.iter().map(|reason| line(reason)).collect();
         if let Some(Turn {
             turn,
             state: TurnState::Failed(failed),
         }) = &why.last_failed
         {
-            lines.push(format!("Its turn {turn} failed: {}", failed.reason));
+            let reason = aside(&failed.reason);
+            lines.push(format!("Its turn {turn} failed:{reason}"));
         }
         if why.detail.agent.held.is_some() {
-            lines.push(format!("  colossal resume {name}"));
+            lines.extend(suggest(arguments, "resume", name, place).map(|it| format!("  {it}")));
         }
-        lines.extend(why.detail.waits.iter().filter_map(what_to_do));
+        let waits = why.detail.waits.iter();
+        lines.extend(waits.filter_map(|wait| what_to_do(arguments, wait)));
         lines.join("\n")
     });
     Ok(())
 }
 
 /// If a wait is for a person, what they can type.
-fn what_to_do(wait: &Wait) -> Option<String> {
+fn what_to_do(arguments: &Arguments, wait: &Wait) -> Option<String> {
+    let about = |command, call| suggest(arguments, command, call, None);
     match &wait.on {
         On::Answer { question, text, .. } => {
-            let text = text.to_text();
-            Some(format!("{text}\n  colossal answer {question} TEXT"))
+            let text = indent(&text.to_text());
+            let answer = about("answer", question)?;
+            Some(format!("{text}\n  {answer} TEXT"))
         }
         On::Call { call, stage, .. } => match stage {
-            CallStage::Asking => Some(format!("  colossal agree {call}")),
-            CallStage::Unknown => Some(format!("  colossal settle {call}")),
+            CallStage::Asking => Some(format!("  {}", about("agree", call)?)),
+            CallStage::Unknown => Some(format!("  {}", about("settle", call)?)),
             CallStage::Paused | CallStage::Ready | CallStage::Sent => None,
         },
         On::Message | On::Timer => None,

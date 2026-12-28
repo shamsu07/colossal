@@ -18,7 +18,8 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Address, Change, Client, Event};
 use crate::failure::{Failure, Kind, Result};
-use crate::screen::Screen;
+use crate::screen::{Screen, aside, line, note};
+use crate::shell::suggest;
 use crate::voice::Voice;
 
 /// If a connection ends at once, the next one may, too.
@@ -46,12 +47,13 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
             Some(Instant::now() + Duration::from_secs(seconds.parse().map_err(wrong)?))
         }
     };
-    let sent = Sent { agent, change };
+    let sent = Sent { arguments, change };
     if arguments.get("--wait") == Some("0") {
+        let has_it = || format!("{} has it. {}", line(agent), sent.later());
         let done: Done = client
             .make(&sent.change)
             .map_err(|failure| sent.doubt(failure))?;
-        screen.show(&done, |_| format!("{agent} has it. {}", sent.later()));
+        screen.show(&done, |_| has_it());
         return Ok(());
     }
     if ask::is_someone_there() {
@@ -70,7 +72,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
 
 /// A message on its way.
 struct Sent<'a> {
-    agent: &'a str,
+    arguments: &'a Arguments,
     change: Change,
 }
 
@@ -78,12 +80,10 @@ impl Sent<'_> {
     /// Waits until nothing more can become of it.
     fn hear(&self, client: &Client, until: Option<Instant>, voice: &mut Voice) -> Result<Request> {
         loop {
-            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-            if left.is_some_and(|left| left.is_zero()) {
-                return Err(self.waiting());
-            }
-            let events = client.hear(&self.change, left);
-            let mut events = events.map_err(|failure| self.doubt(failure))?;
+            let mut events = match client.hear(&self.change, self.left(until)?) {
+                Ok(events) => events,
+                Err(failure) => return Err(self.doubt(failure)),
+            };
             // If the connection breaks, the next one goes on from there.
             while let Ok(Some(event)) = events.next() {
                 match event {
@@ -98,14 +98,34 @@ impl Sent<'_> {
         }
     }
 
+    /// How long someone still wants to wait. It is an error if that is over.
+    fn left(&self, until: Option<Instant>) -> Result<Option<Duration>> {
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|left| left.is_zero()) {
+            return Err(self.waiting());
+        }
+        Ok(left)
+    }
+
+    fn agent(&self) -> &str {
+        self.arguments.value("AGENT")
+    }
+
+    fn suggest(&self, command: &str) -> Option<String> {
+        let place = self.arguments.get("--in");
+        suggest(self.arguments, command, self.agent(), place)
+    }
+
     fn reply<'a>(&self, request: &'a Request) -> Result<&'a Said> {
-        let agent = self.agent;
+        let agent = line(self.agent());
         let what = match &request.state {
             RequestState::Answered { reply } => return Ok(reply),
             RequestState::Failed(failed) => {
-                let what = format!("the turn of {agent} failed: {}", failed.reason);
-                let next =
-                    format!("What it kept is as before. `colossal why {agent}` may say more.");
+                let what = format!("the turn of {agent} failed:{}", aside(&failed.reason));
+                let why = self
+                    .suggest("why")
+                    .map_or_else(String::new, |command| format!(" `{command}` may say more."));
+                let next = format!("What it kept is as before.{why}");
                 let code = match failed.why {
                     FailedWhy::Threw => "threw",
                     FailedWhy::Broke => "broke",
@@ -131,7 +151,7 @@ impl Sent<'_> {
     }
 
     fn waiting(&self) -> Failure {
-        let what = format!("{} hasn't answered yet", self.agent);
+        let what = format!("{} hasn't answered yet", line(self.agent()));
         Failure::new(Kind::Waiting, what, self.later())
     }
 
@@ -165,7 +185,7 @@ impl Sent<'_> {
         };
         thread::spawn(move || {
             if signals.forever().next().is_some() {
-                eprintln!();
+                note("");
                 screen.fail(&waiting);
                 process::exit(waiting.kind.exit_code().into());
             }

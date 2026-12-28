@@ -22,7 +22,7 @@ use signal_hook::iterator::Signals;
 
 use crate::arguments::Arguments;
 use crate::failure::{Failure, Kind, Result};
-use crate::screen::{self, Screen, bytes};
+use crate::screen::{self, Screen, bytes, note};
 use crate::settings::{self, Bytes, Machine, Network, Settings};
 
 pub(crate) mod computer;
@@ -50,7 +50,7 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     wait_for_ports(&machine)?;
     raise_limits();
     let setup = setup(&machine)?;
-    screen::print(&describe(&machine, &setup)?);
+    screen::print(describe(&machine, &setup)?);
     let server = Server::open(setup).map_err(|error| explain(&error))?;
     leave_when_asked(server.handle())?;
     let handle = server.handle();
@@ -61,10 +61,10 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     );
     thread::spawn(move || {
         begin(&handle, first, is_alone);
-        screen::print(&ready);
+        screen::print(ready);
     });
     server.run().map_err(|error| explain(&error))?;
-    eprintln!("It has left.");
+    note("It has left.");
     Ok(())
 }
 
@@ -291,16 +291,16 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
             // If there is no answer, the server has ended, and says why.
             Ok(Answer::Done(_) | Answer::Refused(Refusal::HasBegun)) | Err(_) => return,
             Ok(Answer::Refused(refusal)) => {
-                eprintln!("the cluster can't begin: {refusal}");
+                note(format!("The cluster can't begin: {refusal}"));
                 return;
             }
             Ok(Answer::Current | Answer::Busy | Answer::Full | Answer::AskAgain) => {}
         }
         if is_quiet && start.elapsed() > QUIET {
             is_quiet = false;
-            eprintln!(
+            note(
                 "Waiting for more than half of the machines. Start them too. If they run, \
-                 `colossal doctor` finds out whether they reach each other."
+                 `colossal doctor` finds out whether they reach each other.",
             );
         }
         thread::sleep(AGAIN);

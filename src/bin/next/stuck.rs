@@ -11,8 +11,9 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Address, Change, Client};
 use crate::failure::{Failure, Kind, Result, UNCHANGED};
-use crate::screen::Screen;
+use crate::screen::{Screen, indent, line};
 use crate::send::said;
+use crate::shell::suggest;
 use crate::time::away;
 
 pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
@@ -23,26 +24,20 @@ pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
         if items.is_empty() {
             return "Nothing waits for a person.".to_owned();
         }
-        let items: Vec<_> = items.iter().map(describe).collect();
+        let items: Vec<_> = items.iter().map(|it| describe(arguments, it)).collect();
         items.join("\n\n") + more(next.as_deref())
     });
     Ok(())
 }
 
-/// With the command that helps.
-fn describe(stuck: &Stuck) -> String {
+/// With the commands that help.
+fn describe(arguments: &Arguments, stuck: &Stuck) -> String {
     let who = who(stuck);
-    match &stuck.needs {
+    let about = |command, name: &str| suggest(arguments, command, name, None);
+    let (what, commands) = match &stuck.needs {
         Needs::Resume { held } => {
-            let place = match &*stuck.place {
-                "" => String::new(),
-                place => format!(" --in {place}"),
-            };
-            let agent = &stuck.agent;
-            format!(
-                "{who} {}.\n  colossal resume {agent}{place}",
-                why_held(*held)
-            )
+            let resume = suggest(arguments, "resume", &stuck.agent, Some(&stuck.place));
+            (format!("{who} {}.", why_held(*held)), vec![resume])
         }
         Needs::Answer {
             question,
@@ -50,11 +45,13 @@ fn describe(stuck: &Stuck) -> String {
             until,
         } => {
             let (text, until) = (indent(&text.to_text()), away(*until));
-            format!("{who} asks, and gives up {until}:\n{text}\n  colossal answer {question} TEXT")
+            let answer = about("answer", question).map(|it| it + " TEXT");
+            let what = format!("{who} asks, and gives up {until}:\n{text}");
+            (what, vec![answer])
         }
         Needs::Decide { call, .. } => {
-            let request = request(stuck);
-            format!("{request}\n  colossal agree {call}\n  colossal refuse {call}")
+            let commands = vec![about("agree", call), about("refuse", call)];
+            (request(stuck), commands)
         }
         Needs::Settle {
             call,
@@ -64,19 +61,29 @@ fn describe(stuck: &Stuck) -> String {
             since,
         } => {
             let (since, most) = (away(*since), dollars(*most));
-            format!(
+            let (tool, address) = (line(tool), indent(address));
+            let what = format!(
                 "{who} called {tool} {since}, and nobody knows whether it happened. It cost {most} at \
-                 most:\n    {address}\n  colossal settle {call} --happened no\n  colossal settle \
-                 {call} --happened yes --cost DOLLARS --answer TEXT"
-            )
+                 most:\n{address}"
+            );
+            let settle = about("settle", call);
+            let commands = [
+                "--happened no",
+                "--happened yes --cost DOLLARS --answer TEXT",
+            ];
+            let commands = commands.map(|found| settle.as_ref().map(|it| format!("{it} {found}")));
+            (what, commands.to_vec())
         }
-    }
+    };
+    let commands = commands.into_iter().flatten().map(|it| format!("\n  {it}"));
+    what + &commands.collect::<String>()
 }
 
 fn who(stuck: &Stuck) -> String {
+    let agent = line(&stuck.agent);
     match &*stuck.place {
-        "" => stuck.agent.clone(),
-        place => format!("{} in {place}", stuck.agent),
+        "" => agent,
+        place => format!("{agent} in {}", line(place)),
     }
 }
 
@@ -104,7 +111,8 @@ fn request(stuck: &Stuck) -> String {
     else {
         return String::new();
     };
-    let (who, most, until) = (who(stuck), dollars(*most), away(*until));
+    let (who, tool) = (who(stuck), line(tool));
+    let (most, until) = (dollars(*most), away(*until));
     let method = method.as_deref().unwrap_or("(no method)");
     let mut lines = vec![format!("{method} {address}")];
     lines.extend(
@@ -115,11 +123,6 @@ fn request(stuck: &Stuck) -> String {
     lines.push(body.clone());
     let lines = indent(&lines.join("\n"));
     format!("{who} wants to call {tool} for {most} at most, and gives up {until}:\n{lines}")
-}
-
-fn indent(text: &str) -> String {
-    let lines: Vec<_> = text.lines().map(|line| format!("    {line}")).collect();
-    lines.join("\n")
 }
 
 pub(crate) fn answer(arguments: &Arguments, screen: Screen) -> Result<()> {
@@ -184,8 +187,7 @@ fn find(arguments: &Arguments, call: &str) -> Result<(String, Hash)> {
     match &stuck.needs {
         Needs::Decide { request: hash, .. } => Ok((request(&stuck), *hash)),
         Needs::Settle { .. } | Needs::Resume { .. } | Needs::Answer { .. } => {
-            let next =
-                format!("Nobody knows whether it happened. `colossal settle {call}` is for that.");
+            let next = "Nobody knows whether it happened. `colossal settle` is for that.";
             Err(Failure::new(
                 Kind::Refused,
                 "this call went out already",

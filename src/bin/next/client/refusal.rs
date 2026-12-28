@@ -9,6 +9,7 @@ use ureq::http::Response;
 
 use super::{AGAIN, Said};
 use crate::failure::{Failure, Kind, UNCHANGED};
+use crate::screen::line;
 
 /// The JSON of whatever goes wrong at the cluster.
 #[derive(Deserialize)]
@@ -70,7 +71,7 @@ impl Problem {
             _ => Kind::Refused,
         };
         let next = known.map_or("The cluster is newer than this program.", next);
-        let failure = Failure::new(kind, message, next);
+        let failure = Failure::new(kind, line(&message), next);
         Said::No(Failure {
             code: known.map_or(failure.code, Code::word),
             ..failure
@@ -89,7 +90,7 @@ fn next(code: Code) -> &'static str {
             "`colossal agents` lists them, and `--in PLACE` looks in another boundary."
         }
         Code::NoProgram => "`colossal deploy FILE` puts one there.",
-        Code::NoVersion => "`colossal programs NAME` lists those that are still kept.",
+        Code::NoVersion => "An old one is kept for two weeks. Deploy its file again.",
         Code::NoTool | Code::NoToolKey => "`colossal apply FILE` puts tools and their keys.",
         Code::NoValue | Code::NoPerson => "Look at how it is written.",
         Code::NoRequest => {

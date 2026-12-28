@@ -1,10 +1,12 @@
 //! Everything that is printed: words for people, or JSON for programs.
 //!
 //! What agents, tools and other people wrote can hold codes that move a terminal's cursor or turn a
-//! line around, so nothing is printed before [`plain`] has seen it.
+//! line around. So nothing else in this program prints, and what is printed here is made harmless on
+//! its way out. Colours aren't codes before that, but the parts of a [`Text`].
 
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
+use std::ops::Add;
 use std::{env, process};
 
 use serde::Serialize;
@@ -29,6 +31,45 @@ pub(crate) enum Colour {
     Green,
     Yellow,
     Red,
+}
+
+/// Words in their colours.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Text(Vec<(String, Colour)>);
+
+impl<T: Into<String>> From<T> for Text {
+    fn from(text: T) -> Self {
+        Self(vec![(text.into(), Colour::None)])
+    }
+}
+
+impl<T: Into<Text>> Add<T> for Text {
+    type Output = Self;
+
+    fn add(mut self, more: T) -> Self {
+        self.0.extend(more.into().0);
+        self
+    }
+}
+
+impl Text {
+    /// What a terminal may get.
+    fn render(&self, has_colours: bool) -> String {
+        let parts = self.0.iter().map(|(text, colour)| {
+            let code = match colour {
+                Colour::None => return plain(text),
+                Colour::Green => 32,
+                Colour::Yellow => 33,
+                Colour::Red => 31,
+            };
+            if has_colours {
+                format!("\x1b[{code}m{}\x1b[0m", plain(text))
+            } else {
+                plain(text)
+            }
+        });
+        parts.collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,10 +98,10 @@ impl Screen {
     }
 
     /// Prints a result, of which `text` makes words for people.
-    pub(crate) fn show<T: Serialize>(self, result: &T, text: impl FnOnce(&T) -> String) {
+    pub(crate) fn show<T: Serialize, W: Into<Text>>(self, result: &T, text: impl FnOnce(&T) -> W) {
         match self.form {
-            Form::Text => print(&text(result)),
-            Form::Json => print(&json(result)),
+            Form::Text => write_out(&text(result).into().render(self.has_colours)),
+            Form::Json => write_out(&json(result)),
         }
     }
 
@@ -69,8 +110,8 @@ impl Screen {
     pub(crate) fn say(self, words: &str) -> bool {
         let is_seen = self.form == Form::Text && io::stdout().is_terminal();
         if is_seen {
-            print!("{}", plain(words));
-            let _ = io::stdout().flush();
+            let mut out = io::stdout();
+            let _ = write!(out, "{}", plain(words)).and_then(|()| out.flush());
         }
         is_seen
     }
@@ -88,64 +129,107 @@ impl Screen {
     }
 
     /// Columns under their names, each as wide as it has to be.
-    pub(crate) fn table<const N: usize>(self, names: [&str; N], rows: &[[Cell; N]]) -> String {
+    pub(crate) fn table<const N: usize>(names: [&str; N], rows: &[[Cell; N]]) -> Text {
         let names = names.map(Cell::from);
         let all = || [&names].into_iter().chain(rows);
         let mut widths = [0; N];
         for row in all() {
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = plain(&cell.text).chars().count().max(*width);
+                *width = cell.text.chars().count().max(*width);
             }
         }
-        let mut table = String::new();
-        for row in all() {
-            let mut line = String::new();
+        let mut table = Text::default();
+        for (index, row) in all().enumerate() {
+            if index > 0 {
+                table = table + "\n";
+            }
+            let mut gap = 0;
             for (cell, width) in row.iter().zip(widths) {
-                let text = format!("{:width$}", plain(&cell.text).replace('\n', " "));
-                line += &self.paint(&text, cell.colour);
-                line += "   ";
+                if !cell.text.is_empty() {
+                    table = table + " ".repeat(gap);
+                    table.0.push((line(&cell.text), cell.colour));
+                    gap = 0;
+                }
+                gap += width - cell.text.chars().count() + 3;
             }
-            table += line.trim_end();
-            table += "\n";
         }
-        table.pop();
         table
-    }
-
-    fn paint(self, text: &str, colour: Colour) -> String {
-        let code = match colour {
-            Colour::None => return text.to_owned(),
-            Colour::Green => 32,
-            Colour::Yellow => 33,
-            Colour::Red => 31,
-        };
-        if self.has_colours {
-            format!("\x1b[{code}m{text}\x1b[0m")
-        } else {
-            text.to_owned()
-        }
     }
 }
 
+pub(crate) fn print(text: impl Into<Text>) {
+    write_out(&text.into().render(false));
+}
+
+/// Tells people something that is no result.
+pub(crate) fn note(text: impl Into<Text>) {
+    // If nobody hears it, nothing is lost that a script needs.
+    let _ = writeln!(io::stderr(), "{}", text.into().render(false));
+}
+
+/// The same without an end of the line, for an answer behind it.
+pub(crate) fn ask(question: &str) {
+    let _ = write!(io::stderr(), "{}", plain(question));
+}
+
 /// Ends the program if nobody reads its output any more, as others do.
-pub(crate) fn print(text: &str) {
+fn write_out(text: &str) {
     if writeln!(io::stdout(), "{text}").is_err() {
         process::exit(Kind::Here.exit_code().into());
     }
 }
 
 fn json<T: Serialize>(result: &T) -> String {
-    serde_json::to_string(result).expect("what we print has only text as names")
+    let text = serde_json::to_string(result).expect("what we print has only text as names");
+    if !text.contains(is_order) {
+        return text;
+    }
+    // They are only within strings, where a number says the same.
+    let escape = |c: char| {
+        if is_order(c) {
+            format!("\\u{:04x}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    };
+    text.chars().map(escape).collect()
 }
 
-/// The text without what a terminal would obey instead of showing it. Line breaks and tabs stay.
-pub(crate) fn plain(text: &str) -> String {
-    let is_order = |c: char| {
-        c.is_control() && c != '\n' && c != '\t'
-            // These turn the direction of a line, so that it reads as something else.
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
+/// Whether a terminal would obey it instead of showing it. Line breaks and tabs are fine.
+fn is_order(c: char) -> bool {
+    c.is_control() && c != '\n' && c != '\t'
+        // These turn the direction of a line, so that it reads as something else.
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn plain(text: &str) -> String {
     text.replace(is_order, "\u{fffd}")
+}
+
+/// What stays of a text on a line of its own, whoever shows it.
+pub(crate) fn harmless(text: &str) -> String {
+    line(&plain(text))
+}
+
+/// What someone else wrote, for the middle of a sentence. It can't begin a line of its own, which would
+/// look like one of ours.
+pub(crate) fn line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+/// The same behind a colon, however many lines it has.
+pub(crate) fn aside(text: &str) -> String {
+    if text.contains('\n') {
+        format!("\n{}", indent(text))
+    } else {
+        format!(" {}", line(text))
+    }
+}
+
+/// The same for a longer text, which gets lines of its own that begin further right than ours.
+pub(crate) fn indent(text: &str) -> String {
+    let lines: Vec<_> = text.lines().map(|line| format!("    {line}")).collect();
+    lines.join("\n")
 }
 
 /// Bytes as people say them.
@@ -168,27 +252,33 @@ pub(crate) fn bytes(count: u64) -> String {
 mod tests {
     use super::*;
 
-    const SCREEN: Screen = Screen {
-        form: Form::Text,
-        has_colours: true,
-    };
-
     #[test]
     fn columns_are_as_wide_as_what_is_in_them() {
         let away = Cell::new("away", Colour::Red);
-        let rows = [["1".into(), "leads".into()], ["2".into(), away]];
+        let rows = [
+            ["1".into(), "leads".into(), "".into()],
+            ["2".into(), away, "?".into()],
+        ];
+        let table = Screen::table(["MACHINE", "ROLE", ""], &rows);
         assert_eq!(
-            SCREEN.table(["MACHINE", "ROLE"], &rows),
-            "MACHINE   ROLE\n1         leads\n2         \x1b[31maway \x1b[0m"
+            table.render(true),
+            "MACHINE   ROLE\n1         leads\n2         \x1b[31maway\x1b[0m    ?"
         );
+        assert!(table.render(false).ends_with("\n2         away    ?"));
     }
 
     #[test]
     fn what_agents_write_gives_a_terminal_no_orders() {
         let text = "a\x1b[2Jb\u{202e}c\nd\te\u{9b}f";
-        assert_eq!(plain(text), "a\u{fffd}[2Jb\u{fffd}c\nd\te\u{fffd}f");
-        let table = SCREEN.table(["NAME"], &[["x\x1b[1A\ny".into()]]);
-        assert_eq!(table, "NAME\nx\u{fffd}[1A y");
+        let harmless = "a\u{fffd}[2Jb\u{fffd}c\nd\te\u{fffd}f";
+        assert_eq!(Text::from(text).render(true), harmless);
+        let red = Text(vec![(text.into(), Colour::Red)]);
+        assert_eq!(red.render(true), format!("\x1b[31m{harmless}\x1b[0m"));
+        let table = Screen::table(["NAME"], &[["x\x1b[1A\ny".into()]]);
+        assert_eq!(table.render(false), "NAME\nx [1A y");
+        let json = json(&text);
+        assert!(!json.contains(is_order), "{json}");
+        assert_eq!(serde_json::from_str::<String>(&json).unwrap(), text);
     }
 
     #[test]

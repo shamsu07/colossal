@@ -7,7 +7,7 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Address, Change, Client};
 use crate::failure::Result;
-use crate::screen::Screen;
+use crate::screen::{Screen, line};
 use crate::stuck::act;
 
 pub(crate) fn hold(arguments: &Arguments, screen: Screen) -> Result<()> {
@@ -38,6 +38,7 @@ pub(crate) fn end(arguments: &Arguments, screen: Screen) -> Result<()> {
         1 => " with its helper".to_owned(),
         count => format!(" with its {count} helpers"),
     };
+    let name = line(name);
     let question = format!("{name} ends{helpers}, and nobody can bring back what it keeps. Go on?");
     ask::confirm(arguments, &question)?;
     act(

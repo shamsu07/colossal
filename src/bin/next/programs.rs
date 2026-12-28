@@ -12,7 +12,8 @@ use ureq::http::Method;
 use crate::arguments::Arguments;
 use crate::client::{Address, Change, Client};
 use crate::failure::{Failure, Kind, Result, UNCHANGED};
-use crate::screen::Screen;
+use crate::screen::{Screen, line, note};
+use crate::shell::suggest;
 
 /// It comes with the library for agents.
 const BUNDLER: &str = "colossal-bundle";
@@ -26,23 +27,33 @@ pub(crate) fn deploy(arguments: &Arguments, screen: Screen) -> Result<()> {
         let what = format!("{} is no name for a program", file.display());
         Failure::typing(what, "Say one with `--name NAME`.")
     })?;
-    let address = Address::new(["programs", name]).inside(arguments.get("--in"));
+    let place = arguments.get("--in");
+    let address = Address::new(["programs", name]).inside(place);
     let client = Client::open(arguments)?;
     let done: Done = client.make(&put(address.clone(), file)?)?;
     let now: Versions = client.get(&address)?;
     screen.show(&now.program, |Program { version, agents, .. }| {
+        let shown = line(name);
         if *version < done.record {
-            return format!("{name} has this text already, in version {version}. Nothing was changed.");
+            return format!("{shown} has this text already, in version {version}. {UNCHANGED}");
         }
-        match agents {
-            0 => format!(
-                "{name} is there, as version {version}. `colossal send NAME TEXT --program {name}` makes an \
-                 agent that runs it."
+        let (what, command, does) = match agents {
+            0 => (
+                format!("{shown} is there, as version {version}."),
+                "send AGENT TEXT --program",
+                "makes an agent that runs it",
             ),
-            count => format!(
-                "{name} is now version {version}, and {count} agents run it from their next turn on. \
-                 `colossal rollback {name}` takes it back."
+            count => (
+                format!(
+                    "{shown} is now version {version}, and {count} agents run it from their next turn on."
+                ),
+                "rollback",
+                "takes it back",
             ),
+        };
+        match suggest(arguments, command, name, place) {
+            Some(command) => format!("{what} `{command}` {does}."),
+            None => what,
         }
     });
     Ok(())
@@ -71,11 +82,14 @@ pub(crate) fn rollback(arguments: &Arguments, screen: Screen) -> Result<()> {
     let form = form::Version { version };
     let done: Done = client.make(&Change::with(Method::PUT, address, &form))?;
     screen.show(&done, |_| {
-        let before = program.version;
-        format!(
-            "{name} is version {version} again, from the next turn of its agents on. `colossal rollback \
-             {name} --to {before}` undoes that."
-        )
+        let shown = line(name);
+        let what =
+            format!("{shown} is version {version} again, from the next turn of its agents on.");
+        let undo = format!("rollback --to {}", program.version);
+        match suggest(arguments, &undo, name, place) {
+            Some(command) => format!("{what} `{command}` undoes that."),
+            None => what,
+        }
     });
     Ok(())
 }
@@ -118,7 +132,9 @@ fn script(file: &Path) -> Result<Vec<u8>> {
         return Err(Failure::here(what, UNCHANGED));
     }
     // Its warnings.
-    eprint!("{}", crate::screen::plain(&said));
+    if !said.is_empty() {
+        note(said.trim_end());
+    }
     read(&out)
 }
 

@@ -16,7 +16,7 @@ use crate::arguments::Arguments;
 use crate::ask;
 use crate::client::{Change, Client};
 use crate::failure::{Failure, Result, UNCHANGED};
-use crate::screen::{Cell, Screen};
+use crate::screen::{Cell, Screen, Text, line, note};
 
 mod file;
 mod found;
@@ -51,7 +51,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let is_done = arguments.get("--dry-run").is_none() && !plan.changes.is_empty();
     let mut keys = BTreeMap::new();
     if is_done {
-        eprintln!("{}\n", describe(&plan, screen));
+        note(describe(&plan) + "\n");
         ask::confirm(
             arguments,
             &format!("Make these {} changes?", plan.changes.len()),
@@ -65,36 +65,36 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     };
     screen.show(&applied, |applied| {
         if !is_done {
-            return describe(&plan, screen);
+            return describe(&plan);
         }
         let mut lines = vec!["Everything is as the file says.".to_owned()];
         for (name, key) in &applied.keys {
+            let name = line(name);
             lines.push(format!(
                 "The key of {name}, which is shown only now:\n\n  {key}\n"
             ));
         }
-        lines.join("\n")
+        lines.join("\n").into()
     });
     Ok(())
 }
 
-fn describe(Plan { changes, left }: &Plan, screen: Screen) -> String {
+fn describe(Plan { changes, left }: &Plan) -> Text {
     let mut text = if changes.is_empty() {
-        "Everything is as the file says.".to_owned()
+        Text::from("Everything is as the file says.")
     } else {
         let rows = changes.iter().map(|Step { place, what, .. }| {
             let place = if place.is_empty() { "here" } else { place };
             [Cell::from(place), Cell::from(what.as_str())]
         });
-        screen.table(
+        Screen::table(
             ["WHERE", "WHAT IS ADDED OR CHANGED"],
             &rows.collect::<Vec<_>>(),
         )
     };
     if !left.is_empty() {
-        text += "\n\nNot in the file, so they stay as they are: ";
-        text += &left.join(", ");
-        text += ".";
+        let left = line(&left.join(", "));
+        text = text + format!("\n\nNot in the file, so they stay as they are: {left}.");
     }
     text
 }

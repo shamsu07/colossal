@@ -93,8 +93,12 @@ impl Home {
     /// The program in this folder, as if nothing were set around it.
     pub(crate) fn colossal(&self, words: &[&str]) -> Command {
         let mut command = Command::new(self.program());
+        command.args(words);
+        self.settle(command)
+    }
+
+    fn settle(&self, mut command: Command) -> Command {
         command
-            .args(words)
             .current_dir(self.folder.path())
             .env_clear()
             .env("HOME", self.folder.path())
