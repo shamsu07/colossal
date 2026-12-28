@@ -286,8 +286,8 @@ mod tests {
             node.tick();
         }
         node.campaign().unwrap();
-        answers(&mut node, message(MessageType::MsgTimeoutNow, 5, (0, 0)));
-        assert_eq!(node.term(), 5, "it called an election");
+        let said = answers(&mut node, message(MessageType::MsgTimeoutNow, 5, (0, 0)));
+        assert_eq!((node.term(), said), (5, vec![]), "it called an election");
         assert!(votes(&mut node, 6, THROUGH));
     }
 }
