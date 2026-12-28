@@ -151,3 +151,52 @@ fn a_key_is_typed_where_nobody_sees_it() {
         "{text}"
     );
 }
+
+#[test]
+fn doors_are_opened_and_never_shut() {
+    let home = shop();
+    let doors = r#"
+[boundaries.sales]
+[boundaries.support.boundaries.eu]
+
+[[boundaries.support.doors]]
+door = "among"
+
+[[boundaries.support.doors]]
+door = "in"
+to = "eu"
+from = "sales"
+
+[[boundaries.support.doors]]
+door = "out"
+from = "eu"
+
+[[doors]]
+door = "between"
+from = "sales"
+to = "support"
+"#;
+    fs::write(home.path("doors.toml"), doors).unwrap();
+    let plan = home.run("apply doors.toml --yes").good();
+    assert!(plan.contains("as the file says"), "{plan}");
+    let again = home.run("apply doors.toml --dry-run --json").json();
+    assert_eq!(again["changes"], json!([]));
+    change(
+        &home.path("doors.toml"),
+        "door = \"among\"",
+        "door = \"in\"\nto = \"eu\"",
+    );
+    fs::write(home.path("no-doors.toml"), "[boundaries.support]\n").unwrap();
+    let left = home.run("apply no-doors.toml --dry-run").good();
+    for part in [
+        "door between all that are inside in support",
+        "door from sales, which is outside, to eu in support",
+        "door from eu to the outside in support",
+        "door from sales to support",
+    ] {
+        assert!(left.contains(part), "{left}");
+    }
+    let more = home.run("apply doors.toml --dry-run --json").json();
+    let what = "a door from the outside to eu";
+    assert_eq!(more["changes"], json!([{"in": "support", "what": what}]));
+}

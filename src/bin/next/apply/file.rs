@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use colossal_core::Right;
 use colossal_door::Limits;
-use colossal_door::view::Tool;
+use colossal_door::view::{Door, Tool};
 use serde::Deserialize;
 
 use crate::failure::{Failure, Result, UNCHANGED};
@@ -24,6 +24,8 @@ pub(super) struct Wanted {
     pub(super) programs: BTreeMap<String, PathBuf>,
     pub(super) people: BTreeMap<String, Vec<Right>>,
     pub(super) boundaries: BTreeMap<String, Wanted>,
+    /// Those that are open for messages between what is directly inside, and in and out.
+    pub(super) doors: Vec<Door>,
 }
 
 pub(super) fn read(path: &Path) -> Result<Wanted> {

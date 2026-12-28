@@ -1,7 +1,7 @@
 //! What has to change until a boundary is as a file says.
 
 use colossal_core::{Digest, Name, Right};
-use colossal_door::view::Tool;
+use colossal_door::view::{Door, Member, Tool};
 use colossal_door::{Hash, Limits, Part, Path, form};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -92,6 +92,7 @@ impl<'a> Comparison<'a> {
         self.leave("boundary", found.boundaries.iter(), |name| {
             wanted.boundaries.contains_key(name)
         });
+        self.doors(wanted, found);
         Ok(())
     }
 
@@ -160,6 +161,21 @@ impl<'a> Comparison<'a> {
                 );
             }
         }
+    }
+
+    /// They come last, when all boundaries are there that they are for.
+    fn doors(&mut self, wanted: &Wanted, found: &Found) {
+        for door in &wanted.doors {
+            if !found.doors.contains(door) {
+                let address = self.address(["boundary", "doors", "open"]);
+                let change = Change::with(Method::POST, address, door);
+                self.make(format!("a door {}", way(door)), change);
+            }
+        }
+        let ways: Vec<_> = found.doors.iter().map(way).collect();
+        self.leave("door", ways.iter(), |name| {
+            wanted.doors.iter().any(|door| way(door) == name)
+        });
     }
 
     fn people(&mut self, wanted: &Wanted, found: &Found) -> Result<()> {
@@ -266,6 +282,26 @@ fn in_words(rights: &[Right]) -> String {
         Right::Rule => "rule",
     });
     words.collect::<Vec<_>>().join(", ")
+}
+
+/// Whom a door is for.
+fn way(door: &Door) -> String {
+    match door {
+        Door::Among => "between all that are inside".to_owned(),
+        Door::Between {
+            from: Member(from),
+            to: Member(to),
+        } => format!("from {from} to {to}"),
+        Door::Out { from: Member(from) } => format!("from {from} to the outside"),
+        Door::In {
+            to: Member(to),
+            from: None,
+        } => format!("from the outside to {to}"),
+        Door::In {
+            to: Member(to),
+            from: Some(from),
+        } => format!("from {from}, which is outside, to {to}"),
+    }
 }
 
 /// Each field that isn't the same, with what it was and what it will be.

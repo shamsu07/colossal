@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use colossal_core::Right;
-use colossal_door::view::{Boundary, Page, Person, Program, Tools, Versions};
+use colossal_door::view::{Boundary, Door, Doors, Page, Person, Program, Tools, Versions};
 use colossal_door::{Hash, Limits, Path};
 use serde::de::DeserializeOwned;
 
@@ -17,6 +17,7 @@ pub(super) struct Found {
     pub(super) programs: BTreeMap<String, Option<Hash>>,
     pub(super) people: BTreeMap<String, Vec<Right>>,
     pub(super) boundaries: BTreeSet<String>,
+    pub(super) doors: Vec<Door>,
 }
 
 impl Found {
@@ -35,6 +36,7 @@ impl Found {
             Ok((program.name, now))
         });
         let boundaries = all::<Boundary>(client, &address("boundaries"))?;
+        let Doors { open } = client.get(&Address::new(["boundary", "doors"]).inside(inside))?;
         Ok(Self {
             limits: boundary.limits,
             tools: client.get(&address("tools"))?,
@@ -44,6 +46,7 @@ impl Found {
                 .map(|person| (person.name, person.rights))
                 .collect(),
             boundaries: boundaries.into_iter().map(|inner| inner.name).collect(),
+            doors: open,
         })
     }
 
@@ -56,6 +59,7 @@ impl Found {
             programs: BTreeMap::new(),
             people: BTreeMap::new(),
             boundaries: BTreeSet::new(),
+            doors: Vec::new(),
         }
     }
 }
