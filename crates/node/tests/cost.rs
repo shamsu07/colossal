@@ -59,10 +59,16 @@ impl Cluster {
             asked: 0,
             leader: Duration::ZERO,
         };
-        while cluster.leader().leader() != Some(NodeId(1)) {
+        // An empty machine only counts on the others once it has heard them.
+        for node in cluster.nodes.values_mut() {
+            node.tick();
+        }
+        cluster.settle();
+        for _ in 0..30 {
             cluster.leader().tick();
             cluster.settle();
         }
+        assert_eq!(cluster.leader().leader(), Some(NodeId(1)));
         for command in groundwork_in(Limits::NONE, HOME, ROOM) {
             cluster.submit(command);
             cluster.settle();
