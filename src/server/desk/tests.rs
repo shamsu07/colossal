@@ -7,7 +7,7 @@ use colossal_core::{
     AgentId, AgentRef, Attempt, CallName, Command, Effect, EffectId, Key, Limits, RecordNumber,
     Row, Rows, StepNumber, StepResult, Time, TurnNumber, Within,
 };
-use colossal_door::{Code, Page, Path, Question};
+use colossal_door::{Code, Page, Path, Question, view};
 
 use super::testing::{NOW, World, asks};
 use super::*;
@@ -152,18 +152,37 @@ fn a_slow_disk_makes_pages_shorter_and_loses_nothing() {
 }
 
 #[test]
-#[ignore = "shows a fault: one look at a program reads every version of its boundary, in the node's loop"]
-fn a_look_at_a_program_with_many_versions_ends_early() {
+fn a_look_at_a_program_among_many_versions_takes_many_turns() {
     const VERSIONS: usize = 200;
     let directory = tempfile::tempdir().unwrap();
     let mut world = World::new(directory.path());
-    for _ in 0..VERSIONS {
-        world.outside(put_program(HOME, "it"));
+    for number in 0..VERSIONS {
+        for name in ["it", "another"] {
+            let mut put = put_program(HOME, name);
+            if let Command::PutProgram { text, .. } = &mut put {
+                *text = number.to_string().into_bytes();
+            }
+            world.outside(put);
+        }
     }
-    let program = Question::Program("it".into());
-    let shown = ask(&world, &Slow(world.rows()), "home", program);
-    let shown = shown["versions"].as_array().unwrap().len();
-    assert!(shown < VERSIONS / 2, "{shown} versions, a millisecond each");
+    let rows = Slow(world.rows());
+    let question = Question::Program("it".into());
+    let place = "home".parse().unwrap();
+    let mut reaction = questions::answer(&rows, &world.visitor(), &place, question);
+    let mut turns = 1;
+    while let Ok(Reaction::GoOn(next)) = reaction {
+        reaction = next(&rows);
+        turns += 1;
+    }
+    assert!(turns > 2 * VERSIONS / 32, "{turns} turns");
+    let Ok(Reaction::Answer(Answer::Found(Json(json)))) = reaction else {
+        panic!("there is an answer");
+    };
+    let shown: view::Versions = serde_json::from_slice(&json).unwrap();
+    let versions: Vec<_> = shown.versions.iter().map(|it| it.version).collect();
+    let current = Some(&shown.program.version);
+    assert_eq!((versions.len(), versions.last()), (100, current));
+    assert!(versions.is_sorted());
 }
 
 #[test]

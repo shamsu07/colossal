@@ -13,7 +13,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{panic, thread};
 
-use colossal_core::{Build, Caller, RequestId};
+use colossal_core::{Build, Caller, RequestId, Rows};
 use colossal_door::view::Cluster;
 use colossal_door::{
     About, Answer, Heard, How, Identity, Json, Problem, RequestName, Room, Signature,
@@ -41,6 +41,7 @@ mod stuck;
 mod testing;
 #[cfg(test)]
 mod tests;
+mod versions;
 mod visitor;
 mod why;
 
@@ -89,7 +90,7 @@ enum News {
 
 /// What reading the rows brought. None if nobody can say now.
 enum Found {
-    Reaction(AskId, Reaction),
+    Reaction(AskId, Signature, Reaction),
     Audience(Search, Option<Audience>),
     Look(AskId, Option<Look>),
 }
@@ -102,7 +103,11 @@ enum Reaction {
     Submit(Box<Submission>, Accepted),
     /// They may know how the machines are.
     Cluster,
+    /// There was too much to read at once.
+    GoOn(Next),
 }
+
+type Next = Box<dyn FnOnce(&dyn Rows) -> visitor::Result<Reaction> + Send>;
 
 /// What is said when a change is accepted.
 struct Accepted {

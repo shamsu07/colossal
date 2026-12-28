@@ -117,7 +117,7 @@ impl Keeper {
 
     fn found(&mut self, found: Found) {
         match found {
-            Found::Reaction(id, reaction) => self.react(id, reaction),
+            Found::Reaction(id, signature, reaction) => self.react(id, signature, reaction),
             Found::Audience(search, audience) => {
                 for told in self.followers.found(search, audience) {
                     self.tell_all(&told);
@@ -171,7 +171,7 @@ impl Keeper {
                 Some(Ok(reaction)) => reaction,
                 Some(Err(stop)) => Reaction::Answer(Problem::from(stop).into()),
             };
-            Found::Reaction(id, reaction)
+            Found::Reaction(id, signature, reaction)
         };
         self.readers.add(signature, Box::new(read));
     }
@@ -219,7 +219,7 @@ impl Keeper {
         }
     }
 
-    fn react(&mut self, id: AskId, reaction: Reaction) {
+    fn react(&mut self, id: AskId, signature: Signature, reaction: Reaction) {
         match reaction {
             Reaction::Answer(answer) => self.answer(id, answer),
             Reaction::Follow(json, follower) => {
@@ -237,6 +237,7 @@ impl Keeper {
                 }
             }
             Reaction::Submit(submission, accepted) => self.prepare(id, submission, accepted),
+            Reaction::GoOn(next) => self.read(id, signature, next),
             Reaction::Cluster => {
                 let post = self.post.clone();
                 self.handle

@@ -385,8 +385,8 @@ GET /v1/programs/assistant
 }
 ```
 
-`sha256` is that of the version's text. If you put the text that is current already, nothing changes, and there is no
-new version.
+`versions` has the current one and at most the last 100. `sha256` is that of the version's text. If you put the
+text that is current already, nothing changes, and there is no new version.
 
 A version that isn't current goes after two weeks. Until then it can be made current again:
 

@@ -7,7 +7,7 @@ use colossal_door::view::{self, RequestState, Said};
 use colossal_door::{Answer, CallId, Code, Json, Page, Path, Problem, Question, RequestName};
 
 use super::visitor::{Named, Result, Visitor, find_agent, read};
-use super::{Reaction, agents, places, stuck, why};
+use super::{Reaction, agents, places, stuck, versions, why};
 
 pub(crate) fn answer(
     rows: &dyn Rows,
@@ -49,7 +49,7 @@ pub(crate) fn answer(
         } => Json::of(&agents::items(rows, find(&agent)?, &list, (from, limit))?),
 
         Question::Programs(page) => Json::of(&places::programs(rows, own()?, split(&page))?),
-        Question::Program(name) => Json::of(&places::program(rows, (own()?, &inside.path), name)?),
+        Question::Program(name) => return versions::program(rows, (own()?, &inside.path), name),
         Question::OfferedProgram(name) => {
             Json::of(&places::offered(rows, (own()?, &inside.path), name)?)
         }
