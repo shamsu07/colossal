@@ -2,12 +2,14 @@
 //! models say to the agent, too.
 //!
 //! The message has an id, so whoever sends it again under the same one hears the same reply, and the
-//! agent gets it once.
+//! agent gets it once. The cluster takes an id for an hour. After that it still says what became of the
+//! message, but only to who asks for just that.
 
 use std::io::{self, Read as _};
 use std::time::{Duration, Instant};
 use std::{process, thread};
 
+use colossal_door::Code;
 use colossal_door::form::Message;
 use colossal_door::view::{Done, FailedWhy, Request, RequestState, Said};
 use signal_hook::consts::SIGINT;
@@ -24,6 +26,8 @@ use crate::voice::Voice;
 
 /// If a connection ends at once, the next one may, too.
 const PAUSE: Duration = Duration::from_millis(100);
+/// How long one question for a reply waits for it, in seconds.
+const WAIT: u64 = 30;
 
 pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
@@ -50,10 +54,13 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let sent = Sent { arguments, change };
     if arguments.get("--wait") == Some("0") {
         let has_it = || format!("{} has it. {}", line(agent), sent.later());
-        let done: Done = client
-            .make(&sent.change)
-            .map_err(|failure| sent.doubt(failure))?;
-        screen.show(&done, |_| has_it());
+        match client.make::<Done>(&sent.change) {
+            Ok(done) => screen.show(&done, |_| has_it()),
+            Err(failure) if is_too_old(&failure) => {
+                screen.show(&sent.look(&client, 0)?, |_| has_it());
+            }
+            Err(failure) => return Err(sent.doubt(failure)),
+        }
         return Ok(());
     }
     if ask::is_someone_there() {
@@ -76,12 +83,18 @@ struct Sent<'a> {
     change: Change,
 }
 
+/// Whether the cluster doesn't take the id any more.
+fn is_too_old(failure: &Failure) -> bool {
+    failure.code == Code::RequestExpired.word()
+}
+
 impl Sent<'_> {
     /// Waits until nothing more can become of it.
     fn hear(&self, client: &Client, until: Option<Instant>, voice: &mut Voice) -> Result<Request> {
         loop {
             let mut events = match client.hear(&self.change, self.left(until)?) {
                 Ok(events) => events,
+                Err(failure) if is_too_old(&failure) => return self.wait(client, until),
                 Err(failure) => return Err(self.doubt(failure)),
             };
             // If the connection breaks, the next one goes on from there.
@@ -105,6 +118,36 @@ impl Sent<'_> {
             return Err(self.waiting());
         }
         Ok(left)
+    }
+
+    /// The same as [`Self::hear`], but sends nothing, and hears only the end.
+    fn wait(&self, client: &Client, until: Option<Instant>) -> Result<Request> {
+        loop {
+            let left = self.left(until)?.map(|left| left.as_secs().max(1));
+            let request = self.look(client, left.unwrap_or(WAIT).min(WAIT))?;
+            if request.state != RequestState::Waiting {
+                return Ok(request);
+            }
+        }
+    }
+
+    /// Asks what became of the message, and waits so many seconds for its end.
+    fn look(&self, client: &Client, seconds: u64) -> Result<Request> {
+        let id = self.change.id.to_string();
+        let address = Address::new(["requests", &id]).with("wait", &seconds.to_string());
+        client.get(&address).map_err(|failure| {
+            if failure.kind != Kind::Missing {
+                return self.doubt(failure);
+            }
+            let agent = line(self.agent());
+            let what = format!("nobody can tell any more whether {agent} got this message");
+            let look = self.suggest("agent").map_or_else(String::new, |command| {
+                format!(" `{command}` shows its last turns.")
+            });
+            let next =
+                format!("Its id is over an hour old, and a reply is kept for an hour.{look}");
+            Failure::new(Kind::Missing, what, next)
+        })
     }
 
     fn agent(&self) -> &str {

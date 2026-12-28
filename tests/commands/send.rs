@@ -1,8 +1,10 @@
 //! Messages and their replies.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use colossal_core::Time;
+use colossal_door::RequestName;
 use serde_json::json;
 
 use crate::home::Home;
@@ -55,6 +57,46 @@ fn a_message_that_is_sent_again_is_there_once() {
     let reply = home.run(&format!("send anna hello --id {id}"));
     assert_eq!(reply.good(), "you said: hello\n");
     assert_eq!(home.run("agent anna --json").json()["turn"], 2);
+}
+
+/// An id that was made so long ago.
+fn id_of(before: Duration) -> String {
+    let made = SystemTime::now() - before;
+    let made = made.duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let made = Time(u64::try_from(made).unwrap());
+    RequestName::new(made, 7).to_string()
+}
+
+#[test]
+fn a_reply_is_still_there_when_the_id_is_too_old_to_send() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let providers = Providers::new();
+    let home = Home::with_shop(&providers);
+    // It gets there in time, and is too old soon after.
+    let left = Duration::from_secs(12);
+    let sent = Instant::now();
+    let id = id_of(HOUR.saturating_sub(left));
+    let line = format!("send anna \"ask How many?\" --program assistant --id {id}");
+    home.run(&format!("{line} --wait 0")).good();
+    thread::sleep(left.saturating_sub(sent.elapsed()) + Duration::from_millis(100));
+    let again = home.run(&format!("{line} --wait 0")).good();
+    assert!(again.contains("anna has it."), "{again}");
+    let failure = home.run(&format!("{line} --wait 1")).bad(8);
+    assert!(failure.contains(&format!("--id {id}")), "{failure}");
+    let question = home.proposed("answer");
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| home.run(&line).good());
+        home.run(&format!("answer {question} seven")).good();
+        assert_eq!(waits.join().unwrap(), "seven\n");
+    });
+    assert_eq!(home.run("agent anna --json").json()["turn"], 1);
+
+    // Nobody knows of this one, and nothing is sent.
+    let failure = home.run(&format!("send anna hello --id {}", id_of(2 * HOUR)));
+    let failure = failure.bad(5);
+    assert!(failure.contains("nobody can tell any more"), "{failure}");
+    assert!(failure.contains("`colossal agent anna`"), "{failure}");
+    assert_eq!(home.run("agent anna --json").json()["turn"], 1);
 }
 
 #[test]

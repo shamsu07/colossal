@@ -101,7 +101,8 @@ fn next(code: Code) -> &'static str {
         }
         Code::Held => "`colossal resume` lets it go on.",
         Code::InUse => "Give its agents another program first, or end them.",
-        Code::RequestReused | Code::RequestExpired => "Leave out `--id` to send it as a new one.",
+        Code::RequestReused => "Leave out `--id` to send it as a new one.",
+        Code::RequestExpired => "Look whether it happened before you do it again.",
         Code::KeyShown => "Remove that person and add them again.",
         Code::NoRoom | Code::TooManyAgents => {
             "Raise that limit with `colossal apply`, or end agents that nobody needs."
