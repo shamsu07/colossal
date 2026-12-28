@@ -47,7 +47,7 @@ pub(super) struct Script {
     /// Where it is.
     #[serde(skip)]
     pub(super) path: PathBuf,
-    warnings: Vec<String>,
+    pub(super) warnings: Vec<String>,
     files: Vec<PathBuf>,
     /// The tools that it names.
     pub(super) tools: Vec<String>,
@@ -120,9 +120,6 @@ impl Project {
             let what = format!("the library for agents is of another version: {error}");
             Failure::here(what, "Install the one that belongs to this program.")
         })?;
-        for warning in &script.warnings {
-            note(warning.trim_end());
-        }
         // Those of others don't change while someone writes an agent, and there are many.
         let own = script.files.iter();
         let own = own.filter(|file| {

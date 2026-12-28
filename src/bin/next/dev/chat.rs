@@ -237,6 +237,9 @@ impl Chat {
             Ok(put) => put,
             Err(failure) => return self.tell(failure.to_string()),
         };
+        for warning in &script.warnings {
+            self.tell(warning.trim_end());
+        }
         let (name, file) = (line(&self.program.name), self.project.shown());
         self.tell(match put {
             Put::First => format!(

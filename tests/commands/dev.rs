@@ -91,9 +91,12 @@ fn a_reply_is_shown_even_if_the_question_was_asked_before_a_restart() {
     terminal.type_line("seven");
     terminal.read_until("\nseven\r\n");
     terminal.read_until("you said: hello\r\n");
+    // Each of them is shown once, now and at the next start.
+    terminal.type_line("hi");
+    let said = terminal.read_until("you said: hi\r\n");
+    assert!(!said.contains("you said: hello"), "{said}");
     terminal.interrupt();
     assert_eq!(terminal.end().0, 0);
-    // They are shown once.
     let mut terminal = Terminal::new(&home, "dev anna.js");
     terminal.read_until("> ");
     terminal.type_line("bye");
@@ -134,7 +137,8 @@ fn a_call_that_no_tool_allows_is_named_while_the_turn_goes_on() {
     let open = |effects: &str| format!(r#"{{"status":"open","effects":[{effects}]}}"#);
     // It asks for both at once, and goes on waiting when the call comes to nothing.
     let rules = format!(
-        "=\"call\":{{\t\"code\":\"\t{}\n\"message\":{{\t\"body\":\"\t{}\n",
+        "=\"ask\":{{\t\"body\":\"\t{}\n\"call\":{{\t\"code\":\"\t{}\n\"message\":{{\t\"body\":\"\t{}\n",
+        r#"{"status":"done","result":"Thanks.","effects":[]}"#,
         open(""),
         open(&format!("{call},{ask}"))
     );
@@ -142,7 +146,12 @@ fn a_call_that_no_tool_allows_is_named_while_the_turn_goes_on() {
     let mut terminal = Terminal::new(&home, "dev anna.js");
     terminal.read_until("> ");
     terminal.type_line("hello");
-    terminal.read_until("A call didn't go out: the agent has no tool for this address");
+    let refused = "A call didn't go out: the agent has no tool for this address";
+    terminal.read_until(refused);
+    // That goes for all that happens on the way to a reply.
+    terminal.type_line("so");
+    let said = terminal.read_until("Thanks.");
+    assert!(!said.contains(refused), "{said}");
 }
 
 #[test]
