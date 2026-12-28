@@ -1,6 +1,7 @@
 //! System calls that no gateway and no door may make. Their arguments make no sense, so that the kernel
 //! refuses them for those. A lock refuses them with another error, before anyone looks at those.
 
+use std::net::UdpSocket;
 use std::process::Command;
 use std::{env, io, thread};
 
@@ -119,6 +120,9 @@ pub(crate) fn check(lock: &str) {
         assert_eq!(is_refused, sandbox.is_some(), "{name}, {lock}: {error}");
     }
     thread::spawn(|| ()).join().unwrap();
+    // As musl does to look up a name.
+    let can_bind = UdpSocket::bind(("0.0.0.0", 0)).is_ok();
+    assert_eq!(can_bind, lock != "door", "bind, {lock}");
 }
 
 pub(crate) fn run_all() {

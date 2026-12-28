@@ -41,8 +41,8 @@ pub(super) fn apply(sandbox: Sandbox) -> io::Result<()> {
             ])?;
             let mut calls = outside(sockets)?;
             calls.extend(escaping()?);
+            // It may bind a socket, as some C libraries do to look up a name. That lets nobody in.
             calls.extend(always([
-                libc::SYS_bind,
                 libc::SYS_listen,
                 libc::SYS_accept,
                 libc::SYS_accept4,
