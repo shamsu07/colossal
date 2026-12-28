@@ -310,7 +310,9 @@ impl fmt::Display for Made {
                 }
                 writeln!(
                     formatter,
-                    "\nThe directories hold secrets. Delete them here once they are copied."
+                    "\nThe directories hold secrets. Keep one copy of all of them in a safe place, away from \
+                     these machines.\nWithout it no machine whose disk died can come back. Delete them here \
+                     once that is done."
                 )?;
             }
         }
