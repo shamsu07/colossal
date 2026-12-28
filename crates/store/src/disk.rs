@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use redb::{Builder, Database};
 
@@ -80,6 +80,19 @@ impl Disk for Directory {
     fn sync(&self) -> io::Result<()> {
         File::open(&self.0)?.sync_all()
     }
+}
+
+/// Copies the files that the state of a machine is in, while nobody has it open. Returns when they are
+/// durable. A copy from another machine is one of them if the log starts after it already.
+pub fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    let [from, to] = [from, to].map(|it| Directory(it.to_owned()));
+    for name in [Name::State, Name::Whole] {
+        if from.has(name)? {
+            fs::copy(from.path(name), to.path(name))?;
+            File::open(to.path(name))?.sync_all()?;
+        }
+    }
+    to.sync()
 }
 
 #[cfg(test)]

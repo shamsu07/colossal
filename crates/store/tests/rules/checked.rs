@@ -6,10 +6,11 @@ use std::path::Path;
 
 use colossal_core::testing::{Dice, assert_same};
 use colossal_core::{Entry, RecordNumber};
-use colossal_store::{Error, Log, Memory, Store};
+use colossal_store::faults::SimulatedDisk;
+use colossal_store::{Error, Log, Memory, Store, copy_files};
 use tempfile::TempDir;
 
-use crate::node::{apply, checkpoint, history, last};
+use crate::node::{apply, checkpoint, copy, history, last, open};
 
 const MEMORY: Memory = Memory {
     changes: 1 << 30,
@@ -118,4 +119,27 @@ fn a_state_that_says_that_it_ends_elsewhere_is_damaged() {
     fs::write(&path, bytes).unwrap();
     let error = Store::open_checked(directory.path(), log, MEMORY).unwrap_err();
     assert!(!matches!(error, Error::WrongLog { .. }), "{error}");
+}
+
+/// The log starts after another machine's copy already, and then the power goes.
+#[test]
+fn a_copy_that_is_about_to_be_the_state_is_backed_up_with_it() {
+    let (entries, rows) = history(200);
+    let mut ahead = open(&SimulatedDisk::default(), RecordNumber(0), &entries).unwrap();
+    apply(&mut ahead, &entries);
+    checkpoint(&mut ahead).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let behind = Store::open(directory.path(), log(&entries[..50]), MEMORY).unwrap();
+    copy(&ahead, &behind).unwrap();
+    drop(behind);
+
+    let backup = tempfile::tempdir().unwrap();
+    copy_files(directory.path(), backup.path()).unwrap();
+    assert_eq!(files(directory.path()), files(backup.path()));
+    let log = Log {
+        trimmed: last(&entries),
+        ..log(&entries)
+    };
+    let store = Store::open_checked(backup.path(), log, MEMORY).unwrap();
+    assert_same(store.rows(), &rows);
 }

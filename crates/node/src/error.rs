@@ -15,6 +15,10 @@ pub enum Error {
     #[error("machine {} can't be one of this cluster's machines", .0.0)]
     NotMember(NodeId),
 
+    /// It would pass on what it lacks.
+    #[error("the machine is still being filled by the others")]
+    NotWhole,
+
     #[error("the log: {0}")]
     Log(#[from] colossal_log::Error),
 
