@@ -24,7 +24,7 @@ impl Node {
             if from == node.id || !node.members.contains(&from) {
                 return Ok(());
             }
-            let is_first_word = matches!(message.word, Word::HowFar);
+            let is_first_word = matches!(message.word, Word::HowFar(_));
             if !is_first_word && node.lives.is_over(from, message.life) {
                 return Ok(());
             }
@@ -62,10 +62,10 @@ impl Node {
                     work.gone(gateway);
                 }
             }
-            Word::HowFar => self.say_place(from, message.life),
-            Word::Place { life, place } => {
+            Word::HowFar(round) => self.say_place(from, message.life, round),
+            Word::Place { life, round, place } => {
                 if life == self.log.life {
-                    self.standing.answered(from, place);
+                    self.standing.answered(from, round, place);
                 }
             }
             Word::Fitness(fitness) => self.fitnesses.hear(from, fitness, self.ticks),
@@ -91,7 +91,7 @@ impl Node {
     }
 
     fn hear_raft(&mut self, from: NodeId, message: eraftpb::Message) -> Result<()> {
-        if matches!(self.standing, Standing::Asking(_)) {
+        if matches!(self.standing, Standing::Asking(..)) {
             return Ok(());
         }
         let is_whole = |index| self.coming.is_whole(index);

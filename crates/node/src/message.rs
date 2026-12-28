@@ -7,7 +7,7 @@ use raft::eraftpb;
 use serde::{Deserialize, Serialize};
 
 use crate::fitness::Fitness;
-use crate::newcomer::{Life, Place};
+use crate::newcomer::{Life, Place, Round};
 use crate::submission::Submission;
 
 /// For another machine's [`Node::receive`](crate::Node::receive).
@@ -55,10 +55,11 @@ pub(crate) enum Word {
     /// For the leader: how the sender is. Whoever is fit says nothing.
     Fitness(Fitness),
     /// From a machine that isn't whole.
-    HowFar,
-    /// How far the sender is, for the life that asked.
+    HowFar(Round),
+    /// How far the sender is, for the life that asked, and for this question.
     Place {
         life: Life,
+        round: Round,
         place: Place,
     },
     /// Goes in Raft's own format. Serde numbers the others wrongly if this isn't the last.

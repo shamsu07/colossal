@@ -5,15 +5,18 @@
 //! lead who lacks saved records. Nobody can tell the two apart, so both do the same, much like a
 //! machine that recovers in Viewstamped Replication:
 //!
-//! 1. It asks all others how far they are, and stays out of Raft until each has answered. Whoever
-//!    counted on a promise of it has at least its term and the record.
+//! 1. It asks all others twice, and stays out of Raft until each has answered both. A leader can still
+//!    save a record by counting an old promise of this machine, after others have said how far they
+//!    are. Whoever hears the first question counts on nothing from before any more. So once all have
+//!    answered it, whatever was saved with an old promise is on the disk of another machine, too, and
+//!    only what they say to the second question counts.
 //! 2. From then on it only follows, in no earlier term than theirs, until its own disk has the term, and
 //!    a log that ends no earlier than the furthest of theirs. It needn't know that all of that is
 //!    saved. Only a leader could tell it, and if there is none, it may be the one that has to lead.
 //!
 //! While it only follows it calls no election. But it votes, in a later term than any that it was told,
-//! for a candidate whose log ends no earlier than the furthest that it was told. Whoever counted on
-//! a promise of this machine had the record in its log when it answered, so that candidate has it, too.
+//! for a candidate whose log ends no earlier than the furthest that it was told. What was saved with an
+//! old promise of this machine is in that log, too.
 //! Without this, nobody could lead if the leader stops meanwhile, as at every upgrade. Before all have
 //! answered there is nothing to compare with, so the machine can't vote yet.
 //!
@@ -98,6 +101,15 @@ impl Lives {
     }
 }
 
+/// Which of its two questions a machine asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Round {
+    /// Whoever hears it counts on nothing any more that an earlier life has promised.
+    First,
+    /// All others have heard the first one, so what they say counts.
+    Second,
+}
+
 /// What a machine says of its [`Standing`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
@@ -125,8 +137,8 @@ impl Place {
 #[derive(Debug)]
 pub(crate) enum Standing {
     Whole,
-    /// It waits for the others to say how far they are. These have.
-    Asking(BTreeMap<NodeId, Place>),
+    /// It waits for the others to answer this question. These have.
+    Asking(Round, BTreeMap<NodeId, Place>),
     /// It follows until its log reaches through here.
     Filling(End),
     /// It does. Now so many of the journal's batches have to become durable. They hold the last of that,
@@ -152,20 +164,27 @@ impl Standing {
     pub(crate) fn stage(&self) -> Stage {
         match self {
             Self::Whole => Stage::Whole,
-            Self::Asking(_) => Stage::Asking,
+            Self::Asking(..) => Stage::Asking,
             Self::Filling(_) | Self::Filled(_) => Stage::Filling,
         }
     }
 
-    pub(crate) fn answered(&mut self, from: NodeId, place: Place) {
-        if let Self::Asking(places) = self {
+    /// An answer to the first question says nothing about the second.
+    pub(crate) fn answered(&mut self, from: NodeId, round: Round, place: Place) {
+        if let Self::Asking(asks, places) = self
+            && *asks == round
+        {
             places.insert(from, place);
         }
     }
 
+    pub(crate) fn is_known_to(&self, others: usize) -> bool {
+        matches!(self, Self::Asking(Round::First, places) if places.len() == others)
+    }
+
     /// The highest term and the furthest end of the others, once that is known and enough.
     pub(crate) fn answers(&self, others: usize, own: Place) -> Option<(u64, End)> {
-        let Self::Asking(places) = self else {
+        let Self::Asking(Round::Second, places) = self else {
             return None;
         };
         let all = || places.values();
@@ -180,7 +199,7 @@ impl Standing {
         match self {
             Self::Whole => None,
             Self::Filling(_) | Self::Filled(_) => Some(Waiting::Filling),
-            Self::Asking(places) => {
+            Self::Asking(_, places) => {
                 let (known, silent): (Vec<_>, Vec<_>) =
                     others.partition(|id| places.contains_key(id));
                 if !silent.is_empty() {

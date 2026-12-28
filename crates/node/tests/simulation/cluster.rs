@@ -94,6 +94,7 @@ impl Cluster {
             self.step();
             self.harm();
         }
+        self.crash_between_two_questions();
         self.mend();
         self.lose_the_leader_too();
         self.end();

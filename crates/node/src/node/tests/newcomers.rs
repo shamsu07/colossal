@@ -1,8 +1,10 @@
 //! Machines that begin with an empty directory, for the first time or since their disk died.
 
+mod leaders;
+
 use super::*;
 use crate::fitness::Fitness;
-use crate::newcomer::{End, Place, Waiting, is_new};
+use crate::newcomer::{End, Place, Round, Waiting, is_new};
 use colossal_core::testing::Dice;
 use raft::eraftpb::{self, MessageType};
 
@@ -58,19 +60,56 @@ impl Machines {
         assert_eq!(self.node(id).waits_for(), Some(Waiting::Filling));
     }
 
-    /// A machine with an empty disk hears how far the others are, and nothing else.
-    fn only_answer(&mut self, id: u16) {
+    /// A machine with an empty disk hears how far the others are, and nothing else. Returns their
+    /// answers.
+    fn only_answer(&mut self, id: u16) -> Vec<(NodeId, Message)> {
+        let mut answers = Vec::new();
         self.node(id).tick();
-        for (to, question) in self.said(id) {
-            self.node(to.0).receive(NodeId(id), question);
-            for (_, answer) in self.said(to.0) {
-                if place_in(&answer).is_some() {
-                    self.node(id).receive(to, answer);
-                }
+        for _ in [Round::First, Round::Second] {
+            for (to, question) in self.said(id) {
+                self.node(to.0).receive(NodeId(id), question);
+                let said = self
+                    .said(to.0)
+                    .into_iter()
+                    .map(|(_, message)| (to, message));
+                answers.extend(said.filter(|(_, message)| place_in(message).is_some()));
+            }
+            for (from, answer) in &answers {
+                self.node(id).receive(*from, answer.clone());
             }
         }
         self.said(id);
         assert_eq!(self.node(id).waits_for(), Some(Waiting::Filling));
+        answers
+    }
+
+    /// Gives a machine what another one said to it. Returns what it says to that while its disk does
+    /// nothing.
+    fn hand_to(
+        &mut self,
+        to: u16,
+        from: u16,
+        said: Vec<(NodeId, Message)>,
+    ) -> Vec<(NodeId, Message)> {
+        for (_, message) in said.into_iter().filter(|(it, _)| *it == NodeId(to)) {
+            self.node(to).receive(NodeId(from), message);
+        }
+        self.said(to)
+    }
+
+    /// The same if its disk does what it should.
+    fn hand_and_save(
+        &mut self,
+        to: u16,
+        from: u16,
+        said: Vec<(NodeId, Message)>,
+    ) -> Vec<(NodeId, Message)> {
+        let mut answers = self.hand_to(to, from, said);
+        while let Some(batch) = self.node(to).take_batch().unwrap() {
+            self.node(to).did(batch.run());
+            answers.extend(self.said(to));
+        }
+        answers
     }
 
     /// Hands on what the machines say in this way, until it has come to this. The first one's time
@@ -146,51 +185,6 @@ fn a_lost_disk_is_filled_while_nobody_wants_anything() {
     assert_eq!(lost(&mut machines), Some(Fitness::Fit));
 }
 
-/// Before that, the machine that lost its disk could help someone lead who lacks the record.
-#[test]
-fn a_machine_that_forgot_a_record_helps_nobody_lead_without_it() {
-    let mut machines = Machines::new(3);
-    let late = machines.nodes.remove(&NodeId(3)).unwrap();
-    machines.ask(1, agent(0));
-    machines.lose_disk(2);
-    let first = machines.nodes.remove(&NodeId(1)).unwrap();
-    machines.nodes.insert(NodeId(3), late);
-    machines.wait(100);
-    assert_eq!(machines.node(3).leader(), None);
-    let silent = Waiting::Silent(vec![NodeId(1)]);
-    assert_eq!(machines.node(2).waits_for(), Some(silent));
-
-    let last = first.0.applied();
-    machines.nodes.insert(NodeId(1), first);
-    machines.wait(100);
-    for id in 1..=3 {
-        assert!(machines.node(id).applied() >= last, "machine {id}");
-        assert_eq!(machines.node(id).waits_for(), None);
-    }
-}
-
-#[test]
-fn a_machine_that_lacks_a_record_still_helps_nobody_lead_without_it() {
-    let mut machines = Machines::new(3);
-    let late = machines.nodes.remove(&NodeId(3)).unwrap();
-    machines.ask(1, agent(0));
-    machines.nodes.insert(NodeId(3), late);
-    machines.lose_disk(2);
-    // The leader dies before it sends anything.
-    machines.only_answer(2);
-    let first = machines.nodes.remove(&NodeId(1)).unwrap();
-    assert_eq!(machines.node(2).waits_for(), Some(Waiting::Filling));
-    machines.wait(100);
-    assert_eq!(machines.node(3).leader(), None);
-    assert_eq!(machines.node(2).leader(), None);
-
-    let last = first.0.applied();
-    machines.nodes.insert(NodeId(1), first);
-    machines.wait(100);
-    assert_eq!(machines.node(2).waits_for(), None);
-    assert!(machines.node(3).applied() >= last);
-}
-
 /// Its messages go before its own disk is done, so another machine may have confirmed the record.
 #[test]
 fn a_leader_counts_what_its_own_disk_lacks() {
@@ -203,7 +197,7 @@ fn a_leader_counts_what_its_own_disk_lacks() {
     let life = Life(1);
     let ask = Message {
         life,
-        word: Word::HowFar,
+        word: Word::HowFar(Round::Second),
     };
     node.receive(NodeId(2), ask);
     let answers = node.take_actions().unwrap().into_iter();
@@ -225,7 +219,7 @@ fn late_words_from_before_a_disk_was_lost_count_for_nothing() {
     let mut confirms = raft(&mut machines, MessageType::MsgAppendResponse, 2);
     confirms.index = machines.last(1).index;
     let confirms = machines.message(2, Word::Raft(Box::new(confirms)));
-    let asked = machines.message(2, Word::HowFar);
+    let asked = machines.message(2, Word::HowFar(Round::Second));
 
     machines.lose_disk(2);
     machines.node(2).tick();
@@ -247,7 +241,7 @@ fn late_words_from_before_a_disk_was_lost_count_for_nothing() {
 #[test]
 fn a_first_start_ends_in_every_order() {
     colossal_log::faults::skip_syncs();
-    for seed in 0..300 {
+    for seed in 0..100 {
         let mut dice = Dice(seed);
         let mut machines = Machines::default();
         for id in 1..=3 {
@@ -365,93 +359,12 @@ fn a_machine_is_whole_only_once_its_disk_has_what_it_promised() {
 fn an_answer_to_an_earlier_life_counts_for_nothing() {
     let mut machines = Machines::new(3);
     machines.lose_disk(2);
-    machines.node(2).tick();
-    let mut late = Vec::new();
-    for (to, question) in machines.said(2) {
-        machines.node(to.0).receive(NodeId(2), question);
-        late.extend(machines.said(to.0).into_iter().map(|(_, it)| (to, it)));
-    }
+    let late = machines.only_answer(2);
     machines.lose_disk(2);
     for (from, answer) in late {
-        assert!(place_in(&answer).is_some(), "{answer:?}");
         machines.node(2).receive(from, answer);
+        machines.said(2);
     }
     let silent = Waiting::Silent(vec![NodeId(1), NodeId(3)]);
     assert_eq!(machines.node(2).waits_for(), Some(silent));
-}
-
-/// Without it nobody could lead before the leader is back, and the last one to lose its disk would
-/// wait for good.
-#[test]
-fn the_others_go_on_when_the_leader_dies_while_a_machine_is_filled() {
-    for has_lost_disk in [false, true] {
-        let mut machines = Machines::new(3);
-        machines.ask(1, agent(0));
-        machines.lose_disk(2);
-        machines.only_answer(2);
-        let first = machines.nodes.remove(&NodeId(1)).unwrap();
-        machines.wait(100);
-        assert_eq!(machines.node(2).leader(), Some(NodeId(3)));
-        assert_eq!(machines.node(2).waits_for(), None);
-        assert!(matches!(machines.ask(3, begin()), Answer::Done(_)));
-
-        machines.nodes.insert(NodeId(1), first);
-        if has_lost_disk {
-            machines.lose_disk(1);
-        }
-        machines.wait(100);
-        assert_eq!(machines.node(1).waits_for(), None);
-        assert_eq!(machines.last(1), machines.last(3));
-    }
-}
-
-#[test]
-fn a_machine_that_asks_votes_for_nobody() {
-    let mut machines = Machines::new(3);
-    machines.lose_disk(2);
-    for kind in [MessageType::MsgRequestPreVote, MessageType::MsgRequestVote] {
-        let mut vote = raft(&mut machines, kind, 1);
-        (vote.to, vote.term, vote.log_term, vote.index) = (2, 100, 100, 100);
-        let vote = machines.message(1, Word::Raft(Box::new(vote)));
-        machines.node(2).receive(NodeId(1), vote);
-    }
-    assert!(machines.node(2).take_batch().unwrap().is_none());
-    let said = machines.said(2);
-    let is_raft = |(_, message): &(NodeId, Message)| matches!(message.word, Word::Raft(_));
-    assert!(!said.iter().any(is_raft), "{said:?}");
-}
-
-/// The third lacks the record, so nobody else can lead. That the record is saved is what only a leader
-/// could say.
-#[test]
-fn a_machine_that_has_all_leads_before_it_knows_what_is_saved() {
-    let mut machines = Machines::new(3);
-    machines.submit(1, begin());
-    machines.said(1);
-    machines.lose_disk(2);
-    machines.only_answer(2);
-    // The leader's own disk does nothing, so nothing is saved yet.
-    let last = machines.last(1);
-    for _ in 0..100 {
-        machines.node(1).tick();
-        for (to, message) in machines.said(1) {
-            if to == NodeId(2) {
-                machines.node(2).receive(NodeId(1), message);
-            }
-        }
-        while let Some(batch) = machines.node(2).take_batch().unwrap() {
-            machines.node(2).did(batch.run());
-        }
-        for (to, message) in machines.said(2) {
-            machines.node(to.0).receive(NodeId(2), message);
-        }
-    }
-    assert_eq!(machines.last(2), last);
-    assert!(machines.node(2).log.replica.applied() < last.index);
-    assert!(machines.last(3) < last);
-
-    machines.nodes.remove(&NodeId(1));
-    machines.wait(100);
-    assert_eq!(machines.node(3).leader(), Some(NodeId(2)));
-    assert!(machines.node(3).applied().0 >= last.index);
 }

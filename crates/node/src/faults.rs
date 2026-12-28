@@ -43,6 +43,11 @@ impl Node {
         has_all(&self.log) || has_all(&other.log)
     }
 
+    /// Whether this machine's disk has all of its log, and the other's log ends earlier.
+    pub fn has_saved_more_than(&self, other: &Self) -> bool {
+        self.log.has_durable(self.log.batches()) && self.log.last() > other.log.last()
+    }
+
     /// The `once` calls whose end this machine knows, and the log lacks.
     pub fn unsaved(&self) -> impl Iterator<Item = Attempt> {
         self.claimed.unsaved()

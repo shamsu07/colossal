@@ -21,7 +21,7 @@ use crate::ids::{Asker, NodeId};
 use crate::lead::{Lead, encode};
 use crate::log::{Log, Opened};
 use crate::message::{Message, Reply, Word};
-use crate::newcomer::{Lives, Standing, Waiting};
+use crate::newcomer::{Lives, Round, Standing, Waiting};
 use crate::state::State;
 use crate::submission::Submission;
 use crate::{Error, Result};
@@ -139,7 +139,7 @@ impl Node {
         let standing = if is_new {
             // Nobody has enough for its vote before the others have said how much that is.
             log.replica.only_follow(0, (u64::MAX, u64::MAX));
-            Standing::Asking(BTreeMap::new())
+            Standing::Asking(Round::First, BTreeMap::new())
         } else {
             Standing::Whole
         };
