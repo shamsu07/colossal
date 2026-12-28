@@ -37,7 +37,7 @@ pub(crate) fn suggest(
 }
 
 /// One word for a shell, whatever is in it.
-fn quote(word: &str) -> Option<String> {
+pub(crate) fn quote(word: &str) -> Option<String> {
     if word != crate::screen::harmless(word) {
         return None;
     }

@@ -3,7 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,6 +25,10 @@ pub(crate) struct Terminal {
 
 impl Terminal {
     pub(crate) fn new(home: &Home, line: &str) -> Self {
+        Self::start(home.colossal(&words(line)))
+    }
+
+    pub(crate) fn start(mut command: Command) -> Self {
         let keys = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&keys).unwrap();
         unlockpt(&keys).unwrap();
@@ -36,7 +40,6 @@ impl Terminal {
             .open(name)
             .unwrap();
         let end = || Stdio::from(screen.try_clone().unwrap());
-        let mut command = home.colossal(&words(line));
         command.stdin(end()).stdout(end()).stderr(end());
         let program = command.spawn().unwrap();
         let keys = File::from(keys);

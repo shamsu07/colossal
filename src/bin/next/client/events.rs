@@ -20,11 +20,17 @@ pub(crate) struct Events<R> {
 pub(crate) enum Event {
     /// How the request stands.
     Request(view::Request),
-    Words(Words),
-    /// Some words are missing here.
-    Missed,
+    Speech(Speech),
     /// Nobody will say more, whoever is asked.
     Error(Failure),
+}
+
+/// What models say while someone waits.
+#[derive(Debug)]
+pub(crate) enum Speech {
+    Words(Words),
+    /// Some are missing here.
+    Missed,
 }
 
 /// What a model says.
@@ -59,8 +65,8 @@ impl<R: Read> Events<R> {
             } else if line.is_empty() && !data.is_empty() {
                 match &*name {
                     "request" => return Ok(Some(Event::Request(json(&data)?))),
-                    "text" => return Ok(Some(Event::Words(json(&data)?))),
-                    "missed" => return Ok(Some(Event::Missed)),
+                    "text" => return Ok(Some(Event::Speech(Speech::Words(json(&data)?)))),
+                    "missed" => return Ok(Some(Event::Speech(Speech::Missed))),
                     "error" => return Ok(json::<Problem>(&data)?.last().map(Event::Error)),
                     // What it doesn't need, or what only a newer program knows.
                     _ => {

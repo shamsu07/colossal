@@ -2,7 +2,7 @@
 //!
 //! Several may speak at once. The first one is heard, until one of a later step speaks.
 
-use crate::client::Words;
+use crate::client::{Speech, Words};
 use crate::screen::Screen;
 
 pub(crate) struct Voice {
@@ -23,7 +23,19 @@ impl Voice {
         Self { screen, speaker }
     }
 
-    pub(crate) fn hear(&mut self, words: &Words) {
+    pub(crate) fn hear(&mut self, speech: &Speech) {
+        match speech {
+            Speech::Words(words) => self.words(words),
+            Speech::Missed => self.miss(),
+        }
+    }
+
+    /// Whether something of it is on the screen.
+    pub(crate) fn has_begun(&self) -> bool {
+        self.speaker.is_some()
+    }
+
+    fn words(&mut self, words: &Words) {
         let Some(call) = number(&words.call) else {
             return;
         };
@@ -47,7 +59,7 @@ impl Voice {
     }
 
     /// Some words are missing.
-    pub(crate) fn miss(&mut self) {
+    fn miss(&mut self) {
         if let Some(speaker) = &mut self.speaker {
             self.screen.say(" … ");
             speaker.said += " … ";
@@ -79,7 +91,7 @@ mod tests {
         for (call, attempt, text) in all {
             let (call, text) = ((*call).to_owned(), (*text).to_owned());
             let attempt = *attempt;
-            voice.hear(&Words {
+            voice.words(&Words {
                 call,
                 attempt,
                 text,

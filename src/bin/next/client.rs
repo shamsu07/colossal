@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use colossal_core::Time;
 use colossal_door::RequestName;
-use colossal_door::view::Page;
+use colossal_door::view::{self, Page, RequestState};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::http::{Method, Request, Response, Uri};
@@ -26,13 +26,16 @@ mod events;
 mod refusal;
 
 pub(crate) use address::Address;
-pub(crate) use events::{Event, Events, Words};
+use events::{Event, Events};
+pub(crate) use events::{Speech, Words};
 
 /// A machine that is off says nothing at all.
 const CONNECT: Duration = Duration::from_secs(5);
 /// A cluster has a new leader within two seconds of losing one, and a busy one has room again.
 const PATIENCE: Duration = Duration::from_secs(6);
 const AGAIN: Duration = Duration::from_millis(250);
+/// Between two connections for the same reply.
+const PAUSE: Duration = Duration::from_millis(100);
 /// Longer than any answer of ours takes. In a stream there is a sign of life every 15 seconds.
 const SILENCE: Duration = Duration::from_secs(45);
 
@@ -177,7 +180,7 @@ impl Client {
     }
 
     /// Makes a change, and hears what becomes of it, for so long at most.
-    pub(crate) fn hear(
+    fn hear(
         &self,
         change: &Change,
         within: Option<Duration>,
@@ -185,6 +188,29 @@ impl Client {
         let listen = Listen { within };
         let answer = self.ask(|url| self.send(url, change, Some(listen)))?;
         Ok(Events::new(answer.into_body().into_reader()))
+    }
+
+    /// Makes a change and tells what models say meanwhile, until nothing more can become of it. If the
+    /// connection breaks, the next one goes on from there, for as long as `within` says.
+    pub(crate) fn follow(
+        &self,
+        change: &Change,
+        within: impl Fn() -> Result<Option<Duration>>,
+        mut tell: impl FnMut(Speech),
+    ) -> Result<view::Request> {
+        loop {
+            let mut events = self.hear(change, within()?)?;
+            while let Ok(Some(event)) = events.next() {
+                match event {
+                    Event::Request(request) if request.state == RequestState::Waiting => {}
+                    Event::Request(request) => return Ok(request),
+                    Event::Speech(speech) => tell(speech),
+                    Event::Error(failure) => return Err(failure),
+                }
+            }
+            // If it ended at once, the next one may, too.
+            thread::sleep(PAUSE);
+        }
     }
 
     /// Asks one machine after the other until one can say.

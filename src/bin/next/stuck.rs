@@ -32,51 +32,57 @@ pub(crate) fn list(arguments: &Arguments, screen: Screen) -> Result<()> {
 
 /// With the commands that help.
 fn describe(arguments: &Arguments, stuck: &Stuck) -> String {
-    let who = who(stuck);
     let about = |command, name: &str| suggest(arguments, command, name, None);
-    let (what, commands) = match &stuck.needs {
-        Needs::Resume { held } => {
-            let resume = suggest(arguments, "resume", &stuck.agent, Some(&stuck.place));
-            (format!("{who} {}.", why_held(*held)), vec![resume])
+    let commands = match &stuck.needs {
+        Needs::Resume { .. } => {
+            vec![suggest(
+                arguments,
+                "resume",
+                &stuck.agent,
+                Some(&stuck.place),
+            )]
         }
-        Needs::Answer {
-            question,
-            text,
-            until,
-        } => {
+        Needs::Answer { question, .. } => vec![about("answer", question).map(|it| it + " TEXT")],
+        Needs::Decide { call, .. } => vec![about("agree", call), about("refuse", call)],
+        Needs::Settle { call, .. } => {
+            let settle = about("settle", call);
+            let found = [
+                "--happened no",
+                "--happened yes --cost DOLLARS --answer TEXT",
+            ];
+            let commands = found.map(|found| settle.as_ref().map(|it| format!("{it} {found}")));
+            commands.to_vec()
+        }
+    };
+    let commands = commands.into_iter().flatten().map(|it| format!("\n  {it}"));
+    words(stuck) + &commands.collect::<String>()
+}
+
+/// Who waits for what.
+pub(crate) fn words(stuck: &Stuck) -> String {
+    let who = who(stuck);
+    match &stuck.needs {
+        Needs::Resume { held } => format!("{who} {}.", why_held(*held)),
+        Needs::Answer { text, until, .. } => {
             let (text, until) = (indent(&text.to_text()), away(*until));
-            let answer = about("answer", question).map(|it| it + " TEXT");
-            let what = format!("{who} asks, and gives up {until}:\n{text}");
-            (what, vec![answer])
+            format!("{who} asks, and gives up {until}:\n{text}")
         }
-        Needs::Decide { call, .. } => {
-            let commands = vec![about("agree", call), about("refuse", call)];
-            (request(stuck), commands)
-        }
+        Needs::Decide { .. } => request(stuck),
         Needs::Settle {
-            call,
             tool,
             address,
             most,
             since,
+            ..
         } => {
             let (since, most) = (away(*since), dollars(*most));
             let (tool, address) = (line(tool), indent(address));
-            let what = format!(
+            format!(
                 "{who} called {tool} {since}, and nobody knows whether it happened. It cost {most} at \
                  most:\n{address}"
-            );
-            let settle = about("settle", call);
-            let commands = [
-                "--happened no",
-                "--happened yes --cost DOLLARS --answer TEXT",
-            ];
-            let commands = commands.map(|found| settle.as_ref().map(|it| format!("{it} {found}")));
-            (what, commands.to_vec())
+            )
         }
-    };
-    let commands = commands.into_iter().flatten().map(|it| format!("\n  {it}"));
-    what + &commands.collect::<String>()
+    }
 }
 
 fn who(stuck: &Stuck) -> String {

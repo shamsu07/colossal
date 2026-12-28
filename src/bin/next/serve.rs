@@ -46,14 +46,8 @@ const AGAIN: Duration = Duration::from_millis(200);
 
 pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
-    machine.check_secrets()?;
-    // The server holds it from its start on. This is so that nobody blames its ports before.
-    drop(lock(&machine)?);
-    let first = first_person(&machine)?;
-    wait_for_ports(&machine)?;
-    raise_limits();
     let (watch, printer) = Printer::start();
-    let setup = setup(&machine, watch)?;
+    let (setup, first) = prepare(&machine, watch)?;
     note(describe(&machine, &setup)?);
     let server = Server::open(setup).map_err(|error| explain(&error))?;
     leave_when_asked(server.handle())?;
@@ -73,8 +67,25 @@ pub(crate) fn run(arguments: &Arguments, _: Screen) -> Result<()> {
     Ok(())
 }
 
+/// Everything that has to be right before a machine starts. Returns the hash of the first person's key,
+/// too.
+pub(crate) fn prepare(machine: &Machine, watch: Watch) -> Result<(Setup, Hash)> {
+    machine.check_secrets()?;
+    // The server holds it from its start on. This is so that nobody blames its ports before.
+    drop(lock(machine)?);
+    let first = first_person(machine)?;
+    wait_for_ports(machine)?;
+    raise_limits();
+    Ok((setup(machine, watch)?, first))
+}
+
+/// Whether the engine is still to be compiled.
+pub(crate) fn is_first_start(setup: &Setup) -> bool {
+    !setup.directory.join("engine").exists()
+}
+
 /// Has the machine leave at the first Ctrl-C, or whenever the system asks, and ends it at the second.
-fn leave_when_asked(handle: Handle) -> Result<()> {
+pub(crate) fn leave_when_asked(handle: Handle) -> Result<()> {
     let mut signals = Signals::new([SIGTERM, SIGINT]).map_err(|error| {
         let what = format!("this computer won't say when the machine has to end: {error}");
         Failure::here(what, "Start it again.")
@@ -252,7 +263,7 @@ fn describe(machine: &Machine, setup: &Setup) -> Result<String> {
     if disk.free < disk.spare {
         lines.push("The disk is nearly full. Make room, or this machine takes nothing new.".into());
     }
-    if !setup.directory.join("engine").exists() {
+    if is_first_start(setup) {
         lines.push("This is its first start, which takes some seconds longer.".into());
     }
     Ok(lines.join("\n"))
@@ -260,7 +271,7 @@ fn describe(machine: &Machine, setup: &Setup) -> Result<String> {
 
 /// Makes the cluster at its very first start, and waits until it answers. Every machine tries, and
 /// the first one makes it.
-fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
+pub(crate) fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
     let start = Instant::now();
     let mut is_quiet = !is_alone;
     let mut random = [0; 40];
@@ -315,7 +326,7 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
 }
 
 /// Why a server ended, for someone who doesn't know what is inside.
-fn explain(error: &Error) -> Failure {
+pub(crate) fn explain(error: &Error) -> Failure {
     if matches!(error, Error::Io(error) if error.kind() == ErrorKind::StorageFull) {
         return Failure::here(
             "the disk is full",

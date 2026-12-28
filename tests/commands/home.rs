@@ -1,7 +1,8 @@
 //! Someone's computer: a release that is unpacked there, their files, and the machines that they run.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +22,14 @@ use crate::script;
 const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
 /// What a well engine makes of the probe that a release has.
 const ADAPTER: &str = r#"{"status":"done","result":[2,4,6],"effects":[]}"#;
+const BUNDLER: &str = r#"#!/bin/sh
+echo "$@" >> "$HOME/bundled.txt"
+if [ "$1" = --lines ]; then /usr/bin/sed 's/at x/in your file/'; exit; fi
+if [ -e "$HOME/mistake" ]; then echo "agent.ts:1:1: a mistake" >&2; exit 1; fi
+/bin/mkdir -p "$(/usr/bin/dirname "$3")"
+/bin/cp "$HOME/program.js" "$3"
+echo '{"warnings": [], "files": ["agent.ts"], "tools": ["anthropic", "crm", "openai"]}'
+"#;
 /// For anything that isn't about time.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -137,6 +146,14 @@ impl Home {
     pub(crate) fn open_network(&self, directory: &str) {
         let settings = self.path(directory).join("colossal.toml");
         change(&settings, "# network = ", "network = ");
+    }
+
+    /// A bundler in the place of the real one, which needs Node. What it makes of any file is `program.js`,
+    /// and `bundled.txt` has how it was called.
+    pub(crate) fn install_bundler(&self) {
+        let bin = self.path("node_modules/.bin");
+        fs::create_dir_all(&bin).unwrap();
+        write_program(&bin.join("colossal-bundle"), BUNDLER);
     }
 
     pub(crate) fn furnish(&self, providers: &Providers) {
@@ -342,6 +359,12 @@ impl Drop for Home {
             }
         }
     }
+}
+
+/// A program that anyone can run.
+pub(crate) fn write_program(file: &Path, text: &str) {
+    fs::write(file, text).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o755)).unwrap();
 }
 
 pub(crate) fn words(line: &str) -> Vec<&str> {

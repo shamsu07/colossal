@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 mod apply;
+mod dev;
 mod harmless;
 mod help;
 mod home;
