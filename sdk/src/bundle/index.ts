@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type BuildFailure, build, formatMessages, type PartialMessage } from "esbuild";
 
 import { Program } from "../engine.ts";
-import { missingIn, warningOfModule } from "./missing.ts";
+import { missingIn, warningOfModule, withInstall } from "./missing.ts";
 import { inAuthorsFiles } from "./places.ts";
 import { instead, library, program } from "./program.ts";
 import { toolsIn } from "./tools.ts";
@@ -55,7 +55,7 @@ export async function bundle(entry: string, options: Options = {}): Promise<Bund
     sourcesContent: false,
     logLevel: "silent",
   }).catch(async (error: BuildFailure) => {
-    throw error.errors ? new BundleError((await inWords(error.errors, "error")).join("\n")) : error;
+    throw error.errors ? new BundleError((await inWords(error.errors.map(withInstall), "error")).join("\n")) : error;
   });
   const [map, text] = [".js.map", ".js"].map(
     (end) => outputFiles.find(({ path }) => path.endsWith(end))?.text ?? "",

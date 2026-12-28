@@ -68,6 +68,20 @@ test("errors name the author's file and line: of the syntax, while it loads, and
   assert.match(inAuthorsFiles(reason ?? "", map), /^TypeError: .*\n +at .*running\.ts:6:/);
 });
 
+test("a package that isn't there comes with the command that gets it, and nothing else does", async () => {
+  const missing = (name: string) => failure({ "missing-package.ts": `import "${name}";` });
+  assert.match(await missing("nothing-such"), /`npm install nothing-such` gets it/);
+  assert.match(await missing("@some/thing.js/deep/file"), /`npm install @some\/thing\.js` gets it/);
+  const there = join(folder, "node_modules/there");
+  await mkdir(there, { recursive: true });
+  await writeFile(join(there, "package.json"), '{"exports": {".": "./index.js"}}');
+  await writeFile(join(there, "index.js"), "");
+  for (const name of ["./nothing.ts", "there/other", "a b"]) {
+    const said = await missing(name);
+    assert(said.includes(`Could not resolve "${name}"`) && !said.includes("npm install"), said);
+  }
+});
+
 test("a script that never becomes an agent is an error", async () => {
   assert.match(await failure({ "none.ts": 'console.log("hello");' }), /the program never called agent\(\)/);
 });
