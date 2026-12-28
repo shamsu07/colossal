@@ -4,22 +4,24 @@ use std::collections::BTreeMap;
 
 use colossal_core::{
     Agent, Boundary, BoundaryId, CodeVersion, Handed, Key, Life, Lock, Name, Part, Place, Privacy,
-    Program, RecordNumber, Row, Rows, Section, Time, named_tool, offered_program, offered_tool,
+    Program, RecordNumber, Row, Rows, Section, named_tool, offered_program, offered_tool,
 };
-use colossal_door::view::{self, BoundaryState, Member};
+use colossal_door::view::{self, BoundaryState, Member, Paused};
 use colossal_door::{Code, Path, Problem};
 
 use super::agents::bad_cursor;
 use super::pages::{after, page};
-use super::visitor::{Named, Result, part, path_to, read};
+use super::visitor::{Named, Result, Visitor, part, path_to, read};
 
 pub(crate) fn boundary(
     rows: &dyn Rows,
+    visitor: &Visitor,
     id: BoundaryId,
     around: &Path,
-    now: Time,
 ) -> Result<view::Boundary> {
     let head: Boundary = read(rows, &Key::Boundary(id, Section::Head))?;
+    let place = |id| words_for(rows, visitor.caller.home, Place::Boundary(id));
+    let paused = colossal_core::paused(rows, id)?.map(place).transpose()?;
     Ok(view::Boundary {
         name: head.name.0,
         place: around.to_string(),
@@ -28,6 +30,7 @@ pub(crate) fn boundary(
             Life::Paused => BoundaryState::Paused,
             Life::Ending { .. } => BoundaryState::Ending,
         },
+        paused: paused.map(|place| Paused { place }),
         privacy: match head.privacy {
             Privacy::Shared => view::Privacy::Shared,
             Privacy::Private => view::Privacy::Private,
@@ -37,17 +40,23 @@ pub(crate) fn boundary(
         own_tools: head.parent.is_none() || head.own_tools == Lock::Open,
         agents: head.budget.agents,
         bytes: head.budget.bytes,
-        spent: view::Spent::of(&head.budget, now),
+        spent: view::Spent::of(&head.budget, visitor.now),
         limits: head.budget.limits.into(),
     })
+}
+
+/// What someone calls a place, or `..` if it is further out than they can name.
+fn words_for(rows: &dyn Rows, home: BoundaryId, place: Place) -> Result<String> {
+    let path = path_to(rows, home, place)?;
+    Ok(path.map_or_else(|| "..".to_owned(), |path| path.to_string()))
 }
 
 /// The boundaries directly inside a place, by their names.
 pub(crate) fn boundaries(
     rows: &dyn Rows,
+    visitor: &Visitor,
     inside: &Named,
     (cursor, limit): (Option<&str>, u32),
-    now: Time,
 ) -> Result<view::Page<view::Boundary>> {
     let first = Name(after(cursor));
     let keys = match inside.place {
@@ -71,7 +80,7 @@ pub(crate) fn boundaries(
         Row::Made(id)
             if colossal_core::around(rows, Place::Boundary(id))? == Some(inside.place) =>
         {
-            boundary(rows, id, &inside.path, now).map(Some)
+            boundary(rows, visitor, id, &inside.path).map(Some)
         }
         _ => Ok(None),
     })
@@ -266,14 +275,9 @@ fn view_door(
             to: name(to)?,
             from: None,
         }),
-        colossal_core::Door::InFrom { from, to } => {
-            // Something further out, for which they have no name.
-            let outside = || "..".to_owned();
-            let from = path_to(rows, home, from)?.map_or_else(outside, |path| path.to_string());
-            Some(view::Door::In {
-                to: name(to)?,
-                from: Some(from),
-            })
-        }
+        colossal_core::Door::InFrom { from, to } => Some(view::Door::In {
+            to: name(to)?,
+            from: Some(words_for(rows, home, from)?),
+        }),
     })
 }

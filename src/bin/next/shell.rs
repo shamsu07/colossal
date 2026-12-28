@@ -12,15 +12,7 @@ pub(crate) fn suggest(
     place: Option<&str>,
 ) -> Option<String> {
     let mut words = vec![format!("colossal {command}")];
-    let place = place.filter(|place| !place.is_empty());
-    let cluster = arguments.get("--cluster");
-    let options = [("--in", place), ("--cluster", cluster)];
-    let mut more = Vec::new();
-    for (option, value) in options {
-        if let Some(value) = value {
-            more.extend([option.to_owned(), quote(value)?]);
-        }
-    }
+    let more = options(arguments, place)?;
     let name = quote(name)?;
     let is_value = command
         .rsplit(' ')
@@ -34,6 +26,30 @@ pub(crate) fn suggest(
         words.extend(more);
     }
     Some(words.join(" "))
+}
+
+/// A command about a whole place.
+pub(crate) fn suggest_in(
+    arguments: &Arguments,
+    command: &str,
+    place: Option<&str>,
+) -> Option<String> {
+    let mut words = vec![format!("colossal {command}")];
+    words.extend(options(arguments, place)?);
+    Some(words.join(" "))
+}
+
+/// The place, and the cluster of the command that was given.
+fn options(arguments: &Arguments, place: Option<&str>) -> Option<Vec<String>> {
+    let place = place.filter(|place| !place.is_empty());
+    let cluster = arguments.get("--cluster");
+    let mut words = Vec::new();
+    for (option, value) in [("--in", place), ("--cluster", cluster)] {
+        if let Some(value) = value {
+            words.extend([option.to_owned(), quote(value)?]);
+        }
+    }
+    Some(words)
 }
 
 /// One word for a shell, whatever is in it.

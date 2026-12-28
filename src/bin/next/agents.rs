@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::arguments::Arguments;
 use crate::client::{Address, Client};
 use crate::failure::{Failure, Result};
+use crate::paused::{self, Seen};
 use crate::screen::{Cell, Colour, Screen, Text, aside, bytes, indent, line};
 use crate::shell::suggest;
 use crate::time::away;
@@ -180,9 +181,18 @@ fn wait(wait: &Wait) -> String {
 pub(crate) fn why(arguments: &Arguments, screen: Screen) -> Result<()> {
     let client = Client::open(arguments)?;
     let (name, place) = (arguments.value("AGENT"), arguments.get("--in"));
-    let why: Why = client.get(&Address::new(["agents", name, "why"]).inside(place))?;
-    screen.show(&why, |why| {
+    let it: Why = client.get(&Address::new(["agents", name, "why"]).inside(place))?;
+    let paused = match it.detail.agent.state {
+        AgentState::Stopped => paused::find(&client, place)?,
+        AgentState::Idle
+        | AgentState::Running
+        | AgentState::Waiting
+        | AgentState::Held
+        | AgentState::Ended => None,
+    };
+    screen.show(&Seen { it, paused }, |Seen { it: why, paused }| {
         let mut lines: Vec<_> = why.because.iter().map(|reason| line(reason)).collect();
+        lines.extend(paused.iter().map(|it| paused::describe(arguments, it)));
         if let Some(Turn {
             turn,
             state: TurnState::Failed(failed),

@@ -105,6 +105,13 @@ pub fn is_running(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<bool> {
     Ok(levels.iter().all(|(_, it)| it.life == Life::Running))
 }
 
+/// The outermost one that is paused, of `boundary` and all around it.
+pub fn paused(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Option<BoundaryId>> {
+    let levels = state::boundaries(rows, boundary)?;
+    let paused = levels.iter().rfind(|(_, it)| it.life == Life::Paused);
+    Ok(paused.map(|(id, _)| *id))
+}
+
 /// Whether an agent is inside one of these boundaries.
 pub fn is_inside(
     rows: &dyn Rows,

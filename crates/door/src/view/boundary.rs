@@ -13,6 +13,9 @@ pub struct Boundary {
     #[serde(rename = "in", default, skip_serializing_if = "String::is_empty")]
     pub place: String,
     pub state: BoundaryState,
+    /// Nothing inside goes on before someone resumes this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
     pub privacy: Privacy,
     /// Whether people who are at home in it may bring tools of their own.
     pub own_tools: bool,
@@ -21,6 +24,14 @@ pub struct Boundary {
     pub bytes: u64,
     pub spent: Spent,
     pub limits: Limits,
+}
+
+/// The outermost one that is paused, of a boundary and all around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paused {
+    /// `..` if it is around the one in which the asker is at home.
+    #[serde(rename = "in", default, skip_serializing_if = "String::is_empty")]
+    pub place: String,
 }
 
 /// What was spent this day, this month and in all, and what is set aside for calls that aren't settled.
@@ -36,7 +47,7 @@ pub struct Spent {
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryState {
     Running,
-    /// Nothing inside takes a step. One around it may be paused too.
+    /// Nothing inside takes a step.
     Paused,
     /// It is being deleted.
     Ending,

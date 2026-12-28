@@ -191,18 +191,20 @@ impl Client {
     }
 
     /// Makes a change and tells what models say meanwhile, until nothing more can become of it. If the
-    /// connection breaks, the next one goes on from there, for as long as `within` says.
+    /// connection breaks, the next one goes on from there, for as long as `within` says. `taken` is
+    /// called each time the cluster says that it has it.
     pub(crate) fn follow(
         &self,
         change: &Change,
         within: impl Fn() -> Result<Option<Duration>>,
+        mut taken: impl FnMut(),
         mut tell: impl FnMut(Speech),
     ) -> Result<view::Request> {
         loop {
             let mut events = self.hear(change, within()?)?;
             while let Ok(Some(event)) = events.next() {
                 match event {
-                    Event::Request(request) if request.state == RequestState::Waiting => {}
+                    Event::Request(request) if request.state == RequestState::Waiting => taken(),
                     Event::Request(request) => return Ok(request),
                     Event::Speech(speech) => tell(speech),
                     Event::Error(failure) => return Err(failure),

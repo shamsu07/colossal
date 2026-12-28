@@ -57,11 +57,9 @@ pub(crate) fn answer(
         Question::Tools => Json::of(&places::tools(rows, own()?)?),
         Question::Tool(name) => Json::of(&places::tool(rows, (own()?, &inside.path), &name)?),
         Question::Boundaries(page) => {
-            Json::of(&places::boundaries(rows, &inside, split(&page), now)?)
+            Json::of(&places::boundaries(rows, visitor, &inside, split(&page))?)
         }
-        Question::Boundary => {
-            Json::of(&places::boundary(rows, own()?, &around(&inside.path), now)?)
-        }
+        Question::Boundary => boundary(rows, visitor, &inside)?,
         Question::Doors => Json::of(&places::doors(rows, visitor.caller.home, inside.place)?),
         Question::People(page) => Json::of(&places::people(rows, own()?, split(&page))?),
         Question::Stuck(page) => Json::of(&stuck::stuck(rows, visitor, own()?, split(&page))?),
@@ -174,12 +172,11 @@ fn split(page: &Page) -> (Option<&str>, u32) {
     (page.after.as_deref(), page.limit)
 }
 
-fn around(path: &Path) -> Path {
-    Path(
-        path.0
-            .split_last()
-            .map_or(Vec::new(), |(_, around)| around.to_vec()),
-    )
+fn boundary(rows: &dyn Rows, visitor: &Visitor, inside: &Named) -> Result<Json> {
+    let mut around = inside.path.clone();
+    around.0.pop();
+    let boundary = places::boundary(rows, visitor, own_boundary(inside)?, &around)?;
+    Ok(Json::of(&boundary))
 }
 
 /// What only boundaries have. An agent has none of its own.

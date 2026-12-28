@@ -16,6 +16,7 @@ mod leave;
 mod libraries;
 mod logs;
 mod mistakes;
+mod pausing;
 #[path = "../server/ports.rs"]
 mod ports;
 mod programs;
