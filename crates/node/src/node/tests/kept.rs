@@ -10,13 +10,13 @@ use crate::{Kept, back_up};
 
 impl Machines {
     /// The machine stops, and leaves its directory.
-    fn stop(&mut self, id: u16) -> TempDir {
+    pub(super) fn stop(&mut self, id: u16) -> TempDir {
         self.nodes.remove(&NodeId(id)).unwrap().1
     }
 }
 
 /// All rows after so many entries of the log.
-fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
+pub(super) fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
     let mut rows = State::new();
     for entry in history.iter().filter(|entry| entry.number <= last) {
         // Some are refused.
@@ -25,7 +25,7 @@ fn rows_after(history: &[colossal_core::Entry], last: RecordNumber) -> State {
     rows
 }
 
-fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(directory).unwrap().map(|file| file.unwrap());
     let files = files.filter(|file| file.path().is_file()).map(|file| {
         let name = file.file_name().into_string().unwrap();

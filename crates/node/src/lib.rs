@@ -62,7 +62,7 @@ pub use chore::{Chore, Done};
 pub use error::{Error, Result};
 pub use fitness::Fitness;
 pub use ids::{Asker, NodeId};
-pub use kept::{Kept, back_up};
+pub use kept::{Kept, back_up, restore};
 pub use message::{Message, Unreadable};
 pub use newcomer::{Waiting, is_new};
 pub use node::{Config, Node};

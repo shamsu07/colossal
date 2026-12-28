@@ -19,6 +19,9 @@ pub enum Error {
     #[error("the machine is still being filled by the others")]
     NotWhole,
 
+    #[error("nothing has happened there yet")]
+    Blank,
+
     /// It isn't empty, and nobody but a person may say that what is there can go.
     #[error("there is something in the directory already")]
     Occupied,

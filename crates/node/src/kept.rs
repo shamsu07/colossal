@@ -6,7 +6,7 @@ use std::path::Path;
 
 use colossal_core::{Key, RecordNumber, Rows, Time};
 use colossal_log::Stopped;
-use colossal_store::{Memory, Store, copy_files};
+use colossal_store::{Memory, Outgoing, Store, copy_files};
 
 use crate::log::{GROUP, JOURNAL, extent};
 use crate::newcomer::is_new;
@@ -14,8 +14,10 @@ use crate::state::{has_record, read};
 use crate::{Error, Result};
 
 mod fill;
+mod restore;
 
 use fill::fill;
+pub use restore::restore;
 
 /// Nothing goes to the disk, so all that the log changes has to fit.
 const MEMORY: Memory = Memory {
@@ -27,6 +29,8 @@ const MEMORY: Memory = Memory {
 pub struct Kept {
     _journal: Stopped,
     store: Store,
+    /// The last one that the machine heard of.
+    term: u64,
 }
 
 impl Kept {
@@ -50,10 +54,23 @@ impl Kept {
                 Err(colossal_core::Error::Rows(error)) => return Err(error.into()),
             }
         }
+        let start = saved.snapshot.get_metadata().term;
+        let last = saved.entries.last().map_or(start, |entry| entry.term);
         Ok(Self {
             _journal: journal,
             store,
+            // It can have died before it had written the term, too.
+            term: last.max(saved.state.term),
         })
+    }
+
+    /// The state with all that was applied to it here.
+    fn pieces(&mut self) -> Result<Outgoing> {
+        if let Some(checkpoint) = self.store.checkpoint()? {
+            let written = checkpoint.write()?;
+            self.store.finish(&written)?;
+        }
+        Ok(self.store.copy()?)
     }
 
     /// Of the last record. Nothing that came later is in here. None if nothing ever happened.

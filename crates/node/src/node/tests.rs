@@ -21,6 +21,7 @@ mod evidence;
 mod fitness;
 mod kept;
 mod newcomers;
+mod restored;
 
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
@@ -60,17 +61,23 @@ const MOST_ROUNDS: usize = 1_000;
 impl Machines {
     /// The first of so many leads.
     fn new(count: u16) -> Self {
+        let directories = (1..=count).map(|id| (NodeId(id), TempDir::new().unwrap()));
+        Self::on(directories.collect())
+    }
+
+    /// The same, with what is in their directories.
+    fn on(directories: BTreeMap<NodeId, TempDir>) -> Self {
         colossal_log::faults::skip_syncs();
-        let members: BTreeSet<_> = (1..=count).map(NodeId).collect();
-        let open = |&id: &NodeId| {
-            let directory = TempDir::new().unwrap();
+        let members: BTreeSet<_> = directories.keys().copied().collect();
+        let count = u16::try_from(members.len()).unwrap();
+        let open = |(id, directory): (NodeId, TempDir)| {
             let config = config(id, &members);
             let mut node = Node::open(directory.path(), config).unwrap();
             node.set_time(NOW);
             (id, (node, directory))
         };
         let mut machines = Self {
-            nodes: members.iter().map(open).collect(),
+            nodes: directories.into_iter().map(open).collect(),
             ..Self::default()
         };
         for id in 1..=count {
