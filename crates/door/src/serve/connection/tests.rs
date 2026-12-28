@@ -27,6 +27,9 @@ const END_STREAM: u8 = 1;
 const ACK: u8 = 1;
 const END_HEADERS: u8 = 4;
 
+const ME: &str = "/v1/me";
+const EVENTS: &str = "/v1/agents/a/events";
+
 /// One connection over HTTP/2, on which a frame leaves only when a test says so.
 struct Peer {
     stream: DuplexStream,
@@ -49,7 +52,8 @@ impl Peer {
             idle: Cell::new(Instant::now()),
             end: Notify::new(),
         });
-        spawn_local(speak(theirs, Version::Two, node.clone(), connection));
+        let served = speak(theirs, Version::Two, node.clone(), connection.clone());
+        spawn_local(async move { connection.last(served).await });
         let secret = Secret::draw().unwrap();
         let key = format!("{}{}", Key::start(Caller::FIRST), secret.reveal());
         let mut peer = Self { stream, key };
@@ -127,28 +131,40 @@ fn node(room: usize) -> (Rc<Node>, UnboundedReceiver<Vec<u8>>) {
     Node::new(Room::new(room))
 }
 
-/// Whether an answer still takes room, long after the time in which some of it has to be taken.
-async fn is_kept_for(window: u32) -> bool {
+/// Asks for something, lets so much of the answer come, and stays until long after the time in which some
+/// of it has to be taken. Says whether the answer still takes room, and whether the connection is alive.
+async fn stay(window: u32, path: &str, answer: fn(Json) -> Answer) -> (bool, bool) {
     const LONG: usize = 60_000;
     let (node, mut asks) = node(LONG);
     let mut peer = Peer::new(&node, window).await;
-    peer.ask(1, true, "/v1/me").await;
+    peer.ask(1, true, path).await;
     asks.recv().await.unwrap();
-    let long = Answer::Found(Json(vec![b' '; LONG]));
+    let long = answer(Json(vec![b' '; LONG]));
     node.hear(Order::Answer(1, long), LONG);
     peer.stay(limits::WRITE * 10).await;
-    node.room.take(LONG).is_none()
+    let is_kept = node.room.take(LONG).is_none();
+    let is_alive = peer.stream.write_all(&[0; 9]).await.is_ok();
+    (is_kept, is_alive)
 }
 
 #[test]
 fn an_answer_is_gone_once_it_was_taken() {
-    run(async { assert!(!is_kept_for(1 << 16).await) });
+    run(async { assert_eq!(stay(1 << 16, ME, Answer::Found).await, (false, true)) });
 }
 
 #[test]
-#[ignore = "shows a fault: only a full socket counts as taking nothing, and this one is empty"]
 fn an_answer_that_nobody_lets_come_is_given_up() {
-    run(async { assert!(!is_kept_for(0).await) });
+    run(async { assert_eq!(stay(0, ME, Answer::Found).await, (false, false)) });
+}
+
+#[test]
+fn someone_who_watches_may_hear_nothing_for_long() {
+    run(async { assert_eq!(stay(1 << 20, EVENTS, Answer::Open).await, (false, true)) });
+}
+
+#[test]
+fn someone_who_watches_and_lets_nothing_come_is_given_up() {
+    run(async { assert_eq!(stay(0, EVENTS, Answer::Open).await, (false, false)) });
 }
 
 #[test]

@@ -13,7 +13,7 @@ use colossal_core::{Attempt, EffectId};
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::answer::{Answer, Json, Live, Speech};
 use crate::view;
@@ -59,15 +59,21 @@ pub(super) async fn tell(
     let mut calls = Calls::default();
     let mut events = event(on.word(), &first.0);
     let mut is_over = false;
+    let mut beat = Instant::now();
     loop {
         let events_and_room = bytes(std::mem::take(&mut events), held.take());
-        let is_gone = !events_and_room.is_empty() && reader.send(events_and_room).await.is_err();
-        if is_gone || is_over {
+        if !events_and_room.is_empty() {
+            if reader.send(events_and_room).await.is_err() {
+                return;
+            }
+            beat = Instant::now() + limits::BEAT;
+        }
+        if is_over {
             return;
         }
         let next = tokio::select! {
             () = reader.closed() => return,
-            next = timeout(limits::BEAT, asked.next()) => next,
+            next = timeout_at(beat, asked.next()) => next,
         };
         let Ok(next) = next else {
             // A comment.
