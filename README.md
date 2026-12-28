@@ -113,7 +113,7 @@ The full story, with the numbers and the choices we decided against, is in
 
 | Version | What it can do | State |
 | --- | --- | --- |
-| 0.1.0 | Runs agents in Rust or Go, compiled to WebAssembly on one or three machines, survives crashes, marks each call so that a tool can spot a repeat, makes backups, and replays what happened | [Released](CHANGELOG.md) |
+| 0.1.0 | Runs agents in Rust or Go, compiled to WebAssembly, on one or three machines, survives crashes, marks each call so that a tool can spot a repeat, makes backups, and replays what happened | [Released](CHANGELOG.md) |
 | 0.2.0 | Agents in TypeScript or JavaScript with their frameworks, money limits, walls inside walls, an HTTP address for people and for programs that run elsewhere | We are building it |
 | Later | Clusters that grow and shrink, backups that happen by themselves, computers and browsers that agents can rent | [Planned](docs/roadmap.md) |
 
