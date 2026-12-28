@@ -92,13 +92,20 @@ colossal init shop --machines 10.0.0.1:7300,10.0.0.2:7300,10.0.0.3:7300
 
 This makes a directory for each machine, with its settings in `colossal.toml` and its secrets. It also
 prints your key once. Your own commands know it already. Copy each directory to its machine, where `-p`
-keeps the files secret, and delete the ones here:
+keeps the files secret:
 
 ```sh
 scp -rp shop/1 10.0.0.1:shop
 scp -rp shop/2 10.0.0.2:shop
 scp -rp shop/3 10.0.0.3:shop
-rm -r shop
+```
+
+Then put the whole of `shop` into a safe place away from the machines, such as an encrypted disk. A
+machine's own certificate and key are only there and on that machine, so you need this copy when a disk
+dies. Whoever else has it can pass for one of your machines.
+
+```sh
+mv shop /path/to/a/safe/place
 ```
 
 Then start each of them. This runs on the machines:

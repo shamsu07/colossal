@@ -57,6 +57,7 @@ fn a_newcomer_gets_to_an_agent_and_then_to_three_machines() {
     home.write_program_of(&providers);
     home.install_npm();
     fs::create_dir(home.path("there")).unwrap();
+    fs::create_dir(home.path("safe")).unwrap();
     fs::write(home.path("tools.toml"), block("toml", "[tools.weather]")).unwrap();
     fs::write(home.path("shop.toml"), block("toml", "[programs]")).unwrap();
     let mut talk = None;
@@ -99,8 +100,9 @@ fn a_newcomer_gets_to_an_agent_and_then_to_three_machines() {
                 }
             }
             line if line.starts_with("init shop ") => init(&home, line),
-            line if line.starts_with("scp ") || line.starts_with("rm ") => {
+            line if line.starts_with("scp ") || line.starts_with("mv ") => {
                 let line = line.replace("scp -rp", "cp -Rp").replace(":shop", "");
+                let line = line.replace("/path/to/a/safe/place", "safe");
                 Outcome::of(&mut home.shell(&line.replace("10.0.0.", "there/"))).good();
             }
             line => panic!("no test runs {line:?}"),
