@@ -2,16 +2,18 @@
 
 use serde_json::{Value, json};
 
+use super::script;
 use super::town::Town;
 use crate::Test;
 use crate::agents::COUNTS;
-use crate::client::Client;
+use crate::client::{Client, wait_until};
 
 pub(crate) const TESTS: &[Test] = tests![
     everything_takes_its_own_right_and_no_other,
     every_bad_key_hears_the_same,
     nobody_reaches_out_of_their_own_boundary,
     a_private_inside_looks_the_same_whatever_is_there,
+    what_waits_elsewhere_looks_the_same_as_what_is_nowhere,
     a_private_boundary_can_be_shown_and_hidden_again,
     whoever_drew_their_own_secret_is_the_only_one_who_has_the_key,
     a_new_key_is_shown_once,
@@ -266,6 +268,55 @@ fn a_private_inside_looks_the_same_whatever_is_there() {
         assert_eq!(there, missing, "{path}");
         assert_eq!(there.0, 404, "{path}");
     }
+}
+
+fn what_waits_elsewhere_looks_the_same_as_what_is_nowhere() {
+    let town = town();
+    boundary(&mut town.client(), "sales");
+    let mut inside = entrust(&town, "support").remove(0);
+    let program = script::program(&town.providers);
+    inside.put("/v1/programs/assistant", &program).expect(200);
+    let ask = r#"{"text": "ask who is there?", "program": "assistant"}"#;
+    inside.post("/v1/agents/hidden/messages", ask).expect(202);
+    let mut item = Value::Null;
+    wait_until(|| {
+        let stuck = inside.get("/v1/stuck").expect(200);
+        item = stuck["items"].get(0).cloned().unwrap_or_default();
+        item.is_object()
+    });
+    let there = item["question"].as_str().unwrap().to_owned();
+    let request = "0".repeat(64);
+    let answer = json!({"text": "me"}).to_string();
+    let decide = json!({"request": request}).to_string();
+    let settle = r#"{"happened": false, "cost": "0"}"#;
+    // One of another agent, and one of another turn of this one.
+    let nowhere = [0, 2].map(|part| {
+        let mut parts: Vec<_> = there.split('-').collect();
+        parts[part] = "9";
+        parts.join("-")
+    });
+    let eve = town.person("sales", "eve", &RIGHTS);
+    for mut other in [town.client(), Client::new(town.address, &eve)] {
+        for (method, path, body) in [
+            ("GET", "/v1/questions/ID", ""),
+            ("POST", "/v1/questions/ID", &*answer),
+            ("POST", "/v1/calls/ID/agree", &decide),
+            ("POST", "/v1/calls/ID/refuse", &decide),
+            ("POST", "/v1/calls/ID", settle),
+        ] {
+            let mut heard = |id: &str| {
+                let reply = other.ask(method, &path.replace("ID", id), &[], body);
+                (reply.status, reply.body.replace(id, "ID"))
+            };
+            let hidden = heard(&there);
+            assert_eq!(hidden.0, 404, "{method} {path}: {hidden:?}");
+            for id in &nowhere {
+                assert_eq!(hidden, heard(id), "{method} {path} {id}");
+            }
+        }
+    }
+    let path = format!("/v1/questions/{there}");
+    inside.post(&path, &answer).expect(200);
 }
 
 fn a_private_boundary_can_be_shown_and_hidden_again() {
