@@ -59,9 +59,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-default-run = "colossal"
+default-run = "colossal-next"
 
-# The command line of the new kernel, which becomes `colossal` once the old one goes.
 [[bin]]
 name = "colossal-next"
 path = "src/bin/next/main.rs"

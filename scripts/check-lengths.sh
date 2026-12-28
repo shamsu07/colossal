@@ -16,9 +16,6 @@ src/partition/channels.rs
 src/runtime.rs
 src/store.rs
 src/worker.rs
-tests/runtime/gateway.rs
-tests/runtime/load.rs
-tests/runtime/simulation.rs
 '
 
 status=0

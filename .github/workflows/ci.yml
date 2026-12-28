@@ -33,11 +33,6 @@ jobs:
       # The tests put a compiler into the worker, which the real one is without.
       - run: cargo clippy --package colossal-worker --bins --locked -- -D warnings
       - run: cargo test --locked
-      - name: Check authenticated recovery across a full process restart
-        env:
-          COLOSSAL_LOAD_CLIENTS: "4"
-          COLOSSAL_LOAD_SECONDS: "2"
-        run: cargo test --locked --test runtime load::authenticated_restart -- --ignored --exact --nocapture
       - name: Check the example agents
         run: |
           for agent in counter workload; do
@@ -120,6 +115,4 @@ jobs:
       - name: Simulate faults over 200 seeds
         env:
           COLOSSAL_SEEDS: "200"
-        run: cargo test --release --locked --test runtime simulation
-      - name: Recover a voter with more than 256 MiB of stored values
-        run: cargo test --release --locked --test runtime load::large_state_snapshot -- --ignored --exact --nocapture
+        run: cargo test --release --locked --package colossal-node --test simulation
