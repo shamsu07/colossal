@@ -5,13 +5,12 @@ use raft::eraftpb;
 
 use super::Node;
 use crate::Result;
-use crate::action::Action;
 use crate::chore::{Kind, Outcome};
 use crate::copies::{Piece, Sending};
 use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::log::Durable;
-use crate::message::{Message, Word};
+use crate::message::Word;
 use crate::state::{CHECKPOINT, CHECKPOINT_IF_FULL};
 
 impl Node {
@@ -88,7 +87,7 @@ impl Node {
             self.act(shrink);
         }
         let pause = match self.fitnesses.own {
-            Fitness::Fit | Fitness::Sick | Fitness::Leaving => CHECKPOINT,
+            Fitness::Fit | Fitness::Sick | Fitness::Leaving | Fitness::Filling => CHECKPOINT,
             Fitness::Full => CHECKPOINT_IF_FULL,
         };
         let times = (self.ticks, pause);
@@ -103,8 +102,7 @@ impl Node {
     pub(super) fn send(&mut self) -> Result<()> {
         for message in self.log.replica.take_messages(true) {
             if let Some(to) = NodeId::from_raft(message.to) {
-                let message = Message(Word::Raft(Box::new(message)));
-                self.actions.push(Action::Tell(to, message));
+                self.tell(to, Word::Raft(Box::new(message)));
             }
         }
         for snapshot in self.log.replica.take_snapshots() {

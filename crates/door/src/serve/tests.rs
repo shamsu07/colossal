@@ -199,9 +199,8 @@ fn a_body_has_its_time() {
     with_door(10, async |mut door| {
         let line = "POST /v1/agents/anna/messages";
         let mut stream = door.send(line, "Content-Length: 100000\r\n\r\n").await;
-        // After so much the door asks whether the key is good.
-        let start = vec![b' '; limits::UNCHECKED_BYTES + 1];
-        stream.write_all(&start).await.unwrap();
+        // Before it waits for more, the door asks whether the key is good.
+        stream.write_all(b" ").await.unwrap();
         let number = door.asked().await;
         door.say(Order::Answer(number, found(b"{}"))).await;
         // A byte now and then doesn't help.
@@ -372,23 +371,17 @@ fn question(hash: u8) -> Ask {
 }
 
 #[test]
-fn one_key_gets_half_of_what_can_be_under_way() {
+fn only_so_many_requests_are_under_way() {
     let (node, _unsent) = node::Node::new(room::Room::new(limits::ROOM));
-    let ask = |hash| node.ask(question(hash), false);
-    let code = |hash| ask(hash).err().map(|problem| problem.code);
-    let mut first: Vec<_> = (0..limits::ASKS_OF_ONE_KEY)
-        .map(|_| ask(1).unwrap())
-        .collect();
-    assert_eq!(code(1), Some(Code::TooMany));
-    let _second: Vec<_> = (0..limits::ASKS - limits::ASKS_OF_ONE_KEY)
-        .map(|_| ask(2).unwrap())
-        .collect();
-    assert_eq!(code(3), Some(Code::Busy));
+    let ask = || node.ask(question(1), false);
+    let code = || ask().err().map(|problem| problem.code);
+    let mut asks: Vec<_> = (0..limits::ASKS).map(|_| ask().unwrap()).collect();
+    assert_eq!(code(), Some(Code::Busy));
     // The node has it all the same.
-    first.remove(0);
-    assert_eq!(code(3), Some(Code::Busy));
+    asks.remove(0);
+    assert_eq!(code(), Some(Code::Busy));
     node.hear(Order::Answer(1, Problem::busy().into()), 0);
-    assert_eq!(code(1), None);
+    assert_eq!(code(), None);
 }
 
 #[test]

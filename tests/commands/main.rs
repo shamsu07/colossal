@@ -10,6 +10,7 @@ mod dev;
 mod harmless;
 mod help;
 mod home;
+mod keeping;
 mod leave;
 mod libraries;
 mod logs;

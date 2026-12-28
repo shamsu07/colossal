@@ -83,13 +83,17 @@ sudo sysctl vm.max_map_count=65530
 ## The door
 
 `crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. **Neither has run on Linux yet.**
-The lock has been compiled for it, the door only on macOS. This tries what a door may do and what it may not, each also without the lock, and
-then runs whole doors:
+The lock has been compiled for it, the door only on macOS. This tries what a door and a gateway may do and what
+they may not, each also without the lock, and then runs whole doors:
 
 ```bash
-cargo test --release -p colossal-lock --test door
+cargo test --release -p colossal-lock --test attempts
+cargo test --release -p colossal-loader --test locked
 cargo test --release -p colossal-door
 ```
+
+The second also makes each system call that both are denied, with arguments that make no sense. If `bpf` alone fails
+there without a lock, the kernel itself denies that one to everyone, and nothing is wrong.
 
 ## The new gateway
 

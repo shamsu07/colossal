@@ -2,7 +2,8 @@
 //! is. Started with an attempt's name, this program makes it, and otherwise it runs all of them.
 //! Each is also made without the lock, where it has to succeed: otherwise it would prove nothing.
 //!
-//! It is here and not beside the lock because some attempts take `unsafe`.
+//! It is here and not beside the lock because some attempts take `unsafe`. For the same reason `calls`
+//! has some that a gateway and a door make.
 
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
@@ -22,6 +23,8 @@ use rustix::process::{Pid, Signal, kill_process};
 use rustix::stdio::{stderr, stdout};
 use wasmtime_48::Engine;
 
+#[cfg(target_os = "linux")]
+mod calls;
 #[cfg(target_os = "linux")]
 mod memory;
 
@@ -120,6 +123,11 @@ fn main() {
     if let [name, lock, folder, address] = &arguments[..] {
         let (_, attempt) = attempts().find(|(attempt, _)| attempt == name).unwrap();
         process::exit(make(attempt, lock == "locked", folder, address));
+    }
+    #[cfg(target_os = "linux")]
+    match &arguments[..] {
+        [name, lock] if name == calls::NAME => return calls::check(lock),
+        _ => calls::run_all(),
     }
 
     let folder = tempfile::tempdir().unwrap();

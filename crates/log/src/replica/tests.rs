@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use raft::eraftpb::{Snapshot, SnapshotMetadata};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
+use super::compaction::MAX_TRIMMED;
 use super::*;
 use crate::journal::Journal;
 

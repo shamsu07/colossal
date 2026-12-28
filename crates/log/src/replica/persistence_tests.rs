@@ -1,5 +1,7 @@
 //! Drive the gap between handing a batch to the journal and hearing it synced.
 
+use raft::eraftpb::{Snapshot, SnapshotMetadata};
+
 use super::*;
 
 const MEMBERS: [u64; 3] = [1, 2, 3];

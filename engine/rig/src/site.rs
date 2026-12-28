@@ -68,7 +68,7 @@ impl Site {
     /// Adds a program whose start this machine has made.
     pub(crate) fn add(&mut self, world: &mut World, name: &str) -> Result<Name> {
         let text = fs::read_to_string(built(&format!("{name}.js")))?;
-        self.steps.prepare(HOME, text.clone());
+        self.steps.prepare(&world.state, HOME, text.clone())?;
         loop {
             if let Some(prepared) = self.steps.take_prepared().pop() {
                 return Ok(world.add_program(prepared.build?, &text));

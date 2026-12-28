@@ -24,7 +24,8 @@ fn before_the_snapshot() -> (Machines, Message) {
     for _ in 0..1_000 {
         machines.node(1).tick();
         for (from, to, message) in machines.go_on().unwrap_or_default() {
-            if matches!(&message.0, Word::Raft(it) if it.msg_type() == MessageType::MsgSnapshot) {
+            if matches!(&message.word, Word::Raft(it) if it.msg_type() == MessageType::MsgSnapshot)
+            {
                 return (machines, message);
             }
             machines.node(to.0).receive(from, message);
@@ -65,9 +66,10 @@ fn no_piece_takes_the_place_of_a_copy_that_the_log_will_start_after() {
         place: 0,
         bytes: vec![1],
     };
+    let piece = machines.message(1, piece);
     let node = machines.node(2);
     node.receive(NodeId(1), snapshot);
-    node.receive(NodeId(1), Message(piece));
+    node.receive(NodeId(1), piece);
     check_that_all_agree(machines);
 }
 
@@ -88,7 +90,7 @@ fn a_checkpoint_waits_for_the_copy_that_the_log_starts_after() {
 #[test]
 fn a_copy_that_a_machine_has_already_keeps_nothing_from_it() {
     let (mut machines, snapshot) = before_the_snapshot();
-    let Word::Raft(raft) = &snapshot.0 else {
+    let Word::Raft(raft) = &snapshot.word else {
         panic!("not a snapshot");
     };
     let mut refusal = eraftpb::Message::default();
@@ -99,14 +101,15 @@ fn a_copy_that_a_machine_has_already_keeps_nothing_from_it() {
     machines.node(2).receive(NodeId(1), snapshot);
     while let Some(told) = machines.go_on() {
         for (from, to, message) in told {
-            let is_arrival = matches!(&message.0, Word::Raft(it)
+            let is_arrival = matches!(&message.word, Word::Raft(it)
                 if it.msg_type() == MessageType::MsgAppendResponse && it.index == refusal.index);
             machines.node(to.0).receive(from, message);
             if is_arrival && from == NodeId(2) {
                 // Now it no longer counts as on its way.
                 machines.node(1).tick();
                 let late = Word::Raft(Box::new(refusal.clone()));
-                machines.node(1).receive(from, Message(late));
+                let late = machines.message(2, late);
+                machines.node(1).receive(from, late);
             }
         }
     }

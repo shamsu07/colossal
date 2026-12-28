@@ -8,12 +8,13 @@ use std::ops::Range;
 use std::path::Path;
 
 use colossal_core::RecordNumber;
-use colossal_log::{Append, Archive, Journal, Next, Replica, Saved, Write};
+use colossal_log::{Append, Archive, Journal, Mark, Next, Replica, Saved, Write};
 use colossal_store::Store;
 use raft::eraftpb::{ConfState, Snapshot, SnapshotMetadata};
 
 use crate::Result;
 use crate::chore::Kind;
+use crate::newcomer::{End, Life};
 
 /// There is one log so far, and the journal could hold more.
 pub(crate) const GROUP: u64 = 0;
@@ -23,6 +24,7 @@ pub(crate) const GROUP: u64 = 0;
 const MOST_UNWRITTEN: usize = 32 << 20;
 
 pub(crate) struct Log {
+    pub(crate) life: Life,
     pub(crate) replica: Replica,
     /// None while a chore has it.
     journal: Option<Box<Journal>>,
@@ -57,6 +59,8 @@ pub(crate) struct Opened {
     pub(crate) log: Log,
     pub(crate) store: Store,
     pub(crate) archive: Archive,
+    /// Whether it had none, and hasn't got everything from the others since.
+    pub(crate) is_new: bool,
 }
 
 impl Log {
@@ -68,6 +72,10 @@ impl Log {
         open_store: impl FnOnce(colossal_store::Log) -> colossal_store::Result<Store>,
     ) -> Result<Opened> {
         let path = directory.join("journal");
+        let mark = Mark::of(directory);
+        if !path.try_exists()? {
+            mark.set()?;
+        }
         let (mut journal, mut groups) = Journal::open_node(&path, id, 0, members)?;
         let mut saved = groups.remove(&GROUP).unwrap_or_default();
         let trimmed = saved.snapshot.get_metadata().index;
@@ -86,6 +94,7 @@ impl Log {
             members,
         )?;
         let log = Self {
+            life: Life(journal.id()),
             replica: Replica::new(saved, id, members, GROUP)?,
             journal: Some(Box::new(journal)),
             under_way: 0..0,
@@ -98,6 +107,7 @@ impl Log {
             log,
             store,
             archive,
+            is_new: mark.is_there()?,
         })
     }
 
@@ -183,6 +193,19 @@ impl Log {
             self.unwritten += bytes;
         }
         has_room
+    }
+
+    pub(crate) fn last(&self) -> End {
+        self.replica.last().into()
+    }
+
+    /// The number of batches that hold everything that the replica wants to have written by now.
+    pub(crate) fn batches(&self) -> u64 {
+        self.under_way.end + u64::from(self.replica.has_writes())
+    }
+
+    pub(crate) fn has_durable(&self, batches: u64) -> bool {
+        self.under_way.start >= batches
     }
 
     /// Whether this machine is behind with writing. If it doesn't lead, its clock then stands still,

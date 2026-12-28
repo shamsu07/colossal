@@ -39,7 +39,11 @@ fn each_step_sees_the_writes_before_it_and_nobody_else_does_until_the_turn_is_do
     world.opens(1, writes);
 
     let read = |step| value(&world.state, agent, &"a".into(), StepNumber(step)).unwrap();
-    let talk = |step| items(&world.state, agent, &"talk".into(), 0..9, StepNumber(step)).unwrap();
+    let list = Name::from("talk");
+    let talk = |step| -> Vec<_> {
+        let items = items(&world.state, agent, &list, 0..9, StepNumber(step));
+        items.unwrap().map(Result::unwrap).collect()
+    };
     assert_eq!((read(1), talk(1)), (None, vec![]));
     assert_eq!(
         (read(2), talk(2)),

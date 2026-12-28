@@ -8,12 +8,13 @@
 //! - `error`: the last of a stream that can't go on.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use colossal_core::{Attempt, EffectId};
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::answer::{Answer, Json, Live, Speech};
 use crate::view;
@@ -21,7 +22,7 @@ use crate::view;
 use super::limits;
 use super::node::{Asked, Next};
 use super::response::bytes;
-use super::room::Held;
+use super::room::{Held, Room};
 use super::speech::Reader;
 
 /// So many calls are heard at once. For one more, the one that was made first is forgotten.
@@ -46,8 +47,10 @@ struct Heard<'a> {
 }
 
 /// The calls whose answers come, each with the number of its last attempt.
-#[derive(Default)]
-struct Calls(BTreeMap<EffectId, (u32, Reader)>);
+struct Calls {
+    readers: BTreeMap<EffectId, (u32, Reader)>,
+    room: Arc<Room>,
+}
 
 /// Writes events until the last answer, or until the reader is gone.
 pub(super) async fn tell(
@@ -56,18 +59,24 @@ pub(super) async fn tell(
     on: Subject,
     reader: mpsc::Sender<Bytes>,
 ) {
-    let mut calls = Calls::default();
+    let mut calls = Calls::new(asked.room());
     let mut events = event(on.word(), &first.0);
     let mut is_over = false;
+    let mut beat = Instant::now();
     loop {
         let events_and_room = bytes(std::mem::take(&mut events), held.take());
-        let is_gone = !events_and_room.is_empty() && reader.send(events_and_room).await.is_err();
-        if is_gone || is_over {
+        if !events_and_room.is_empty() {
+            if reader.send(events_and_room).await.is_err() {
+                return;
+            }
+            beat = Instant::now() + limits::BEAT;
+        }
+        if is_over {
             return;
         }
         let next = tokio::select! {
             () = reader.closed() => return,
-            next = timeout(limits::BEAT, asked.next()) => next,
+            next = timeout_at(beat, asked.next()) => next,
         };
         let Ok(next) = next else {
             // A comment.
@@ -100,6 +109,13 @@ pub(super) async fn tell(
 }
 
 impl Calls {
+    fn new(room: Arc<Room>) -> Self {
+        Self {
+            readers: BTreeMap::new(),
+            room,
+        }
+    }
+
     fn hear(&mut self, piece: &Live) -> Vec<u8> {
         let Live::Piece {
             attempt,
@@ -122,8 +138,8 @@ impl Calls {
             })
         };
         let mut events = Vec::new();
-        let new = || (*number, Reader::new(*speech));
-        let (last, reader) = self.0.entry(call.effect).or_insert_with(new);
+        let new = || (*number, Reader::new(*speech, self.room.clone()));
+        let (last, reader) = self.readers.entry(call.effect).or_insert_with(new);
         if *last > *number {
             return events;
         }
@@ -138,8 +154,8 @@ impl Calls {
         if !said.text.is_empty() {
             events.extend(event(speech.word(), &heard(Some(&said.text))));
         }
-        if self.0.len() > CALLS {
-            self.0.pop_first();
+        if self.readers.len() > CALLS {
+            self.readers.pop_first();
         }
         events
     }
@@ -210,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_reader_hears_that_a_call_is_sent_again() {
-        let mut calls = Calls::default();
+        let mut calls = Calls::new(Room::new(1 << 20));
         let first = hear(&mut calls, &piece(0, 1, 0, b"on"));
         let data = r#"{"call":"3.4.0","attempt":1,"tool":"crm","text":"on"}"#;
         assert_eq!(first, format!("event: raw\ndata: {data}\n\n"));
@@ -228,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_reader_hears_that_something_is_missing() {
-        let mut calls = Calls::default();
+        let mut calls = Calls::new(Room::new(1 << 20));
         hear(&mut calls, &piece(0, 1, 0, b"one"));
         let after_a_gap = hear(&mut calls, &piece(0, 1, 5, b"three"));
         assert!(
@@ -240,10 +256,10 @@ mod tests {
 
     #[test]
     fn a_reader_of_many_calls_remembers_the_latest() {
-        let mut calls = Calls::default();
+        let mut calls = Calls::new(Room::new(1 << 20));
         for place in 0..1_000 {
             hear(&mut calls, &piece(place, 1, 0, b"x"));
-            assert!(calls.0.len() <= CALLS);
+            assert!(calls.readers.len() <= CALLS);
         }
         assert!(!hear(&mut calls, &piece(999, 1, 1, b"y")).contains("missed"));
     }

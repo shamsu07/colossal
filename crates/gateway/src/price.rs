@@ -16,16 +16,7 @@ mod most;
 mod tests;
 mod used;
 
-/// What calls to a tool cost, as its owner set it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Prices {
-    /// The same for each call.
-    Each(Money),
-    /// By tokens, for a provider that speaks like Anthropic or `OpenAI`.
-    Models(PriceList),
-}
-
-/// The prices of models. [`PriceList::shipped`] is the one that comes with a release. An owner may
+/// The prices of models, for a provider that speaks like Anthropic or `OpenAI`. [`PriceList::shipped`] is the one that comes with a release. An owner may
 /// have another, in the same JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,17 +118,8 @@ struct Tokens {
     output: u64,
 }
 
-impl Prices {
+impl PriceList {
     pub fn quote(&self, request: &Request) -> Quote {
-        let list = match self {
-            Self::Each(price) => {
-                return Quote {
-                    most: Ok(*price),
-                    meter: Some(Meter::Each(*price)),
-                };
-            }
-            Self::Models(list) => list,
-        };
         let unknown = |why| Quote {
             most: Err(why),
             meter: None,
@@ -149,7 +131,7 @@ impl Prices {
             return unknown(Unknown::Unreadable);
         };
         let name = fields.text("model").unwrap_or_default();
-        let Some(model) = list.model(name) else {
+        let Some(model) = self.model(name) else {
             return unknown(Unknown::Model(shorten(name)));
         };
         let meter = Meter::Tokens {
@@ -163,9 +145,7 @@ impl Prices {
             meter: Some(meter),
         }
     }
-}
 
-impl PriceList {
     /// The providers' own prices for direct use, without discounts, on the list's date.
     pub fn shipped() -> Self {
         serde_json::from_str(include_str!("price/list.json")).expect("a test reads the same file")

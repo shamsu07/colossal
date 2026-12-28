@@ -9,9 +9,8 @@ pub(super) const OTHER_FILES: u64 = 64;
 /// Requests on one HTTP/2 connection at once.
 pub(super) const STREAMS: u32 = 100;
 
-/// Requests that the node has, most of which wait. One key may have half of them.
+/// Requests that the node has, most of which wait. The node shares them out among customers.
 pub(crate) const ASKS: usize = 20_000;
-pub(super) const ASKS_OF_ONE_KEY: usize = ASKS / 2;
 
 /// From the first byte to the end of a TLS handshake.
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -20,14 +19,13 @@ pub(super) const HEAD: Duration = Duration::from_secs(60);
 /// Until a body is all there.
 pub(super) const BODY: Duration = Duration::from_secs(60);
 /// Until someone takes some of what is written to them.
-pub(super) const WRITE: Duration = Duration::from_secs(30);
+pub(super) const WRITE: Duration = Duration::from_millis(WRITE_MILLIS as u64);
+pub(super) const WRITE_MILLIS: u32 = 30_000;
 
 pub(super) const HEAD_BYTES: u32 = 16 << 10;
 pub(super) const HEADERS: usize = 64;
 /// A message of 1 MB, with some of its characters written in several.
 pub(super) const JSON_BYTES: usize = 2 << 20;
-/// A longer body is read only from someone whose key the node has checked.
-pub(super) const UNCHECKED_BYTES: usize = 16 << 10;
 
 /// What all bodies and answers take together, while they are read and written.
 pub(crate) const ROOM: usize = 256 << 20;

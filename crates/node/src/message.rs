@@ -7,11 +7,16 @@ use raft::eraftpb;
 use serde::{Deserialize, Serialize};
 
 use crate::fitness::Fitness;
+use crate::newcomer::{Life, Place, Round};
 use crate::submission::Submission;
 
 /// For another machine's [`Node::receive`](crate::Node::receive).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Message(pub(crate) Word);
+pub struct Message {
+    /// The life of the sender's disk that it comes from.
+    pub(crate) life: Life,
+    pub(crate) word: Word,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Word {
@@ -49,6 +54,14 @@ pub(crate) enum Word {
     },
     /// For the leader: how the sender is. Whoever is fit says nothing.
     Fitness(Fitness),
+    /// From a machine that isn't whole.
+    HowFar(Round),
+    /// How far the sender is, for the life that asked, and for this question.
+    Place {
+        life: Life,
+        round: Round,
+        place: Place,
+    },
     /// Goes in Raft's own format. Serde numbers the others wrongly if this isn't the last.
     #[serde(skip)]
     Raft(Box<eraftpb::Message>),
@@ -75,33 +88,39 @@ const OTHER: u8 = 1;
 
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
-        if let Word::Raft(message) = &self.0 {
-            let mut bytes = Vec::with_capacity(1 + message.encoded_len());
+        let life = self.life.0.to_le_bytes();
+        if let Word::Raft(message) = &self.word {
+            let mut bytes = Vec::with_capacity(1 + life.len() + message.encoded_len());
             bytes.push(RAFT);
+            bytes.extend(life);
             message.encode(&mut bytes).expect("a Vec grows to fit");
             return bytes;
         }
-        postcard::to_extend(&self.0, vec![OTHER]).expect("a Vec takes everything")
+        let bytes = [&[OTHER], &life[..]].concat();
+        postcard::to_extend(&self.word, bytes).expect("a Vec takes everything")
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
-        let word = match bytes.split_first().ok_or(Unreadable)? {
-            (&RAFT, rest) => {
+        let (kind, rest) = bytes.split_first().ok_or(Unreadable)?;
+        let (life, rest) = rest.split_first_chunk().ok_or(Unreadable)?;
+        let life = Life(u128::from_le_bytes(*life));
+        let word = match *kind {
+            RAFT => {
                 let message = eraftpb::Message::decode(rest).map_err(|_| Unreadable)?;
                 Word::Raft(Box::new(message))
             }
-            (&OTHER, rest) => match postcard::take_from_bytes(rest) {
+            OTHER => match postcard::take_from_bytes(rest) {
                 Ok((word, [])) => word,
                 Ok(_) | Err(_) => return Err(Unreadable),
             },
             _ => return Err(Unreadable),
         };
-        Ok(Self(word))
+        Ok(Self { life, word })
     }
 
     /// Whether it is part of a copy, which must not hold up the others on the way.
     pub fn is_bulk(&self) -> bool {
-        matches!(self.0, Word::Piece { .. })
+        matches!(self.word, Word::Piece { .. })
     }
 }
 
@@ -124,7 +143,8 @@ mod tests {
             reply: Reply::Refused(Refusal::NoAgent),
         };
         for word in [Word::Raft(Box::new(append)), piece, reply] {
-            let message = Message(word);
+            let life = Life(u128::MAX - 1);
+            let message = Message { life, word };
             let mut bytes = message.encode();
             assert_eq!(Message::decode(&bytes), Ok(message));
             bytes.push(0);

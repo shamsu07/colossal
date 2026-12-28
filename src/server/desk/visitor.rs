@@ -7,7 +7,7 @@ use std::io;
 
 use colossal_core::{
     Agent, AgentRef, Boundary, BoundaryId, Caller, Denied, Key, Name, Part as Row, Person, Place,
-    Refusal, Right, Rows, Section, Time, find_boundary, find_person, may,
+    Prefix, Refusal, Right, Rows, Section, Time, find_boundary, find_person, may,
 };
 use colossal_door::{About, Code, Level, Part, Path, Problem, Signature};
 
@@ -25,6 +25,8 @@ pub(crate) type Result<T> = std::result::Result<T, Stop>;
 pub(crate) struct Visitor {
     pub(crate) caller: Caller,
     pub(crate) person: Person,
+    /// The customer in whose boundaries they are at home.
+    pub(crate) customer: Prefix,
     pub(crate) now: Time,
 }
 
@@ -38,11 +40,21 @@ impl Visitor {
     pub(crate) fn meet(rows: &dyn Rows, signature: Signature, now: Time) -> Result<Self> {
         let person = find_person(rows, signature.caller)?;
         let person = person.filter(|person| person.key == signature.hash);
+        let person = person.ok_or_else(|| Problem::denied(Code::NoKey))?;
+        let home: Boundary = read(rows, &Key::Boundary(signature.caller.home, Section::Head))?;
         Ok(Self {
             caller: signature.caller,
-            person: person.ok_or_else(|| Problem::denied(Code::NoKey))?,
+            person,
+            customer: home.prefix,
             now,
         })
+    }
+
+    pub(crate) fn signature(&self) -> Signature {
+        Signature {
+            caller: self.caller,
+            hash: self.person.key,
+        }
     }
 
     /// Whether they may do this anywhere at all.

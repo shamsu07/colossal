@@ -13,6 +13,7 @@ use rustix::event::PollFd;
 
 use super::Result;
 use super::engine::Engine;
+use super::handle::NewProgram;
 use super::watch::Watcher;
 
 /// What it takes to run agents' programs.
@@ -95,9 +96,11 @@ impl Shift {
     }
 
     /// Finds out whether a program of this boundary loads.
-    pub(super) fn prepare(&mut self, owner: BoundaryId, text: String, then: Preparer) {
-        let ticket = self.steps.prepare(owner, text);
+    pub(super) fn prepare(&mut self, node: &Node, program: NewProgram) -> io::Result<()> {
+        let NewProgram { owner, text, then } = program;
+        let ticket = self.steps.prepare(node.rows(), owner, text)?;
         self.preparers.insert(ticket, then);
+        Ok(())
     }
 
     /// Tells the node and others what the workers have done.

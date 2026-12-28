@@ -8,7 +8,7 @@ use colossal_core::{Attempt, Evidence, Input, Sending, StepResult, Task, Time, t
 use super::{ANSWERED, DAY, Machines, NOW};
 use crate::action::Action;
 use crate::ids::NodeId;
-use crate::message::{Message, Word};
+use crate::message::Word;
 use crate::node::REPEAT;
 
 /// What one gateway had out when it died.
@@ -68,10 +68,11 @@ fn the_first_word_on_a_call_counts() {
     node.settled(attempt, ANSWERED);
     node.settled(attempt, Evidence::Lost);
     let actions = node.take_actions().unwrap();
-    let [Action::Tell(_, Message(Word::Evidence { evidence, .. }))] = &actions[..] else {
+    let [Action::Tell(_, message)] = &actions[..] else {
         panic!("not one word to the leader: {actions:?}");
     };
-    assert_eq!(*evidence, ANSWERED);
+    let evidence = ANSWERED;
+    assert_eq!(message.word, Word::Evidence { attempt, evidence });
 }
 
 #[test]
@@ -86,10 +87,8 @@ fn another_leader_hears_of_the_end_of_each_call_until_the_log_has_it() {
     let mut told = || {
         let actions = node.take_actions().unwrap().into_iter();
         let is_evidence = |action: &Action| {
-            matches!(
-                action,
-                Action::Tell(NodeId(2), Message(Word::Evidence { .. }))
-            )
+            matches!(action, Action::Tell(NodeId(2), message)
+                if matches!(message.word, Word::Evidence { .. }))
         };
         let count = actions.filter(is_evidence).count();
         for _ in 0..REPEAT {

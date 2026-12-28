@@ -255,17 +255,28 @@ still reaches only what its boundary was given.
 | Outside, through the exit | Claude Agent SDK and Copilot's SDK, which start programs of their own; Python for now |
 
 **The engine.** JavaScript runs in QuickJS, compiled to WebAssembly once and shipped, signed, with our release.
-Customers hand in text. Their code runs once at deployment in a locked worker, and its memory at that moment becomes
-the start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we
-tried. Starting from it takes 0.6 ms and 9 ms (m, Mac). Compiling the engine takes 0.4 to 1.5 s (m), which we do once
-for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from the
-outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits for
-a measurement: we know neither its memory nor its start.
+Customers hand in text. Their code runs once at deployment in a locked worker, and its memory at that moment becomes the
+start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we tried.
+Starting from it takes 0.6 ms and 9 ms (m, Mac). A machine makes at most four at once, and two of them for one client,
+since a program may take ten seconds to say that it doesn't load. Compiling the engine takes 0.4 to 1.5 s (m), which we
+do once for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from
+the outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits
+for a measurement: we know neither its memory nor its start.
 
 ### 3.3 The log and the state
 
 **Saved** means that two of the log's three machines have the record, and all before it, on disk. On a laptop it is
 one disk. We keep Raft, through raft-rs, as today. If the leading machine dies, another leads after 2.0 to 2.4 s (m).
+
+**A machine with an empty disk** may be new, or may have forgotten what it promised: which records it has, and whom it
+voted for. The others still count on that. If it took part at once, it could help a machine lead that lacks saved
+records. So it first asks all others, twice. Whoever hears the first question counts on nothing any more that it
+promised before. Only what they say after all have heard that counts: how far they are. Then it only follows, in no
+earlier term than theirs. Until its own log has all that they had, it votes only for a machine whose log has that, and
+doesn't try to lead. So the others go on even if the leader stops meanwhile. Nobody has to copy anything. Each journal
+has a number, and what comes from an earlier one of the same machine no longer counts. All others have to answer, and
+none of them may be filling its own disk. So a new cluster begins when all its machines are there, and after that a
+majority is enough. If two disks are lost at once, the machines wait for a person, who goes on from a backup.
 
 **One log at first.** It took in 35,200 small messages a second (m), and a million agents write about 5,600 records
 (e). In a longer test with eight logs, agents handled about 20,500 messages a second (m). With a single order of
@@ -713,7 +724,8 @@ JavaScript program. Whoever needs a Linux for each agent all day should use thei
 | A worker | The step runs once more in a new one, then the agent is held (3.1) | Nothing saved |
 | A gateway, or the node's program | Started again. `repeat` and `keyed` calls go out again, `once` calls become `unknown` | Answers that weren't saved yet, paid for twice |
 | One machine, one zone, or the network to it | The other two go on after 2.0 to 2.4 s (m). The side with one machine stops answering | The same: at a million agents up to 3,333 model calls, $4 to $167 |
-| Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from the third, which can lack the newest records |
+| One disk | The machine gets everything from the others once it has an empty one (3.3). An older copy of the disk must never come back: it has forgotten promises, and nobody can notice | Nothing |
+| Two machines of three | Everything stands still and nothing is accepted. It goes on when one is back | Time. If both disks are gone too, an operator may go on from a backup of the third, which can lack the newest records |
 | All three disks | Restore from the backup | First release: all since the last copy. From step 9: 10 to 30 s |
 | A disk that lies | The checksum notices. That copy is thrown away and fetched from the others | Nothing |
 | A disk that fills up | History shrinks first, from 85% on. At 90% another machine leads. If most are that full, new messages are refused, and steps and calls wait; answers, timers and "stop" still go through. Deleting agents makes room again | Refused messages |
