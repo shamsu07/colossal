@@ -12,6 +12,10 @@ const PROGRAM: &str = r#"{"status":"done","result":"hi","effects":[]}"#;
 const SHOP: &str = r#"
 [limits]
 month = "500"
+all = "900"
+agents = 50
+bytes = 2000000
+steps = 100
 
 [keys]
 crm = "CRM_KEY"
@@ -63,12 +67,22 @@ fn a_file_that_is_applied_again_changes_only_what_is_new() {
     let what = "a new version of the program assistant, from assistant.js";
     assert_eq!(again["changes"], json!([{"in": "support", "what": what}]));
 
+    // Nobody's rights change without a word.
+    change(
+        &home.path("shop.toml"),
+        "[\"write\"]",
+        "[\"write\", \"rule\"]",
+    );
+    let failure = home.run("apply shop.toml --yes").bad(6);
+    assert!(failure.contains("web may write there"), "{failure}");
+
     // What the file leaves out stays, and so does a limit.
     let left = "[limits]\nday = \"20\"\n\n[tools.crm]\naddress = \"https://crm.example/v2/\"\nprice = { each = \"0.01\" }\n";
     fs::write(home.path("shop.toml"), left).unwrap();
     let plan = home.run("apply shop.toml --dry-run").good();
     for part in [
-        "limits: $20.00 a day, $500.00 a month (before: $500.00 a month)",
+        "limits: $20.00 a day, $500.00 a month, $900.00 in all, 50 agents, 2.0 MB kept, 100 steps a second \
+         (before: $500.00 a month, $900.00 in all, 50 agents, 2.0 MB kept, 100 steps a second)",
         r#"the tool crm: address from "https://crm.example/v1/" to "https://crm.example/v2/""#,
         "so they stay as they are: person first, person web, boundary support.",
     ] {

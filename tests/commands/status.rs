@@ -1,5 +1,9 @@
 //! Clusters of one machine and of three, as `status` shows them.
 
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
+use std::thread;
+
 use serde_json::json;
 
 use crate::home::{Home, Outcome};
@@ -51,6 +55,31 @@ fn three_machines_go_on_without_one_but_not_without_two() {
     );
     home.serve("shop/2");
     home.run_until("status", "Nobody hears of machine 1.");
+}
+
+#[test]
+fn a_command_goes_nowhere_else_with_the_key() {
+    let home = Home::new();
+    let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let (first, other) = (bind(), bind());
+    let [url, elsewhere] =
+        [&first, &other].map(|it| format!("http://{}", it.local_addr().unwrap()));
+    thread::spawn(move || {
+        for connection in first.incoming() {
+            let mut connection = connection.unwrap();
+            let _ = connection.read(&mut [0; 4_096]);
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nlocation: {elsewhere}/\r\ncontent-length: 0\r\n\r\n"
+            );
+            connection.write_all(head.as_bytes()).unwrap();
+        }
+    });
+    let mut status = home.colossal(&["status"]);
+    status.env("COLOSSAL_URL", url).env("COLOSSAL_KEY", "a-key");
+    let failure = Outcome::of(&mut status).bad(3);
+    assert!(failure.contains("isn't Colossal says 302"), "{failure}");
+    other.set_nonblocking(true).unwrap();
+    assert!(other.accept().is_err());
 }
 
 #[test]
