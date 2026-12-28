@@ -26,8 +26,8 @@ stands still.
    ```
 
 The machine finds its disk empty and gets everything from the others. Nothing has to be copied by hand, and the others
-go on meanwhile. It says `this machine has all that the others have` when it is done. Until then `colossal status` may
-call it "being filled", even though it says at the end that one machine may be lost: wait before you touch another one.
+go on meanwhile. It says `this machine has all that the others have` when it is done. Until then `colossal status` calls
+it "being filled". Wait for that before you touch another one.
 
 All other machines have to run for this. If one is off, the empty machine waits and says so:
 `Not heard of yet: machine 3`. Start that one, and it goes on.

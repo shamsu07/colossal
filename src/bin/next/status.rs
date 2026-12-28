@@ -58,14 +58,22 @@ fn conclude(cluster: &Cluster) -> String {
         let such: Vec<_> = such.map(|machine| machine.machine.to_string()).collect();
         (!such.is_empty()).then(|| such.join(" and "))
     };
-    let away = machines.iter().filter(|it| it.role == Role::Away).count();
-    let more = (machines.len().saturating_sub(1) / 2).saturating_sub(away);
+    let is_filled = |it: &Machine| it.health == Some(Health::Filling);
+    let is_missing = |it: &&Machine| it.role == Role::Away || is_filled(it);
+    let missing = machines.iter().filter(is_missing).count();
+    let more = (machines.len().saturating_sub(1) / 2).saturating_sub(missing);
+    let left = match more {
+        0 => "The cluster goes on, but stops if one more is lost".to_owned(),
+        more => format!("The cluster goes on, and still does if {more} more are lost"),
+    };
     let mut lines = Vec::new();
+    if let Some(names) = named(&is_filled) {
+        lines.push(format!(
+            "Machine {names} gets everything from the others. {left}. Wait until that is done \
+             before you stop another one."
+        ));
+    }
     if let Some(names) = named(&|it| it.role == Role::Away) {
-        let left = match more {
-            0 => "The cluster goes on, but stops if one more is lost".to_owned(),
-            more => format!("The cluster goes on, and still does if {more} more are lost"),
-        };
         lines.push(format!(
             "Nobody hears of machine {names}. {left}. Start it again."
         ));
@@ -85,4 +93,37 @@ fn conclude(cluster: &Cluster) -> String {
         });
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What it comes to if the last of so many machines are being filled.
+    fn conclusion(count: u64, filled: u64) -> String {
+        let machines = (1..=count).map(|machine| Machine {
+            machine,
+            address: None,
+            role: Role::Follows,
+            health: Some(if machine > count - filled {
+                Health::Filling
+            } else {
+                Health::Well
+            }),
+            here: false,
+        });
+        conclude(&Cluster {
+            machines: machines.collect(),
+        })
+    }
+
+    #[test]
+    fn a_machine_that_is_being_filled_makes_up_for_none_that_is_lost() {
+        assert!(conclusion(3, 0).contains("goes on if 1 of the 3 is lost"));
+        let filled = conclusion(3, 1);
+        assert!(filled.starts_with("Machine 3 gets everything"), "{filled}");
+        assert!(filled.contains("stops if one more is lost"), "{filled}");
+        assert!(!filled.contains("All is well"), "{filled}");
+        assert!(conclusion(5, 1).contains("still does if 1 more are lost"));
+    }
 }
