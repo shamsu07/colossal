@@ -13,11 +13,13 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::action::Errand;
+use crate::newcomer::Life;
 
 mod bounds;
 mod copies;
 mod evidence;
 mod fitness;
+mod newcomers;
 
 // What the groundwork makes. The first entry of the log is the leader's own.
 const HOME: BoundaryId = BoundaryId::made_by(RecordNumber(3), 0);
@@ -39,6 +41,7 @@ fn noise(bytes: usize) -> Vec<u8> {
 }
 
 /// Machines on a perfect network, with whatever they want from their caller.
+#[derive(Default)]
 struct Machines {
     nodes: BTreeMap<NodeId, (Node, TempDir)>,
     answers: Vec<(Asker, Answer)>,
@@ -46,7 +49,12 @@ struct Machines {
     /// What isn't done for them.
     wanted: Vec<(NodeId, Action)>,
     askers: u64,
+    /// Where the state of those is that began again on an empty disk.
+    disks: BTreeMap<NodeId, SimulatedDisk>,
 }
+
+/// How long machines of a test may talk before it has failed. Each round can take a sync.
+const MOST_ROUNDS: usize = 1_000;
 
 impl Machines {
     /// The first of so many leads.
@@ -62,11 +70,12 @@ impl Machines {
         };
         let mut machines = Self {
             nodes: members.iter().map(open).collect(),
-            answers: Vec::new(),
-            settled: Vec::new(),
-            wanted: Vec::new(),
-            askers: 0,
+            ..Self::default()
         };
+        for id in 1..=count {
+            machines.node(id).tick();
+        }
+        machines.settle();
         for _ in 0..30 {
             machines.node(1).tick();
             machines.settle();
@@ -81,13 +90,17 @@ impl Machines {
 
     /// Goes on until nobody has anything more to say or to write.
     fn settle(&mut self) {
-        while let Some(told) = self.go_on() {
+        for _ in 0..MOST_ROUNDS {
+            let Some(told) = self.go_on() else {
+                return;
+            };
             for (from, to, message) in told {
                 if let Some((node, _)) = self.nodes.get_mut(&to) {
                     node.receive(from, message);
                 }
             }
         }
+        panic!("they never stop");
     }
 
     /// Does what each machine wants done. Returns what they say, or None if all are done.
@@ -185,8 +198,15 @@ impl Machines {
         assert_eq!(self.node(1).leader(), Some(NodeId(to)));
     }
 
+    fn message(&mut self, from: u16, word: Word) -> Message {
+        let node = self.nodes.get(&NodeId(from));
+        let life = node.map_or(Life(0), |(node, _)| node.log.life);
+        Message { life, word }
+    }
+
     fn hear(&mut self, from: u16, to: u16, word: Word) {
-        self.node(to).receive(NodeId(from), Message(word));
+        let message = self.message(from, word);
+        self.node(to).receive(NodeId(from), message);
         self.settle();
     }
 
@@ -314,12 +334,13 @@ fn a_gateway_isnt_gone_while_the_log_lacks_what_it_said() {
     let errand = machines.begin();
     let gateway = errand.gateway.unwrap();
     machines.hand_over(2);
+    let is_gone = machines.message(2, Word::IsGone(gateway));
     let node = machines.node(1);
     node.settled(errand.attempt, ANSWERED);
     // The network loses the message that says so.
     node.take_actions().unwrap();
     node.gateway_ended(gateway);
-    node.receive(NodeId(2), Message(Word::IsGone(gateway)));
+    node.receive(NodeId(2), is_gone);
     let actions = node.take_actions().unwrap();
     assert!(actions.is_empty(), "{actions:?}");
 }
@@ -329,8 +350,12 @@ fn an_answer_from_anyone_but_the_leader_is_ignored() {
     let mut machines = Machines::new(3);
     machines.submit(2, agent(1));
     let actions = machines.node(2).take_actions().unwrap();
-    let [Action::Tell(NodeId(1), Message(Word::Submit { number, .. }))] = &actions[..] else {
-        panic!("not a question to the leader: {actions:?}");
+    let word = match &actions[..] {
+        [Action::Tell(NodeId(1), message)] => &message.word,
+        _ => panic!("not one word to the leader: {actions:?}"),
+    };
+    let Word::Submit { number, .. } = word else {
+        panic!("not a question: {word:?}");
     };
     let reply = Word::Reply {
         number: *number,
@@ -408,9 +433,10 @@ fn what_is_no_record_and_no_piece_harms_nobody() {
     machines.submit(1, begin());
     let actions = machines.node(1).take_actions().unwrap();
     let append = actions.into_iter().find_map(|action| match action {
-        Action::Tell(NodeId(2), Message(Word::Raft(message))) if !message.entries.is_empty() => {
-            Some(message)
-        }
+        Action::Tell(NodeId(2), Message { word, .. }) => match word {
+            Word::Raft(message) if !message.entries.is_empty() => Some(message),
+            _ => None,
+        },
         _ => None,
     });
     let mut append = append.unwrap();
@@ -426,7 +452,8 @@ fn what_is_no_record_and_no_piece_harms_nobody() {
             place,
             bytes,
         };
-        machines.node(2).receive(NodeId(from), Message(piece));
+        let piece = machines.message(from, piece);
+        machines.node(2).receive(NodeId(from), piece);
         let actions = machines.node(2).take_actions().unwrap();
         let chores = actions
             .iter()

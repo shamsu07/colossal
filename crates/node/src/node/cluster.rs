@@ -13,6 +13,7 @@ use crate::copies::{Next, Sending};
 use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::message::{Message, Reply, Word};
+use crate::newcomer::Standing;
 use crate::rows;
 use crate::work::Work;
 
@@ -23,12 +24,16 @@ impl Node {
             if from == node.id || !node.members.contains(&from) {
                 return Ok(());
             }
-            node.hear(from, message.0)
+            let is_first_word = matches!(message.word, Word::HowFar(_));
+            if !is_first_word && node.lives.is_over(from, message.life) {
+                return Ok(());
+            }
+            node.hear(from, message)
         });
     }
 
-    fn hear(&mut self, from: NodeId, word: Word) -> Result<()> {
-        match word {
+    fn hear(&mut self, from: NodeId, message: Message) -> Result<()> {
+        match message.word {
             Word::Raft(message) => return self.hear_raft(from, *message),
             Word::Submit { number, submission } => {
                 return self.take_submission(Who::There(from, number), *submission);
@@ -57,6 +62,12 @@ impl Node {
                     work.gone(gateway);
                 }
             }
+            Word::HowFar(round) => self.say_place(from, message.life, round),
+            Word::Place { life, round, place } => {
+                if life == self.log.life {
+                    self.standing.answered(from, round, place);
+                }
+            }
             Word::Fitness(fitness) => self.fitnesses.hear(from, fitness, self.ticks),
             Word::Evidence { attempt, evidence } => {
                 return self.hear_evidence(from, attempt, evidence);
@@ -80,6 +91,9 @@ impl Node {
     }
 
     fn hear_raft(&mut self, from: NodeId, message: eraftpb::Message) -> Result<()> {
+        if matches!(self.standing, Standing::Asking(..)) {
+            return Ok(());
+        }
         let is_whole = |index| self.coming.is_whole(index);
         let is_snapshot = message.msg_type() == MessageType::MsgSnapshot;
         let has_state = !is_snapshot || is_whole(message.get_snapshot().get_metadata().index);
@@ -118,6 +132,7 @@ impl Node {
             if node.lead.is_some() || !node.log.is_behind() {
                 node.log.replica.tick();
             }
+            node.ask_places();
             let ticks = node.ticks;
             if let Some(work) = node.work() {
                 work.tick(ticks);
@@ -145,14 +160,14 @@ impl Node {
         if self.lead.is_none() {
             return;
         }
-        let others = self.members.iter().copied().filter(|id| *id != self.id);
+        let others = self.others().collect::<Vec<_>>().into_iter();
         if let Some(to) = self.fitnesses.successor(others, self.ticks) {
             self.log.replica.hand_over(to.raft());
         }
     }
 
     fn tell_fitness(&mut self) {
-        let fitness = self.fitnesses.own;
+        let fitness = self.own_fitness();
         if fitness != Fitness::Fit
             && let Some(leader) = self.leader()
         {
@@ -223,7 +238,7 @@ impl Node {
         match next {
             Next::Nothing => {}
             Next::Read(rest) => self.act(crate::chore::Kind::Read(number, rest)),
-            Next::Tell(message) => self.tell(to, message.0),
+            Next::Tell(word) => self.tell(to, word),
             // Raft sends nothing else to the machine until it hears how it went.
             Next::Arrived | Next::GiveUp => {
                 lead.sending = None;

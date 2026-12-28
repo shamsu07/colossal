@@ -22,6 +22,7 @@ mod agreement;
 mod calls;
 #[path = "../../crates/door/tests/door/client.rs"]
 mod client;
+mod disks;
 mod faults;
 mod health;
 mod http;
@@ -93,6 +94,7 @@ fn run(name: Option<&str>) -> ExitCode {
         .chain(releases::TESTS)
         .chain(health::TESTS)
         .chain(starting::TESTS)
+        .chain(disks::TESTS)
         .chain(leaving::TESTS)
         .chain(load::TESTS);
     let tests = tests.chain(http::TESTS.into_iter().flatten());

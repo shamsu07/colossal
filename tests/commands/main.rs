@@ -9,6 +9,7 @@ mod apply;
 mod harmless;
 mod help;
 mod home;
+mod keeping;
 mod leave;
 mod logs;
 mod mistakes;

@@ -379,7 +379,7 @@ impl Server {
             return;
         }
         self.watcher.catch_up();
-        self.health.look(&self.shift, &mut self.node);
+        self.health.look(&self.shift, &mut self.node, now);
         if let Some(measure) = self.health.room.measure(self.node.unused(), now) {
             self.others.give(Chore::Measure(measure));
         }

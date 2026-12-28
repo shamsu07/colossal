@@ -41,6 +41,8 @@ pub enum Health {
     DiskFull,
     /// It was asked to end.
     Leaving,
+    /// Its disk was empty, and it gets everything from the others.
+    Filling,
 }
 
 /// The seven numbers of `kernel.md`, 3.12. Those that nobody has measured yet are left out.

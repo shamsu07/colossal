@@ -43,6 +43,7 @@ pub(crate) struct Machine {
     settled: BTreeSet<Attempt>,
     /// Whether its power fails in the middle of something soon.
     is_failing: bool,
+    has_lost_disk: bool,
 }
 
 pub(crate) enum Life {
@@ -89,6 +90,7 @@ impl Machine {
             dead: Vec::new(),
             settled: BTreeSet::new(),
             is_failing: false,
+            has_lost_disk: false,
         }
     }
 
@@ -181,6 +183,18 @@ impl Machine {
         self.settled.clear();
         self.is_failing = false;
         shared.people.hang_up(self.id);
+    }
+
+    /// Whether it has all that it ever had to have.
+    pub(crate) fn is_whole(&self) -> bool {
+        !self.has_lost_disk && !colossal_node::is_new(self.directory()).unwrap()
+    }
+
+    /// Its disk dies while it is down, and it gets an empty one.
+    pub(crate) fn lose_disk(&mut self) {
+        self.directory = TempDir::new().unwrap();
+        self.disk = SimulatedDisk::default();
+        self.has_lost_disk = true;
     }
 
     pub(crate) fn receive(&mut self, from: NodeId, message: Message) {
@@ -301,6 +315,10 @@ impl Machine {
         let actions = node.take_actions()?;
         let history = node.take_history();
         node.check()?;
+        if self.has_lost_disk && node.waits_for().is_none() {
+            self.has_lost_disk = false;
+            *shared.seen.entry("refilled").or_default() += 1;
+        }
         let claims = history.iter().filter_map(|entry| match entry.record {
             Record::Claim { attempt, gateway } => Some((entry.number, attempt, gateway)),
             _ => None,

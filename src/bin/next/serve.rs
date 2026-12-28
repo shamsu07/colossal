@@ -306,7 +306,7 @@ fn begin(handle: &Handle, Hash(key): Hash, is_alone: bool) {
         if is_quiet && start.elapsed() > QUIET {
             is_quiet = false;
             note(
-                "Waiting for more than half of the machines. Start them too. If they run, \
+                "Waiting for the other machines. Start them too. If they run, \
                  `colossal doctor` finds out whether they reach each other.",
             );
         }

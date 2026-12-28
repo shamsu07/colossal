@@ -11,7 +11,7 @@ use colossal_store::{Incoming, Outgoing, Received, Whole};
 use raft::eraftpb;
 
 use crate::ids::NodeId;
-use crate::message::{Message, Word};
+use crate::message::Word;
 
 /// After so many ticks without an answer, the last message goes again.
 const REPEAT: u64 = 10;
@@ -48,7 +48,7 @@ enum Going {
 pub(crate) enum Next {
     Nothing,
     Read(Box<Outgoing>),
-    Tell(Message),
+    Tell(Word),
     /// The machine's log goes on after the copy.
     Arrived,
     /// The machine doesn't answer, or has lost what it had.
@@ -127,7 +127,7 @@ impl Sending {
             },
             Going::Whole => Word::Raft(Box::new(self.snapshot.clone())),
         };
-        Next::Tell(Message(word))
+        Next::Tell(word)
     }
 }
 
