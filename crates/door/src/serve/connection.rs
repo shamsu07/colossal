@@ -178,3 +178,6 @@ async fn speak(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
