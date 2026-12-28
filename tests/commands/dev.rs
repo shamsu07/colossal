@@ -60,12 +60,17 @@ fn an_agent_talks_with_its_author_and_changes_when_its_file_does() {
     terminal.read_until("\nI shall.\r\n");
 
     // It is held after three of these, and would keep the next message waiting.
+    let mut said = String::new();
     for _ in 0..3 {
         terminal.read_until("> ");
         terminal.type_line("throw");
-        terminal.read_until("TypeError: x is undefined");
+        said = terminal.read_until("TypeError: x is undefined");
     }
-    terminal.read_until("It goes on when you save anna.js or write to it.");
+    // `dev` hears of the failure and of the hold by different ways, so either may come first.
+    let held = "It goes on when you save anna.js or write to it.";
+    if !said.contains(held) {
+        terminal.read_until(held);
+    }
     terminal.type_line("hello again");
     terminal.read_until("you said: hello again\r\n");
     terminal.interrupt();
@@ -283,6 +288,8 @@ fn a_call_that_no_tool_allows_is_named_while_the_turn_goes_on() {
     terminal.type_line("hello");
     let refused = "A call didn't go out: the agent has no tool for this address";
     terminal.read_until(refused);
+    // The question comes by another way, and may come only now.
+    terminal.read_until("> ");
     // That goes for all that happens on the way to a reply.
     terminal.type_line("so");
     let said = terminal.read_until("Thanks.");
