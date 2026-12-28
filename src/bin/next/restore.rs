@@ -11,7 +11,7 @@ use colossal_node::{Error, NodeId};
 use serde::Serialize;
 
 use crate::arguments::Arguments;
-use crate::failure::{Failure, Result};
+use crate::failure::{Failure, Result, put_redb_plainly};
 use crate::screen::Screen;
 use crate::serve::{FIRST, first_person, lock};
 use crate::settings::{CLUSTER_KEY, DATA, Machine};
@@ -38,6 +38,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
     machine.check_secrets()?;
     let _held = lock(&machine)?;
+    put_redb_plainly();
     let Hash(key) = first_person(&machine)?;
     let own = machine.settings.machine;
     let count = u16::try_from(machine.settings.machines.len()).unwrap_or(u16::MAX);

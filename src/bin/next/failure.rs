@@ -1,6 +1,7 @@
 //! What ends a command early: what is wrong, in one sentence, and what to do about it.
 
-use std::fmt;
+use std::io::{self, Write as _};
+use std::{fmt, panic};
 
 pub(crate) type Result<T, E = Failure> = std::result::Result<T, E>;
 
@@ -113,4 +114,24 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}\n{}", self.what, self.next)
     }
+}
+
+/// redb panics over some damage. The store catches that and we say it in our words, so nobody needs a
+/// panic's text. One line stays, since a panic that nobody catches must not end us without a word.
+pub(crate) fn put_redb_plainly() {
+    let usual = panic::take_hook();
+    panic::set_hook(Box::new(move |panic| {
+        match panic
+            .location()
+            .filter(|place| place.file().contains("/redb-"))
+        {
+            Some(place) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "redb gave up on the state's file, at {place}."
+                );
+            }
+            None => usual(panic),
+        }
+    }));
 }

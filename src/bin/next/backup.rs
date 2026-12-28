@@ -9,7 +9,7 @@ use colossal_node::{Error, back_up};
 use serde::Serialize;
 
 use crate::arguments::Arguments;
-use crate::failure::{Failure, Result};
+use crate::failure::{Failure, Result, put_redb_plainly};
 use crate::screen::Screen;
 use crate::serve::lock;
 use crate::settings::{CLUSTER_KEY, DATA, Machine};
@@ -30,6 +30,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     let machine = Machine::open(Path::new(arguments.value("DIR")))?;
     let copy = Path::new(arguments.value("COPY"));
     let _held = hold(&machine)?;
+    put_redb_plainly();
     let data = machine.path(DATA);
     let kept = back_up(&data, copy).map_err(|error| explain(&error, &data, copy))?;
     let until = kept.time().map_err(|error| explain(&error, &data, copy))?;

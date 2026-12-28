@@ -15,6 +15,7 @@ mod apply;
 mod arguments;
 mod ask;
 mod backup;
+mod check;
 mod choose;
 mod client;
 mod clusters;
@@ -122,6 +123,14 @@ const COMMANDS: &[Command] = &[
         about: "go on with a backup in a new cluster, after all machines were lost",
         example: "colossal restore shop-copy new-shop",
         run: restore::run,
+    },
+    Command {
+        name: "check",
+        reach: Reach::Here,
+        usage: "DIR",
+        about: "find out whether a stopped machine or a backup is as it was written",
+        example: "colossal check shop-copy",
+        run: check::run,
     },
     Command {
         name: "use",

@@ -56,10 +56,18 @@ somewhere else helps then. Make one as often as you can bear to lose what came a
 
 3. Start the machine again. It gets what it has missed from the others. Wait until `colossal status` says that all is
    well before you stop another one.
-4. Bring the copy to another place.
+4. Bring the copy to another place, and see there that all of it has arrived:
+
+   ```sh
+   colossal check shop-copy
+   ```
 
 `colossal backup` says when the last thing in the copy happened. If the machine had stopped by itself some days ago,
 that is some days ago, too. If the command is interrupted, run it again.
+
+`colossal check` reads the whole copy and changes nothing. Run it again from time to time, since disks lose things, too.
+It does the same for a machine that is stopped, with `colossal check shop/2`. But only for a copy can it say that
+nothing is missing at the end.
 
 If you have only one machine, nobody can reach your agents until it runs again.
 

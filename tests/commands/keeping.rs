@@ -48,6 +48,11 @@ fn a_machine_with_an_empty_disk_says_whom_it_waits_for() {
     home.kill("shop/3");
     home.begin("shop/1");
     home.wait_for("shop/1", on_page("Not heard of yet: machine 3"));
+    home.kill("shop/1");
+    let checked = home.run("check shop/1").good();
+    assert!(checked.contains("doesn't have everything yet"), "{checked}");
+    home.begin("shop/1");
+    home.wait_for("shop/1", "Not heard of yet: machine 3");
     home.begin("shop/3");
     home.wait_for(
         "shop/1",
