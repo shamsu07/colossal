@@ -6,24 +6,35 @@ use colossal_core::{
     Name, NewAgent, Person, Place, Refusal, Request, Right, Rows, Tool, check_right,
 };
 use colossal_door::{
-    About, CallChange, CallId, Change, Code, Door, Finding, NewKey, Part, Path, PersonChange,
-    Problem, ProgramChange, RequestName, ToolChange, ToolSecret,
+    About, CallChange, CallId, Change, Code, Door, Finding, Follow, How, NewKey, Part, Path,
+    PersonChange, Problem, ProgramChange, RequestName, ToolChange, ToolSecret,
 };
 use colossal_gateway::{Answer, Key, Response};
 use colossal_node::Submission;
 use colossal_steps::{PRICE_LIST, has_known_prices};
 
 use super::super::handle::Handle;
+use super::Accepted;
 use super::questions::own_boundary;
 use super::visitor::{Named, Result, Visitor, find_agent, refuse, refused, step};
 
 /// What someone asks for.
+#[derive(Clone)]
 pub(crate) struct Wanted {
     pub(crate) place: Path,
     pub(crate) id: RequestName,
     pub(crate) change: Change,
     /// From [`digest`].
     pub(crate) digest: Digest,
+    pub(crate) how: How,
+}
+
+impl Wanted {
+    /// Whether it can be planned with rows that may be old. The core looks for the agent by its name,
+    /// and checks again whether the sender may write there. All else is planned with current ones.
+    pub(crate) fn is_checked_again(&self) -> bool {
+        matches!(self.change, Change::Message { .. }) && self.how != How::Try
+    }
 }
 
 /// What there is to say once it is accepted.
@@ -36,19 +47,23 @@ pub(crate) enum Then {
     Person(BoundaryId, Digest),
 }
 
-/// The change with everything that is known before it is made.
+/// The change with everything that is known before it is made, and what to say once it is.
 pub(crate) fn plan(
     rows: &dyn Rows,
     visitor: &Visitor,
     handle: &Handle,
     wanted: Wanted,
-) -> Result<(Box<Submission>, About, Then)> {
+) -> Result<(Box<Submission>, Accepted)> {
     let Wanted {
         place: path,
         id,
         change,
         digest,
+        how,
     } = wanted;
+    if how == How::Follow(Follow::Live) {
+        visitor.check(Right::Read)?;
+    }
     let right = right(&change);
     visitor.check(right)?;
     let at = if change.has_place() {
@@ -79,8 +94,33 @@ pub(crate) fn plan(
         | Change::Call(..) => Then::Accepted,
     };
     let command = command(rows, visitor, handle, &at, change)?;
-    match check_right(rows, visitor.caller, &command, visitor.now) {
-        Ok(()) => {}
+    check(rows, visitor, &command, (right, &about))?;
+    let request = Request {
+        caller: visitor.caller,
+        id: id.id(),
+        digest,
+    };
+    let submission = Submission { request, command };
+    let accepted = Accepted {
+        signature: visitor.signature(),
+        id,
+        about,
+        then,
+        how,
+        again: None,
+    };
+    Ok((Box::new(submission), accepted))
+}
+
+/// Whether they may do this, or what they hear if not.
+fn check(
+    rows: &dyn Rows,
+    visitor: &Visitor,
+    command: &Command,
+    (right, about): (Right, &About),
+) -> Result<()> {
+    match check_right(rows, visitor.caller, command, visitor.now) {
+        Ok(()) => Ok(()),
         Err(colossal_core::Error::Refused(refusal)) => {
             let names_call = matches!(
                 command,
@@ -93,17 +133,10 @@ pub(crate) fn plan(
                 Refusal::NoBoundary if about.place.is_home() => Refusal::NoRight(right),
                 other => other,
             };
-            return Err(refuse(rows, visitor.caller, refusal, &about));
+            Err(refuse(rows, visitor.caller, refusal, about))
         }
-        Err(colossal_core::Error::Rows(error)) => return Err(error.into()),
+        Err(colossal_core::Error::Rows(error)) => Err(error.into()),
     }
-    let request = Request {
-        caller: visitor.caller,
-        id: id.id(),
-        digest,
-    };
-    let submission = Submission { request, command };
-    Ok((Box::new(submission), about, then))
 }
 
 /// Of all that was asked for, but not of a key that the door draws anew each time. It stands in the

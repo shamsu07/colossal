@@ -117,7 +117,8 @@ fn a_backup_with_changed_bytes_is_refused() {
     assert!(found.contains_key("state.redb"), "{found:?}");
 }
 
-/// redb takes the names of its tables for text without looking, and panics if they aren't.
+/// redb takes the names of its tables for text without looking, and panics if they aren't. Built for
+/// release it looks at its checksums first, and says itself what is wrong.
 #[test]
 fn nobody_has_to_read_a_panic_of_redb() {
     let home = stopped();
@@ -131,9 +132,11 @@ fn nobody_has_to_read_a_panic_of_redb() {
     }
     fs::write(&file, bytes).unwrap();
     let error = home.run("check shop-copy").bad(1);
-    assert!(
-        error.contains("redb gave up on the state's file"),
-        "{error}"
-    );
+    let words = if cfg!(debug_assertions) {
+        "redb gave up on the state's file"
+    } else {
+        "DB corrupted"
+    };
+    assert!(error.contains(words), "{error}");
     check_refused(&home, "a name that is no text");
 }

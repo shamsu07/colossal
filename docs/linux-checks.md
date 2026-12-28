@@ -107,11 +107,10 @@ cargo test --release -p colossal-gateway
 ## The new server
 
 Three servers on one machine, whose processes, workers and gateways are killed and frozen under load. All of
-`tests/server` passed there too, with a few seconds for each test. The tests open more files than Ubuntu allows
-at first. This takes an hour, and nobody has run it on Linux yet:
+`tests/server` passed there too, with a few seconds for each test. This takes an hour, and nobody has run it on
+Linux yet:
 
 ```bash
-ulimit -n 65536
 COLOSSAL_SECONDS=3600 cargo test --release --test server calls_go_out
 ```
 
