@@ -374,6 +374,24 @@ fn a_follower_that_was_stopped_answers_all_its_heartbeats_at_once() {
 }
 
 #[test]
+fn a_node_that_was_cut_off_comes_back_without_an_election() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut group = Faulty::open(dir.path());
+    group.settle();
+    let leader = group.latest_leader().unwrap();
+    let term = group.nodes[&leader].term();
+    let away = if leader == 1 { 2 } else { 1 };
+    for _ in 0..100 {
+        group.nodes.get_mut(&away).unwrap().tick();
+        advance(&mut group.nodes, &mut group.disks, &mut group.network, None);
+        group.network.clear();
+    }
+    group.settle();
+    assert_eq!(group.latest_leader(), Some(leader));
+    assert_eq!(group.nodes[&leader].term(), term);
+}
+
+#[test]
 fn elections_have_reproducible_independent_streams_per_partition() {
     let draws = |group| {
         let mut node = Replica::new(Saved::default(), 1, &MEMBERS, group).unwrap();
