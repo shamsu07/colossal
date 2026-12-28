@@ -87,7 +87,7 @@ impl Node {
             self.act(shrink);
         }
         let pause = match self.fitnesses.own {
-            Fitness::Fit | Fitness::Sick | Fitness::Leaving => CHECKPOINT,
+            Fitness::Fit | Fitness::Sick | Fitness::Leaving | Fitness::Filling => CHECKPOINT,
             Fitness::Full => CHECKPOINT_IF_FULL,
         };
         let times = (self.ticks, pause);

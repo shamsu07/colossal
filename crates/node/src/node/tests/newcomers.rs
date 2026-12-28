@@ -1,6 +1,7 @@
 //! Machines that begin with an empty directory, for the first time or since their disk died.
 
 use super::*;
+use crate::fitness::Fitness;
 use crate::newcomer::{End, Place, Waiting};
 use colossal_core::testing::Dice;
 use raft::eraftpb::{self, MessageType};
@@ -75,6 +76,12 @@ fn a_lost_disk_is_filled_while_nobody_wants_anything() {
     assert_eq!(machines.node(2).waits_for(), None);
     assert_eq!(machines.node(1).leader(), Some(NodeId(1)));
     assert_eq!(machines.last(2), machines.last(1));
+
+    // The leader shows it for a moment, and then no longer.
+    let lost = |machines: &mut Machines| machines.node(1).fitness(NodeId(2));
+    assert_eq!(lost(&mut machines), Some(Fitness::Filling));
+    machines.wait(40);
+    assert_eq!(lost(&mut machines), Some(Fitness::Fit));
 }
 
 /// Before that, the machine that lost its disk could help someone lead who lacks the record.

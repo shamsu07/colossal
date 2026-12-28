@@ -56,6 +56,7 @@ impl Health {
         let why = match fitness {
             Fitness::Fit => return eprintln!("this machine can lead again"),
             Fitness::Leaving => "this machine is about to end",
+            Fitness::Filling => "this machine lacks what the others have",
             Fitness::Full => "the disk is nearly full",
             Fitness::Sick => "workers fail even at a program of ours",
         };

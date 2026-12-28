@@ -3,6 +3,7 @@
 
 use super::Node;
 use crate::Result;
+use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::message::Word;
 use crate::newcomer::{Asks, Life, Place, Standing};
@@ -43,7 +44,18 @@ impl Node {
             Asks::Again => {}
         }
         let place = self.place();
+        // At a first start there is nothing to fill it with.
+        if !place.is_blank() {
+            self.fitnesses.hear(to, Fitness::Filling, self.ticks);
+        }
         self.tell(to, Word::Place { life, place });
+    }
+
+    pub(super) fn own_fitness(&self) -> Fitness {
+        match self.fitnesses.own {
+            Fitness::Fit if !self.standing.is_whole() => Fitness::Filling,
+            own => own,
+        }
     }
 
     /// Goes one step further if there is what it takes.

@@ -28,6 +28,7 @@ mod error;
 mod handle;
 mod health;
 mod inbox;
+mod joining;
 mod keys;
 mod links;
 mod live;
@@ -53,6 +54,7 @@ use desk::Desk;
 use handle::{Askers, NewProgram};
 use health::Health;
 use inbox::{Inbox, News, Post};
+use joining::Joining;
 use links::Links;
 use live::{Elsewhere, Live};
 use room::Room;
@@ -128,6 +130,7 @@ pub struct Server {
     elsewhere: Elsewhere,
     askers: Askers,
     health: Health,
+    joining: Joining,
     next_tick: Instant,
     /// When the next batch may begin beside others.
     next_batch: Instant,
@@ -199,6 +202,7 @@ impl Server {
             elsewhere: Elsewhere::default(),
             askers: Askers::default(),
             health,
+            joining: Joining::new(now),
             next_tick: now + TICK,
             next_batch: now,
             is_batch_late: false,
@@ -350,6 +354,9 @@ impl Server {
             self.others.give(Chore::Measure(measure));
         }
         self.node.tick();
+        if let Some(news) = self.joining.look(self.node.waits_for(), now) {
+            eprintln!("{news}");
+        }
         self.journal.check();
         self.others.check();
         self.starts.check();

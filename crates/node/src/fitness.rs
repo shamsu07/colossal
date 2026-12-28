@@ -17,6 +17,8 @@ pub enum Fitness {
     Full,
     /// It is about to end.
     Leaving,
+    /// It began with an empty disk, and gets everything from the others.
+    Filling,
 }
 
 /// How many ticks a machine's word that it isn't fit counts. It says so more often than that.

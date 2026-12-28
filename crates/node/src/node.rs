@@ -268,7 +268,7 @@ impl Node {
     /// away seems fit to it.
     pub fn fitness(&self, id: NodeId) -> Option<Fitness> {
         if id == self.id {
-            return Some(self.fitnesses.own);
+            return Some(self.own_fitness());
         }
         self.lead.as_ref()?;
         self.fitnesses.of(id, self.ticks)

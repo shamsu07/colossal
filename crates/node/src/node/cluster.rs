@@ -167,7 +167,7 @@ impl Node {
     }
 
     fn tell_fitness(&mut self) {
-        let fitness = self.fitnesses.own;
+        let fitness = self.own_fitness();
         if fitness != Fitness::Fit
             && let Some(leader) = self.leader()
         {

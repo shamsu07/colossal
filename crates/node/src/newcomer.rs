@@ -93,7 +93,7 @@ pub(crate) struct Place {
 
 impl Place {
     /// Whether the machine knows of nothing that ever happened.
-    fn is_blank(&self) -> bool {
+    pub(crate) fn is_blank(&self) -> bool {
         self.term == 0 && self.last == End::default()
     }
 }
