@@ -72,6 +72,9 @@ impl Connections {
             };
             // Else the last part of an answer waits for the client to have the one before.
             let _ = stream.set_nodelay(true);
+            // What waits in buffers below HTTP counts as taken there, so only the system sees that it isn't.
+            #[cfg(target_os = "linux")]
+            let _ = rustix::net::sockopt::set_tcp_user_timeout(&stream, limits::WRITE_MILLIS);
             let Some(connection) = self.admit() else {
                 continue;
             };

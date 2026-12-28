@@ -20,7 +20,7 @@ hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
 # Only what fits tokio's connections and clock to hyper.
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 postcard.workspace = true
-rustix = { workspace = true, features = ["process", "stdio"] }
+rustix = { workspace = true, features = ["net", "process", "stdio"] }
 rustls.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true

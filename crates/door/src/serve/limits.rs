@@ -19,7 +19,8 @@ pub(super) const HEAD: Duration = Duration::from_secs(60);
 /// Until a body is all there.
 pub(super) const BODY: Duration = Duration::from_secs(60);
 /// Until someone takes some of what is written to them.
-pub(super) const WRITE: Duration = Duration::from_secs(30);
+pub(super) const WRITE: Duration = Duration::from_millis(WRITE_MILLIS as u64);
+pub(super) const WRITE_MILLIS: u32 = 30_000;
 
 pub(super) const HEAD_BYTES: u32 = 16 << 10;
 pub(super) const HEADERS: usize = 64;
