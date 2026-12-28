@@ -8,7 +8,12 @@ const anthropic = createAnthropic({ apiKey: "tool:anthropic" });
 export default agent(async (message: string, { state }) => {
   const talk = state.list("talk");
   talk.append({ role: "user", content: message });
-  const result = streamText({ model: anthropic("claude-sonnet-5-6"), messages: talk.all() });
+  const result = streamText({
+    model: anthropic("claude-sonnet-5-6"),
+    messages: talk.all(),
+    // A call goes out only if the money for its longest answer is there.
+    maxOutputTokens: 4_000,
+  });
   // Otherwise the SDK says only that there is no text, and not why.
   for await (const part of result.fullStream) if (part.type === "error") throw part.error;
   talk.append(...(await result.response).messages);
