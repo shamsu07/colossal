@@ -7,10 +7,10 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{env, process};
 
-use colossal::server::{self, Difference, Replay, Unchecked, What, Wish, replay};
+use colossal::server::{self, Difference, Replay, Told, Unchecked, What, Wish, replay};
 use colossal_core::RecordNumber;
 use colossal_node::is_backup;
 use serde::Serialize;
@@ -30,6 +30,8 @@ use differences::first_difference;
 
 /// So many of the steps that differ are shown. If more do, they do for the same reason.
 const MOST_SHOWN: usize = 100;
+/// People hear so often how far it is, since a long history takes minutes.
+const BETWEEN: Duration = Duration::from_secs(10);
 
 #[derive(Serialize)]
 struct Report {
@@ -64,6 +66,15 @@ struct Reason {
     why: String,
 }
 
+/// What is known while the replay goes on.
+struct Progress {
+    screen: Screen,
+    /// When people hear again how far it is.
+    next: Instant,
+    different: u64,
+    shown: Vec<Shown>,
+}
+
 /// A folder for what is only of use now.
 struct Scratch(PathBuf);
 
@@ -72,35 +83,22 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     refuse_backup(directory)?;
     let machine = Machine::open(directory)?;
     let _held = hold(&machine)?;
-    let data = machine.path(DATA);
-    if !data.join("journal").exists() {
-        return Err(Failure::here(
-            "this machine has never run, so there is nothing to replay",
-            "`colossal serve` starts it.",
-        ));
-    }
+    let data = data_of(&machine)?;
     let agent = arguments.get("AGENT");
     let stop = listen()?;
     let scratch = Scratch::new()?;
-    let mut shown = Vec::new();
     let start = Instant::now();
+    let mut progress = Progress::new(screen, start);
     let found = replay(
         &data,
         &scratch.0,
         serve::workers(&machine)?,
         Wish { agent, stop: &stop },
-        |difference| {
-            if shown.len() < MOST_SHOWN {
-                shown.push(Shown::from(difference));
-            }
-        },
+        |told| progress.hear(told),
     );
     let found = found.map_err(|error| {
         if stop.load(Ordering::Relaxed) {
-            Failure::here(
-                "stopped before the end, so it isn't known if all steps come to the same",
-                "Nothing was changed. The next time it begins anew.",
-            )
+            progress.stopped()
         } else {
             explain(&error, &data)
         }
@@ -112,7 +110,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
              began with a backup never had it. Try the other machines of the cluster.",
         ));
     }
-    let report = Report::new(&found, shown, start.elapsed().as_secs_f64());
+    let report = Report::new(&found, progress.shown, start.elapsed().as_secs_f64());
     if let Some(agent) = agent
         && report.steps() == 0
     {
@@ -124,6 +122,17 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
     }
     screen.show(&report, ToString::to_string);
     report.conclude()
+}
+
+fn data_of(machine: &Machine) -> Result<PathBuf> {
+    let data = machine.path(DATA);
+    if data.join("journal").exists() {
+        return Ok(data);
+    }
+    Err(Failure::here(
+        "this machine has never run, so there is nothing to replay",
+        "`colossal serve` starts it.",
+    ))
 }
 
 /// Becomes true when someone ends this, so that nothing of what it made stays behind.
@@ -155,6 +164,59 @@ fn explain(error: &server::Error, data: &Path) -> Failure {
         "Nothing was changed there. If the machine was killed or lost its power, start it once, stop it, \
          and try again.",
     )
+}
+
+impl Progress {
+    fn new(screen: Screen, start: Instant) -> Self {
+        Self {
+            screen,
+            next: start,
+            different: 0,
+            shown: Vec::new(),
+        }
+    }
+
+    fn hear(&mut self, told: Told) {
+        match told {
+            Told::Reached { record, last } => {
+                if let Some(words) = self.words(record, last, Instant::now()) {
+                    self.screen.mention(words);
+                }
+            }
+            Told::Differs(difference) => {
+                self.different += 1;
+                if self.shown.len() < MOST_SHOWN {
+                    self.shown.push(Shown::from(difference));
+                }
+            }
+        }
+    }
+
+    /// How far it is, if it is time to say so.
+    fn words(&mut self, record: RecordNumber, last: RecordNumber, now: Instant) -> Option<String> {
+        if now < self.next {
+            return None;
+        }
+        self.next = now + BETWEEN;
+        let place = format!("At record {} of {}.", record.0, last.0);
+        Some(match self.different {
+            0 => place,
+            count => format!("{place} So far {} came to something else.", steps(count)),
+        })
+    }
+
+    fn stopped(&self) -> Failure {
+        let what = match self.different {
+            0 => {
+                "stopped before the end, so it isn't known if all steps come to the same".to_owned()
+            }
+            count => format!(
+                "stopped before the end, and by then {} had come to something else",
+                steps(count)
+            ),
+        };
+        Failure::here(what, "Nothing was changed. The next time it begins anew.")
+    }
 }
 
 impl Scratch {
@@ -335,5 +397,62 @@ impl fmt::Display for Shown {
             "{}",
             indent(&format!("then: {}\nnow:  {}", line(then), line(now)))
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use colossal::server::Moment;
+
+    use super::*;
+    use crate::screen::Form;
+
+    fn differs() -> Told {
+        Told::Differs(Difference {
+            record: RecordNumber(7),
+            at: Moment {
+                boundary: colossal_door::Path::default(),
+                agent: "anna".into(),
+                turn: 1,
+                step: 1,
+            },
+            program: "assistant".to_owned(),
+            version: 3,
+            what: What::Hash,
+        })
+    }
+
+    #[test]
+    fn people_hear_at_once_how_far_it_is_and_then_every_ten_seconds() {
+        let start = Instant::now();
+        let mut progress = Progress::new(Screen::new(Form::Text), start);
+        let mut heard = Vec::new();
+        for second in 0..32 {
+            if second == 15 {
+                progress.hear(differs());
+            }
+            let now = start + Duration::from_secs(second);
+            heard.extend(progress.words(RecordNumber(second), RecordNumber(40), now));
+        }
+        assert_eq!(
+            heard,
+            [
+                "At record 0 of 40.",
+                "At record 10 of 40.",
+                "At record 20 of 40. So far 1 step came to something else.",
+                "At record 30 of 40. So far 1 step came to something else.",
+            ]
+        );
+    }
+
+    #[test]
+    fn whoever_stops_it_hears_how_many_steps_differed() {
+        let mut progress = Progress::new(Screen::new(Form::Text), Instant::now());
+        assert!(progress.stopped().what.contains("isn't known"));
+        for _ in 0..200 {
+            progress.hear(differs());
+        }
+        assert!(progress.stopped().what.contains("200 steps had come"));
+        assert_eq!(progress.shown.len(), MOST_SHOWN);
     }
 }

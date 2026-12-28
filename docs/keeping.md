@@ -150,8 +150,10 @@ Nothing goes out meanwhile: models and tools aren't called, and all answers come
 stays as it is. The state is made anew in a folder of its own, which needs as much room as `state.redb` in the machine's
 `data`, and is deleted at the end. Set `TMPDIR` if your folder for temporary files is too small.
 
-It tells how many steps came to the same as before, how many it couldn't check and why, and shows each that came to
-something else, with what it was then and what it is now. It ends with 1 if there is one, so that a script notices.
+A long history takes minutes, and the command says every ten seconds how far it is, and how many steps came to something
+else so far. At the end it tells how many steps came to the same as before, how many it couldn't check and why, and
+shows each that came to something else, with what it was then and what it is now. It ends with 1 if there is one, so
+that a script notices.
 
 It needs the history from the first day on. A machine deletes the oldest when its disk gets full, and one that the
 others filled, or that began with a backup, never had it. The command says so then. Try another machine. A backup has no

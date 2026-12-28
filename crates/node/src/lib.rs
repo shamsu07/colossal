@@ -67,5 +67,5 @@ pub use kept::{Kept, back_up, is_backup, restore};
 pub use message::{Message, Unreadable};
 pub use newcomer::{Waiting, is_new};
 pub use node::{Config, Node};
-pub use past::go_through;
+pub use past::{go_through, last_record};
 pub use submission::Submission;

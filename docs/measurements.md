@@ -496,16 +496,22 @@ cargo test --release -p colossal-core --test rules cost -- --ignored --nocapture
 `colossal-node` three times on one thread, which does the work of all three, carries their encoded
 messages and writes their journals without waiting for the disk. 10,000 agents get messages of 100
 bytes, and each message sets off a step that keeps 100 bytes. A message and a step's result are a record
-each. The ranges are three runs on 15 cores, where the load average was 6 to 9.
+each. The ranges are six runs of `a633f4c` and `7bed09f` on 28 December, on the Mac, with a load average of 2 to 3.
 
 | Messages at once | Records each second | The leader takes in a committed record | It looks up a step's job |
 |---:|---:|---:|---:|
-| 1 | 15,100–15,300 | 8.2–8.3 µs | 2.1–2.2 µs |
-| 10 | 39,500–39,800 | 6.8 µs | 1.9 µs |
-| 100 | 42,500–42,900 | 7.2–7.3 µs | 2.2 µs |
-| 1,000 | 41,700–41,900 | 7.4–7.5 µs | 2.4 µs |
+| 1 | 13,500–14,400 | 10.6–10.9 µs | 2.7–2.8 µs |
+| 10 | 31,000–31,600 | 9.0–9.2 µs | 2.6–2.7 µs |
+| 100 | 33,200–33,500 | 9.3–9.4 µs | 2.9–3.0 µs |
+| 1,000 | 32,300–32,800 | 9.5–9.6 µs | 3.1–3.3 µs |
 
-- **From a committed message to its job, a leader takes about 10 µs.** Taking the record in means applying
+- **A record costs a third more than on 26 December.** `6296d06` still does 45,000 records a second on the same day, with
+  6.9 µs and 2.1 µs. Doors, names and bounds (`98047f6`) added 3.1 µs to a record and 1.2 µs to a job, and people, keys
+  and limits (`9258d64`) another 1.5 µs and 0.4 µs. Others added 1.3 µs until `ec53ea4` won back 3.5 µs, and nothing
+  has changed since. Of the work that a profile sees while the nodes take in records, 96% is applying them, and over a quarter of that is comparing keys.
+- **Asking at each step how often its program was made anew** (`times_rebuilt`) costs 0.5 µs of a step at most. Without
+  it a leader takes 9.2 µs in place of 9.3, and the three do 0.2% more records.
+- **From a committed message to its job, a leader takes about 12 µs.** Taking the record in means applying
   it, answering whoever sent it, noting what it sets off and passing on Raft's messages.
 - **A boundary that goes on keeps nobody waiting.** The leader then looks for what stood still in it, among all that
   waits in the agents of the same customer. With 100,000 of those, that took 49 to 82 ms in one go, however small the
@@ -600,6 +606,26 @@ so Linux should need less.
 cargo test --release -p colossal-gateway --test pool -- --ignored --nocapture
 ```
 
+### While owners wait for a gateway
+
+A machine has at most 500 gateways, and whoever has none waits. The loop of the server hands out calls and places in
+each round, and asks the system in each what is new. Here 500 owners have a gateway that is busy, and others with a
+call wait. Three runs of `7bed09f` on the Mac on 28 December, with 5,000 rounds each and a load average of 2 to 3.
+
+| | A round, p50 | p99 | Asking the system, p50 |
+|---|---:|---:|---:|
+| No gateways | 0.1 µs | 0.1–0.2 µs | 12 µs |
+| 500 gateways, nobody waits | 0.04 µs | 0.1–1 µs | 63–65 µs |
+| 1,000 owners of one customer wait | 3.1 µs | 4–15 µs | 62–64 µs |
+| 9,000 more of 100 customers wait | 28 µs | 35–37 µs | 63 µs |
+
+A round looks at 20 owners at most, so it doesn't matter how many more wait. The 500 connections cost more than those
+who wait.
+
+```sh
+cargo test --release -p colossal --lib rounds_while_owners_wait -- --ignored --nocapture
+```
+
 ## Cost of the door
 
 The new kernel's door (`crates/door`) in front of a node that answers at once, over plain HTTP on one machine, with
@@ -631,23 +657,61 @@ cargo test --release -p colossal-door --test door cost_of_waiting_without_tls --
 cargo test --release -p colossal-door --test door cost_of_waiting_over_tls -- --ignored --nocapture
 ```
 
+### Until a message is accepted
+
+Three servers of the new kernel on one Mac with 1,000 agents, beside three nodes of 0.1.0's kernel, which is still in
+this tree and has one partition here. Each client sends its next message once the last one is accepted, which is when two
+machines have it on disk. Each message sets off a step. Two runs each of `7bed09f` on 28 December, with batches of five
+seconds and a load average of 2 to 3. "Turns" are messages a second with all their steps done.
+
+| Clients | 0.1.0, p50 | p99 | Commits a second | New, p50 | p99 | Accepted a second | Turns |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 7.0 ms | 10–12 ms | 139–149 | 11.2–11.4 ms | 16–17 ms | 90–91 | 82 |
+| 4 | 15–19 ms | 27–32 ms | 205–260 | 16–21 ms | 27–33 ms | 190–245 | 171–221 |
+| 16 | 14–18 ms | 26 ms | 875–1,060 | 17–18 ms | 31–33 ms | 848–865 | 764–779 |
+| 64 | 15–17 ms | 28–32 ms | 3,670–3,980 | 18–20 ms | 31–36 ms | 3,070–3,430 | 2,760–3,080 |
+| 256 | | | | 23–24 ms | 132–137 ms | 8,830–9,150 | 7,630–8,170 |
+
+The same with JavaScript:
+
+| Clients | p50 | p99 | Accepted a second | Turns |
+|---:|---:|---:|---:|---:|
+| 1 | 15–16 ms | 23–26 ms | 64–65 | 58–59 |
+| 4 | 20 ms | 33–34 ms | 192–197 | 173–178 |
+| 16 | 19–20 ms | 33–35 ms | 767–813 | 692–734 |
+| 64 | 23 ms | 36–38 ms | 2,680–2,690 | 2,380–2,420 |
+| 256 | 18–21 ms | 175–191 ms | 9,850–9,970 | 2,610–2,740 |
+
+- **A client alone seems to wait for the step of its last message too,** which is saved a moment after the next message
+  has come, on the drive that all three machines share. If the client waits 2 ms before it sends, p50 is 6.5 ms. Why
+  the same doesn't hold up 0.1.0 isn't known.
+- With 64 clients the new kernel takes 15% fewer messages than 0.1.0. Where that goes isn't known either. The tests aren't
+  quite the same: here a message goes to any of the machines, and there to the leader.
+- **JavaScript comes to about 2,700 turns a second,** and the made-up engine to 8,000. More messages than that wait. It
+  hasn't been looked into yet.
+
+```sh
+cargo test --release --test server how_long_messages_take
+cargo test --release --test server how_long_messages_to_javascript_take
+COLOSSAL_LOAD_DEPTH=0 cargo test --release --test runtime load::load -- --ignored --exact --nocapture
+```
+
 ### From a message to its reply
 
 Servers of the new kernel as programs of their own, all on one Mac, with doors, workers and disks. Each client talks
 over plain HTTP to an agent of its own, which repeats the message, and sends the next one once it has the reply.
-Others worked on the Mac meanwhile, with a load average of 3 to 15. The made-up engine shows the kernel alone and
-ran three times, JavaScript twice.
+The made-up engine shows the kernel alone. Two runs each of `7bed09f` on 28 December, with a load average of 2 to 3.
 
 | Machines | Clients | Made-up engine, p50 | p99 | Replies a second | JavaScript, p50 | p99 | Replies a second |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1 | 8 ms | 20–28 ms | 108–116 | 8–9 ms | 19–20 ms | 97–117 |
-| 1 | 4 | 24–32 ms | 42–79 ms | 116–158 | 24–31 ms | 44–48 ms | 128–152 |
-| 1 | 16 | 25–38 ms | 42–57 ms | 421–603 | 35–39 ms | 47–58 ms | 412–459 |
-| 1 | 64 | 36–40 ms | 42–55 ms | 1,593–1,805 | 37–38 ms | 42–48 ms | 1,664–1,766 |
-| 3 | 1 | 15–21 ms | 24–59 ms | 44–64 | 14–15 ms | 21–38 ms | 61–70 |
-| 3 | 4 | 29–53 ms | 52–92 ms | 75–132 | 28–41 ms | 47–86 ms | 95–137 |
-| 3 | 16 | 29–68 ms | 57–113 ms | 229–531 | 33–39 ms | 62–73 ms | 401–462 |
-| 3 | 64 | 30–63 ms | 64–112 ms | 1,009–1,989 | 40–53 ms | 76–86 ms | 1,185–1,502 |
+| 1 | 1 | 8 ms | 14–19 ms | 114–127 | 8 ms | 14–18 ms | 112–115 |
+| 1 | 4 | 28–30 ms | 37 ms | 134–142 | 24–28 ms | 29–39 ms | 138–165 |
+| 1 | 16 | 24–35 ms | 30–42 ms | 454–678 | 24–34 ms | 40–42 ms | 466–617 |
+| 1 | 64 | 26–38 ms | 33–42 ms | 1,689–2,499 | 24–30 ms | 31–42 ms | 2,086–2,581 |
+| 3 | 1 | 14 ms | 20–21 ms | 65–69 | 14–15 ms | 18–19 ms | 68–70 |
+| 3 | 4 | 37–40 ms | 61–62 ms | 98–107 | 31–33 ms | 50–54 ms | 119–126 |
+| 3 | 16 | 29–37 ms | 52–63 ms | 407–527 | 26–28 ms | 48–49 ms | 543–574 |
+| 3 | 64 | 44–49 ms | 72–87 ms | 1,287–1,435 | 33–35 ms | 58–60 ms | 1,723–1,846 |
 
 - **Most of it is the disk.** The message has to be on it before the turn begins, and the turn before the reply goes
   out. One sync took 3 to 4 ms on this Mac, and 9 to 12 ms if four programs asked for one at once. All machines

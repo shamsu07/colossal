@@ -127,6 +127,14 @@ impl Screen {
         }
     }
 
+    /// Tells people that something goes on. A script waits for the result anyway.
+    pub(crate) fn mention(self, text: impl Into<Text>) {
+        match self.form {
+            Form::Text => note(text),
+            Form::Json => {}
+        }
+    }
+
     pub(crate) fn fail(self, failure: &Failure) {
         let text = match self.form {
             Form::Text => format!("error: {}", plain(&failure.to_string())),

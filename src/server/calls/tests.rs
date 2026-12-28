@@ -10,7 +10,7 @@ use colossal_core::{
     AgentRef, BoundaryChange, BoundaryId, Caller, Command, Digest, Input, Limits, Micros,
     RecordNumber, RequestId, StepResult, Task, Tool, tasks,
 };
-use colossal_node::{Action, Asker, Config, NodeId, Ran, Submission};
+use colossal_node::{Action, Answer, Asker, Config, NodeId, Ran, Submission};
 use colossal_store::Memory;
 use tempfile::TempDir;
 
@@ -23,15 +23,17 @@ const NOW: Time = Time(1_798_329_540_000);
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A machine that is alone, and whose log takes what it is given only in [`World::settle`].
-struct World {
-    node: Node,
-    calls: Calls,
+pub(super) struct World {
+    pub(super) node: Node,
+    pub(super) calls: Calls,
+    /// To the last one who asked.
+    pub(super) answer: Option<Answer>,
     _root: TempDir,
 }
 
 impl World {
     /// Each gateway is ready, takes calls and answers none.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // This is how a gateway says that it is ready.
         Self::with("printf '\\001\\000\\000\\000\\000' >&0; exec cat >/dev/null")
     }
@@ -69,6 +71,7 @@ impl World {
         let mut world = Self {
             node,
             calls,
+            answer: None,
             _root: root,
         };
         for _ in 0..30 {
@@ -103,10 +106,8 @@ impl World {
                     Action::Claim(attempt) => self.calls.claim(&mut self.node, attempt).unwrap(),
                     Action::Call(errand) => self.calls.send(&mut self.node, &errand).unwrap(),
                     Action::Stop(attempt) => self.calls.stop(&mut self.node, attempt),
-                    Action::Tell(..)
-                    | Action::Answer(..)
-                    | Action::Settled(..)
-                    | Action::Forget(_) => {}
+                    Action::Answer(_, answer) => self.answer = Some(answer),
+                    Action::Tell(..) | Action::Settled(..) | Action::Forget(_) => {}
                 }
             }
             chores.extend(self.node.take_batch().unwrap());
@@ -119,7 +120,7 @@ impl World {
         }
     }
 
-    fn ask(&mut self, nonce: u64, command: Command) {
+    pub(super) fn ask(&mut self, nonce: u64, command: Command) {
         let request = colossal_core::Request {
             caller: Caller::FIRST,
             id: RequestId { made: NOW, nonce },
@@ -141,7 +142,7 @@ impl World {
     }
 
     /// Makes an agent and runs its first step.
-    fn act(
+    pub(super) fn act(
         &mut self,
         agent: u64,
         boundary: BoundaryId,
@@ -180,7 +181,7 @@ impl World {
         matches!(sent, Some(Sent::Out { keeper, .. }) if keeper.owner == owner)
     }
 
-    fn go_on(&mut self) {
+    pub(super) fn go_on(&mut self) {
         self.calls.go_on(&mut self.node).unwrap();
     }
 
@@ -189,7 +190,7 @@ impl World {
         self.hear_until(|calls| !calls.ended.is_empty());
     }
 
-    fn hear_until(&mut self, has_come: impl Fn(&Calls) -> bool) {
+    pub(super) fn hear_until(&mut self, has_come: impl Fn(&Calls) -> bool) {
         let start = Instant::now();
         while !has_come(&self.calls) {
             assert!(start.elapsed() < PATIENCE, "it never comes");
