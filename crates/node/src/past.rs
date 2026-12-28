@@ -6,7 +6,8 @@ use colossal_core::{Entry, RecordNumber, Rows};
 use colossal_log::history;
 use colossal_store::{Log, Memory, Room, Store};
 
-use crate::log::GROUP;
+use crate::kept::journal_in;
+use crate::log::{GROUP, extent};
 use crate::state::{has_record, read};
 use crate::{Error, Result};
 
@@ -14,6 +15,13 @@ const MEMORY: Memory = Memory {
     changes: 64 << 20,
     cache: 64 << 20,
 };
+
+/// The last record of the machine in `directory`, which must not run.
+pub fn last_record(directory: &Path) -> Result<RecordNumber> {
+    let (id, mut groups) = journal_in(directory)?.read()?;
+    let saved = groups.remove(&GROUP).unwrap_or_default();
+    Ok(extent(id, &saved).last)
+}
 
 /// Shows each record of the machine in `directory` together with the state that it found. That is made
 /// anew in `scratch`, which is empty, and takes as much room there as it does in the machine. The

@@ -47,7 +47,7 @@ pub use desk::Door;
 pub use engine::{Engine, Probe};
 pub use error::{Error, Result};
 pub use handle::Handle;
-pub use replay::{Difference, Replay, Unchecked, What, Wish, replay};
+pub use replay::{Difference, Replay, Told, Unchecked, What, Wish, replay};
 pub use room::Space;
 pub use seal::opens_tool_keys;
 pub use watch::{Call, End, Moment, Scope, Seen, Step, Watch};

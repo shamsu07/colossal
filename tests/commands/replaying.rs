@@ -83,7 +83,9 @@ fn all_that_agents_did_comes_to_the_same_again() {
     let providers = Providers::new();
     let home = busy_shop(&providers);
     let before = files(&home.path("shop"));
-    let all = home.run("replay shop --json").json();
+    let all = home.run("replay shop --json");
+    assert_eq!(all.error, "");
+    let all = all.json();
     assert_eq!(
         (&all["different"], &all["shown"]),
         (&0.into(), &Value::Array(vec![]))
@@ -99,7 +101,11 @@ fn all_that_agents_did_comes_to_the_same_again() {
         (&carl["same"], &carl["records"]),
         (&4.into(), &all["records"])
     );
-    let words = home.run("replay shop carl").good();
+    let words = home.run("replay shop carl");
+    // The log has an entry without a record for each of the two starts.
+    let last = all["records"].as_u64().unwrap() + 2;
+    assert_eq!(words.error, format!("At record 2 of {last}.\n"));
+    let words = words.good();
     assert!(
         words.starts_with("4 steps came to the same as before"),
         "{words}"

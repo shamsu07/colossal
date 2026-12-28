@@ -11,7 +11,7 @@ use std::time::Instant;
 use colossal_core::{
     Agent, Entry, Key, Next, Part, Record, RecordNumber, Rows, Run, Step, StepResult, next_run,
 };
-use colossal_node::{Ran, go_through};
+use colossal_node::{Ran, go_through, last_record};
 use colossal_steps::{Done, Steps};
 use rustix::event::{self, Timespec};
 use rustix::io::Errno;
@@ -53,6 +53,17 @@ pub enum Unchecked {
     Failed(String),
 }
 
+/// What is told while a replay runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// It has come to this record, and the last is that one.
+    Reached {
+        record: RecordNumber,
+        last: RecordNumber,
+    },
+    Differs(Difference),
+}
+
 /// A step that comes to something else than it did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
@@ -84,6 +95,7 @@ enum Check {
 struct Replayer<'a, T> {
     steps: Steps,
     wish: Wish<'a>,
+    last: RecordNumber,
     tell: T,
     found: Replay,
 }
@@ -96,11 +108,12 @@ pub fn replay(
     scratch: &Path,
     workers: Workers,
     wish: Wish<'_>,
-    tell: impl FnMut(Difference),
+    tell: impl FnMut(Told),
 ) -> Result<Replay> {
     let mut replayer = Replayer {
         steps: open_steps(scratch, workers)?,
         wish,
+        last: last_record(directory)?,
         tell,
         found: Replay::default(),
     };
@@ -113,10 +126,14 @@ pub fn replay(
     })
 }
 
-impl<T: FnMut(Difference)> Replayer<'_, T> {
+impl<T: FnMut(Told)> Replayer<'_, T> {
     fn look(&mut self, rows: &dyn Rows, entry: &Entry) -> io::Result<()> {
         self.go_on()?;
         self.found.records += 1;
+        (self.tell)(Told::Reached {
+            record: entry.number,
+            last: self.last,
+        });
         let Record::Step(step) = &entry.record else {
             return Ok(());
         };
@@ -132,13 +149,13 @@ impl<T: FnMut(Difference)> Replayer<'_, T> {
                 self.found.different += 1;
                 let at = moment(rows, step.agent, (step.turn.0, step.step.0))?;
                 if let (Some(head), Some(at)) = (head, at) {
-                    (self.tell)(Difference {
+                    (self.tell)(Told::Differs(Difference {
                         record: entry.number,
                         at,
                         program: head.program.name.0,
                         version: step.given.code.0,
                         what,
-                    });
+                    }));
                 }
             }
         }

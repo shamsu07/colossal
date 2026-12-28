@@ -88,7 +88,7 @@ impl Kept {
     }
 }
 
-fn journal_in(directory: &Path) -> Result<Stopped> {
+pub(crate) fn journal_in(directory: &Path) -> Result<Stopped> {
     let path = directory.join(JOURNAL);
     if !path.try_exists()? {
         return Err(Error::Blank);
