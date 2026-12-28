@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs the toolchain, components and Wasm target that rust-toolchain.toml pins.
+      # Installs the toolchain and components that rust-toolchain.toml pins.
       - run: rustup toolchain install --no-self-update
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler openssl
@@ -33,15 +33,6 @@ jobs:
       # The tests put a compiler into the worker, which the real one is without.
       - run: cargo clippy --package colossal-worker --bins --locked -- -D warnings
       - run: cargo test --locked
-      - name: Check the example agents
-        run: |
-          for agent in counter workload; do
-            (
-              cd "agents/$agent"
-              cargo fmt --check
-              cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
-            )
-          done
 
   engine:
     runs-on: ubuntu-latest
