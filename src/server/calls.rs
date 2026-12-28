@@ -16,8 +16,8 @@ use colossal_core::{
     Sending, Terms, Time, ToolKey, sealed_key,
 };
 use colossal_gateway::{
-    Answer, Call, Meter, Network, News, Patience, Piece, Pool, PriceList, Prices, Refusal, Request,
-    Secret, Setup, Tool,
+    Answer, Call, Meter, Network, News, Patience, Piece, Pool, PriceList, Refusal, Request, Secret,
+    Setup, Tool,
 };
 use colossal_node::{Errand, Node};
 use colossal_steps::PRICE_LIST;
@@ -81,7 +81,7 @@ pub(super) struct Calls {
     pool: Pool,
     seal: Arc<Seal>,
     network: Network,
-    prices: Prices,
+    prices: PriceList,
     /// Stands for no gateway, for calls that are to end without one.
     nobody: GatewayId,
     lines: Lines,
@@ -120,7 +120,7 @@ impl Calls {
                 idle: IDLE,
             }),
             network: gateways.network,
-            prices: Prices::Models(PriceList::shipped()),
+            prices: PriceList::shipped(),
             nobody: node.name_gateway(),
             lines: Lines::default(),
             sent: BTreeMap::new(),

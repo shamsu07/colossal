@@ -38,7 +38,7 @@ struct Office {
     world: World,
     agent: AgentRef,
     program: Name,
-    prices: Prices,
+    prices: PriceList,
 }
 
 impl Office {

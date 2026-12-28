@@ -9,7 +9,7 @@ use colossal_core::{
     Agent, AgentRef, Boundary, BoundaryId, Build, CodeVersion, Input, Key, Micros, Part, Prefix,
     Rows, Run, Section, StepNumber, StepResult, TurnNumber, find_version, limits, program_text,
 };
-use colossal_gateway::Prices;
+use colossal_gateway::PriceList;
 use colossal_node::Ran;
 use colossal_worker::{End, Limits, Pool, Setup, Task, Turn};
 use rustix::event::PollFd;
@@ -36,7 +36,7 @@ const MOST_WAITING: usize = 1_000;
 pub struct Steps {
     pool: Pool,
     programs: Programs,
-    prices: Prices,
+    prices: PriceList,
     /// The steps that the workers can take at once, and as many that are at hand when they are done.
     room: usize,
     last: u64,
