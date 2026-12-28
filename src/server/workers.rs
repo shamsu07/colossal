@@ -46,37 +46,42 @@ pub(super) struct Shift {
     preparers: BTreeMap<Ticket, Preparer>,
 }
 
+/// The engine and the starts of programs are kept in `directory`.
+pub(super) fn open_steps(directory: &Path, workers: Workers) -> io::Result<Steps> {
+    let engine = workers.engine.open(directory.join("engine"))?;
+    let probe = colossal_worker::Probe {
+        job: Job {
+            boundary: BoundaryId(0),
+            start: engine.probe,
+            limits: PROBE,
+            task: Task::Run(Turn {
+                past: Vec::new(),
+                next: engine.input,
+            }),
+        },
+        digest: engine.digest,
+    };
+    let setup = Setup {
+        program: workers.program,
+        code: engine.code,
+        processors: workers.processors,
+        workers: workers.processes,
+        probe,
+    };
+    let workshop = Workshop {
+        engine: engine.hash,
+        blank: engine.blank,
+        adapter: engine.adapter,
+        folder: directory.join("starts"),
+        most_bytes: workers.starts,
+    };
+    Steps::open(setup, workshop)
+}
+
 impl Shift {
     pub(super) fn open(directory: &Path, workers: Workers) -> io::Result<Self> {
-        let engine = workers.engine.open(directory.join("engine"))?;
-        let probe = colossal_worker::Probe {
-            job: Job {
-                boundary: BoundaryId(0),
-                start: engine.probe,
-                limits: PROBE,
-                task: Task::Run(Turn {
-                    past: Vec::new(),
-                    next: engine.input,
-                }),
-            },
-            digest: engine.digest,
-        };
-        let setup = Setup {
-            program: workers.program,
-            code: engine.code,
-            processors: workers.processors,
-            workers: workers.processes,
-            probe,
-        };
-        let workshop = Workshop {
-            engine: engine.hash,
-            blank: engine.blank,
-            adapter: engine.adapter,
-            folder: directory.join("starts"),
-            most_bytes: workers.starts,
-        };
         Ok(Self {
-            steps: Steps::open(setup, workshop)?,
+            steps: open_steps(directory, workers)?,
             jobs: BTreeMap::new(),
             preparers: BTreeMap::new(),
         })

@@ -44,7 +44,7 @@ pub(crate) fn run(arguments: &Arguments, screen: Screen) -> Result<()> {
 }
 
 /// Keeps a machine from starting as long as the file is there.
-fn hold(machine: &Machine) -> Result<File> {
+pub(crate) fn hold(machine: &Machine) -> Result<File> {
     lock(machine).map_err(|failure| {
         if machine.path(DATA).is_dir() {
             let next =
