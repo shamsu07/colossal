@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use colossal_core::testing::State;
-use colossal_core::{AgentId, RecordNumber, Row, Span};
+use colossal_core::{AgentId, Key, Part, RecordNumber, Row, Span};
 
 use super::*;
 

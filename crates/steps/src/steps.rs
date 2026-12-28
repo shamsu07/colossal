@@ -6,21 +6,20 @@ use std::time::Instant;
 use std::{io, mem};
 
 use colossal_core::{
-    Agent, AgentRef, BoundaryId, Build, CodeVersion, Input, Key, Micros, Name, Part, Rows, Run,
-    StepNumber, StepResult, TurnNumber, find_version, items, limits, list_length, program_text,
-    value,
+    Agent, AgentRef, BoundaryId, Build, CodeVersion, Input, Key, Micros, Part, Rows, Run,
+    StepNumber, StepResult, TurnNumber, find_version, limits, program_text,
 };
 use colossal_gateway::Prices;
 use colossal_node::Ran;
 use colossal_worker::{End, Limits, Pool, Setup, Task, Turn};
 use rustix::event::PollFd;
-use serde::Deserialize;
 
 use crate::prices::listed;
 use crate::programs::{
     Chore, Did, Fault, Health, Made, MakingId, News, Programs, Wanted, Workshop,
 };
 use crate::record::Asking;
+use crate::state::read;
 use crate::text;
 
 /// What a step may take (`kernel.md`, 3.1). Boundaries can't set other limits yet.
@@ -109,15 +108,6 @@ pub struct Prepared {
     pub ticket: Ticket,
     /// For the record that adds it.
     pub build: Result<Build, Fault>,
-}
-
-/// What the engine asks for, as `engine/README.md` describes it.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Read {
-    Value(Name),
-    Length(Name),
-    List { name: Name, from: u64, to: u64 },
 }
 
 impl std::fmt::Debug for Steps {
@@ -471,25 +461,3 @@ fn head(rows: &dyn Rows, agent: AgentRef) -> io::Result<Option<Arc<Agent>>> {
     let row = rows.get(&Key::Agent(agent, Part::Head))?;
     row.map(Arc::try_from).transpose()
 }
-
-/// State as it was when the turn began. The program itself knows what the turn wrote.
-fn read(rows: &dyn Rows, agent: AgentRef, what: &str) -> io::Result<Option<String>> {
-    // Whoever asks for something else took the worker over, and has only itself to fool.
-    let Ok(what) = serde_json::from_str(what) else {
-        return Ok(None);
-    };
-    let begun = StepNumber(1);
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    Ok(match what {
-        Read::Value(name) => value(rows, agent, &name, begun)?.map(text),
-        Read::Length(name) => Some(list_length(rows, agent, &name, begun)?.to_string()),
-        Read::List { name, from, to } => {
-            let items = items(rows, agent, &name, from..to, begun)?;
-            let items: Vec<String> = items.into_iter().map(text).collect();
-            Some(format!("[{}]", items.join(",")))
-        }
-    })
-}
-
-#[cfg(test)]
-mod tests;
