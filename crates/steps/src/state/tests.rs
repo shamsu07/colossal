@@ -38,9 +38,7 @@ impl Rows for Counted {
 }
 
 #[test]
-#[ignore = "shows a fault: a list of 1 GB is in the node's memory before anyone looks at its length"]
 fn no_more_of_a_list_is_read_than_a_worker_may_have() {
-    const WORKER: usize = 64 * MB;
     let agent = AgentRef {
         id: AgentId(1),
         birth: RecordNumber(1),
@@ -57,7 +55,8 @@ fn no_more_of_a_list_is_read_than_a_worker_may_have() {
         bytes: Cell::new(0),
     };
     let what = r#"{"list":{"name":"list","from":0,"to":80}}"#;
-    read(&rows, agent, what).unwrap();
-    let most = u64::try_from(WORKER + 2 * MB).unwrap();
+    // So much that the pool says that it is too large.
+    assert!(read(&rows, agent, what).unwrap().unwrap().len() > MAX_REQUEST);
+    let most = u64::try_from(MAX_REQUEST + 2 * MB).unwrap();
     assert!(rows.bytes.get() <= most, "{} bytes", rows.bytes.get());
 }

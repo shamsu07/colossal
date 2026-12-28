@@ -355,13 +355,13 @@ pub(crate) fn items(
     }
     let mut items = Vec::new();
     let mut budget = Budget::new();
-    for place in from..from.saturating_add(limit.into()).min(span.len()) {
+    let places = from..from.saturating_add(limit.into());
+    for item in colossal_core::items(rows, agent, list, places, SAVED)? {
+        let item = item?;
+        budget.spend(item.len() as u64);
+        items.push(Said::of(&item));
         if budget.is_spent() {
             break;
-        }
-        for item in colossal_core::items(rows, agent, list, place..place + 1, SAVED)? {
-            budget.spend(item.len() as u64);
-            items.push(Said::of(&item));
         }
     }
     let length = span.len();

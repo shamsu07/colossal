@@ -285,8 +285,9 @@ fn read_list(rows: &dyn Rows, agent: &Name, list: &Name) -> io::Result<Vec<Strin
     };
     // As a new turn would see it.
     let items = items(rows, agent, list, 0..u64::MAX, StepNumber(1))?;
-    let texts = items.into_iter().map(String::from_utf8);
-    texts.map(|text| text.map_err(io::Error::other)).collect()
+    items
+        .map(|item| String::from_utf8(item?).map_err(io::Error::other))
+        .collect()
 }
 
 fn read(
