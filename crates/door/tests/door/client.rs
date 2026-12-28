@@ -36,9 +36,10 @@ pub(crate) fn wait_until(mut holds: impl FnMut() -> bool) {
 /// All that comes back for these bytes until the connection ends, or is silent for so long.
 pub(crate) fn answer(address: SocketAddr, bytes: &[u8], patience: Duration) -> String {
     let mut answer = Vec::new();
-    // Nobody may be there, and it may end before all is written.
-    if let Ok(mut stream) = TcpStream::connect_timeout(&address, patience) {
-        stream.set_read_timeout(Some(patience)).unwrap();
+    // Nobody may be there, and it may end before all is written, or at once: macOS sets no timeout then.
+    if let Ok(mut stream) = TcpStream::connect_timeout(&address, patience)
+        && stream.set_read_timeout(Some(patience)).is_ok()
+    {
         let _ = stream.write_all(bytes);
         let _ = stream.read_to_end(&mut answer);
     }
