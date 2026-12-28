@@ -4,21 +4,13 @@
 use crate::arguments::Arguments;
 
 /// A command, which ends where the name of something belongs, with that name, its place and the
-/// cluster of the command that was given. None if a shell couldn't take it.
+/// cluster of the command that was given. None if a shell couldn't take the name as it is shown.
 pub(crate) fn suggest(
     arguments: &Arguments,
     command: &str,
     name: &str,
     place: Option<&str>,
 ) -> Option<String> {
-    // A terminal wouldn't show these as they are.
-    if [Some(name), place]
-        .into_iter()
-        .flatten()
-        .any(|it| it != crate::screen::harmless(it))
-    {
-        return None;
-    }
     let mut words = vec![format!("colossal {command}")];
     let place = place.filter(|place| !place.is_empty());
     let cluster = arguments.get("--cluster");
@@ -26,10 +18,10 @@ pub(crate) fn suggest(
     let mut more = Vec::new();
     for (option, value) in options {
         if let Some(value) = value {
-            more.extend([option.to_owned(), value.to_owned()]);
+            more.extend([option.to_owned(), quote(value)?]);
         }
     }
-    let name = name.to_owned();
+    let name = quote(name)?;
     let is_value = command
         .rsplit(' ')
         .next()
@@ -42,4 +34,70 @@ pub(crate) fn suggest(
         words.extend(more);
     }
     Some(words.join(" "))
+}
+
+/// One word for a shell, whatever is in it.
+fn quote(word: &str) -> Option<String> {
+    if word != crate::screen::harmless(word) {
+        return None;
+    }
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(is_plain) {
+        return Some(word.to_owned());
+    }
+    Some(format!("'{}'", word.replace('\'', r"'\''")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(words: &str) -> Arguments {
+        let words = words.split_whitespace().map(str::to_owned);
+        Arguments::read(["[--cluster NAME]", ""], words).unwrap()
+    }
+
+    #[test]
+    fn a_name_is_one_word_and_nothing_else_to_a_shell() {
+        let suggest = |name| suggest(&arguments(""), "resume", name, None);
+        for (name, words) in [
+            ("anna", "anna"),
+            ("anna-2@eu.example", "anna-2@eu.example"),
+            ("x; rm -rf ~", "'x; rm -rf ~'"),
+            ("$(id)", "'$(id)'"),
+            ("it's", r"'it'\''s'"),
+            ("Zoë", "'Zoë'"),
+            ("~", "'~'"),
+            ("", "''"),
+            ("-x", "-- -x"),
+            ("--in", "-- --in"),
+        ] {
+            assert_eq!(suggest(name).unwrap(), format!("colossal resume {words}"));
+        }
+        for name in ["a\nb", "a\tb", "a\x1b[2K", "a\u{202e}b", "a\u{7f}"] {
+            assert_eq!(suggest(name), None);
+        }
+    }
+
+    #[test]
+    fn a_command_goes_to_the_same_place_and_cluster() {
+        let arguments = arguments("--cluster shop");
+        let suggest = |name, place| suggest(&arguments, "why", name, place).unwrap();
+        assert_eq!(
+            suggest("anna", Some("")),
+            "colossal why anna --cluster shop"
+        );
+        assert_eq!(
+            suggest("anna", Some("a/~b")),
+            "colossal why anna --in 'a/~b' --cluster shop"
+        );
+        assert_eq!(
+            suggest("-a", Some("eu")),
+            "colossal why --in eu --cluster shop -- -a"
+        );
+        // What stands behind an option is never read as one.
+        let send = super::suggest(&arguments, "send AGENT TEXT --program", "-a", None);
+        let right = "colossal send AGENT TEXT --program -a --cluster shop";
+        assert_eq!(send.unwrap(), right);
+    }
 }

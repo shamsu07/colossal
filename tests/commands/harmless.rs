@@ -89,3 +89,24 @@ fn what_agents_wrote_gives_a_terminal_no_orders() {
     let reply = run(&["send", &says, "hello"]);
     assert_eq!(reply.matches(FORGED).count(), 2, "{reply}");
 }
+
+#[test]
+fn a_command_that_is_suggested_does_only_that_whatever_the_name_is() {
+    let providers = Providers::new();
+    let home = Home::with_shop(&providers);
+    for name in ["x; touch stolen", "it's $(touch stolen)", "--in", "-x"] {
+        let send = ["send", "--program", "assistant", "--", name, "hello"];
+        Outcome::of(&mut home.colossal(&send)).good();
+        Outcome::of(&mut home.colossal(&["hold", "--", name])).good();
+        let stuck = home.run_until("stuck", "colossal resume");
+        let resume = stuck.lines().find(|line| line.contains("colossal resume"));
+        let resume = resume.unwrap().trim();
+        let why = Outcome::of(&mut home.colossal(&["why", "--", name])).good();
+        assert!(why.lines().any(|line| line.trim() == resume), "{why}");
+        // Someone copies it into their shell.
+        let mut shell = home.shell(resume);
+        Outcome::of(&mut shell).good();
+        home.run_until("stuck", "Nothing waits");
+    }
+    assert!(!home.path("stolen").exists());
+}

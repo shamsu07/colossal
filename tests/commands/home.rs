@@ -97,6 +97,18 @@ impl Home {
         self.settle(command)
     }
 
+    /// A shell that knows the program and nothing else, and what someone typed there.
+    pub(crate) fn shell(&self, line: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", line]);
+        let mut command = self.settle(command);
+        command.env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", self.path("release").display()),
+        );
+        command
+    }
+
     fn settle(&self, mut command: Command) -> Command {
         command
             .current_dir(self.folder.path())
