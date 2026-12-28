@@ -457,6 +457,20 @@ average of 4.
 cargo test --release --lib server::desk::cost -- --ignored --nocapture
 ```
 
+## An hour of kills
+
+`tests/server` runs three machines on one Mac, and kills or freezes machines, workers, gateways and doors for an hour while
+agents work. `c3fd3d7` on 28 December, with both tests at the same time:
+
+| Test | What came of it | Killed or frozen |
+|---|---|---|
+| Calls of JavaScript agents | 586,564 calls: 583,419 answered, 450 failed, and of 2,695 nobody knows. None went out more often than it may | 1,571 machines, 1,272 workers, 474 gateways and 1,565 doors |
+| Messages of people | **Failed after 59 minutes:** one turn ended with "the turn takes too long to run again" | |
+
+macOS doesn't tell us how much processor time a worker used, so there the time that passed counts, also while the test
+keeps a worker frozen. We think that ended the turn, but haven't shown it yet. The hour before, with `20c3f4d`, passed: 403,969
+messages were each answered once.
+
 ## Run it on three machines
 
 The machines need separate drives and [a kernel that we support](linux-checks.md#supported-kernels). They have to
