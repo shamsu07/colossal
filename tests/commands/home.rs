@@ -22,7 +22,7 @@ const ENGINE: &str = include_str!("../../crates/steps/tests/steps/engine.wat");
 /// What a well engine makes of the probe that a release has.
 const ADAPTER: &str = r#"{"status":"done","result":[2,4,6],"effects":[]}"#;
 /// For anything that isn't about time.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(crate) struct Home {
     folder: TempDir,

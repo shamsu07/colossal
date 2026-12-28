@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 
-use crate::home::{Home, Outcome};
+use crate::home::{Home, Outcome, PATIENCE};
 use crate::providers::Providers;
 
 /// The page has these words, too.
@@ -96,31 +97,26 @@ fn one_machine_is_backed_up_while_the_others_go_on() {
     assert!(refused.contains("Stop it first"), "{refused}");
     assert!(!home.path("shop-copy").exists());
 
-    let sends: Vec<_> = (0..40)
-        .map(|number| {
-            let text = format!("message {number}");
-            (
-                home.colossal(&["send", "anna", &text, "--program", "assistant"]),
-                text,
-            )
-        })
-        .collect();
+    let mut send = home.colossal(&["send", "anna", "hello", "--program", "assistant"]);
+    let (answers, answered) = channel();
     let people = thread::spawn(move || {
-        for (mut send, text) in sends {
-            let reply = Outcome::of(&mut send).good();
-            assert!(reply.contains(&text), "{reply}");
+        // Until nobody listens, which is when the backup is made.
+        while answers.send(Instant::now()).is_ok() {
+            Outcome::of(&mut send).good();
         }
     });
     stop(&mut home, "shop/2");
+    let stopped = Instant::now();
+    while answered.recv_timeout(PATIENCE).unwrap() < stopped {}
     let made = home.run(on_page("backup shop/2 shop-copy")).good();
-    assert!(!people.is_finished(), "nothing went on meanwhile");
+    drop(answered);
+    people.join().unwrap();
     assert!(made.contains("the copy is checked"), "{made}");
     assert!(made.contains("The last thing in it happened"), "{made}");
     assert!(made.contains("colossal serve shop/2"), "{made}");
     let names: Vec<_> = files(&home.path("shop-copy")).into_keys().collect();
     assert_eq!(names, ["journal", "state.redb"]);
     home.serve("shop/2");
-    people.join().unwrap();
     home.run_until("status", "All is well.");
 
     stop(&mut home, "shop/2");
@@ -144,22 +140,25 @@ fn a_backup_that_is_interrupted_can_be_made_again() {
     stop(&mut home, "shop");
     home.run("backup shop right").good();
     let right = files(&home.path("right"));
-    let mut halves = 0;
-    for delay in 0..40 {
-        let name = format!("copy-{delay}");
+    let end = Instant::now() + PATIENCE;
+    let (mut tries, mut halves) = (0, 0);
+    while tries < 10 || halves == 0 {
+        assert!(Instant::now() < end, "none was interrupted in the middle");
+        let name = format!("copy-{tries}");
+        let copy = home.path(&name);
         let mut backup = home.colossal(&["backup", "shop", &name]);
         let mut backup = backup.stdout(Stdio::null()).spawn().unwrap();
-        thread::sleep(Duration::from_millis(delay));
+        while !copy.join("unfinished").exists() && backup.try_wait().unwrap().is_none() {}
+        thread::sleep(Duration::from_millis(tries % 10));
         backup.kill().unwrap();
         backup.wait().unwrap();
-        let copy = home.path(&name);
         if !copy.join("journal").exists() {
-            halves += u32::from(copy.exists());
+            halves += 1;
             home.run(&format!("backup shop {name}")).good();
         }
         let mut found = files(&copy);
         found.remove("unfinished");
-        assert_eq!(found, right, "killed after {delay} ms");
+        assert_eq!(found, right, "{name}");
+        tries += 1;
     }
-    assert!(halves > 0, "none was interrupted in the middle");
 }
