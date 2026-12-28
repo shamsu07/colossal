@@ -26,6 +26,8 @@ use rustix::event::PollFd;
 mod claims;
 mod lines;
 mod rows;
+#[cfg(test)]
+mod tests;
 
 use claims::Claims;
 use lines::{Keeper, Lines, Need, Turn};
