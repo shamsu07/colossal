@@ -18,11 +18,6 @@ impl Replica {
         (snapshot.get_metadata().index, &snapshot.data)
     }
 
-    /// The last entry covered by the snapshot that the log would start from after a crash.
-    pub fn durable_start(&self) -> u64 {
-        self.start
-    }
-
     /// Whether the entries after the snapshot have outgrown it, so that taking another is worth
     /// its cost.
     pub fn wants_snapshot(&self, floor: usize) -> bool {

@@ -33,7 +33,7 @@ fn whatever_a_power_cut_leaves_of_the_last_batches_nothing_acknowledged_is_lost(
                     }
                     let batch = Write::Entries(entries[first..].to_vec());
                     flight.push_back((journal.stage([(0, vec![batch])]), entries.len()));
-                } else if let Some((mut append, end)) = flight.pop_front() {
+                } else if let Some((append, end)) = flight.pop_front() {
                     append.write().unwrap();
                     journal.appended(&append);
                     durable = end;

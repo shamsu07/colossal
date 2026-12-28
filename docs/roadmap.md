@@ -1,7 +1,8 @@
 # Roadmap
 
-**0.1.0 is released. We are building 0.2.0,** a new kernel on the foundations of the first: the same log on disk, the
-same way of copying it, and a new idea of what an agent is. [The design](design/kernel.md) says why and how, and
+**0.1.0 is released. We are building 0.2.0,** which runs agents in JavaScript and TypeScript. It stands on the
+foundations of the first release: the same log on disk and the same way of copying it. What an agent is, is new, so it
+can't open what 0.1.0 wrote. [The design](design/kernel.md) says why and how, and
 [boundaries](design/boundaries.md) says what separates agents from each other.
 
 ## Steps

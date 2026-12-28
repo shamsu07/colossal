@@ -24,7 +24,7 @@ fn open(dir: &Path, id: u64, committed: &[Entry]) -> (Replica, Disk) {
     let (journal, mut saved) = Journal::open(&dir.join(id.to_string())).unwrap();
     let mut saved = saved.remove(&0).unwrap_or_default();
     let covered = usize::try_from(saved.snapshot.get_metadata().index).unwrap();
-    if saved.stored {
+    if saved.snapshot.data.is_empty() {
         saved.snapshot.data = built(&committed[..covered]);
     }
     let log = (covered, saved.entries.clone());
@@ -64,7 +64,6 @@ fn recovery_uses_the_durable_log_term_without_committing_the_tail() {
                 vote: 2,
                 commit: 4,
             },
-            stored: false,
         };
         let replica = Replica::new(saved, 1, &MEMBERS, 0).unwrap();
         assert_eq!(replica.term(), term);
@@ -319,42 +318,36 @@ fn a_leader_keeps_what_a_follower_needs_after_its_snapshot() {
 }
 
 #[test]
-fn a_snapshot_too_large_to_send_stays_here_and_is_offered_again() {
+fn a_snapshot_that_did_not_arrive_is_offered_again() {
     let dir = tempfile::tempdir().unwrap();
     let (mut nodes, mut disks) = elected(dir.path());
     let mut follower = nodes.remove(&3).unwrap();
     compact(&mut nodes, &mut disks, 2);
     let mut leader = nodes.remove(&1).unwrap();
-    // Returns how many snapshots there were to fill, and how many of them went out.
-    let mut offer = |filled| {
-        let (mut offered, mut sent) = (0, 0);
+    let term = leader.term();
+    let mut offers = |has_arrived| {
+        let mut offers = 0;
         for _ in 0..5 {
             leader.tick();
             leader.advance();
-            let fill = |_: &mut Vec<u8>| {
-                offered += 1;
-                Ok::<_, Error>(filled)
-            };
-            leader.fill_snapshots(fill).unwrap();
-            for message in leader.take_messages(false) {
-                if message.msg_type() == MessageType::MsgSnapshot {
-                    sent += 1;
-                } else if message.to == 3 {
+            for snapshot in leader.take_snapshots() {
+                offers += 1;
+                leader.snapshot_sent(snapshot.to, term, has_arrived);
+            }
+            for message in leader.take_messages() {
+                if message.to == 3 {
                     follower.receive(message).unwrap();
                 }
             }
             follower.advance();
-            for answer in follower.take_messages(false) {
+            for answer in follower.take_messages() {
                 leader.receive(answer).unwrap();
             }
         }
-        (offered, sent)
+        offers
     };
-    let (offered, sent) = offer(Filled::TooLarge);
+    let offered = offers(false);
     assert!(offered > 1, "offered {offered} times");
-    assert_eq!(sent, 0);
-    let (offered, sent) = offer(Filled::Whole);
-    assert!(sent > 0 && sent == offered, "sent {sent} of {offered}");
 }
 
 #[test]
@@ -366,18 +359,36 @@ fn a_follower_that_was_stopped_answers_all_its_heartbeats_at_once() {
         leader.read_index(token);
     }
     leader.advance();
-    let mut heartbeats = leader.take_messages(false);
+    let mut heartbeats = leader.take_messages();
     heartbeats.retain(|message| message.to == 3);
     assert_eq!(heartbeats.len(), 10);
     for heartbeat in heartbeats {
         follower.receive(heartbeat).unwrap();
         follower.advance();
     }
-    let mut answers = follower.take_messages(false);
+    let mut answers = follower.take_messages();
     assert_eq!(answers.len(), 1);
     leader.receive(answers.remove(0)).unwrap();
     leader.advance();
     assert_eq!(leader.confirmed_read(), 10);
+}
+
+#[test]
+fn a_node_that_was_cut_off_comes_back_without_an_election() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut group = Faulty::open(dir.path());
+    group.settle();
+    let leader = group.latest_leader().unwrap();
+    let term = group.nodes[&leader].term();
+    let away = if leader == 1 { 2 } else { 1 };
+    for _ in 0..100 {
+        group.nodes.get_mut(&away).unwrap().tick();
+        advance(&mut group.nodes, &mut group.disks, &mut group.network, None);
+        group.network.clear();
+    }
+    group.settle();
+    assert_eq!(group.latest_leader(), Some(leader));
+    assert_eq!(group.nodes[&leader].term(), term);
 }
 
 #[test]
@@ -446,7 +457,7 @@ pub(super) fn exchange(nodes: &mut Nodes, disks: &mut Disks) -> Vec<Message> {
     }
 }
 
-/// What a stand-in for the runtime builds from `entries`: their data, in order.
+/// What a stand-in for the state builds from `entries`: their data, in order.
 fn built(entries: &[Entry]) -> Vec<u8> {
     entries
         .iter()
@@ -454,7 +465,7 @@ fn built(entries: &[Entry]) -> Vec<u8> {
         .collect()
 }
 
-fn after_snapshot(node: &Replica) -> Vec<Entry> {
+pub(super) fn after_snapshot(node: &Replica) -> Vec<Entry> {
     let mut entries = node.node.raft.raft_log.all_entries();
     entries.retain(|entry| entry.index > node.snapshot().0);
     entries
@@ -478,8 +489,12 @@ fn advance(nodes: &mut Nodes, disks: &mut Disks, network: &mut Vec<Message>, sta
             node.persisted();
             node.advance();
         }
-        node.fill_snapshots(|_| Ok::<_, Error>(Filled::Whole))
-            .unwrap();
-        network.extend(node.take_messages(false));
+        network.extend(node.take_messages());
+        for snapshot in node.take_snapshots() {
+            // It may get lost. Then the follower turns down the entries after it, and the leader
+            // sends another.
+            node.snapshot_sent(snapshot.to, node.term(), true);
+            network.push(snapshot);
+        }
     }
 }

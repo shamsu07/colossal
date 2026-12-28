@@ -9,7 +9,7 @@ use std::{fmt, io};
 use colossal_loader::{Code, Loaded, Start};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
-use wasmtime_48::{
+use wasmtime::{
     Caller, Extern, Instance, Linker, Memory, Result, Store, StoreLimits, StoreLimitsBuilder,
     TypedFunc, bail, format_err,
 };

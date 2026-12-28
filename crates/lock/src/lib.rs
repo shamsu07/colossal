@@ -1,6 +1,6 @@
 //! Locking a process down, so that code that takes it over gets no more than the process holds:
 //! for a worker, its connection to the node and its own memory; for a gateway, also its one
-//! tenant's credentials and the network; for a door, also the connections that people make to it.
+//! owner's keys and the network; for a door, also the connections that people make to it.
 //!
 //! On Linux, Landlock denies every file access but, for a gateway, reading what name resolution
 //! needs, and tracing any process outside the sandbox. Seccomp then decides which system calls are
@@ -10,7 +10,7 @@
 //! ones that connect out. A door has its socket before, and may do nothing with one that begins a
 //! connection. A gateway and a door also can't start programs, make namespaces, or call the parts of
 //! the kernel in which most ways out of a sandbox were found, such as BPF. The process also asks the
-//! kernel to flush what the CPU remembers when it switches between tenants, where the CPU needs that.
+//! kernel to flush what the CPU remembers when it switches between customers, where the CPU needs that.
 //!
 //! On macOS, which is for development, the process starts itself again under `sandbox-exec`, with a
 //! profile that denies all but starting it, for a gateway, connecting out over IP and asking the
@@ -31,8 +31,6 @@ use macos as system;
 /// What a locked-down process may still do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sandbox {
-    /// Nothing beyond its pipes.
-    Worker,
     /// Only what running the engine takes, once the engine's code is mapped: speaking over its
     /// stdin, mapping the file at its stderr, and using so many bytes of memory. On Linux it can't
     /// make new machine code, leaves no core dump, and ends when the thread that started it does.

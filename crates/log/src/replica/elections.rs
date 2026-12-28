@@ -13,7 +13,6 @@ use raft::{Progress, StateRole, Storage as _};
 use rand_chacha::rand_core::Rng as _;
 
 use super::{Replica, WINDOW};
-use crate::Result;
 
 pub(super) const ELECTION_TICKS: usize = 10;
 
@@ -101,7 +100,8 @@ impl Replica {
     /// Starts an election at once, skipping pre-vote and the followers' leases as a leadership
     /// transfer does, for a caller that chooses the leader. A candidate ignores it, as does a
     /// replica restoring a snapshot.
-    pub fn campaign(&mut self) -> Result<()> {
+    #[cfg(any(test, feature = "faults"))]
+    pub fn campaign(&mut self) -> crate::Result<()> {
         if self.restoring || self.only_follows.is_some() {
             return Ok(());
         }
@@ -215,7 +215,7 @@ mod tests {
             node.persisted();
             node.advance();
         }
-        node.take_messages(true)
+        node.take_messages()
     }
 
     /// Whether the node votes for the one that asks in this term and has so much. If it does, it has

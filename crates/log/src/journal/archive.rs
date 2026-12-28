@@ -125,7 +125,7 @@ fn length(dir: &Path) -> Result<u64> {
     Ok(length)
 }
 
-pub fn directory(path: &Path) -> Result<bool> {
+pub(super) fn directory(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -133,7 +133,7 @@ pub fn directory(path: &Path) -> Result<bool> {
     }
 }
 
-pub fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
+pub(super) fn segments(dir: &Path) -> Result<BTreeMap<u64, PathBuf>> {
     let mut segments = BTreeMap::new();
     if directory(dir)? {
         for file in fs::read_dir(dir)? {
@@ -176,16 +176,16 @@ pub(super) struct Trimmed<'a> {
 }
 
 impl Trimmed<'_> {
-    /// Visits the entries from `next` on, and returns the first one missing.
+    /// Visits all of them, oldest first, and returns the first one missing.
     ///
     /// A crash can leave a whole or partial append ahead of the durable compaction.
     /// A later segment starts again at the first index the WAL still owned after
     /// that crash. Every surplus byte must match the next segment or the live WAL.
     pub(super) fn visit<E: From<Error> + From<io::Error>>(
         &self,
-        mut next: u64,
         mut visit: impl FnMut(Entry) -> Result<(), E>,
     ) -> Result<Option<u64>, E> {
+        let mut next = 1;
         let covered = self.group.covered;
         let last = covered + self.group.entries.len() as u64;
         let mut segments = self.segments.iter().peekable();
@@ -264,8 +264,8 @@ impl Trimmed<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Journal;
     use super::super::tests::{compact, entries, entry, indexes, open};
-    use super::super::{Inspection, Journal};
     use super::*;
 
     /// Archives `indexes` of group 0, each in a segment of its own.
@@ -285,13 +285,6 @@ mod tests {
         segments(&archive.dir).unwrap().into_keys().collect()
     }
 
-    /// The first entry that a backup of the stopped node at `path` would keep.
-    fn first_kept(path: &Path) -> Result<u64> {
-        let segments = segments(&path.with_extension("archive").join("0"))?;
-        Inspection::open(path, 3, |_| Ok::<_, Error>(()))?
-            .check_archive(0, &segments, |_| Ok::<_, Error>(()))
-    }
-
     #[test]
     fn a_new_segment_deletes_the_oldest_ones_beyond_the_bound() {
         let dir = tempfile::tempdir().unwrap();
@@ -308,7 +301,6 @@ mod tests {
         archive_apart(&mut journal, &mut archive, 4..=5);
         assert_eq!(starts(&archive), [3, 4, 5]);
         drop(journal);
-        assert_eq!(first_kept(&path).unwrap(), 3);
         assert_eq!(indexes(&path), (vec![], Some(1)), "replay needs entry 1");
     }
 
@@ -327,10 +319,9 @@ mod tests {
         archive.shrink(one + 1).unwrap();
         assert_eq!(starts(&archive), [3, 4], "half of one is not enough");
         archive.shrink(u64::MAX).unwrap();
-        assert_eq!(starts(&archive), [4], "a backup needs the newest");
+        assert_eq!(starts(&archive), [4], "the newest stays");
         archive_apart(&mut journal, &mut archive, 5..=5);
-        drop(journal);
-        assert_eq!(first_kept(&path).unwrap(), 4);
+        assert_eq!(starts(&archive), [4, 5]);
     }
 
     #[test]
@@ -346,7 +337,6 @@ mod tests {
         archive.append(&[entry(5, 1)]).unwrap();
         fs::remove_file(archive.dir.join(format!("{:020}", 1))).unwrap();
         drop(journal);
-        assert_eq!(first_kept(&path).unwrap(), 2);
 
         let mut journal = open(&path);
         let mut archive = journal.archive(0);
@@ -354,30 +344,6 @@ mod tests {
         archive_apart(&mut journal, &mut archive, 5..=5);
         assert_eq!(starts(&archive), [5], "the one being written stays");
         drop(journal);
-        assert_eq!(first_kept(&path).unwrap(), 5);
         assert_eq!(Journal::open(&path).unwrap().1[&0].entries, [entry(6, 1)]);
-    }
-
-    #[test]
-    fn a_backup_takes_a_missing_front_but_no_hole_after_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal");
-        let mut journal = open(&path);
-        journal.write(0, vec![entries(1..=5, 1)]).unwrap();
-        let mut archive = journal.archive(0);
-        archive_apart(&mut journal, &mut archive, 1..=4);
-        drop(journal);
-        let remove = |index| fs::remove_file(archive.dir.join(format!("{index:020}"))).unwrap();
-        remove(1);
-        assert_eq!(first_kept(&path).unwrap(), 2);
-        remove(3);
-        assert!(matches!(first_kept(&path), Err(Error::Corrupt(_))));
-        remove(2);
-        assert_eq!(first_kept(&path).unwrap(), 4);
-        remove(4);
-        assert!(
-            matches!(first_kept(&path), Err(Error::Corrupt(_))),
-            "the newest segment is never deleted"
-        );
     }
 }

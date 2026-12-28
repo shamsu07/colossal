@@ -12,6 +12,13 @@ disk died can't come back, and nobody can open the keys of your tools any more.
 Whoever has that copy can read what the machines say to each other and open the keys of your tools. Treat it like a
 password.
 
+Give each machine a disk that keeps what it said it has saved, also when the power goes, and that never leaves a piece
+of 512 bytes half written. SSDs for servers and the disks of the large clouds are like that. If a disk loses the end of
+what it had saved, the machine takes it for a write that the power cut short, and doesn't know that something is gone.
+
+On Linux with ext4, mount it with `lazytime`. Otherwise ext4 notes the time at each save too. In 0.1.0, which wrote its
+log in the same way, it cost 4 to 8% of the commits a second.
+
 ## One disk died
 
 The other two machines go on by themselves. Take your time, but not too much: if a second one is lost, the cluster

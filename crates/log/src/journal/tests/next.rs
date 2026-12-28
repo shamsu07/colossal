@@ -160,7 +160,6 @@ fn a_rewrite_keeps_what_is_live() {
     drop(journal);
     let (journal, saved) = Journal::open(&path).unwrap();
     assert_eq!(journal.id(), id);
-    assert_eq!(journal.store_range(0), (2, 5));
     assert_eq!(saved[&0].snapshot, stored(snapshot(2).take_metadata()));
     assert_eq!(saved[&0].entries, [entry(3, 1), entry(4, 1), entry(5, 1)]);
     assert_eq!(saved[&5].entries, [entry(1, 1), entry(2, 2)]);

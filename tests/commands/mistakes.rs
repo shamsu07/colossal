@@ -42,6 +42,24 @@ fn nobody_else_may_read_what_a_new_cluster_is_made_of() {
 }
 
 #[test]
+fn a_directory_of_0_1_0_is_refused_and_stays_as_it_is() {
+    let home = Home::new();
+    home.init("shop");
+    fs::create_dir(home.path("node-1")).unwrap();
+    for (place, directory) in [("node-1", "node-1"), ("shop/data", "shop")] {
+        for file in ["journal", "partition-0.store"] {
+            fs::write(home.path(place).join(file), "of 0.1.0").unwrap();
+        }
+        for command in ["serve", "doctor"] {
+            let failure = home.run(&format!("{command} {directory}")).bad(1);
+            let expected = format!("{place} was written by Colossal 0.1.0");
+            assert!(failure.contains(&expected), "{failure}");
+        }
+        assert_eq!(fs::read_dir(home.path(place)).unwrap().count(), 2);
+    }
+}
+
+#[test]
 fn a_machine_says_what_keeps_it_from_starting() {
     let home = Home::new();
     home.init("shop");

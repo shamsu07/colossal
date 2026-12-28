@@ -15,10 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::{fmt, mem};
 
 use raft::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
-use raft::{
-    Config, GetEntriesContext, RaftState, RawNode, ReadOnlyOption, SnapshotStatus, StateRole,
-    Storage,
-};
+use raft::{Config, RaftState, RawNode, ReadOnlyOption, SnapshotStatus, StateRole};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng as _;
 use slog::{Discard, Logger, o};
@@ -36,7 +33,7 @@ mod log;
 
 /// How many appends a peer may leave unanswered, of 1 MiB or one larger entry each. raft-rs allows
 /// 256 by default, more than a connection buffers or a follower takes while its disk is busy
-/// (`READ_AHEAD` in `node::server`), and an append lost there costs a heartbeat and a round trip.
+/// (`MOST_UNWRITTEN` in `colossal-node`), and one lost there costs a heartbeat and a round trip.
 const WINDOW: usize = 16;
 
 /// The exact boundary handed to the journal. Later Ready records can arrive
@@ -45,15 +42,6 @@ struct Submitted {
     number: Option<u64>,
     replies: Vec<Message>,
     snapshot: bool,
-    start: u64,
-}
-
-/// What came of adding the caller's part to a snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filled {
-    Whole,
-    /// It is more than one message may hold, so it isn't sent.
-    TooLarge,
 }
 
 pub struct Replica {
@@ -69,8 +57,6 @@ pub struct Replica {
     unpersisted: Option<u64>,
     /// The batches that the caller is making durable, oldest first.
     submitted: VecDeque<Submitted>,
-    /// The last entry covered by the snapshot that the durable log starts from.
-    start: u64,
     /// Set while a leader's snapshot has replaced the log but isn't durable yet. raft-rs counts the
     /// snapshot as applied only once it is durable, and an election before then would look for
     /// entries it replaced. So the replica doesn't tick, campaign or take messages meanwhile, as
@@ -104,7 +90,6 @@ impl Replica {
             snapshot,
             entries,
             mut state,
-            stored: _,
         } = saved;
         let start = snapshot.get_metadata().index;
         // The saved commit index can lag, and a snapshot holds only what has committed.
@@ -142,7 +127,6 @@ impl Replica {
             confirmed: 0,
             unpersisted: None,
             submitted: VecDeque::new(),
-            start,
             restoring: false,
             held: Vec::new(),
             outbox: Vec::new(),
@@ -201,21 +185,8 @@ impl Replica {
         Ok(self.node.step(message)?)
     }
 
-    pub fn take_messages(&mut self, streaming: bool) -> Vec<Message> {
-        let messages = mem::take(&mut self.outbox);
-        if streaming {
-            // The server reports completion when it queues the last block.
-            return messages;
-        }
-        for message in &messages {
-            if message.msg_type() == MessageType::MsgSnapshot {
-                // The caller may lose it. If it does, the follower turns down the entries after
-                // it, and the leader sends a snapshot again.
-                self.node
-                    .report_snapshot(message.to, SnapshotStatus::Finish);
-            }
-        }
-        messages
+    pub fn take_messages(&mut self) -> Vec<Message> {
+        mem::take(&mut self.outbox)
     }
 
     pub fn snapshot_sent(&mut self, peer: u64, term: u64, success: bool) {
@@ -307,7 +278,6 @@ impl Replica {
             number: self.unpersisted,
             replies: mem::take(&mut self.held),
             snapshot: self.restoring,
-            start: self.snapshot().0,
         });
         mem::take(&mut self.writes)
     }
@@ -327,7 +297,6 @@ impl Replica {
             .submitted
             .pop_front()
             .expect("one completion per journal batch");
-        self.start = batch.start;
         if let Some(number) = batch.number {
             self.node.on_persist_ready(number);
         }
@@ -345,32 +314,6 @@ impl Replica {
             let held = mem::take(&mut self.held);
             self.send(held);
         }
-    }
-
-    /// Lets each snapshot waiting to be sent go, once `fill` has added to its data what the caller
-    /// keeps outside the journal.
-    pub fn fill_snapshots<E>(
-        &mut self,
-        mut fill: impl FnMut(&mut Vec<u8>) -> Result<Filled, E>,
-    ) -> Result<(), E> {
-        for mut message in mem::take(&mut self.snapshots) {
-            let snapshot = message.snapshot.as_mut();
-            match fill(&mut snapshot.expect("a snapshot message carries one").data)? {
-                Filled::Whole => self.outbox.push(message),
-                Filled::TooLarge => {
-                    // The local store is still valid. Never send an incomplete image or
-                    // stop the rest of the group because a follower cannot catch up.
-                    eprintln!(
-                        "snapshot for peer {} exceeds the transfer limit",
-                        message.to
-                    );
-                    self.recovering.remove(&message.to);
-                    self.node
-                        .report_snapshot(message.to, SnapshotStatus::Failure);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// The snapshots waiting to be sent, for a caller that sends the state apart from them. Each may
@@ -413,14 +356,6 @@ impl Replica {
     /// entries have committed before they are durable here, so this can trail the commit index.
     pub fn applied(&self) -> u64 {
         self.node.raft.raft_log.applied
-    }
-
-    /// The entries after the snapshot that [`Replica::advance`] has handed out.
-    pub fn committed_entries(&self) -> Result<Vec<Entry>> {
-        let log = self.node.store();
-        let context = GetEntriesContext::empty(false);
-        let high = log.first().max(self.applied() + 1);
-        Ok(log.entries(log.first(), high, None, context)?)
     }
 }
 

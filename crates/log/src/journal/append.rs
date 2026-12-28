@@ -7,7 +7,6 @@
 use std::fs::OpenOptions;
 use std::os::unix::fs::FileExt as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "linux"))]
 use super::sync::sync_data;
@@ -22,13 +21,11 @@ pub struct Append {
     /// Where its frames end. Zeros fill the rest of the last page.
     pub(super) end: u64,
     pub(crate) bytes: Vec<u8>,
-    pub(super) took: Duration,
 }
 
 impl Append {
     /// Returns once the batch is durable. The ones before it may not be.
-    pub fn write(&mut self) -> Result<()> {
-        let start = Instant::now();
+    pub fn write(&self) -> Result<()> {
         // Linux reports a failed write once to each open file. Threads that shared one could take
         // each other's failures, and a lost batch would pass for durable.
         let mut options = OpenOptions::new();
@@ -41,7 +38,6 @@ impl Append {
         file.write_all_at(&self.bytes, self.at)?;
         #[cfg(not(target_os = "linux"))]
         sync_data(&file)?;
-        self.took = start.elapsed();
         Ok(())
     }
 }

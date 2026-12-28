@@ -65,16 +65,15 @@ impl Drop for Locked {
 /// Whose logs a journal holds. Its header binds the file to this.
 struct Layout<'a> {
     depth: u8,
-    /// The one partition of a runtime that stands alone. A node's journal holds them all.
-    prefix: Option<u64>,
     node: u64,
     members: &'a [u64],
 }
 
 impl Layout<'_> {
     fn encode(&self) -> Vec<u8> {
-        let mut layout = vec![self.depth, u8::from(self.prefix.is_some())];
-        layout.extend(self.prefix.unwrap_or_default().to_le_bytes());
+        // Nine bytes that once said which group is alone in a file. Existing files have them.
+        let mut layout = vec![self.depth];
+        layout.extend([0; 9]);
         layout.extend(self.node.to_le_bytes());
         let mut members = self.members.to_vec();
         members.sort_unstable();
@@ -91,7 +90,7 @@ impl Layout<'_> {
         let (file, new) = match options.open(path) {
             Ok(file) => (file, false),
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                self.check_fresh(path)?;
+                Self::check_fresh(path)?;
                 (options.create_new(true).open(path)?, true)
             }
             Err(err) => return Err(err.into()),
@@ -109,30 +108,13 @@ impl Layout<'_> {
         Ok((file, bytes))
     }
 
-    /// A missing journal alongside old stores is an incomplete restore or a pre-shared-WAL node.
-    /// Neither can safely start a new consensus history.
-    fn check_fresh(&self, path: &Path) -> Result<()> {
-        for left in ["archive", "rewriting", "next", "store"] {
+    /// A journal that is missing beside its other files got lost, and a new one would forget what this
+    /// node promised the others.
+    fn check_fresh(path: &Path) -> Result<()> {
+        for left in ["archive", "rewriting", "next"] {
             if path.with_extension(left).try_exists()? {
                 return Err(Error::Corrupt(
                     "journal: missing beside existing files".into(),
-                ));
-            }
-        }
-        if self.prefix.is_some() {
-            return Ok(());
-        }
-        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        for entry in fs::read_dir(dir.unwrap_or(Path::new(".")))? {
-            let name = entry?.file_name();
-            let name = name.as_encoded_bytes();
-            if name.starts_with(b"partition-")
-                || (name.starts_with(b".colossal-")
-                    && (name.ends_with(b".ready") || name.ends_with(b".receiving")))
-            {
-                return Err(Error::Corrupt(
-                    "journal: existing partition files require migration or a complete restore"
-                        .into(),
                 ));
             }
         }
@@ -152,36 +134,11 @@ impl Journal {
         depth: u8,
         members: &[u64],
     ) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        Self::open_at(
-            path,
-            &Layout {
-                depth,
-                prefix: None,
-                node,
-                members,
-            },
-        )
-    }
-
-    pub fn open_partition(
-        path: &Path,
-        node: u64,
-        depth: u8,
-        prefix: u64,
-        members: &[u64],
-    ) -> Result<(Self, BTreeMap<u64, Saved>)> {
-        Self::open_at(
-            path,
-            &Layout {
-                depth,
-                prefix: Some(prefix),
-                node,
-                members,
-            },
-        )
-    }
-
-    fn open_at(path: &Path, layout: &Layout) -> Result<(Self, BTreeMap<u64, Saved>)> {
+        let layout = Layout {
+            depth,
+            node,
+            members,
+        };
         if !layout.members.contains(&layout.node) {
             return Err(Error::NotMember(layout.node));
         }
@@ -221,7 +178,6 @@ impl Journal {
             next: None,
             preparing: false,
             stopped: false,
-            sample: None,
         };
         // Until a file has a mark, nothing tells its synced frames from a torn write.
         if !found.marked || journal.header != found.header {

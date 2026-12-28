@@ -35,7 +35,7 @@
 //! is opened again.
 
 mod append;
-pub mod archive;
+mod archive;
 mod frame;
 mod groups;
 mod mark;
@@ -54,7 +54,7 @@ use frame::{PAGE, encode_frame, mark};
 use groups::{Group, Span};
 pub use mark::Mark;
 pub use next::Next;
-pub use offline::{History, Inspection, history};
+pub use offline::{History, history};
 use open::Locked;
 pub use stopped::Stopped;
 use sync::sync_data;
@@ -63,7 +63,6 @@ use zeros::add_zeros;
 use std::collections::BTreeMap;
 use std::os::unix::fs::FileExt as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use prost::Message;
 use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};
@@ -118,28 +117,6 @@ pub struct Journal {
     preparing: bool,
     /// Set while a change may write, and left set if it fails.
     stopped: bool,
-    pub sample: Option<JournalSample>,
-}
-
-/// Successful journal operations since the last TCP server sample.
-#[derive(Debug, Default)]
-pub struct JournalSample {
-    pub bytes: u64,
-    pub appends: u64,
-    pub append: Duration,
-    pub compactions: u64,
-    pub syncs: u64,
-    pub sync: Duration,
-    pub longest: Duration,
-    pub rewrites: u64,
-}
-
-impl JournalSample {
-    fn record_sync(&mut self, took: Duration) {
-        self.syncs += 1;
-        self.sync += took;
-        self.longest = self.longest.max(took);
-    }
 }
 
 /// What the journal holds of one group: the snapshot its log starts from, the entries after it,
@@ -147,8 +124,6 @@ impl JournalSample {
 #[derive(Debug, Default)]
 pub struct Saved {
     pub snapshot: Snapshot,
-    /// Whether the snapshot's data is in the group's store and not here.
-    pub stored: bool,
     pub entries: Vec<Entry>,
     pub state: HardState,
 }
@@ -179,10 +154,6 @@ fn stored(metadata: SnapshotMetadata) -> Snapshot {
 }
 
 impl Journal {
-    pub fn store_range(&self, id: u64) -> (u64, u64) {
-        self.groups.get(&id).map_or((0, 0), Group::store_range)
-    }
-
     pub fn id(&self) -> u128 {
         self.id
     }
@@ -215,7 +186,6 @@ impl Journal {
 
     /// Puts together a batch for the caller to write, which can be beside those staged before it.
     pub fn stage(&mut self, groups: impl IntoIterator<Item = (u64, Vec<Write>)>) -> Append {
-        let start = Instant::now();
         let end = self.len;
         let at = end.next_multiple_of(PAGE as u64);
         self.len = at;
@@ -227,26 +197,17 @@ impl Journal {
         }
         self.len += bytes.len() as u64;
         bytes.resize(bytes.len().next_multiple_of(PAGE), 0);
-        if let Some(sample) = &mut self.sample {
-            sample.appends += 1;
-            sample.append += start.elapsed();
-            sample.bytes += self.len - end;
-        }
         Append {
             path: self.path.clone(),
             at,
             end: self.len,
             bytes,
-            took: Duration::ZERO,
         }
     }
 
     /// `append` is durable, and so is every batch staged before it.
     pub fn appended(&mut self, append: &Append) {
         self.synced = append.end;
-        if let Some(sample) = &mut self.sample {
-            sample.record_sync(append.took);
-        }
     }
 
     fn write_one(&mut self, frames: &mut Vec<u8>, id: u64, write: Write) {
@@ -269,9 +230,6 @@ impl Journal {
                 let group = self.groups.entry(id).or_default();
                 let covered = group.compact(index, span);
                 covered.expect("the log holds what a snapshot covers");
-                if let Some(sample) = &mut self.sample {
-                    sample.compactions += 1;
-                }
             }
             Write::Restore(snapshot) => {
                 let span = self.frame(frames, RESTORE, id, &snapshot);
@@ -283,7 +241,6 @@ impl Journal {
                 let span = self.frame(frames, BASE, id, &stored(metadata));
                 let group = self.groups.entry(id).or_default();
                 group.restore(index, span);
-                group.minimum = index;
             }
         }
     }
@@ -327,12 +284,8 @@ impl Journal {
     /// twice what is live, and either at least `MIN_REWRITE` or out of zeros with the next file
     /// ready.
     pub fn sync(&mut self) -> Result<()> {
-        let start = self.sample.as_ref().map(|_| Instant::now());
         self.change(Self::sync_or_rewrite)?;
         self.synced = self.len;
-        if let (Some(sample), Some(start)) = (&mut self.sample, start) {
-            sample.record_sync(start.elapsed());
-        }
         Ok(())
     }
 
@@ -343,11 +296,7 @@ impl Journal {
             let live: u64 = spans.map(|span| span.len).sum();
             self.rewrite_at = MIN_REWRITE.max(2 * live);
             if live <= self.len / 2 {
-                self.rewrite()?;
-                if let Some(sample) = &mut self.sample {
-                    sample.rewrites += 1;
-                }
-                return Ok(());
+                return self.rewrite();
             }
         }
         if full {

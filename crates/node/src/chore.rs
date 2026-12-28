@@ -58,7 +58,7 @@ impl Chore {
 impl Kind {
     fn run(self) -> Result<Outcome> {
         Ok(match self {
-            Self::Append(number, mut append) => {
+            Self::Append(number, append) => {
                 append.write()?;
                 Outcome::Appended(number, append)
             }

@@ -179,7 +179,7 @@ turn. The outermost boundary may raise the limit to 10 seconds.
    first step failed, nothing had gone out yet, so events that came together are tried one at a time. After three
    failed turns in a row the agent is **held**: it takes no steps and its inbox fills, until someone resumes it.
 2. If the worker dies or passes a limit, the step runs once more, alone, in a new worker. If that dies too, the agent
-   is held and its event is kept. The machine goes on. Today it stops (`src/worker.rs`), which was right for one owner
+   is held and its event is kept. The machine goes on. In 0.1.0 it stopped, which was right for one owner
    and would let one customer stop all the others. An agent whose program doesn't load on a new release is held too.
 3. If a turn that runs again asks for something else than it did, it is held and `colossal why` shows both requests. A
    person can put the right version back, or end the turn, and then its answers go to the next one.
@@ -259,14 +259,14 @@ Customers hand in text. Their code runs once at deployment in a locked worker, a
 start of every later run. Making that start takes 66 ms for an agent on the AI SDK and 650 ms for the largest we tried.
 Starting from it takes 0.6 ms and 9 ms (m, Mac). A machine makes at most four at once, and two of them for one client,
 since a program may take ten seconds to say that it doesn't load. Compiling the engine takes 0.4 to 1.5 s (m), which we
-do once for each release. A customer's own WebAssembly, such as the Rust counter in this repository, needs a yes from
+do once for each release. A customer's own WebAssembly needs a yes from
 the outermost boundary, because the known ways out of wasmtime start with a specially made module. Python inside waits
 for a measurement: we know neither its memory nor its start.
 
 ### 3.3 The log and the state
 
 **Saved** means that two of the log's three machines have the record, and all before it, on disk. On a laptop it is
-one disk. We keep Raft, through raft-rs, as today. If the leading machine dies, another leads after 2.0 to 2.4 s (m).
+one disk. We keep Raft, through raft-rs, as in 0.1.0. If the leading machine dies, another leads after 2.0 to 2.4 s (m).
 
 **A machine with an empty disk** may be new, or may have forgotten what it promised: which records it has, and whom it
 voted for. The others still count on that. If it took part at once, it could help a machine lead that lacks saved
@@ -321,8 +321,8 @@ only says where in them a piece stood before. The leader does so when it propose
 when it applies the step, both against their own rows. The record names the rows, with a hash of them and of what was
 squeezed. A machine whose rows don't fit has another state than the leader had, and stops. In jobs of 40 rounds that
 came to 0.4 to 0.6 KB for each request of four frameworks, and to 0.8 to 1.3 KB with five tools a round ([measured on a
-Mac](../measurements.md#what-the-log-takes)). `src/agent/history.rs` finds only where a request starts to differ, and
-gets 5.1 KB.
+Mac](../measurements.md#what-the-log-takes)). 0.1.0 found only where a request starts to differ, and
+got 5.1 KB.
 
 For this a turn keeps the row of its longest request until one as long takes its place or the turn ends. A sleeping
 agent keeps none, so a turn's first request is only squeezed by itself, and so are answers and people's texts.
@@ -350,7 +350,7 @@ notices](https://github.com/bytecodealliance/wasmtime/security/advisories) in 20
 as if the code in a worker could already run anything. A worker is a new program, started for one boundary and one
 maker of code. Two projects of one customer don't share it, and neither do an agent and a helper that runs someone
 else's code. It has no files (Landlock), no network, no rights, a memory cap, and an allow list of 15 to 20 system
-calls, where today there is a list of 15 forbidden ones. The machine runs without swap. So an agent that breaks out
+calls, where 0.1.0 had a list of 15 forbidden ones. The machine runs without swap. So an agent that breaks out
 finds only its own boundary. Two owners' keys never share a gateway.
 
 **Workers stay for a while.** A step costs 0.31 ms in a worker that stays and 1.58 to 1.93 ms in one that ends after
@@ -359,11 +359,11 @@ On Linux it is stopped between steps, and ends with its node. macOS, which is fo
 that. There it ends when it sees that its node is gone, and one in an endless loop has to be killed by hand.
 
 **Time is read from outside,** from the system's own count for each worker. A step that has used 5 ms gives way to
-shorter ones, and at its limit the worker is killed. Counting instructions, as we do today, costs 7 to 20% in
+shorter ones, and at its limit the worker is killed. Counting instructions, as 0.1.0 did, costs 7 to 20% in
 JavaScript (m).
 
 **The engine** is wasmtime 48, which [gets repairs](https://docs.wasmtime.dev/stability-release.html) for 24 months;
-most versions get them for two. Today an agent opens only with the exact version that made it (`src/agent.rs`), so no
+most versions get them for two. In 0.1.0 an agent opened only with the exact version that made it, so no
 security fix could reach it. From step 2 a repaired engine opens everything. A leader makes a program's start anew
 before it runs the program on another engine, and one record tells the others. Each open turn runs again and is
 compared. If it comes to something else, it fails and says why, and the agent goes on with its next event.
@@ -773,12 +773,12 @@ Drafts of seven parts came before this document. Where two of them disagreed, th
 | When is something saved? | One disk: a dead machine loses it. Two of three: 1.4 to 1.9 ms (m). A bucket for each step: $33 million a month at a billion | Two of three | 2 ms in a step every 4 s, with no service of others in the way | Disks shared by two zones, if every cloud had them; [AWS does](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html), at twice the price |
 | May a call leave before its step is saved? | Yes: 2 ms gained, but a crash forgets money already spent | No | Promise 1 comes before speed | Agents for which 2 ms matter, such as a voice on the phone |
 | Where does the state live? | On three machines: simple, but a cluster can't shrink below its sleepers. In a bucket, disks as cache: $1,500 a month at a billion, one read more to wake | Machines first, bucket from step 12 | One new thing at a time, and the files prove themselves as backups first | Cold reads over 300 ms at the 99th percentile |
-| How many logs at first? | One: exact limits and walls, one machine runs all steps. Several, as today: more processors, and limits need lending | One | It carries five times a million agents' records (m, e) | A first user who needs more than one machine's processors |
+| How many logs at first? | One: exact limits and walls, one machine runs all steps. Several, as in 0.1.0: more processors, and limits need lending | One | It carries five times a million agents' records (m, e) | A first user who needs more than one machine's processors |
 | How is it spread later? | A log for each partition: 50,000 groups, $65,700 a month in uploads. A log for each machine: a dead one's whole load falls on one heir, 120%. Four lasting logs a machine, partitions handed over: six records we have to prove | Four logs | Few logs, no changes of members, and moving is quick | A fault in the six records that simulation finds and we can't close |
 | How do other machines learn the rules? | Ask the home each time: 1 ms and a queue there. Signed passes: can't be taken back. Copies that hold ten seconds | Copies, from step 10 | Closing a wall has a known end | Someone who needs it closed sooner; a shorter promise costs more messages |
 | How long does a worker live? | One step: 1,500 to 1,800 machines at a billion instead of 730. For one boundary, 30 s idle. For everyone: no wall | One boundary | Same wall for a fifth of the time (m) | A waiting worker over 1 MiB, or a start over 2 ms |
 | Fork, or a new program? | Fork: 1.58 ms, copies the parent's memory, needs `unsafe`. New: 1.93 ms (m) | New | It inherits nothing | A start over 2 ms |
-| A step kills its worker twice | Stop the machine, as today: one customer stops all. Drop the event: loses it. Hold the agent | Hold it | Nothing is lost, and only the guilty stops | Agents held for faults of ours |
+| A step kills its worker twice | Stop the machine, as in 0.1.0: one customer stops all. Drop the event: loses it. Hold the agent | Hold it | Nothing is lost, and only the guilty stops | Agents held for faults of ours |
 | Programs that run elsewhere | Not at first. The exit only. Running them too | The exit, in the first release | The draft on hands put all of it last. That would shut out Python and the Claude Agent SDK, and the exit is only the door and the gateway we need anyway | Nobody uses it |
 | Any Linux program on our machines? | Yes: 40 to 256 MB each while awake, and a wall like gVisor's to keep up. No: rent it | No | One developer can't keep such a wall, and vendors sell it | Clients who ask for it and can't rent |
 | How is a rented computer held? | As a call that stays open after the agent's turn. As a row of its own | A row | The agents draft wanted no new object. But a call ends with its agent, can't set money aside by the second, and isn't there to answer when the sweep asks whose computer this is | Vendors that all end a computer by themselves and charge nothing while it sleeps |
@@ -794,12 +794,13 @@ providers' own conversation threads, filters on prompts, several regions, moving
 store for vectors, and marking a turn that has read text from outside. The last one is a [known good
 rule](https://ai.meta.com/blog/practical-ai-agent-security/); "ask first" covers the worst of it until then.
 
-## 8. What we take from today's kernel
+## 8. What we took from 0.1.0
 
-Today's code has about 28,700 lines with its tests. What is hard to get right in it stays: saving, copying and replaying.
-What changes is what an agent is, and who shares a machine.
+Release 0.1.0 had about 28,700 lines with its tests. What was hard to get right in it stayed: saving, copying and
+replaying. What changed is what an agent is, and who shares a machine. The modules in this table are those of its
+[tag](https://github.com/shamsu07/colossal/tree/v0.1.0).
 
-| Module | What becomes of it |
+| Module | What was to become of it |
 |---|---|
 | `journal`, `replica`, `child`, `node::writer`, `node::transfer` | Stay. One file for all logs, tested by cutting the power; Raft with its loop, elections and copies |
 | `journal::offline`, `maintenance`, `runtime::replay` | Stay, and become the start of backup and `colossal replay` |
@@ -809,7 +810,7 @@ What changes is what an agent is, and who shares a machine.
 | `agent::history` | Its idea stays: a request is saved as what it adds. The second half is new |
 | `store` | From one saved blob for each agent to rows. An idle agent's 371 bytes of memory (m) become none |
 | `runtime` and its parts, `node::claims` | Same shape: admit, step, apply, claim. New rules for turns, money and walls |
-| `worker`, `worker::queue`, `sandbox` | One boundary a process, where today it is one tenant, with holding instead of stopping, an allow list, and time read from outside |
+| `worker`, `worker::queue`, `sandbox` | One boundary a process, where it was one tenant, with holding instead of stopping, an allow list, and time read from outside |
 | `worker::guest` | New step interface, wasmtime 48, code compiled once and loaded in 0.3 ms (m). Counting instructions goes |
 | `gateway` | Tools with addresses instead of any https address; money; later asynchronous, with the dialer apart |
 | `partition`, `partition::channels` | From a hash over at most 16 groups to ranges of ids. Messages are numbered by pairs of agents, and are needed between logs only from step 10 |
@@ -853,7 +854,7 @@ upgrades that happen by themselves, a chart for Kubernetes, a second region.
 
 **Decided**
 
-- Release 0.2.0 may be unable to open agents made with 0.1.0.
+- Release 0.2.0 can't open agents made with 0.1.0, and runs only those in JavaScript and TypeScript.
 - Two exceptions to our own rules: asynchronous Rust in the gateway, and one very small crate with an `unsafe` function
   that loads compiled code.
 - The first release runs TypeScript inside, and everything else goes through the exit.

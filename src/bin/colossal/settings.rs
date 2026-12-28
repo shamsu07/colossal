@@ -27,6 +27,8 @@ pub(crate) const PEERS: &str = "peers";
 pub(crate) const DOOR_CERTIFICATE: &str = "door.pem";
 pub(crate) const DOOR_KEY: &str = "door-key.pem";
 pub(crate) const DATA: &str = "data";
+/// Every machine of 0.1.0 has this file, and no later one.
+const STORE_OF_0_1_0: &str = "partition-0.store";
 
 /// `colossal.toml`
 #[derive(Debug, Deserialize)]
@@ -121,6 +123,15 @@ impl<'de> Deserialize<'de> for Bytes {
 
 impl Machine {
     pub(crate) fn open(directory: &Path) -> Result<Self> {
+        for place in [directory, &directory.join(DATA)] {
+            if place.join(STORE_OF_0_1_0).exists() {
+                return Err(Failure::here(
+                    format!("{} was written by Colossal 0.1.0", place.display()),
+                    "No later version can open it. Go on with 0.1.0 there, or make a new cluster with \
+                     `colossal init`.",
+                ));
+            }
+        }
         let file = directory.join(FILE);
         let text = fs::read_to_string(&file).map_err(|error| missing(directory, &file, &error))?;
         let wrong = |why: &str, next: &str| {

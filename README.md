@@ -113,14 +113,15 @@ The full story, with the numbers and the choices we decided against, is in
 
 | Version | What it can do | State |
 | --- | --- | --- |
-| 0.1.0 | Runs agents compiled to WebAssembly on one or three machines, survives crashes, marks each call so that a tool can spot a repeat, makes backups, and replays what happened | [Released](CHANGELOG.md) |
-| 0.2.0 | TypeScript and its frameworks, money limits, walls inside walls, an HTTP address for people and for programs that run elsewhere | We are building it |
+| 0.1.0 | Runs agents in Rust or Go, compiled to WebAssembly on one or three machines, survives crashes, marks each call so that a tool can spot a repeat, makes backups, and replays what happened | [Released](CHANGELOG.md) |
+| 0.2.0 | Agents in TypeScript or JavaScript with their frameworks, money limits, walls inside walls, an HTTP address for people and for programs that run elsewhere | We are building it |
 | Later | Clusters that grow and shrink, backups that happen by themselves, computers and browsers that agents can rent | [Planned](docs/roadmap.md) |
 
 We measured 0.1.0 on three small AWS machines. Together they take in 31,600 to 36,200 small messages a
 second. We also cut the power of the busiest machine five times. The other two took over within 2.4
 seconds when we timed it, and nothing that had been accepted was lost.
-[Measurements](docs/measurements.md) has all the numbers, the bad ones too.
+[Its measurements](https://github.com/shamsu07/colossal/blob/v0.1.0/docs/measurements.md) have all the numbers, the bad
+ones too. [Those of 0.2.0](docs/measurements.md) are with the code.
 
 For 0.2.0 we first tried the riskiest idea, starting a program over from its saved answers. The AI SDK,
 Anthropic's SDK, LangGraph.js and the OpenAI Agents SDK all came through a first trial with their code
@@ -152,7 +153,8 @@ cargo build --release --locked --bins
 ```
 
 The [guide of 0.1.0](https://github.com/shamsu07/colossal/tree/v0.1.0#run-a-cluster) shows how to run
-three machines, and has an agent in Rust and one in Go.
+three machines, and has an agent in Rust and one in Go. Later releases run neither, and can't open what
+0.1.0 has saved.
 
 ## Documentation
 
@@ -162,7 +164,9 @@ three machines, and has an agent in Rust and one in Go.
 | How to try what becomes 0.2.0, if you build it yourself | [Start here](docs/start.md) |
 | What is done and what comes next | [Roadmap](docs/roadmap.md) |
 | How fast it is, and what happens when things break | [Measurements](docs/measurements.md), [Linux checks](docs/linux-checks.md) |
-| What 0.1.0 promises | [Semantics](docs/semantics.md), [Limits](docs/limits.md), [Storage and backups](docs/storage.md), [Encryption between machines](docs/transport.md) |
+| What to do when a disk dies, and how to back up | [Keeping a cluster](docs/keeping.md) |
+| How programs talk to it | [HTTP](docs/http.md) |
+| What 0.1.0 promises | [Its documents](https://github.com/shamsu07/colossal/tree/v0.1.0/docs) |
 
 ## Contributing
 
@@ -194,10 +198,9 @@ A product may let its customers add agents of their own if they buy it for somet
 such as customer support. If what they buy is a place to run agents,
 [ask us](https://github.com/shamsu07/colossal/issues) first.
 
-The [agents](agents), the [examples](examples), and the documentation are under the
-[Apache License 2.0](licenses/Apache-2.0.txt), so you can copy them into your own code.
-So is everything we published before the license changed, including 0.1.0. See
-[NOTICE](NOTICE) for attribution.
+The examples and the documentation are under the [Apache License 2.0](licenses/Apache-2.0.txt), so
+you can copy them into your own code. So is everything we published before the license changed,
+including 0.1.0. See [NOTICE](NOTICE) for attribution.
 
 The rhino logos are under neither license. You may copy, display, and distribute
 them unchanged to identify Colossal, including in forks. Other uses require permission.

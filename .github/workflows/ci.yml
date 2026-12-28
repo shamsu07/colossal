@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs the toolchain, components and Wasm target that rust-toolchain.toml pins.
+      # Installs the toolchain and components that rust-toolchain.toml pins.
       - run: rustup toolchain install --no-self-update
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler openssl
@@ -33,20 +33,6 @@ jobs:
       # The tests put a compiler into the worker, which the real one is without.
       - run: cargo clippy --package colossal-worker --bins --locked -- -D warnings
       - run: cargo test --locked
-      - name: Check authenticated recovery across a full process restart
-        env:
-          COLOSSAL_LOAD_CLIENTS: "4"
-          COLOSSAL_LOAD_SECONDS: "2"
-        run: cargo test --locked --test runtime load::authenticated_restart -- --ignored --exact --nocapture
-      - name: Check the example agents
-        run: |
-          for agent in counter workload; do
-            (
-              cd "agents/$agent"
-              cargo fmt --check
-              cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
-            )
-          done
 
   engine:
     runs-on: ubuntu-latest
@@ -120,6 +106,4 @@ jobs:
       - name: Simulate faults over 200 seeds
         env:
           COLOSSAL_SEEDS: "200"
-        run: cargo test --release --locked --test runtime simulation
-      - name: Recover a voter with more than 256 MiB of stored values
-        run: cargo test --release --locked --test runtime load::large_state_snapshot -- --ignored --exact --nocapture
+        run: cargo test --release --locked --package colossal-node --test simulation

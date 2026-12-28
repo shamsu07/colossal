@@ -41,7 +41,7 @@ pub(crate) fn lock_down(sandbox: Sandbox) -> io::Result<()> {
     let mut parameter = OsString::from("PROGRAM=");
     parameter.push(&program);
     let profile = match sandbox {
-        Sandbox::Worker | Sandbox::Engine { .. } => PROFILE.to_owned(),
+        Sandbox::Engine { .. } => PROFILE.to_owned(),
         Sandbox::Gateway => format!("{PROFILE}{GATEWAY}"),
         Sandbox::Door => format!("{PROFILE}{DOOR}"),
     };

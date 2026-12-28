@@ -67,7 +67,7 @@ fn restrict_files(sandbox: Sandbox) -> io::Result<()> {
     // Handling every right denies all access to files not already open, but what is granted. ABI
     // 3 is the first to cover truncation.
     let readable = match sandbox {
-        Sandbox::Worker | Sandbox::Engine { .. } | Sandbox::Door => &[][..],
+        Sandbox::Engine { .. } | Sandbox::Door => &[][..],
         Sandbox::Gateway => &RESOLVER[..],
     };
     let readable = readable.iter().filter(|path| Path::new(path).exists());
@@ -83,7 +83,7 @@ fn restrict_files(sandbox: Sandbox) -> io::Result<()> {
 
 /// Best effort, unlike the other steps.
 fn flush_between_trust_domains() {
-    // Against reading another tenant's memory by timing: a branch predictor barrier whenever the
+    // Against reading another customer's memory by timing: a branch predictor barrier whenever the
     // kernel switches to or from the process, no speculative store bypass, and, where the host
     // allows it, an L1D flush when the process leaves a core. The kernel refuses where the CPU
     // isn't affected or the host has decided for every process, and either is fine.
