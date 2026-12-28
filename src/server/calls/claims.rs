@@ -50,7 +50,11 @@ impl Claims {
     }
 
     pub(super) fn has_one_for(&self, gateway: GatewayId) -> bool {
-        self.0.values().any(|claim| claim.gateway == gateway)
+        self.gateways().any(|named| named == gateway)
+    }
+
+    pub(super) fn gateways(&self) -> impl Iterator<Item = GatewayId> {
+        self.0.values().map(|claim| claim.gateway)
     }
 
     /// Forgets those that will never land.

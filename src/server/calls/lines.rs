@@ -35,8 +35,10 @@ pub(super) enum Turn {
     Taken,
     /// Nothing of this line can go on now.
     Blocked,
-    /// Nor before then.
-    BlockedUntil(Instant),
+    /// Nor until the owner has a gateway and its lines [go on](Lines::go_on).
+    Parked,
+    /// It belongs into this keeper's line by now.
+    Moved(Keeper),
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +49,8 @@ pub(super) struct Lines {
     waiting: BTreeSet<Need>,
     /// Each line once, by when its next turn is.
     turns: VecDeque<Keeper>,
+    /// The lines that have no turns, since their owners have no gateway. There may be very many.
+    parked: BTreeSet<Keeper>,
     /// The lines in which nothing goes on before then.
     pauses: BTreeMap<Keeper, Instant>,
 }
@@ -86,6 +90,43 @@ impl Lines {
         })
     }
 
+    fn parked(&self, owner: BoundaryId) -> Vec<Keeper> {
+        // No keeper of the owner comes before this one.
+        let what = What::Key(Name::default());
+        let parked = self.parked.range(Keeper { owner, what }..);
+        let own = parked.take_while(|keeper| keeper.owner == owner);
+        own.cloned().collect()
+    }
+
+    /// The first need of each parked line of this owner, without those that are over.
+    pub(super) fn firsts(
+        &mut self,
+        owner: BoundaryId,
+        mut is_over: impl FnMut(Need) -> io::Result<bool>,
+    ) -> io::Result<Vec<Need>> {
+        let mut firsts = Vec::new();
+        for keeper in self.parked(owner) {
+            let line = self.needs.entry(keeper).or_default();
+            while let Some(&first) = line.front() {
+                if !is_over(first)? {
+                    firsts.push(first);
+                    break;
+                }
+                line.pop_front();
+                self.waiting.remove(&first);
+            }
+        }
+        Ok(firsts)
+    }
+
+    /// Gives the parked lines of this owner turns again.
+    pub(super) fn go_on(&mut self, owner: BoundaryId) {
+        for keeper in self.parked(owner) {
+            self.parked.remove(&keeper);
+            self.turns.push_back(keeper);
+        }
+    }
+
     pub(super) fn pause(&mut self, keeper: Keeper, until: Instant) {
         let last = self.pauses.entry(keeper).or_insert(until);
         *last = until.max(*last);
@@ -116,9 +157,14 @@ impl Lines {
                     self.turns.push_back(keeper);
                 }
                 Turn::Blocked => blocked.push_back(keeper),
-                Turn::BlockedUntil(then) => {
-                    self.pause(keeper.clone(), then);
-                    blocked.push_back(keeper);
+                Turn::Parked => {
+                    self.parked.insert(keeper);
+                }
+                Turn::Moved(other) => {
+                    self.waiting.remove(&need);
+                    self.of(keeper.clone()).pop_front();
+                    self.turns.push_back(keeper);
+                    self.add(other, need);
                 }
             }
         }
@@ -223,5 +269,50 @@ mod tests {
         assert_eq!(go_out(&mut lines, 10), [need(2)]);
         std::thread::sleep(until.saturating_duration_since(Instant::now()));
         assert_eq!(go_out(&mut lines, 10), [need(1)]);
+    }
+
+    #[test]
+    fn a_parked_line_has_no_turns_until_its_owner_has_a_gateway() {
+        let mut lines = Lines::default();
+        lines.add(keeper("tool"), need(1));
+        lines.add(keeper("tool"), need(2));
+        lines.add(keeper("another"), need(3));
+        let mut turns = 0;
+        for _ in 0..3 {
+            let park = |_: &Keeper, _| {
+                turns += 1;
+                Ok(Turn::Parked)
+            };
+            lines.go_round(park).unwrap();
+            // It waits with the others.
+            lines.add(keeper("tool"), need(4));
+        }
+        assert_eq!(turns, 2);
+        let firsts = lines.firsts(BoundaryId(1), |it| Ok(it == need(1)));
+        assert_eq!(firsts.unwrap(), [need(3), need(2)]);
+        assert_eq!(lines.firsts(BoundaryId(2), |_| Ok(false)).unwrap(), []);
+        lines.go_on(BoundaryId(2));
+        assert_eq!(go_out(&mut lines, 10), []);
+        lines.go_on(BoundaryId(1));
+        assert_eq!(go_out(&mut lines, 10), [need(3), need(2), need(4)]);
+        assert!(lines.waiting.is_empty() && lines.needs.is_empty());
+    }
+
+    #[test]
+    fn what_another_owner_keeps_by_now_waits_in_its_line() {
+        let mut lines = Lines::default();
+        lines.add(keeper("tool"), need(1));
+        let mut turns = Vec::new();
+        let take = |own: &Keeper, _| {
+            turns.push(own.clone());
+            Ok(if *own == keeper("tool") {
+                Turn::Moved(keeper("another"))
+            } else {
+                Turn::Taken
+            })
+        };
+        lines.go_round(take).unwrap();
+        assert_eq!(turns, ["tool", "another"].map(keeper));
+        assert!(lines.waiting.is_empty() && lines.needs.is_empty());
     }
 }

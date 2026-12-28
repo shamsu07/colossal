@@ -3,8 +3,17 @@
 use std::io;
 
 use colossal_core::{
-    Attempt, CallName, CallState, EffectId, Found, Key, Part, Row, Rows, ToolRequest, find_tool,
+    Attempt, Boundary, BoundaryId, CallName, CallState, EffectId, Found, Key, Part, Prefix, Row,
+    Rows, Section, ToolRequest, find_tool,
 };
+
+/// To which client and customer a boundary belongs.
+pub(super) fn whose(rows: &dyn Rows, boundary: BoundaryId) -> io::Result<Prefix> {
+    let head = rows.get(&Key::Boundary(boundary, Section::Head))?;
+    let head = head.map(Boundary::try_from).transpose()?;
+    // One that is gone has no calls.
+    Ok(head.map_or(Prefix::NONE, |head| head.prefix))
+}
 
 /// What a call sends and the tool that it goes through, if its agent still has that.
 pub(super) fn find(rows: &dyn Rows, attempt: Attempt) -> io::Result<Option<(ToolRequest, Found)>> {

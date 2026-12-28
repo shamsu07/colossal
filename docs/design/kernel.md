@@ -342,7 +342,7 @@ state at history's start is kept too, replay begins with the first record, so it
 | node | 1 | log, state, walls, money | disks, other machines, its children | 1 GB and caches (e) | until an upgrade |
 | worker | one or more for each busy boundary | one boundary's code, from one maker | the node | 0.34 MiB (m), and open turns | while busy and 30 s more, 60 from step 6; an hour at most |
 | compiler | none or 1 | a new version of someone's code | the node | up to 1 GB | one job |
-| gateway | one for each owner of keys with calls open | that owner's keys | the dialer, the node | 2 MB (e), and 2 to 24 KiB a call (m) | while calls are open |
+| gateway | one for each owner of keys with calls open, at most 500 | that owner's keys | the dialer, the node | 2 MB (e), and 2 to 24 KiB a call (m) | while calls are open |
 | dialer (step 7) | 1 | nothing | the outside only | 5 MB (e) | until an upgrade |
 
 **The process is the wall, and WebAssembly is there for speed and exact repeats.** wasmtime published 94 [security
