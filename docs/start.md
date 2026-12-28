@@ -100,9 +100,9 @@ scp -rp shop/2 10.0.0.2:shop
 scp -rp shop/3 10.0.0.3:shop
 ```
 
-Then put the whole of `shop` into a safe place away from the machines, such as an encrypted disk. A
-machine's own certificate and key are only there and on that machine, so you need this copy when a disk
-dies. Whoever else has it can pass for one of your machines.
+Then put the whole of `shop` into a safe place away from the machines, such as an encrypted disk. Nothing
+else has a machine's own certificate and key, and [when a disk dies](keeping.md) you need them. Treat this
+copy like a password: whoever has it can pass for your machines, and open the keys of your tools.
 
 ```sh
 mv shop /path/to/a/safe/place
