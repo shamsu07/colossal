@@ -50,6 +50,14 @@ fn describe(waits: Option<&Waiting>) -> String {
              has said how much it has. Not heard of yet: {}",
             names(machines)
         ),
+        Some(Waiting::Behind(machines)) => {
+            let are = if machines.len() == 1 { "is" } else { "are" };
+            format!(
+                "nothing of the cluster is on this disk yet, and {} {are} being filled, too. This \
+                 machine goes on once that is done",
+                names(machines)
+            )
+        }
         Some(Waiting::Lost(machines)) => format!(
             "nothing of the cluster is on this disk, and {} lacks records too. Nobody can tell whether \
              the others have all that was saved, so someone has to go on from a backup, which can be \
@@ -84,10 +92,15 @@ mod tests {
         let said = look(silent(&[2]), 5).unwrap();
         assert!(said.ends_with("Not heard of yet: machine 2"), "{said}");
         assert_eq!(look(silent(&[2]), 60), None);
-        assert_eq!(look(Some(Waiting::Filling), 61), None);
-        let said = look(None, 62).unwrap();
+        let behind = || Some(Waiting::Behind(vec![NodeId(3)]));
+        assert_eq!(look(behind(), 61), None);
+        let said = look(behind(), 65).unwrap();
+        assert!(said.contains("machine 3 is being filled, too"), "{said}");
+        assert!(!said.contains("backup"), "{said}");
+        assert_eq!(look(Some(Waiting::Filling), 66), None);
+        let said = look(None, 67).unwrap();
         assert_eq!(said, "this machine has all that the others have");
-        assert_eq!(look(None, 63), None);
+        assert_eq!(look(None, 68), None);
     }
 
     #[test]

@@ -286,6 +286,24 @@ fn a_machine_that_stops_halfway_keeps_what_it_has() {
     assert_eq!(machines.node(2).waits_for(), None);
 }
 
+#[test]
+fn a_machine_waits_for_one_that_is_filled_itself() {
+    let mut machines = Machines::new(3);
+    machines.ask(1, agent(0));
+    machines.fill_halfway(2);
+    machines.lose_disk(3);
+    machines.wait(20);
+    let behind = Waiting::Behind(vec![NodeId(2)]);
+    assert_eq!(machines.node(3).waits_for(), Some(behind));
+
+    machines.ask(1, agent(1));
+    machines.wait(20);
+    for id in 1..=3 {
+        assert_eq!(machines.node(id).waits_for(), None, "{id}");
+        assert_eq!(machines.last(id), machines.last(1), "{id}");
+    }
+}
+
 /// What the others said gave it a term, and its vote in that. If only its memory had them, a power
 /// cut would let it vote in that term again.
 #[test]

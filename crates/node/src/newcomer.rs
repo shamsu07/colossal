@@ -85,10 +85,18 @@ impl Lives {
     }
 }
 
+/// What a machine says of its [`Standing`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Stage {
+    Whole,
+    Asking,
+    Filling,
+}
+
 /// How far a machine is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Place {
-    pub(crate) is_whole: bool,
+    pub(crate) stage: Stage,
     pub(crate) term: u64,
     pub(crate) last: End,
 }
@@ -121,13 +129,19 @@ pub enum Waiting {
     /// These have lost their files too, or never had any, while others have records. A person has
     /// to go on from a backup, which can be of a machine that is left.
     Lost(Vec<NodeId>),
+    /// These are being filled themselves. Once they are whole, this one can be.
+    Behind(Vec<NodeId>),
     /// The others send what it lacks.
     Filling,
 }
 
 impl Standing {
-    pub(crate) fn is_whole(&self) -> bool {
-        matches!(self, Self::Whole)
+    pub(crate) fn stage(&self) -> Stage {
+        match self {
+            Self::Whole => Stage::Whole,
+            Self::Asking(_) => Stage::Asking,
+            Self::Filling(_) | Self::Filled(_) => Stage::Filling,
+        }
     }
 
     pub(crate) fn answered(&mut self, from: NodeId, place: Place) {
@@ -143,7 +157,7 @@ impl Standing {
         };
         let all = || places.values();
         let is_first_start = own.is_blank() && all().all(Place::is_blank);
-        let is_enough = is_first_start || all().all(|it| it.is_whole);
+        let is_enough = is_first_start || all().all(|it| it.stage == Stage::Whole);
         let term = all().map(|it| it.term).max().unwrap_or_default();
         let last = all().map(|it| it.last).max().unwrap_or_default();
         (places.len() == others && is_enough).then_some((term, last))
@@ -159,8 +173,16 @@ impl Standing {
                 if !silent.is_empty() {
                     return Some(Waiting::Silent(silent));
                 }
-                let lost = known.into_iter().filter(|id| !places[id].is_whole);
-                Some(Waiting::Lost(lost.collect()))
+                let (lost, rest): (Vec<_>, Vec<_>) = known
+                    .into_iter()
+                    .partition(|id| places[id].stage == Stage::Asking);
+                if !lost.is_empty() {
+                    return Some(Waiting::Lost(lost));
+                }
+                let behind = rest
+                    .into_iter()
+                    .filter(|id| places[id].stage == Stage::Filling);
+                Some(Waiting::Behind(behind.collect()))
             }
         }
     }

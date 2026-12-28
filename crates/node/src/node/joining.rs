@@ -6,7 +6,7 @@ use crate::Result;
 use crate::fitness::Fitness;
 use crate::ids::NodeId;
 use crate::message::Word;
-use crate::newcomer::{Asks, Life, Place, Standing};
+use crate::newcomer::{Asks, Life, Place, Stage, Standing};
 
 impl Node {
     pub(super) fn others(&self) -> impl Iterator<Item = NodeId> + use<> {
@@ -21,7 +21,7 @@ impl Node {
     /// asks may have confirmed them.
     fn place(&self) -> Place {
         Place {
-            is_whole: self.standing.is_whole(),
+            stage: self.standing.stage(),
             term: self.log.replica.term(),
             last: self.log.last(),
         }
@@ -53,7 +53,7 @@ impl Node {
 
     pub(super) fn own_fitness(&self) -> Fitness {
         match self.fitnesses.own {
-            Fitness::Fit if !self.standing.is_whole() => Fitness::Filling,
+            Fitness::Fit if self.standing.stage() != Stage::Whole => Fitness::Filling,
             own => own,
         }
     }
