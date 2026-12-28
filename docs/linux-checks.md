@@ -82,9 +82,9 @@ sudo sysctl vm.max_map_count=65530
 
 ## The door
 
-`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. **Neither has run on Linux yet.**
-The lock has been compiled for it, the door only on macOS. This tries what a door and a gateway may do and what
-they may not, each also without the lock, and then runs whole doors:
+`crates/door` speaks to people in the new kernel, and its lock is in `crates/lock`. This tries what a door and a gateway
+may do and what they may not, each also without the lock, and then runs whole doors. `886cc56` passed on x86-64 with
+Linux 7.0 and glibc 2.39. **Nobody has run it on arm64 yet.**
 
 ```bash
 cargo test --release -p colossal-lock --test attempts
@@ -98,7 +98,7 @@ there without a lock, the kernel itself denies that one to everyone, and nothing
 ## The new gateway
 
 `crates/gateway` makes the calls of the new kernel. Its tests play the providers on the machine itself and never
-use the network beyond it. They also need OpenSSL. They haven't run on Linux yet.
+use the network beyond it. They also need OpenSSL. They passed with those of the door.
 
 ```bash
 cargo test --release -p colossal-gateway
@@ -106,10 +106,12 @@ cargo test --release -p colossal-gateway
 
 ## The new server
 
-Three servers on one machine, whose processes, workers and gateways are killed and frozen under load. They
-haven't run on Linux yet either. This takes an hour:
+Three servers on one machine, whose processes, workers and gateways are killed and frozen under load. All of
+`tests/server` passed there too, with a few seconds for each test. The tests open more files than Ubuntu allows
+at first. This takes an hour, and nobody has run it on Linux yet:
 
 ```bash
+ulimit -n 65536
 COLOSSAL_SECONDS=3600 cargo test --release --test server calls_go_out
 ```
 

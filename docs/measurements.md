@@ -687,14 +687,39 @@ The same with JavaScript:
   the same doesn't hold up 0.1.0 isn't known.
 - With 64 clients the new kernel takes 15% fewer messages than 0.1.0. Where that goes isn't known either. The tests aren't
   quite the same: here a message goes to any of the machines, and there to the leader.
-- **JavaScript comes to about 2,700 turns a second,** and the made-up engine to 8,000. More messages than that wait. It
-  hasn't been looked into yet.
+- **JavaScript comes to about 2,700 turns a second,** and the made-up engine to 8,000. More messages than that wait.
+  [On AWS](#the-new-kernel-on-three-machines) it is the processors of the leader that give out.
 
 ```sh
 cargo test --release --test server how_long_messages_take
 cargo test --release --test server how_long_messages_to_javascript_take
 COLOSSAL_LOAD_DEPTH=0 cargo test --release --test runtime load::load -- --ignored --exact --nocapture
 ```
+
+### The new kernel on three machines
+
+`886cc56` on 28 December, with [the procedure](#three-machines-with-the-new-kernel), on the same machines as
+[0.1.0](#three-machines-on-aws): `m7i-flex.large` with 2 vCPUs, gp3 volumes, Ubuntu 24.04, kernel 7.0.0-1021-aws. All goes
+through the doors with TLS. The clients send to all three machines, and the agents run JavaScript. This is the second of two
+runs. Those numbers of the first that were noted differ by up to 15%, and p99 by up to 40%.
+
+| Clients | Accepted, p50 | p99 | A second | Turns | Reply, p50 | p99 | A second |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2.4 ms | 3.7 ms | 401 | 397 | 4.0 ms | 5.3 ms | 246 |
+| 4 | 4.4 ms | 7.1 ms | 887 | 813 | 5.0 ms | 6.8 ms | 765 |
+| 16 | 5.3 ms | 7.9 ms | 2,995 | 822 | 9.8 ms | 18 ms | 1,595 |
+| 64 | 8.2 ms | 12 ms | 7,792 | 822 | 38 ms | 159 ms | 1,629 |
+| 256 | 19 ms | 41 ms | 12,668 | 802 | 149 ms | 160 ms | 1,707 |
+
+- **This misses the [target](#commit-latency) of 1.5 ms at p50** with any number of clients. 0.1.0 took 1.35 ms with one
+  client and 1.7 ms with 64. It has no doors, and its agents are small programs in Rust, so not all of the difference is the
+  kernel's. How much is hasn't been measured.
+- **Turns end at about 820 a second, because only the leader runs steps,** and its two processors are busy. Each turn here
+  has two steps, with a timer of 5 ms between them. Agents that answer in one step come to 1,700. A follower uses
+  a quarter of one processor, and otherwise waits for its drive.
+- **Giving a worker fresh memory costs more than the JavaScript.** Of the leader's work while turns are worked off, workers
+  take 52%: 28% in Linux, mostly for memory that is mapped, copied at the first write and given back at each step, 19% in
+  the engine, and 4% in the worker's own code. The server's loop takes 29% and its writing threads 11%.
 
 ### From a message to its reply
 
@@ -1002,5 +1027,4 @@ load https://10.0.0.1:7400
 - Record the machines, their drives and the network as [above](#three-machine-procedure), and run the load of 0.1.0 on the
   same ones.
 
-Nobody has run it on three machines yet. The commands have been tried on one Mac whose engine was built before, with
-three addresses on 127.0.0.1 and `cp` in the place of `scp`.
+We ran it [on AWS](#the-new-kernel-on-three-machines), with an engine that had been built on a Mac.
