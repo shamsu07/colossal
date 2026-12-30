@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::process::{self, Command};
 use std::sync::{Barrier, Mutex, mpsc};
 use std::thread;
@@ -13,6 +14,7 @@ use colossal_core::{Attempt, BoundaryId, Evidence, GatewayId};
 use colossal_gateway::testing::{KEY, LONG, Provider, Then, call_to, response};
 use colossal_gateway::{Answer, News, Patience, Pool, Setup};
 use rustix::event::{Timespec, poll};
+use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 mod cost;
@@ -214,6 +216,20 @@ fn a_locked_gateway_resolves_names() {
     );
 }
 
+/// Writes all of it, also on a small Mac, which hasn't room for so many answers at once and says so.
+fn write_with_patience(stream: &mut TcpStream, mut rest: &[u8]) {
+    while !rest.is_empty() {
+        match stream.write(rest) {
+            Ok(0) => panic!("the connection takes no more"),
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
 /// Together they need more than twice the memory that the gateway has for long answers.
 #[test]
 fn many_long_answers_at_once_all_arrive() {
@@ -224,7 +240,7 @@ fn many_long_answers_at_once_all_arrive() {
     let all_open = Barrier::new(usize::from(CALLS));
     let provider = Provider::new(move |_, stream| {
         all_open.wait();
-        stream.write_all(answer.as_bytes()).unwrap();
+        write_with_patience(stream, answer.as_bytes());
         Then::Close
     });
     let mut pool = pool(Duration::from_mins(1));
