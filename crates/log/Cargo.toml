@@ -1,0 +1,32 @@
+[package]
+name = "colossal-log"
+description = "Colossal's replicated logs: Raft, and the file that holds every log of a node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Lets the tests of other crates make a write fail.
+faults = []
+
+[dependencies]
+crc32fast.workspace = true
+getrandom.workspace = true
+prost.workspace = true
+raft.workspace = true
+rand_chacha.workspace = true
+slog = "2.8.2"
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

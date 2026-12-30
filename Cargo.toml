@@ -1,48 +1,103 @@
-[package]
-name = "colossal"
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.1"
-description = "A runtime for very many untrusted, stateful AI agents on few machines"
-license = "Apache-2.0"
+license = "FSL-1.1-ALv2"
 repository = "https://github.com/shamsu07/colossal"
 publish = false
-default-run = "colossal"
 
-[dependencies]
+# Those that more than one crate uses.
+[workspace.dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 crc32fast = "1.5.6"
 getrandom = "0.4.4"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 prost = "0.11.9"
 raft = { version = "0.7.0", default-features = false, features = ["prost-codec"] }
 rand_chacha = "0.10.0"
-redb = { version = "5.0.1", default-features = false, features = ["std"] }
-rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "net", "process", "std"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_bytes = "0.11.19"
 sha2 = { version = "0.10.9", default-features = false }
-slog = "2.8.2"
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
-wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "pooling-allocator", "runtime", "std"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.8"
-libc = "0.2.191"
-seccompiler = "0.5.0"
-
-[dev-dependencies]
-tempfile = "3.27.0"
-tiny_http = "0.12.0"
-wat = "1.264.0"
+wasmtime = { version = "=48.0.12", default-features = false, features = ["runtime", "std"] }
 
 # CONTRIBUTING.md explains these. CI turns every warning into an error.
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# `Error` documents what each failure means, so functions need not repeat it.
+# Each crate's `Error` documents what a failure means, so functions need not repeat it.
 missing_errors_doc = "allow"
+# A panic is always a bug of ours, never something a caller has to avoid.
+missing_panics_doc = "allow"
 must_use_candidate = "allow"
 similar_names = "allow"
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+
+[package]
+name = "colossal"
+description = "A runtime for very many untrusted, stateful AI agents on few machines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Its program also plays the machines that it tests, and their workers.
+[[test]]
+name = "server"
+harness = false
+
+[dependencies]
+aws-lc-rs.workspace = true
+colossal-core = { path = "crates/core" }
+colossal-door = { path = "crates/door" }
+colossal-gateway = { path = "crates/gateway" }
+colossal-loader = { path = "crates/loader" }
+colossal-lock = { path = "crates/lock" }
+colossal-node = { path = "crates/node" }
+colossal-steps = { path = "crates/steps" }
+colossal-store = { path = "crates/store" }
+colossal-worker = { path = "crates/worker", features = ["compiler"] }
+getrandom.workspace = true
+postcard.workspace = true
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "termios"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json = "1.0.157"
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+thiserror.workspace = true
+toml = { version = "1.2.3", default-features = false, features = ["display", "parse", "serde", "std"] }
+ureq.workspace = true
+
+[dev-dependencies]
+colossal-core = { path = "crates/core", features = ["testing"] }
+colossal-gateway = { path = "crates/gateway", features = ["testing"] }
+colossal-log = { path = "crates/log", features = ["faults"] }
+colossal-steps = { path = "crates/steps", features = ["testing"] }
+prost.workspace = true
+raft.workspace = true
+rand_chacha.workspace = true
+rustix = { workspace = true, features = ["pty", "stdio"] }
+sha2.workspace = true
+tempfile.workspace = true
+wat = "1.264.0"
+
+[lints]
+workspace = true

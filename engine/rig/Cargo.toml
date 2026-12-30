@@ -1,0 +1,41 @@
+[package]
+name = "rig"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98.1"
+description = "Throws programs away at every wait, runs them again from their saved answers, and compares"
+license = "FSL-1.1-ALv2"
+publish = false
+
+# A workspace of its own: it needs the engine to be built, which Colossal's own tests don't.
+[workspace]
+
+[dependencies]
+colossal-core = { path = "../../crates/core" }
+colossal-gateway = { path = "../../crates/gateway" }
+colossal-loader = { path = "../../crates/loader" }
+colossal-node = { path = "../../crates/node" }
+colossal-steps = { path = "../../crates/steps", features = ["testing"] }
+colossal-worker = { path = "../../crates/worker", features = ["compiler"] }
+rand_chacha = "0.10.0"
+rustix = { version = "1.1.6", default-features = false, features = ["event", "std"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.10.9", default-features = false }
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"

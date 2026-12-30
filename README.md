@@ -5,176 +5,250 @@
   </picture>
 </h1>
 
+<h3 align="center">Infrastructure for a billion AI agents.</h3>
+
 <p align="center">
-  <strong>Run more agents on fewer machines.</strong><br>
-  A Rust runtime for stateful AI agents with sandboxed workers per tenant and crash recovery.
+  Colossal runs agents on machines of your own. It locks each one in,<br>
+  saves every step it takes, and is designed to grow from a laptop to a billion of them.
 </p>
 
 <p align="center">
   <a href="https://github.com/shamsu07/colossal/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/shamsu07/colossal/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="docs/roadmap.md"><img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-985212?labelColor=253B33"></a>
-  <a href="rust-toolchain.toml"><img alt="Rust 1.98.1" src="https://img.shields.io/badge/Rust-1.98.1-005231?logo=rust&amp;logoColor=white&amp;labelColor=253B33"></a>
-  <a href="agents/counter/src/lib.rs"><img alt="Agents run on WebAssembly" src="https://img.shields.io/badge/agents-WebAssembly-005231?logo=webassembly&amp;logoColor=white&amp;labelColor=253B33"></a>
-  <a href="LICENSE"><img alt="Apache-2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-005231?labelColor=253B33"></a>
+  <a href="sdk/README.md"><img alt="Agents in TypeScript" src="https://img.shields.io/badge/agents-TypeScript-005231?labelColor=253B33"></a>
+  <a href="LICENSE"><img alt="FSL-1.1-ALv2 license" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-005231?labelColor=253B33"></a>
 </p>
 
 <p align="center">
-  <a href="#quickstart">Quickstart</a> &nbsp;·&nbsp;
-  <a href="#run-a-cluster">Run a cluster</a> &nbsp;·&nbsp;
+  <a href="#scale">Scale</a> &nbsp;·&nbsp;
+  <a href="#security">Security</a> &nbsp;·&nbsp;
+  <a href="#reliability">Reliability</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
-  <a href="#documentation">Documentation</a> &nbsp;·&nbsp;
-  <a href="#contributing">Contributing</a>
+  <a href="#try-it">Try it</a> &nbsp;·&nbsp;
+  <a href="#how-far-we-are">How far we are</a>
 </p>
 
-Colossal runs agents in short WebAssembly steps and records each step in a journal
-replicated with Raft. While one agent waits for a tool, its worker can discard the
-instance and run another agent. When the answer arrives, a fresh instance replays
-the earlier steps and continues from the recorded result, even after a restart.
+<table>
+  <tr>
+    <th width="33%"><h3>Scale</h3></th>
+    <th width="33%"><h3>Security</h3></th>
+    <th width="33%"><h3>Reliability</h3></th>
+  </tr>
+  <tr>
+    <td valign="top">
+      Agents mostly wait, and one that waits takes no memory. A million of them, asleep on one disk, are ready in
+      milliseconds.
+    </td>
+    <td valign="top">
+      We treat an agent's code as an attacker's. It runs in a locked process without files, network or keys, and each
+      customer has walls around its agents.
+    </td>
+    <td valign="top">
+      Two of three machines have a step on disk before anything leaves. If one dies, another goes on from there.
+    </td>
+  </tr>
+</table>
+
+You need no Kubernetes and no database. Agents are written in TypeScript or JavaScript, by hand or with a framework you
+already use.
 
 > [!IMPORTANT]
-> **Colossal is experimental.** The [changelog](CHANGELOG.md) says what each release does and what
-> is missing. We reserve `1.0.0` for the first production-ready one, and the
-> [roadmap](docs/roadmap.md#before-production) lists what it still needs.
+> Colossal is young and not ready for production. This page describes 0.2.0, which isn't released yet, so you
+> [build it yourself](#try-it). [How far we are](#how-far-we-are) says what is tested and what isn't.
 
-## Quickstart
+## Scale
 
-Run **10,000 agents through a restart** on one machine. The demo simulates the external
-service locally, so you need no API key or cluster.
+Between two steps an agent is only rows on a disk. A file with a million small agents asleep
+[opens in 3 to 13 ms and then takes 1.6 MB of memory](docs/measurements.md#the-state). Only the busy ones need a processor.
 
-On [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) on x86-64, download it:
+| Agents | Busy at once | Machines | What they cost a month | |
+|---|---|---|---|---|
+| 10,000 | 100 | 3 small ones | $261 | 0.2.0 |
+| A million | 10,000 | 3 to 11, depending on the framework | $520 to $1,903 | Needs [later steps](docs/roadmap.md) |
+| A billion | 10 million | 655 to 6,797 | $227,000 to $2.4 million | What we design for |
 
-```sh
-curl -LO https://github.com/shamsu07/colossal/releases/download/v0.1.0/colossal-0.1.0-x86_64-linux.tar.gz
-tar -xzf colossal-0.1.0-x86_64-linux.tar.gz
-./colossal-0.1.0-x86_64-linux/colossal demo
+These are [estimates](docs/design/kernel.md#5-the-sums) from steps that we measured and the list prices of AWS. Copies
+between data centres come on top, about $1,050 at a million agents. The model's bill is far higher than all of it. In
+0.2.0 one machine runs all agents and the other two stand by. Clusters that grow and shrink come after that.
+
+## Security
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/walls-dark.svg">
+    <img src="docs/assets/readme/walls.svg" width="860" alt="A cluster holds two clients, and each client holds its customers with their agents. Every wall has a limit in dollars.">
+  </picture>
+</p>
+
+- **Two locks on every agent.** Its code runs in WebAssembly, inside a process that Linux has locked: no files, no
+  network, and only the few system calls it needs. Each customer's code has processes of its own.
+- **Walls inside walls.** Your customers can have customers of their own. Something gets through a wall only if both sides
+  allow it, and nobody above a private wall can read what is inside.
+- **Keys stay out of reach.** An agent knows the name of a tool, never its key. Another locked process puts the key in on
+  the way out.
+- **Limits in dollars.** The money is set aside before a call goes out, at every wall around the agent. So a thousand
+  agents that ask at the same moment can't overspend.
+
+[Boundaries](docs/design/boundaries.md) explains the rules.
+
+## Reliability
+
+An agent is a function. This one asks a person before it books anything, and waits up to three days for the answer:
+
+```ts
+import { agent } from "colossal";
+
+export default agent(async (message: string, { ask, state }) => {
+  const answer = await ask(`Book ${message}?`, "3 days");
+  if (answer !== "yes") return "Then I won't.";
+  state.list("booked").append(message);
+  return `Booked ${message}.`;
+});
 ```
 
-Or build it, on Linux or macOS. Install [rustup](https://rustup.rs/), a C/C++ build toolchain, and the Protocol Buffers
-compiler (`protoc`). The [toolchain file](rust-toolchain.toml) pins Rust and the Wasm target.
+Stop the program while it waits, and start it again. The function goes on in the middle, at the same `await`:
 
-- **macOS** — Install the Xcode Command Line Tools and run `brew install protobuf`.
-  The development sandbox uses `sandbox-exec`.
-- **Debian or Ubuntu** — Run `sudo apt install build-essential protobuf-compiler openssl`.
-  Workers require [Linux 6.8 or later](docs/linux-checks.md#supported-kernels) with Landlock and
-  seccomp enabled.
+```console
+$ colossal dev agent.ts
+> a table for two
+agent asks, and gives up in 2 days:
+    Book a table for two?
+> ^C
 
-```sh
-git clone https://github.com/shamsu07/colossal.git
-cd colossal
-cargo build --release --locked --bins
-./target/release/colossal demo
+$ colossal dev agent.ts
+agent asks, and gives up in 2 days:
+    Book a table for two?
+> yes
+Booked a table for two.
 ```
 
-The build produces both `colossal` and `colossal-worker`. Keep them together. The demo runs in a
-temporary directory and removes it.
+On three machines nobody has to start it again. If one of them dies, another takes over from the last saved step.
 
-Each counter gets two increments. It reads its count, asks the service how much to add,
-and waits. The demo drops the runtime while all 10,000 agents are waiting, then reopens
-the journal. The second increment can run only after the first one finishes.
-
-```text
-sent:     two increments to each of 10000 agents
-run:      10000 agents read their count and wait on a call; the second increments queue
-crash:    restarted from the journal, which released 10000 calls again
-answer:   10000 calls answered, 10000 new calls made
-answer:   10000 calls answered, 0 new calls made
-done:     10000 of 10000 agents counted to 2 in 1.26s
-```
-
-The elapsed time above is from one run. The check is that **every counter reaches 2**.
-See the [demo driver](src/bin/colossal/main.rs) and the counter in [Rust](agents/counter/src/lib.rs)
-or [Go](agents/counter-go/main.go).
-
-## Run a cluster
-
-Three nodes on one machine, an agent, and a stand-in for the service that the agent calls:
-
-```sh
-cargo build --release --locked --bins --examples
-cargo build --release --locked --target wasm32-unknown-unknown \
-  --manifest-path agents/counter/Cargo.toml --target-dir target/agents
-
-mkdir -p target/cluster
-printf '1\tamount\thttp://127.0.0.1:8080/\tunused\n' > target/cluster/endpoints
-NODES=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
-AGENT=1:1:target/agents/wasm32-unknown-unknown/release/counter.wasm
-
-./target/release/examples/provider 127.0.0.1:8080 &
-for id in 1 2 3; do
-  ./target/release/colossal node "target/cluster/$id" "$id" 0 "$NODES" \
-    --idempotent-endpoints target/cluster/endpoints "$AGENT" &
-done
-./target/release/examples/send 0 "$NODES" 1 increment
-```
-
-`AGENT` is agent 1 of tenant 1, and the endpoints file gives tenant 1 a tool named `amount`: its URL
-and the bearer token to send. The `0` makes one partition (`3` would make eight). `send` prints
-`{"count": "1"}`. Stop a node and send again, and the other two carry on from there:
-
-```sh
-pkill -f "colossal node target/cluster/1"
-./target/release/examples/send 0 "$NODES" 1 increment
-```
-
-Start node 1 again with the same command and it catches up. To stop everything, run
-`pkill -f target/cluster; pkill -f examples/provider`.
-
-The other commands work on a stopped node: `backup`, `restore` and `replay`. Run `colossal`
-with no arguments to see what each one takes.
+- **A saved answer is paid once.** Each answer from a model is saved before the agent sees it. After a crash the agent
+  gets the saved one. Only a call that was still out may have to go out again.
+- **Some things happen once.** Mark a tool that books or pays, and Colossal calls it at most once. If the answer gets lost
+  on the way, a person decides what to do.
+- **We break it on purpose.** Our tests kill and freeze machines, workers and doors for an hour while agents work, and a
+  simulated network loses, repeats and delays their messages. [What came of it](docs/measurements.md#an-hour-of-kills)
 
 ## How it works
 
-Each agent has an ID, an ordered inbox, and durable key-value state. It handles one event
-at a time. An event can span several steps if the agent waits for external calls.
-In a cluster, each partition has its own Raft group. Every node holds a replica of
-every partition.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/step-dark.svg">
+    <img src="docs/assets/readme/step.svg" width="860" alt="A message is saved on two of three machines, one step of the agent's code runs in a locked process, and only then do calls go out to models and tools. Their answers are saved too.">
+  </picture>
+</p>
 
-| When | What Colossal does |
-| --- | --- |
-| An event arrives | Routes it to the agent's partition. A successful send acknowledges the input, which can still be waiting to run. |
-| A step runs | Starts a fresh Wasm instance in a tenant-specific worker. The worker has no direct access to the network, journal, or provider credentials. |
-| An agent calls a tool | Commits the step before releasing the request to the tenant's HTTP gateway. The worker is free while the call is outstanding. |
-| A leader fails | A new leader recovers committed work from the replicated journal and checkpoints. Followers apply recorded outcomes without running the agent code. |
-| You investigate a run | Offline replay checks recorded steps for divergence and reports gaps or unconfirmed history. |
+1. Somebody writes to an agent.
+2. Two of the three machines write the message to disk. Only then does the sender hear that it was accepted.
+3. The agent's code runs in a locked process until it has to wait. It can't call anyone itself. It hands over a list of
+   what it wants: keep this, ask that model, write to that agent.
+4. Colossal checks the list against the agent's rights and its money, and saves it. Now the calls go out.
+5. The answers come back and are saved too, and the code goes on.
 
-**External writes need provider support.** A provider can accept a request just before a
-node fails to record the response. The gateway sends a stable `Idempotency-Key`, and a provider
-that deduplicates it can be called again. Colossal sends a call to
-[any other provider](docs/semantics.md#providers-that-would-act-twice) at most once, and holds it for
-an operator if the answer is lost.
+While it waits, the program is thrown away. When the answer is there, a fresh copy runs from the beginning and gets all
+saved answers again in the same order, which brings it to exactly the same place. So a crash is nothing special: it is
+handled like any other wait.
 
-For a closer look, start with the [Rust API](src/lib.rs). Embed a `Runtime` to control a
-single partition, or run a `Node` and use a `Client` over TCP. External connections require
-[mutual TLS](docs/transport.md). Plaintext loopback trusts every local process.
+Browsers, whole computers and long calculations stay outside. An agent uses them as tools.
+
+## Try it
+
+You need a Mac or Linux, and [Node.js](https://nodejs.org) 24 or later. Until 0.2.0 is released you
+[build it yourself](docs/start.md#build-it-yourself), which takes some minutes. Then:
+
+```sh
+mkdir hello && cd hello
+colossal dev agent.ts
+```
+
+It offers to write a first agent for you. A made-up model answers, so you need no API key and it costs nothing. With
+`ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment a real one does, for $1 a day at most.
+[The guide](docs/start.md) goes on from there, up to three machines.
+
+<details>
+<summary><strong>An agent with the AI SDK</strong> (Anthropic's SDK, the OpenAI Agents SDK and LangGraph.js run unchanged, too)</summary>
+
+<br>
+
+```ts
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { generateText, stepCountIs } from "ai";
+import { agent } from "colossal";
+
+const anthropic = createAnthropic({ apiKey: "tool:anthropic" }); // the name of a tool, never a key
+
+export default agent(async (message, { state, tools }) => {
+  const talk = state.list("talk");
+  talk.append({ role: "user", content: message });
+  const result = await generateText({
+    model: anthropic("claude-opus-5-6"),
+    tools,
+    messages: talk.all(),
+    stopWhen: stepCountIs(50),
+  });
+  talk.append(...result.response.messages);
+  return result.text;
+});
+```
+
+The list `talk` is saved, so the agent remembers the conversation. Colossal puts the real key in on the way out.
+[More examples](sdk/examples): a payment that a person has to agree to, helpers that work side by side, and a web page
+that shows a model's words as they come.
+
+</details>
+
+## How far we are
+
+| Version | What it does | State |
+|---|---|---|
+| 0.1.0 | Runs agents in Rust or Go, survives crashes, replays what happened | [Released](https://github.com/shamsu07/colossal/tree/v0.1.0#readme) |
+| **0.2.0** | Agents in TypeScript and JavaScript, frameworks, dollar limits, walls inside walls, HTTPS for people and apps | Being tested |
+| Later | Clusters that grow and shrink, backups that happen by themselves, computers and browsers for rent | [Planned](docs/roadmap.md) |
+
+0.2.0 can't run the agents of 0.1.0 or open its data.
+
+| Measured of 0.2.0 so far | Result |
+|---|---|
+| A message is saved on two of three small AWS machines | [2.4 ms](docs/measurements.md#three-machines-on-aws), and we want 1.5 |
+| A JavaScript agent replies, on the same machines | [4.0 ms](docs/measurements.md#three-machines-on-aws) |
+| A program is back at the same place after ten saved answers | 2 to 52 ms, depending on the framework |
+| Calls of JavaScript agents in an hour in which we killed or froze something 4,882 times | [586,564](docs/measurements.md#an-hour-of-kills), none sent more often than allowed |
+
+Not done yet: a real model hasn't been called, nobody has cut the power of a machine that runs 0.2.0, and
+nobody outside the project has attacked the walls. [The roadmap](docs/roadmap.md) says what each kind of use still needs.
 
 ## Documentation
 
-| Goal | Guide |
-| --- | --- |
-| See what's implemented and what's still open | [Roadmap](docs/roadmap.md) · [Architecture and design goals](docs/design/architecture.md) |
-| Configure a cluster | [Peer identity and tenant access](docs/transport.md) · [Resource limits](docs/limits.md) |
-| Recover or upgrade a deployment | [Backup, restore, and migration](docs/storage.md) · [Offline replay](docs/semantics.md#offline-replay) |
-| Evaluate performance and failure recovery | [Measurements](docs/measurements.md) · [Linux test procedure](docs/linux-checks.md) |
+| If you want to | Read |
+|---|---|
+| Go from an empty directory to three machines | [Start here](docs/start.md) |
+| Write agents, or an app around them | [The library](sdk/README.md) |
+| Talk to a cluster from any language | [HTTP](docs/http.md) |
+| Back up, or replace a dead disk | [Keeping a cluster](docs/keeping.md) |
+| Know why it is built this way | [The design](docs/design/kernel.md), [Boundaries](docs/design/boundaries.md) |
+| See all numbers, the bad ones too | [Measurements](docs/measurements.md) |
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for the module guide, coding conventions, and
-test strategy. The authentication tests use the `openssl` command to create temporary
-certificates.
-
-```sh
-cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-For a recovery bug, [open an issue](https://github.com/shamsu07/colossal/issues) with the
-commit, OS, steps to reproduce, and the failing simulation seed if available.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out, the rules we follow and the checks to run. Found a
+bug? [Open an issue](https://github.com/shamsu07/colossal/issues) with the commit, your system and the steps to see it.
+If a simulation failed, add the seed it printed.
 
 ## License
 
-Colossal's code, examples, and documentation are licensed under the
-[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+Colossal is [fair source](https://fair.io/about/), under the [Functional Source License 1.1](LICENSE). Each version moves
+to Apache 2.0 two years after we publish it.
 
-The rhino logos are excluded from Apache 2.0. You may copy, display, and distribute
-them unchanged to identify Colossal, including in forks. Other uses require permission.
+You can run it for free, in production and at any size, on your own machines or rented ones. You can change it, and you
+can build products on it and sell them. You can't sell Colossal itself, hosted or not, or a product made from it that
+does much the same. The license has the exact terms.
+
+A product may let its customers add agents of their own if they buy it for something else, such as customer support. If
+what they buy is a place to run agents, [ask us](https://github.com/shamsu07/colossal/issues) first.
+
+The examples and the documentation are under the [Apache License 2.0](licenses/Apache-2.0.txt), so you can copy them into
+your own code. So is everything we published before the license changed, including 0.1.0. See [NOTICE](NOTICE) for
+attribution. The rhino logos are under neither license. You may copy, display, and distribute them unchanged to identify
+Colossal, including in forks. Other uses require permission.

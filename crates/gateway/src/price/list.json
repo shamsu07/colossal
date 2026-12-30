@@ -1,0 +1,194 @@
+{
+  "date": "2026-12-25",
+  "sources": [
+    "https://platform.claude.com/docs/en/about-claude/pricing",
+    "https://platform.claude.com/docs/en/build-with-claude/vision",
+    "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/models",
+    "https://developers.openai.com/api/docs/guides/images-vision"
+  ],
+  "models": [
+    {
+      "names": ["claude-fable-5-2", "claude-mythos-5-2"],
+      "rates": { "input": 8000, "cache_read": 200, "cache_write": 10000, "long_cache_write": 16000, "output": 40000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-fable-5-1", "claude-mythos-5-1"],
+      "rates": { "input": 10000, "cache_read": 250, "cache_write": 12500, "long_cache_write": 20000, "output": 50000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-fable-5", "claude-mythos-5"],
+      "rates": { "input": 10000, "cache_read": 1000, "cache_write": 12500, "long_cache_write": 20000, "output": 50000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-opus-5-6", "claude-opus-5-5"],
+      "rates": { "input": 4000, "cache_read": 200, "cache_write": 5000, "long_cache_write": 8000, "output": 20000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7"],
+      "rates": { "input": 5000, "cache_read": 500, "cache_write": 6250, "long_cache_write": 10000, "output": 25000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-opus-4-6", "claude-opus-4-5", "claude-opus-4-5-20251101"],
+      "rates": { "input": 5000, "cache_read": 500, "cache_write": 6250, "long_cache_write": 10000, "output": 25000 },
+      "image": 1568
+    },
+    {
+      "names": ["claude-sonnet-5-6", "claude-sonnet-5-5"],
+      "rates": { "input": 2000, "cache_read": 100, "cache_write": 2500, "long_cache_write": 4000, "output": 10000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-sonnet-5"],
+      "rates": { "input": 2000, "cache_read": 200, "cache_write": 2500, "long_cache_write": 4000, "output": 10000 },
+      "image": 4784
+    },
+    {
+      "names": ["claude-sonnet-4-6"],
+      "rates": { "input": 3000, "cache_read": 300, "cache_write": 3750, "long_cache_write": 6000, "output": 15000 },
+      "image": 1568
+    },
+    {
+      "names": ["claude-haiku-5-5"],
+      "rates": { "input": 100, "cache_read": 10, "cache_write": 125, "long_cache_write": 200, "output": 500 },
+      "beyond": { "tokens": 100000, "rates": { "input": 500, "cache_read": 50, "cache_write": 625, "long_cache_write": 1000, "output": 2500 } },
+      "image": 4784
+    },
+    {
+      "names": ["claude-haiku-4-5", "claude-haiku-4-5-20251001"],
+      "rates": { "input": 1000, "cache_read": 100, "cache_write": 1250, "long_cache_write": 2000, "output": 5000 },
+      "image": 1568
+    },
+    {
+      "names": ["gpt-6.3-astra", "gpt-6.2-astra"],
+      "rates": { "input": 8000, "cache_read": 400, "cache_write": 10000, "long_cache_write": 20000, "output": 40000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 16000, "cache_read": 800, "cache_write": 20000, "long_cache_write": 40000, "output": 60000 } },
+      "longest_output": 128000
+    },
+    {
+      "names": ["gpt-6-astra"],
+      "rates": { "input": 10000, "cache_read": 1000, "cache_write": 12500, "long_cache_write": 25000, "output": 50000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 20000, "cache_read": 2000, "cache_write": 25000, "long_cache_write": 50000, "output": 75000 } },
+      "longest_output": 128000,
+      "image": 36000
+    },
+    {
+      "names": ["gpt-6.2-sol", "gpt-6.1-sol"],
+      "rates": { "input": 2000, "cache_read": 100, "cache_write": 2500, "long_cache_write": 5000, "output": 10000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 4000, "cache_read": 200, "cache_write": 5000, "long_cache_write": 10000, "output": 15000 } },
+      "longest_output": 128000
+    },
+    {
+      "names": ["gpt-6-sol"],
+      "rates": { "input": 2000, "cache_read": 200, "cache_write": 2500, "long_cache_write": 5000, "output": 10000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 4000, "cache_read": 400, "cache_write": 5000, "long_cache_write": 10000, "output": 15000 } },
+      "longest_output": 128000
+    },
+    {
+      "names": ["gpt-6.1-terra"],
+      "rates": { "input": 1000, "cache_read": 50, "cache_write": 1250, "long_cache_write": 2500, "output": 5000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 2000, "cache_read": 100, "cache_write": 2500, "long_cache_write": 5000, "output": 7500 } },
+      "longest_output": 128000
+    },
+    {
+      "names": ["gpt-6-luna"],
+      "rates": { "input": 100, "cache_read": 10, "cache_write": 125, "long_cache_write": 250, "output": 500 },
+      "beyond": { "tokens": 272000, "rates": { "input": 200, "cache_read": 20, "cache_write": 250, "long_cache_write": 500, "output": 750 } },
+      "longest_output": 128000
+    },
+    {
+      "names": ["gpt-5.6-sol"],
+      "rates": { "input": 5000, "cache_read": 500, "cache_write": 6250, "long_cache_write": 12500, "output": 30000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 10000, "cache_read": 1000, "cache_write": 12500, "long_cache_write": 25000, "output": 45000 } },
+      "longest_output": 128000,
+      "image": 36000
+    },
+    {
+      "names": ["gpt-5.6-terra"],
+      "rates": { "input": 2000, "cache_read": 200, "cache_write": 2500, "long_cache_write": 5000, "output": 12000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 4000, "cache_read": 400, "cache_write": 5000, "long_cache_write": 10000, "output": 18000 } },
+      "longest_output": 128000,
+      "image": 36000
+    },
+    {
+      "names": ["gpt-5.6-luna"],
+      "rates": { "input": 200, "cache_read": 20, "cache_write": 250, "long_cache_write": 500, "output": 1200 },
+      "beyond": { "tokens": 272000, "rates": { "input": 400, "cache_read": 40, "cache_write": 500, "long_cache_write": 1000, "output": 1800 } },
+      "longest_output": 128000,
+      "image": 36000
+    },
+    {
+      "names": ["gpt-5.5", "gpt-5.5-2026-04-23"],
+      "rates": { "input": 5000, "cache_read": 500, "cache_write": 5000, "long_cache_write": 5000, "output": 30000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 10000, "cache_read": 1000, "cache_write": 10000, "long_cache_write": 10000, "output": 45000 } },
+      "longest_output": 128000,
+      "image": 12000
+    },
+    {
+      "names": ["gpt-5.5-pro", "gpt-5.4-pro"],
+      "rates": { "input": 30000, "cache_read": 30000, "cache_write": 30000, "long_cache_write": 30000, "output": 180000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 60000, "cache_read": 60000, "cache_write": 60000, "long_cache_write": 60000, "output": 270000 } }
+    },
+    {
+      "names": ["gpt-5.4", "gpt-5.4-2026-03-05"],
+      "rates": { "input": 2500, "cache_read": 250, "cache_write": 2500, "long_cache_write": 2500, "output": 15000 },
+      "beyond": { "tokens": 272000, "rates": { "input": 5000, "cache_read": 500, "cache_write": 5000, "long_cache_write": 5000, "output": 22500 } },
+      "longest_output": 128000,
+      "image": 12000
+    },
+    {
+      "names": ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"],
+      "rates": { "input": 750, "cache_read": 75, "cache_write": 750, "long_cache_write": 750, "output": 4500 },
+      "longest_output": 128000,
+      "image": 12000
+    },
+    {
+      "names": ["gpt-5.4-nano"],
+      "rates": { "input": 200, "cache_read": 20, "cache_write": 200, "long_cache_write": 200, "output": 1250 },
+      "image": 12000
+    },
+    {
+      "names": ["gpt-5.2", "gpt-5.2-2025-12-11"],
+      "rates": { "input": 1750, "cache_read": 175, "cache_write": 1750, "long_cache_write": 1750, "output": 14000 },
+      "longest_output": 128000,
+      "image": 7373
+    },
+    {
+      "names": ["gpt-5.2-pro"],
+      "rates": { "input": 21000, "cache_read": 21000, "cache_write": 21000, "long_cache_write": 21000, "output": 168000 }
+    },
+    {
+      "names": ["gpt-5.1"],
+      "rates": { "input": 1250, "cache_read": 125, "cache_write": 1250, "long_cache_write": 1250, "output": 10000 },
+      "image": 1190
+    },
+    {
+      "names": ["gpt-4.1", "gpt-4.1-2025-04-14"],
+      "rates": { "input": 2000, "cache_read": 500, "cache_write": 2000, "long_cache_write": 2000, "output": 8000 },
+      "longest_output": 32768,
+      "image": 1445
+    },
+    {
+      "names": ["gpt-4.1-mini"],
+      "rates": { "input": 400, "cache_read": 100, "cache_write": 400, "long_cache_write": 400, "output": 1600 },
+      "image": 9954
+    },
+    {
+      "names": ["gpt-4o", "gpt-4o-2024-11-20", "gpt-4o-2024-08-06"],
+      "rates": { "input": 2500, "cache_read": 1250, "cache_write": 2500, "long_cache_write": 2500, "output": 10000 },
+      "longest_output": 16384,
+      "image": 1445
+    },
+    {
+      "names": ["gpt-4o-mini", "gpt-4o-mini-2024-07-18"],
+      "rates": { "input": 150, "cache_read": 75, "cache_write": 150, "long_cache_write": 150, "output": 600 },
+      "longest_output": 16384,
+      "image": 48169
+    }
+  ]
+}

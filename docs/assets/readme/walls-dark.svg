@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" role="img" aria-labelledby="title">
+  <title id="title">A cluster holds two clients, and each client holds its customers with their agents. Every wall has a limit in dollars.</title>
+  <!-- walls.svg with the colours for dark pages. A square is an agent, like the eye of the rhino. -->
+  <style>
+    text { font: 15px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #A9CDBB }
+    .name { font-size: 17px; font-weight: 600; fill: #DEF4E7 }
+    .box { fill: #0D1117; stroke: #DEF4E7; stroke-width: 1.5 }
+    .home { fill: #13241C; stroke: none }
+    .wall { fill: #1C362A; stroke: #DEF4E7; stroke-width: 1.5 }
+    .solid { fill: #DEF4E7 }
+    .empty { fill: none; stroke: #DEF4E7; stroke-width: 1.5 }
+  </style>
+  <rect class="home" x="10" y="10" width="940" height="276" rx="18"/>
+  <text class="name" x="34" y="44">Your cluster</text>
+  <text x="926" y="44" text-anchor="end">$2,000 a month for all of it</text>
+  <rect class="wall" x="34" y="62" width="440" height="204" rx="14"/>
+  <text class="name" x="52" y="92">Client A</text>
+  <text x="456" y="92" text-anchor="end">$500 a month</text>
+  <rect class="box" x="52" y="108" width="190" height="142" rx="12"/>
+  <text class="name" x="70" y="139">Customer 1</text>
+  <text x="70" y="161">$20 a month</text>
+  <rect class="empty" x="70" y="180" width="15" height="15"/>
+  <rect class="empty" x="96" y="180" width="15" height="15"/>
+  <rect class="empty" x="122" y="180" width="15" height="15"/>
+  <rect class="empty" x="148" y="180" width="15" height="15"/>
+  <rect class="solid" x="174" y="180" width="15" height="15"/>
+  <rect class="empty" x="200" y="180" width="15" height="15"/>
+  <rect class="empty" x="70" y="206" width="15" height="15"/>
+  <rect class="empty" x="96" y="206" width="15" height="15"/>
+  <rect class="empty" x="122" y="206" width="15" height="15"/>
+  <rect class="empty" x="148" y="206" width="15" height="15"/>
+  <rect class="empty" x="174" y="206" width="15" height="15"/>
+  <rect class="empty" x="200" y="206" width="15" height="15"/>
+  <rect class="box" x="266" y="108" width="190" height="142" rx="12"/>
+  <text class="name" x="284" y="139">Customer 2</text>
+  <text x="284" y="161">$5 a day</text>
+  <rect class="solid" x="284" y="180" width="15" height="15"/>
+  <rect class="empty" x="310" y="180" width="15" height="15"/>
+  <rect class="empty" x="336" y="180" width="15" height="15"/>
+  <rect class="empty" x="362" y="180" width="15" height="15"/>
+  <rect class="empty" x="388" y="180" width="15" height="15"/>
+  <rect class="empty" x="414" y="180" width="15" height="15"/>
+  <rect class="empty" x="284" y="206" width="15" height="15"/>
+  <rect class="empty" x="310" y="206" width="15" height="15"/>
+  <rect class="empty" x="336" y="206" width="15" height="15"/>
+  <rect class="solid" x="362" y="206" width="15" height="15"/>
+  <rect class="empty" x="388" y="206" width="15" height="15"/>
+  <rect class="empty" x="414" y="206" width="15" height="15"/>
+  <rect class="wall" x="486" y="62" width="440" height="204" rx="14"/>
+  <text class="name" x="504" y="92">Client B</text>
+  <text x="908" y="92" text-anchor="end">$900 a month</text>
+  <rect class="box" x="504" y="108" width="190" height="142" rx="12"/>
+  <text class="name" x="522" y="139">Customer 3</text>
+  <text x="522" y="161">$50 a month</text>
+  <rect class="empty" x="522" y="180" width="15" height="15"/>
+  <rect class="empty" x="548" y="180" width="15" height="15"/>
+  <rect class="empty" x="574" y="180" width="15" height="15"/>
+  <rect class="empty" x="600" y="180" width="15" height="15"/>
+  <rect class="empty" x="626" y="180" width="15" height="15"/>
+  <rect class="empty" x="652" y="180" width="15" height="15"/>
+  <rect class="empty" x="522" y="206" width="15" height="15"/>
+  <rect class="empty" x="548" y="206" width="15" height="15"/>
+  <rect class="empty" x="574" y="206" width="15" height="15"/>
+  <rect class="empty" x="600" y="206" width="15" height="15"/>
+  <rect class="empty" x="626" y="206" width="15" height="15"/>
+  <rect class="empty" x="652" y="206" width="15" height="15"/>
+  <rect class="box" x="718" y="108" width="190" height="142" rx="12"/>
+  <text class="name" x="736" y="139">Customer 4</text>
+  <text x="736" y="161">$1 an agent</text>
+  <rect class="empty" x="736" y="180" width="15" height="15"/>
+  <rect class="empty" x="762" y="180" width="15" height="15"/>
+  <rect class="empty" x="788" y="180" width="15" height="15"/>
+  <rect class="empty" x="814" y="180" width="15" height="15"/>
+  <rect class="empty" x="840" y="180" width="15" height="15"/>
+  <rect class="empty" x="866" y="180" width="15" height="15"/>
+  <rect class="empty" x="736" y="206" width="15" height="15"/>
+  <rect class="solid" x="762" y="206" width="15" height="15"/>
+  <rect class="empty" x="788" y="206" width="15" height="15"/>
+  <rect class="empty" x="814" y="206" width="15" height="15"/>
+  <rect class="empty" x="840" y="206" width="15" height="15"/>
+  <rect class="empty" x="866" y="206" width="15" height="15"/>
+  <rect class="solid" x="286" y="302" width="15" height="15"/>
+  <text x="310" y="315">an agent at work</text>
+  <rect class="empty" x="456" y="302" width="15" height="15"/>
+  <text x="480" y="315">an agent that waits, on disk only</text>
+</svg>

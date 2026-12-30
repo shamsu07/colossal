@@ -1,0 +1,11 @@
+{
+  "name": "book-flight",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.91.1",
+    "@otaip/core": "0.7.4",
+    "decimal.js": "^10.6.0",
+    "dotenv": "^17.4.0"
+  }
+}

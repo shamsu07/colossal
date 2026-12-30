@@ -1,0 +1,25 @@
+[package]
+name = "colossal-core"
+description = "The rules of agents, turns, calls and money, as one state machine without I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# A made-up provider, agents and checks, for tests here and in other crates.
+testing = []
+
+[dependencies]
+serde.workspace = true
+serde_bytes.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+colossal-core = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true
