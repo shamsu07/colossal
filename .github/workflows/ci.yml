@@ -32,7 +32,8 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The tests put a compiler into the worker, which the real one is without.
       - run: cargo clippy --package colossal-worker --bins --locked -- -D warnings
-      - run: cargo test --locked
+      # One run shows all that fails.
+      - run: cargo test --locked --no-fail-fast
 
   engine:
     runs-on: ubuntu-latest
