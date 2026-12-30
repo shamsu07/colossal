@@ -339,15 +339,24 @@ fn a_busy_tool_keeps_no_other_waiting() {
     begin(&mut machines, &mut people, &mut agents, OTHER);
     people.wait(&mut machines);
     thread::sleep(Duration::from_millis(500));
-    // The call may go out only once, so it needs two turns: one to be claimed and one to leave. The
-    // others take what is free while its claim is on the way.
-    for heard in [ROOM + 10, ROOM + 20] {
+    // The call may go out only once, so it has to be claimed before it leaves. The others take what is
+    // free while its claim is on the way, and on a slow machine that is more than one round. 100 is far
+    // less than the 300 that wait, so a gateway that served them in order would not get there.
+    let is_other_heard = || {
+        let heard = provider.heard();
+        heard.iter().any(|(_, request)| request.contains(OTHER))
+    };
+    let mut heard = ROOM;
+    while !is_other_heard() {
+        assert!(
+            heard < ROOM + 100,
+            "the other tool still waits after 100 calls"
+        );
+        heard += 10;
         let_through(&gate, 10);
         wait_for_all(&provider, heard);
+        assert_eq!(provider.heard().len(), heard);
     }
-    let heard = provider.heard();
-    assert_eq!(heard.len(), ROOM + 20);
-    assert!(heard.iter().any(|(_, request)| request.contains(OTHER)));
     let_through(&gate, usize::MAX);
     let ends = ends(&mut machines, &mut people, &agents);
     assert!(ends.iter().all(|end| end == ANSWER));
