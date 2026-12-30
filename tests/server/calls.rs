@@ -242,7 +242,10 @@ fn calls_go_out_without_a_pause() {
     for _ in 0..100 {
         thread::sleep(Duration::from_millis(dice.roll(100)));
         begin(&mut machines, &mut people, &mut agents, ONCE);
+        let begun = Instant::now();
         while provider.heard().len() < agents.len() {
+            let call = agents.len();
+            assert!(begun.elapsed() < PATIENCE, "call {call} doesn't go out");
             people.go_on(&mut machines, Duration::from_millis(1));
         }
         let quarter = first.elapsed().as_millis() % 100 / 25;
