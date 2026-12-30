@@ -60,12 +60,12 @@ pub(crate) const TESTS: &[Test] = &[
     ),
     (
         "a_busy_tool_keeps_no_other_waiting",
-        Needs::Nothing,
+        Needs::Threads,
         a_busy_tool_keeps_no_other_waiting,
     ),
     (
         "a_gateway_that_dies_loses_only_the_calls_that_it_had_room_for",
-        Needs::Nothing,
+        Needs::Threads,
         a_gateway_that_dies_loses_only_the_calls_that_it_had_room_for,
     ),
     (

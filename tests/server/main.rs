@@ -48,6 +48,9 @@ type Test = (&'static str, Needs, fn());
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Needs {
     Nothing,
+    /// A thousand open calls to a provider, which has a thread for each. A small Mac may not
+    /// let a program have the threads of two such tests, so they run one after the other.
+    Threads,
     /// The engine in `engine/target`, which takes more tools to build. Such a test runs only if it
     /// is asked for by name.
     Engine,
@@ -114,24 +117,34 @@ fn run(name: Option<&str>) -> ExitCode {
         .chain(load::TESTS);
     let tests = tests.chain(http::TESTS.into_iter().flatten());
     let tests = tests.filter(|test| name.is_none_or(|name| test.0.contains(name)));
-    let (now, later): (Vec<&Test>, Vec<_>) =
-        tests.partition(|(_, needs, _)| *needs == Needs::Nothing || name.is_some());
+    let (now, later): (Vec<&Test>, Vec<_>) = tests.partition(|(_, needs, _)| {
+        matches!(needs, Needs::Nothing | Needs::Threads) || name.is_some()
+    });
     for (test, ..) in &later {
         println!("test {test} ... ignored, runs only by name");
     }
-    let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
+    let check = |(test, _, run): &Test| {
+        let is_good = panic::catch_unwind(run).is_ok();
+        println!("test {test} ... {}", if is_good { "ok" } else { "FAILED" });
+        failed.fetch_add(usize::from(!is_good), Relaxed);
+    };
+    let (large, small): (Vec<&Test>, Vec<_>) = now
+        .iter()
+        .copied()
+        .partition(|(_, needs, _)| *needs == Needs::Threads);
+    let next = AtomicUsize::new(0);
     let work = || {
-        while let Some((test, _, run)) = now.get(next.fetch_add(1, Relaxed)) {
-            let is_good = panic::catch_unwind(run).is_ok();
-            println!("test {test} ... {}", if is_good { "ok" } else { "FAILED" });
-            failed.fetch_add(usize::from(!is_good), Relaxed);
+        while let Some(test) = small.get(next.fetch_add(1, Relaxed)) {
+            check(test);
         }
     };
     thread::scope(|scope| {
-        for _ in 0..AT_ONCE {
+        for _ in 1..AT_ONCE {
             scope.spawn(work);
         }
+        large.into_iter().for_each(check);
+        work();
     });
     if !now.is_empty() && failed.into_inner() == 0 {
         ExitCode::SUCCESS
