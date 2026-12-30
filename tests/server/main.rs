@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "tests may unwrap")]
 
 use std::net::SocketAddr;
+use std::num::NonZero;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{env, panic, thread};
@@ -58,8 +59,7 @@ enum Needs {
     Quiet,
 }
 
-/// How many tests run at once. More of them would take each other's processors, and some are about
-/// time.
+/// The most tests that run at once, however many processors there are.
 const AT_ONCE: usize = 12;
 
 /// The open files that this program may have, and each machine that it starts. Ubuntu allows 1,024 at first.
@@ -103,7 +103,14 @@ fn is_door() -> bool {
     address.is_ok_and(|address| SocketAddr::try_from(address).is_ok())
 }
 
-/// Runs some tests beside each other, since they wait most of the time.
+/// How many tests run at once: two for each processor, since they wait most of the time. More would
+/// take each other's processors, and some are about time. GitHub's Mac has only three.
+fn at_once() -> usize {
+    let processors = thread::available_parallelism().map_or(1, NonZero::get);
+    AT_ONCE.min(2 * processors)
+}
+
+/// Runs some tests beside each other.
 fn run(name: Option<&str>) -> ExitCode {
     open_more_files();
     let tests = agreement::TESTS.iter().chain(agents::TESTS);
@@ -140,7 +147,7 @@ fn run(name: Option<&str>) -> ExitCode {
         }
     };
     thread::scope(|scope| {
-        for _ in 1..AT_ONCE {
+        for _ in 1..at_once() {
             scope.spawn(work);
         }
         large.into_iter().for_each(check);
