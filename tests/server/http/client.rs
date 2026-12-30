@@ -1,11 +1,12 @@
 //! What only those need who talk to a server and not just to its door.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use colossal_door::RequestName;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Reply};
+use crate::client::{Client, PATIENCE, Reply};
 use crate::people::now;
 
 /// A message to an agent, which can be sent as often as one likes.
@@ -50,8 +51,11 @@ impl Client {
 
     /// The name and data of the next event of a stream. None at its end.
     pub(crate) fn event(&mut self) -> Option<(String, Value)> {
+        let start = Instant::now();
         let mut name = String::new();
         loop {
+            // A silent stream still sends comments.
+            assert!(start.elapsed() < PATIENCE, "no event comes");
             let chunk_or_line = self.line();
             if chunk_or_line == "0" {
                 self.line();

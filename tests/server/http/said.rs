@@ -102,9 +102,10 @@ fn json_over_several_lines_is_one_event() {
     client.send("POST", path, &["Accept: text/event-stream"], body);
     client.head();
     let mut settled = String::new();
-    while !settled.contains("answered") {
+    wait_until(|| {
         settled = client.line();
-    }
+        settled.contains("answered")
+    });
     assert!(!settled.contains('\r'), "{settled:?}");
     let data: Value = serde_json::from_str(settled.strip_prefix("data: ").unwrap()).unwrap();
     assert_eq!(data["reply"], json!({"a": 1, "b": 2}));
